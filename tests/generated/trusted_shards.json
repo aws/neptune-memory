@@ -1,0 +1,641 @@
+{
+  "schema_version": 1,
+  "generated_from": "tests/registry.toml",
+  "shards": [
+    {
+      "id": "nm-shard-1",
+      "kiro_auth": false,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-test",
+      "files": [
+        "test/_batch4_tests.py",
+        "test/test_020_ltm.py",
+        "test/test_140_episode_index.py"
+      ]
+    },
+    {
+      "id": "nm-shard-10a",
+      "kiro_auth": true,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-kiro",
+      "files": [
+        "test/test_097_conflict_retry.py",
+        "test/test_111_tooltrap_integration.py",
+        "test/test_token_tracking.py"
+      ]
+    },
+    {
+      "id": "nm-shard-10b",
+      "kiro_auth": true,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-kiro",
+      "files": [
+        "test/test_098_dispatch_provenance.py",
+        "test/test_099_lifecycle_timestamps.py",
+        "test/test_110_integration_kiro_cli.py",
+        "test/test_game_day_live_dispatch.py",
+        "test/test_kiro_live_dispatch.py",
+        "test/test_session_continuity.py",
+        "test/test_worker_agent_config.py"
+      ]
+    },
+    {
+      "id": "nm-shard-10c",
+      "kiro_auth": false,
+      "supervisor": false,
+      "needs_claude": true,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-claude",
+      "files": [
+        "test/test_112_integration_claude_code.py"
+      ]
+    },
+    {
+      "id": "nm-shard-11a",
+      "kiro_auth": true,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-kiro",
+      "files": [
+        "test/test_worker_contract_kiro_v2.py"
+      ]
+    },
+    {
+      "id": "nm-shard-11c",
+      "kiro_auth": false,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-test",
+      "files": [
+        "test/test_strands_worker_integ.py",
+        "test/test_worker_contract_strands.py"
+      ]
+    },
+    {
+      "id": "nm-shard-11d",
+      "kiro_auth": true,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-kiro",
+      "files": [
+        "test/test_usi_worker_gates.py"
+      ]
+    },
+    {
+      "id": "nm-shard-12",
+      "kiro_auth": false,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-test",
+      "files": [
+        "test/test_rooms_create.py",
+        "test/test_rooms_feed_modes.py",
+        "test/test_rooms_post_concurrent.py",
+        "test/test_rooms_post_errors.py"
+      ]
+    },
+    {
+      "id": "nm-shard-12b",
+      "kiro_auth": true,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-kiro",
+      "files": [
+        "test/test_rooms_kiro_live.py"
+      ]
+    },
+    {
+      "id": "nm-shard-12c",
+      "kiro_auth": false,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-test",
+      "files": [
+        "test/test_rooms_feed_render.py",
+        "test/test_rooms_feed_state.py",
+        "test/test_rooms_migrate_to_graph.py",
+        "test/test_rooms_post_graph.py"
+      ]
+    },
+    {
+      "id": "nm-shard-13a",
+      "kiro_auth": true,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-kiro",
+      "files": [
+        "test/test_sess_11.py"
+      ]
+    },
+    {
+      "id": "nm-shard-13b",
+      "kiro_auth": true,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-kiro",
+      "files": [
+        "test/test_sess_12.py",
+        "test/test_sess_13.py"
+      ]
+    },
+    {
+      "id": "nm-shard-13c",
+      "kiro_auth": true,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-kiro",
+      "files": [
+        "test/test_sess_14.py"
+      ]
+    },
+    {
+      "id": "nm-shard-13d",
+      "kiro_auth": true,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-kiro",
+      "files": [
+        "test/test_sess_09.py",
+        "test/test_sess_15.py"
+      ]
+    },
+    {
+      "id": "nm-shard-14",
+      "kiro_auth": false,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": false,
+      "task_role": "nm-ci-test",
+      "files": [
+        "test/ci/test_count_gate.py",
+        "test/ci/test_execution_proof_shard.py",
+        "test/ci/test_execution_proof_test_all.py",
+        "test/ci/test_governance_files.py",
+        "test/ci/test_harness_guard_per_lane.py",
+        "test/ci/test_integration_files_are_pytest.py",
+        "test/ci/test_test_roots.py",
+        "test/ci/test_tools_lock.py",
+        "test/ci/test_trusted_triggers.py",
+        "test/ci/test_workflow_hardening.py",
+        "test/ci/test_workflow_policy.py",
+        "test/edition_contract/test_contract_suite.py",
+        "test/test_credential_seam.py",
+        "test/ci/test_codeowners.py",
+        "test/ci/test_community_files.py",
+        "test/ci/test_registry_generator.py",
+        "test/ci/test_harness_parity.py",
+        "test/ci/test_hosted_install_pinned.py",
+        "test/ci/test_public_server_startup.py",
+        "test/ci/test_setup_supervisor_start.py",
+        "test/ci/test_contributing.py",
+        "test/ci/test_inventory.py",
+        "test/ci/test_generated_up_to_date.py",
+        "test/ci/test_derived_roles.py",
+        "test/ci/test_engine_source.py",
+        "test/ci/test_h_promotion.py",
+        "test/ci/test_public_lint.py",
+        "test/ci/test_public_account_ids.py",
+        "test/ci/test_hosted_scripts.py"
+      ]
+    },
+    {
+      "id": "nm-shard-2",
+      "kiro_auth": false,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-test",
+      "files": [
+        "test/test_010_tool_coverage.py",
+        "test/test_039_dag_frontier.py",
+        "test/test_130_episodes.py",
+        "test/test_check_destructive.py",
+        "test/test_graphsearch_max_text_length.py",
+        "test/test_graphsearch_since_until.py",
+        "test/test_telemetry_epic_e2e.py"
+      ]
+    },
+    {
+      "id": "nm-shard-3",
+      "kiro_auth": false,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-test",
+      "files": [
+        "test/_batch1_tests.py",
+        "test/_batch2_tests.py",
+        "test/_batch7_tests.py",
+        "test/test_031_ve_signature_promotion.py",
+        "test/test_038_future_semantics.py",
+        "test/test_050_people_focus.py",
+        "test/test_080_hooks_kiro_cli.py",
+        "test/test_120_web.py",
+        "test/test_scope_walk.py"
+      ]
+    },
+    {
+      "id": "nm-shard-4",
+      "kiro_auth": false,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-test",
+      "files": [
+        "test/_batch3_tests.py",
+        "test/test_000_install.py",
+        "test/test_081_hooks_claude_code.py",
+        "test/test_091_audit.py",
+        "test/test_095_atomic_batch.py",
+        "test/test_096_decision_provenance.py",
+        "test/test_claude_parity.py",
+        "test/test_steering_feedback.py",
+        "test/test_steering_hook_subprocess.py",
+        "test/test_steering_integration.py"
+      ]
+    },
+    {
+      "id": "nm-shard-5",
+      "kiro_auth": false,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-test",
+      "files": [
+        "test/_batch56_tests.py",
+        "test/test_025_resource_versioning.py",
+        "test/test_030_constraint_decision_versioning.py",
+        "test/test_037_worker_retry.py",
+        "test/test_credential_isolation.py",
+        "test/test_decompose_integ.py",
+        "test/test_versioned_entity.py",
+        "test/test_worker_model_integ.py"
+      ]
+    },
+    {
+      "id": "nm-shard-6",
+      "kiro_auth": false,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-test",
+      "files": [
+        "test/_batch8_path_episode_tests.py",
+        "test/test_060_scenario.py",
+        "test/test_070_readme_scenario.py",
+        "test/test_085_deployment.py",
+        "test/test_090_acid.py",
+        "test/test_100_s3.py",
+        "test/test_episode_search_since_until.py",
+        "test/test_graphsearch_empty_query.py",
+        "test/test_graphsearch_scope_fix.py"
+      ]
+    },
+    {
+      "id": "nm-shard-7",
+      "kiro_auth": false,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-test",
+      "files": [
+        "test/test_030_edge_ops.py",
+        "test/test_035_worker.py",
+        "test/test_036_worker_obs.py",
+        "test/test_040_ibis_depth.py",
+        "test/test_bin_setup_cron.py",
+        "test/test_bin_setup_kiro_memory.py",
+        "test/test_bin_setup_kiro_memory_real.py",
+        "test/test_dispatch_gen.py",
+        "test/test_episode_index_symlink.py",
+        "test/test_expand_frontier.py",
+        "test/test_hooks_kiro_cli_subprocess.py",
+        "test/test_mca_setup_integ.py",
+        "test/test_nm_run_state.py",
+        "test/test_procedure_signature.py",
+        "test/test_queue_loss.py",
+        "test/test_taskget_mode.py",
+        "test/test_tmux_install_link.py",
+        "test/test_worker_install_cron.py",
+        "test/test_worker_install_launchd.py"
+      ]
+    },
+    {
+      "id": "nm-shard-8a",
+      "kiro_auth": false,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-test",
+      "files": [
+        "test/test_151_telemetry_decorator.py",
+        "test/test_bin_setup_daemon.py",
+        "test/test_tmux_shell.py"
+      ],
+      "wrapped": [
+        "bin/tmux/test-agent-iri.sh",
+        "bin/tmux/test-agent-scope.sh",
+        "bin/tmux/test-bell-age.sh",
+        "bin/tmux/test-bell-check.sh",
+        "bin/tmux/test-bell-color.sh",
+        "bin/tmux/test-bell-real.sh",
+        "bin/tmux/test-bell-toggle.sh",
+        "bin/tmux/test-bell.sh",
+        "bin/tmux/test-dispatch-lands-clear.sh",
+        "bin/tmux/test-dispatch-split.sh",
+        "bin/tmux/test-dispatch.sh",
+        "bin/tmux/test-heat.sh",
+        "bin/tmux/test-human-active.sh",
+        "bin/tmux/test-install.sh",
+        "bin/tmux/test-lifecycle.sh",
+        "bin/tmux/test-pane-idle.sh",
+        "bin/tmux/test-park.sh",
+        "bin/tmux/test-setup.sh",
+        "bin/tmux/test-staging-dispatch.sh",
+        "bin/tmux/test-template.sh",
+        "bin/tmux/test-window.sh",
+        "bin/tmux/test-workspace-trust-live.sh",
+        "bin/tmux/test-workspace-trust.sh"
+      ]
+    },
+    {
+      "id": "nm-shard-8b",
+      "kiro_auth": false,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": true,
+      "needs_neptune": true,
+      "task_role": "nm-ci-test",
+      "files": [
+        "test/test_150_telemetry_unit.py",
+        "test/test_152_telemetry_upload.py",
+        "test/test_autosde_fixes.py",
+        "test/test_await_backoff.py",
+        "test/test_bin_setup_bridge_hooks.py",
+        "test/test_bin_setup_global_agents.py",
+        "test/test_config.py",
+        "test/test_context_cli.py",
+        "test/test_cron_guard.py",
+        "test/test_decompose.py",
+        "test/test_dispatch_queue_scoping.py",
+        "test/test_display_name.py",
+        "test/test_dual_backend.py",
+        "test/test_edition_contract.py",
+        "test/test_edition_runtime.py",
+        "test/test_endpoint_cache.py",
+        "test/test_episode_create_storage_mode.py",
+        "test/test_episode_fulltext.py",
+        "test/test_episode_index_client.py",
+        "test/test_episode_index_integration.py",
+        "test/test_episode_index_lifecycle.py",
+        "test/test_episode_index_normalize.py",
+        "test/test_episode_index_query.py",
+        "test/test_episode_index_uds_security.py",
+        "test/test_episode_storage_default.py",
+        "test/test_global_procedures.py",
+        "test/test_hooks_telemetry_epic.py",
+        "test/test_host_capture_toolactions.py",
+        "test/test_human_active_heat_reset.py",
+        "test/test_jsonld_uri_property_validation.py",
+        "test/test_kirocrew_suite.py",
+        "test/test_live_dispatch.py",
+        "test/test_mca_critic_proc.py",
+        "test/test_mca_inject.py",
+        "test/test_mca_outcome.py",
+        "test/test_mca_output_steering.py",
+        "test/test_mca_staging.py",
+        "test/test_merge_results.py",
+        "test/test_named_worker.py",
+        "test/test_onto_characterize.py",
+        "test/test_onto_reclassify.py",
+        "test/test_procinfo.py",
+        "test/test_query_read_write.py",
+        "test/test_redact.py",
+        "test/test_ring_bell.py",
+        "test/test_run_scope.py",
+        "test/test_server_version.py",
+        "test/test_setup_prompt_notes.py",
+        "test/test_setup_retired_roles.py",
+        "test/test_setup_tool_grants.py",
+        "test/test_start_budget.py",
+        "test/test_starter_kit_summaries.py",
+        "test/test_steering.py",
+        "test/test_steering_hook_wiring.py",
+        "test/test_steering_rule_create.py",
+        "test/test_stop_early_return.py",
+        "test/test_stop_hook_storage_mode.py",
+        "test/test_stop_hook_tooltrap.py",
+        "test/test_stop_hook_v3.py",
+        "test/test_strands_capture.py",
+        "test/test_strands_worker.py",
+        "test/test_supervisor_log.py",
+        "test/test_supervisor_rollup.py",
+        "test/test_telemetry_epic.py",
+        "test/test_tmux_pane_owned.py",
+        "test/test_tmux_park_idle.py",
+        "test/test_tooltrap_stage.py",
+        "test/test_validate_procedure_summary.py",
+        "test/test_worker_cwd.py",
+        "test/test_worker_install_quoting.py",
+        "test/test_worker_loop_cmd.py",
+        "test/test_worker_model.py",
+        "test/test_worker_retry_prompt.py",
+        "test/test_worker_transient_crash_retry.py"
+      ],
+      "wrapped": [
+        "integrations/kirocrew/test/test_admin.py",
+        "integrations/kirocrew/test/test_admin_host_tooling.py",
+        "integrations/kirocrew/test/test_app_extensions.py",
+        "integrations/kirocrew/test/test_app_reload.py",
+        "integrations/kirocrew/test/test_capture_optout_matrix.py",
+        "integrations/kirocrew/test/test_checkout_version.py",
+        "integrations/kirocrew/test/test_e2e_isolated.py",
+        "integrations/kirocrew/test/test_hook_swap_safety.py",
+        "integrations/kirocrew/test/test_kirocrew_app.py",
+        "integrations/kirocrew/test/test_ledger.py",
+        "integrations/kirocrew/test/test_manifest.py",
+        "integrations/kirocrew/test/test_public_install_path.py",
+        "integrations/kirocrew/test/test_mcp_degraded.py",
+        "integrations/kirocrew/test/test_mcp_catalog_detect.py",
+        "integrations/kirocrew/test/test_mcp_catalog_edition.py",
+        "integrations/kirocrew/test/test_mcp_servers.py",
+        "integrations/kirocrew/test/test_mcp_shim_session.py",
+        "integrations/kirocrew/test/test_nm_agents_only.py",
+        "integrations/kirocrew/test/test_nmcore_edition.py",
+        "integrations/kirocrew/test/test_nmcore_edition_app_root.py",
+        "integrations/kirocrew/test/test_skill_drift.py",
+        "integrations/kirocrew/test/test_supervisor_mgmt.py",
+        "integrations/kirocrew/test/test_tool_capture_setting.py",
+        "integrations/kirocrew/test/test_tool_spool_isolation.py",
+        "integrations/kirocrew/test/test_ui_page.py",
+        "integrations/kirocrew/test/test_wiring_multi.py"
+      ]
+    },
+    {
+      "id": "nm-shard-8c",
+      "kiro_auth": false,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-test",
+      "files": [
+        "test/test_153_telemetry_scenario.py",
+        "test/test_capture_cli.py",
+        "test/test_graphquery_audit.py",
+        "test/test_named_worker_integ.py",
+        "test/test_onto_subcommands.py",
+        "test/test_placeholder.py",
+        "test/test_process_name.py",
+        "test/test_staging_dispatch.py",
+        "test/test_stitch_episode_chain.py",
+        "test/test_storage_mode_matrix.py",
+        "test/test_tooltrap.py",
+        "test/test_tooltrap_stage_integ.py",
+        "test/test_worker_prompt.py"
+      ]
+    },
+    {
+      "id": "nm-shard-8d",
+      "kiro_auth": false,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-test",
+      "files": [
+        "test/test_compress_dotted_name.py",
+        "test/test_hang_watchdog.py",
+        "test/test_kirocrew_shim_real_server.py",
+        "test/test_launch_command.py",
+        "test/test_model_01.py",
+        "test/test_named_agent_engine.py",
+        "test/test_prov_attribution_walk.py",
+        "test/test_prov_frontier.py",
+        "test/test_prov_submit.py",
+        "test/test_session_identity.py",
+        "test/test_stop_hook_session.py",
+        "test/test_tla_view_sink.py",
+        "test/test_usi_attempt_telemetry.py",
+        "test/test_usi_relaunch_link.py",
+        "test/test_usi_unit_19_20.py",
+        "test/test_usi_unit_gaps.py",
+        "test/test_worker_session_identity.py",
+        "test/test_workspace_trust.py"
+      ]
+    },
+    {
+      "id": "nm-shard-9a",
+      "kiro_auth": false,
+      "supervisor": true,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-kiro",
+      "files": [
+        "test/test_procedure_run_integ_pipeline.py"
+      ]
+    },
+    {
+      "id": "nm-shard-9b",
+      "kiro_auth": false,
+      "supervisor": true,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-kiro",
+      "files": [
+        "test/test_procedure_run_integ_scope.py"
+      ]
+    },
+    {
+      "id": "nm-shard-9c1",
+      "kiro_auth": false,
+      "supervisor": true,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-kiro",
+      "files": [
+        "test/test_procedure_run_integ_pr18.py"
+      ]
+    },
+    {
+      "id": "nm-shard-9c2",
+      "kiro_auth": false,
+      "supervisor": true,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-kiro",
+      "files": [
+        "test/test_procedure_run_integ_pr19.py"
+      ]
+    },
+    {
+      "id": "nm-shard-9c3",
+      "kiro_auth": false,
+      "supervisor": true,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-kiro",
+      "files": [
+        "test/test_procedure_run_integ_pr20.py"
+      ]
+    },
+    {
+      "id": "nm-shard-9d",
+      "kiro_auth": false,
+      "supervisor": false,
+      "needs_claude": false,
+      "needs_kirocrew": false,
+      "needs_neptune": true,
+      "task_role": "nm-ci-test",
+      "files": [
+        "test/test_context_scope.py",
+        "test/test_procedure_run_integ_schema.py",
+        "test/test_supervisor_e2e.py",
+        "test/test_tmux_template_apply.py"
+      ]
+    }
+  ]
+}

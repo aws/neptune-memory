@@ -1,0 +1,10 @@
+# T139 hosted-install fixture: a composite action whose run step installs from
+# PyPI. The test copies it to <tmp>/.github/actions/setup/action.yml (it is not
+# named action.yml here so the workflow-policy repo scan does not pick it up).
+name: setup
+description: planted unpinned install
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: pip install requests

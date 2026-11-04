@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: a command word from $1
+name: positional-dollar1
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          f() { $1 install requests; }; f pip

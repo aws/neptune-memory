@@ -1,0 +1,207 @@
+#!/bin/bash
+# tmux-window-remove: Remove a workspace window and its config entry.
+#
+# Updates workspace.json FIRST (under flock, atomic+fsync), then kills
+# the tmux window. Renumbers remaining windows to close index gaps.
+#
+# Usage:
+#   tmux-window-remove INDEX|LABEL [--force]
+#
+# Examples:
+#   tmux-window-remove 25
+#   tmux-window-remove FED --force
+set -euo pipefail
+
+SESSION="${TMUX_BELL_SESSION:-work}"
+WORKSPACE="${NEPTUNE_MEMORY_WORKSPACE:-$HOME/.neptune-memory/workspace.json}"
+LOCKFILE="${WORKSPACE}.lock"
+
+# --- Parse args ---
+TARGET="" FORCE=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help)
+      echo "Usage: tmux-window-remove INDEX|LABEL [--force]"
+      echo ""
+      echo "Remove a workspace window and its config entry."
+      echo "Updates workspace.json first, then kills the tmux window."
+      echo ""
+      echo "Options:"
+      echo "  --force    Kill window even if agent process is running"
+      exit 0 ;;
+    --force) FORCE=1; shift ;;
+    *) [ -z "$TARGET" ] && TARGET="$1" || { echo "Error: unexpected argument '$1'" >&2; exit 1; }; shift ;;
+  esac
+done
+
+[ -z "$TARGET" ] && { echo "Usage: tmux-window-remove INDEX|LABEL [--force]" >&2; exit 1; }
+
+# --- Resolve to tmux index and name ---
+if [[ "$TARGET" =~ ^[0-9]+$ ]]; then
+  IDX="$TARGET"
+  NAME=$(tmux list-windows -t "$SESSION" -F '#{window_index} #{window_name}' \
+    | awk -v i="$IDX" '$1==i {$1=""; print substr($0,2); exit}')
+else
+  line=$(tmux list-windows -t "$SESSION" -F '#{window_index} #{window_name}' \
+    | awk -v name="$TARGET" '$2 == name {print; exit}')
+  IDX=$(echo "$line" | awk '{print $1}')
+  NAME=$(echo "$line" | awk '{$1=""; print substr($0,2)}')
+fi
+
+[ -z "$IDX" ] && { echo "Error: no window matching '$TARGET'" >&2; exit 1; }
+[ -z "$NAME" ] && NAME="(unknown)"
+
+# Validate NAME doesn't contain dangerous characters before passing to Python
+# Dots forbidden — tmux parses .N as pane suffix, breaking =$NAME.0 targeting
+[[ "$NAME" =~ ^[a-zA-Z0-9_()+-]+$ ]] || NAME="(unsafe-name)"
+
+# Bail if name is a placeholder — =NAME targeting would fail silently
+case "$NAME" in
+  "(unknown)"|"(unsafe-name)")
+    echo "Error: window $IDX has no safe name ('$NAME') — cannot target by name." >&2
+    echo "  Manual cleanup: tmux kill-window -t $SESSION:$IDX" >&2
+    exit 1 ;;
+esac
+
+# --- Get @nm_id ---
+NM_ID=$(tmux show-option -w -t "$SESSION:=$NAME" @nm_id 2>/dev/null | awk '{print $2}' || true)
+
+# --- Confirm unless --force ---
+if [ "$FORCE" = "0" ]; then
+  read -rp "Remove window $IDX:$NAME (id=${NM_ID:-none})? [y/N] " ans
+  [[ "$ans" =~ ^[Yy] ]] || { echo "Cancelled."; exit 0; }
+fi
+
+# --- Update workspace.json FIRST (under flock, atomic+fsync) ---
+exec 9>"$LOCKFILE"
+flock 9
+
+# Re-resolve IDX inside lock (indices may have shifted since initial resolution)
+if [[ "$TARGET" =~ ^[0-9]+$ ]]; then
+  # Verify window still exists at this index
+  NAME_CHECK=$(tmux list-windows -t "$SESSION" -F '#{window_index} #{window_name}' \
+    | awk -v i="$IDX" '$1==i {$1=""; print substr($0,2); exit}')
+  [ -z "$NAME_CHECK" ] && { echo "Error: window $IDX no longer exists" >&2; exit 1; }
+  NAME="${NAME_CHECK# }"  # Update NAME to reflect current state under lock
+  # Re-validate after re-resolution (concurrent rename could introduce dots/unsafe chars)
+  [[ "$NAME" =~ ^[a-zA-Z0-9_()+-]+$ ]] || NAME="(unsafe-name)"
+  case "$NAME" in
+    "(unsafe-name)")
+      echo "Error: window $IDX was renamed to an unsafe name during lock — cannot target by name." >&2
+      echo "  Manual cleanup: tmux kill-window -t $SESSION:$IDX" >&2
+      exit 1 ;;
+  esac
+else
+  # Re-resolve by name (index may have changed)
+  NEW_IDX=$(tmux list-windows -t "$SESSION" -F '#{window_index} #{window_name}' \
+    | awk -v name="$TARGET" '$2 == name {print $1; exit}')
+  [ -z "$NEW_IDX" ] && { echo "Error: window '$TARGET' no longer exists" >&2; exit 1; }
+  IDX="$NEW_IDX"
+fi
+
+if [ -n "$NM_ID" ] && [ -f "$WORKSPACE" ]; then
+  python3 - "$WORKSPACE" "$NM_ID" << 'PYEOF'
+import json, sys, os, tempfile
+
+ws_path, nm_id = sys.argv[1:3]
+
+with open(ws_path) as f:
+    ws = json.load(f)
+
+before = len(ws["windows"])
+ws["windows"] = [w for w in ws["windows"] if w.get("id") != nm_id]
+after = len(ws["windows"])
+
+if before == after:
+    print(f"  Warning: no workspace.json entry with id={nm_id}")
+else:
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(ws_path), suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(ws, f, indent=2)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.rename(tmp, ws_path)
+        print(f"  Removed {nm_id} from workspace.json")
+    except Exception:
+        os.unlink(tmp)
+        raise
+PYEOF
+elif [ -f "$WORKSPACE" ]; then
+  python3 - "$WORKSPACE" "$NAME" << 'PYEOF'
+import json, sys, os, tempfile
+
+ws_path, name = sys.argv[1:3]
+
+with open(ws_path) as f:
+    ws = json.load(f)
+
+before = len(ws["windows"])
+ws["windows"] = [w for w in ws["windows"] if w.get("label") != name]
+after = len(ws["windows"])
+
+if before == after:
+    print(f"  Warning: no workspace.json entry matching label={name}")
+else:
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(ws_path), suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(ws, f, indent=2)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.rename(tmp, ws_path)
+        print(f"  Removed entry matching label={name} from workspace.json")
+    except Exception:
+        os.unlink(tmp)
+        raise
+PYEOF
+fi
+
+# --- Kill the process tree inside the pane BEFORE destroying the window ---
+# tmux kill-window only closes the pty; processes that have forked into new
+# process groups (e.g. kiro-cli-chat) survive as orphans and hold session locks.
+# Use recursive pgrep -P to collect all descendants (~0.5s vs pstree which can
+# take 60s+ on large process trees and timeout).
+# Use $IDX (not =$NAME) under flock — index is stable and unambiguous if duplicates exist
+_PANE_PID=$(tmux list-panes -t "$SESSION:$IDX.0" -F '#{pane_pid}' 2>/dev/null || true)
+if [ -n "$_PANE_PID" ] && [[ "$_PANE_PID" =~ ^[0-9]+$ ]] && [ "$_PANE_PID" != "$$" ]; then
+  _ALL_PIDS="$_PANE_PID"
+  _QUEUE="$_PANE_PID"
+  while [ -n "$_QUEUE" ]; do
+    _NEXT=""
+    for _pid in $_QUEUE; do
+      _CHILDREN=$(pgrep -P "$_pid" 2>/dev/null | tr '\n' ' ' || true)
+      if [ -n "$_CHILDREN" ]; then
+        _ALL_PIDS="$_ALL_PIDS $_CHILDREN"
+        _NEXT="$_NEXT $_CHILDREN"
+      fi
+    done
+    _QUEUE="$_NEXT"
+  done
+  # SIGTERM parent-first (prevents supervisor respawns)
+  echo "$_ALL_PIDS" | tr ' ' '\n' | xargs -r kill -TERM 2>/dev/null || true
+  sleep 1
+  # SIGKILL any survivors
+  for _dpid in $_ALL_PIDS; do
+    kill -0 "$_dpid" 2>/dev/null && kill -9 "$_dpid" 2>/dev/null || true
+  done
+fi
+
+# --- Kill the tmux window (under lock — prevents concurrent index resolution races) ---
+tmux kill-window -t "$SESSION:$IDX"  # $IDX re-resolved under lock — precise
+
+# --- Renumber to close gaps (under lock) ---
+tmux move-window -r -t "$SESSION" 2>/dev/null || true
+
+# --- Clear stale pending bell state (renumbering shifts indices) ---
+BELL_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/tmux-bell"
+if [ -d "$BELL_STATE" ] && [ ! -L "$BELL_STATE" ]; then
+  rm -f "$BELL_STATE"/pending-* 2>/dev/null || true
+fi
+
+# --- Release lock (all mutations complete) ---
+flock -u 9
+
+echo "Removed window $IDX:$NAME"

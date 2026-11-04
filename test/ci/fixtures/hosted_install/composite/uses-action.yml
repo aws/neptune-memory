@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: a workflow whose only install is in a local
+# composite action.
+name: uses-action
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./.github/actions/setup

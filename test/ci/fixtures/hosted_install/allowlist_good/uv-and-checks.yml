@@ -1,0 +1,24 @@
+# allowlist fixture: frozen uv commands and read-only checks. uv sync builds
+# the project (repository code), so the uv runs after it do not sync (N-2).
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          set -euo pipefail
+          uv --version
+          python --version
+          uv lock --check
+          uv sync --frozen --extra dev
+          uv run --no-sync pytest -q
+          uv run --no-sync -- python -u -P -m pytest -q
+          uv export --frozen --extra dev --no-emit-project > /dev/null
+          git diff --exit-code -- uv.lock pyproject.toml
+          git status --porcelain
+          test -f uv.lock && echo ok || false
+          echo done 2>&1 >/dev/null
+        shell: bash

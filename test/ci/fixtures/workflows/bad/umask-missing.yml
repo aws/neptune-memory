@@ -1,0 +1,15 @@
+# Synthetic planted-bad fixture: violates exactly one policy (umask-missing).
+name: bad-umask-missing
+on:
+  pull_request:
+permissions: {}
+jobs:
+  job:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567
+        with:
+          persist-credentials: false
+      - run: echo build

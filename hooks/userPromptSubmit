@@ -1,0 +1,1228 @@
+#!/usr/bin/env python3
+"""NeptuneMemory userPromptSubmit hook.
+
+Fires at the start of each turn. Jobs:
+1. Save the current prompt to <project>/neptune-memory-state/<agent>/last-prompt-<session>.json
+   (for stop hook)
+2. Resolve graph and scope
+2b. Load state (steering-state.json: read here, saved once at the end)
+3. Self-steering rules (vector-matched prompt injection)
+4. Constraint injection (turn-based dedup + hash punch-through)
+5. MCACritique summary for orchestrator
+
+stdin: {"hook_event_name": "userPromptSubmit", "cwd": "...", "prompt": "..."}
+stdout: injected into agent context
+"""
+import json, os, re, stat, sys, tempfile, time
+
+sys.path.insert(0, os.path.dirname(
+    os.path.dirname(os.path.abspath(__file__))))
+
+from neptune_memory import prompt_file  # noqa: E402
+from neptune_memory.steering import MAX_MCA_INJECT_CHARS, _diag  # noqa: E402
+
+# USI F5: one sanitized segment or "default" (logged), never a hook failure.
+from neptune_memory import session_identity as _si
+_AGENT = _si.agent_segment()
+
+#: Claude Code moves hook stdout longer than this to a file and shows Claude
+#: only its first 2,000 characters (Claude Code hooks reference: "capped at
+#: 10,000 characters"). It counts UTF-16 code units.
+_CLAUDE_CODE_STDOUT_CAP = 10_000
+#: For Claude Code a constraint is cut to this many characters, so that one
+#: long constraint cannot fill the hook output; ConstraintList shows it whole.
+_CONSTRAINT_LINE_CAP = 2_000
+_CONSTRAINT_CUT = " … (ConstraintList shows the rest)"
+#: For Claude Code a steering rule is cut to this many characters, so that it
+#: fits in the hook output on its own; ResourceGet shows it whole. An MCA
+#: reflection is never longer (neptune_memory.steering cuts it to
+#: MAX_MCA_INJECT_CHARS characters and an ellipsis), so it is not cut again.
+_RULE_LINE_CAP = MAX_MCA_INJECT_CHARS + 1
+_RULE_CUT = " … (ResourceGet shows the rest)"
+#: The longest saved prompt that adds a message to an earlier one (Claude
+#: Code sends a message while a turn runs, and runs no Stop for a turn the
+#: user interrupts). The file is read and written again for each message;
+#: the cut keeps the start of the turn and as much of the newest message as
+#: fits (prompt_file.shorten). One message is saved as it is.
+_SAVED_PROMPT_CAP = 100_000
+
+
+def _cut(text, cap, pointer):
+    """text cut to cap characters with the pointer, or whole when that is no
+    longer than the cut."""
+    return text if len(text) <= cap + len(pointer) else text[:cap] + pointer
+
+
+#: The number of Claude Code sessions whose left-out constraints are kept
+#: (the newest; see _record_constraints_left_out).
+_LEFT_OUT_SESSIONS = 8
+
+
+def _constraints_left_out(state, session):
+    """The constraints that Claude Code's output limit left out on this
+    session's last turn: {"hash": the hash of the constraint list, "ids": [...]},
+    or {}.
+
+    state["constraints_left_out"] keeps them per session id. The Claude Code
+    sessions of one project share the state file, and so does kiro-cli when a
+    role agent runs from both. A session takes only its own list."""
+    lists = state.get("constraints_left_out")
+    entry = lists.get(session) if isinstance(lists, dict) else None
+    if not (isinstance(entry, dict) and isinstance(entry.get("ids"), list)):
+        return {}  # none, or not of the shape this hook writes (a hand edit)
+    return entry
+
+
+def _record_constraints_left_out(state, session, body_hash, ids):
+    """Record ids as left out on this session's turn; with no ids, drop the
+    session's list. Only the newest _LEFT_OUT_SESSIONS lists are kept: a
+    session that ends leaves its list behind."""
+    lists = state.get("constraints_left_out")
+    lists = dict(lists) if isinstance(lists, dict) else {}
+    lists.pop(session, None)
+    if ids:
+        lists[session] = {"hash": body_hash, "ids": ids}
+        for old in list(lists)[:-_LEFT_OUT_SESSIONS]:
+            del lists[old]
+    if lists:
+        state["constraints_left_out"] = lists
+    else:
+        state.pop("constraints_left_out", None)
+
+
+def _remove_stale_prompts(prompt_dir, max_age_days=7):
+    """Remove prompt files older than max_age_days: a session that ended in
+    the middle of a turn may never come back for its prompt (also the
+    folder-wide last-prompt.json that hooks from before the per-session
+    file left, and the temp file of a save that was killed)."""
+    cutoff = time.time() - max_age_days * 86400
+    try:
+        names = os.listdir(prompt_dir)
+    except OSError:
+        return
+    for name in names:
+        if not (prompt_file.is_prompt_file(name) or prompt_file.is_save_temp(name)):
+            continue
+        path = os.path.join(prompt_dir, name)
+        try:
+            st = os.lstat(path)
+            if stat.S_ISREG(st.st_mode) and st.st_mtime < cutoff:
+                os.unlink(path)
+        except OSError:
+            pass
+
+
+def _steering_block(lines, trusted=None):
+    """The --- STEERING --- block printed for these lines.
+
+    `trusted`: how many of the first lines are not room feed. The feedback
+    lines name the ids of those only: room posts have no id to rate (agents
+    discuss them in the room), and a post's text could name any id (None: all
+    lines)."""
+    # Every injected item with an ID is rated, one call each.
+    # Live fire 2026-10-21: a generic example line got 0/8 rated, an
+    # explicit per-item request 8/8.
+    fb_ids = []
+    for line in lines[:trusted]:
+        m = re.match(r'^- ((?:R|CN|I|D)-[a-f0-9]{8}):', line)
+        if m and m.group(1) not in fb_ids:
+            fb_ids.append(m.group(1))
+    block = ["--- STEERING ---", *lines]
+    if fb_ids:
+        block.append("")
+        block.append("Feedback: in this turn, rate every item above that has an ID, "
+                     "one call each (reason required for aha and wrong); the "
+                     "ratings decide what keeps being injected:")
+        block.extend(f'  SteeringFeedback(target_id="{i}", signal="aha|known|noise|wrong", '
+                     f'reason="...")' for i in fb_ids)
+    block.append("--- END STEERING ---")
+    return "\n".join(block)
+
+
+def _utf16_len(text):
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def _fit_steering(lines, rest, cap=_CLAUDE_CODE_STDOUT_CAP, needs=None, order=None,
+                  feed_start=None):
+    """Choose the lines that keep the stdout (the steering block, then `rest`)
+    within `cap`.
+
+    Goes through the lines in `order` (their indexes, the most needed first;
+    by default as listed) and keeps each one that still fits, so a long line
+    does not push out the shorter lines after it. The kept lines are shown in
+    their listed order. A line in `needs` (index -> the indexes before it that
+    it is about) is kept only with all of those, so it comes after them in
+    `order`. Lines from `feed_start` on are the room feed (None: no feed).
+    Returns (kept, shown): the indexes of the kept lines, in listed order, and
+    the lines of the block, which end with a note when lines were left out.
+    """
+    needs = needs or {}
+    feed = len(lines) if feed_start is None else feed_start
+
+    def note(kept):
+        text = (f"- ({len(lines) - len(kept)} more lines not shown: Claude Code shows at "
+                f"most {cap:,} characters of hook output. Constraints and MCA reflections "
+                "left out come again on the next turn.")
+        if any(i not in kept for i in range(feed, len(lines))):
+            # The room cursors are saved: a post left out is not shown again.
+            text += (" Room posts left out do not; list a room's posts with "
+                     'GraphSearch("", types=["Episode"], audience="<room>").')
+        return text + ")"
+
+    def fits(kept):
+        shown = [lines[i] for i in sorted(kept)]
+        if len(kept) < len(lines):
+            shown.append(note(set(kept)))
+        trusted = sum(1 for i in kept if i < feed)
+        return _utf16_len(_steering_block(shown, trusted) + "\n" + rest) <= cap, shown
+
+    ok, shown = fits(range(len(lines)))
+    if ok:
+        return list(range(len(lines))), shown
+    kept = []
+    for i in (range(len(lines)) if order is None else order):
+        if all(j in kept for j in needs.get(i, ())) and fits(kept + [i])[0]:
+            kept.append(i)
+    return sorted(kept), fits(kept)[1]
+
+
+def _pin_hook_session(sid):
+    """Pin sid as this process's session (USI 4c): session_identity's pin,
+    which episodes read, and graph's, which the server tools this hook calls
+    and their audit and telemetry records read. graph is loaded here only
+    when a graph id is set, as the hook then loads it anyway."""
+    _si.pin_session_id(sid)
+    if os.environ.get("NEPTUNE_GRAPH_ID") or "neptune_memory.graph" in sys.modules:
+        try:
+            from neptune_memory.graph import pin_session_id
+            pin_session_id(sid)
+        except Exception:  # noqa: BLE001 - the hook never fails the turn
+            pass
+
+
+def _record_injection(own_lines, mca_ids, block_text, state, props, cwd,
+                      prompt, save_prompt, src=None):
+    """Record what this turn injected (our own lines, not room posts).
+
+    - last-prompt.json gets the injected ids; the stop hook links the
+      Episode to them as prov:used (trajectory).
+    - HookExecution gets injection volume: counts and sizes only, no
+      content.
+    """
+    import re as _re
+    src = src or {}
+    injected = []
+    for line in own_lines:
+        m = _re.match(r'^- ((?:R|CN|I|D)-[a-f0-9]{8}):', line)
+        if m and m.group(1) not in injected:
+            injected.append(m.group(1))
+    # Identifiers leave the hook as full IRIs:
+    # local names alias once graphs are merged. Without a graph base there
+    # is no IRI, so nothing is recorded.
+    iris = []
+    resolved = []   # the ids in `iris`, parallel to it (counts use `injected`)
+    if os.environ.get("NEPTUNE_GRAPH_ID"):
+        try:
+            from neptune_memory.graph import _resolve_id
+        except Exception:
+            _resolve_id = None   # no endpoint: record nothing
+        if _resolve_id is not None:
+            # Per id: one bad id must not drop the whole record. Keep
+            # injected and iris parallel (zip / injected_src rely on it).
+            for i in injected:
+                try:
+                    iris.append(_resolve_id(i))
+                    resolved.append(i)
+                except Exception:
+                    pass
+    if prompt and iris:
+        save_prompt(iris)
+    props["steering_injected_ids"] = len(injected)
+    if iris:
+        props["injected"] = iris[:50]
+        props["injected_src"] = [
+            "mca" if i in mca_ids else src.get(i, "rule") for i in resolved][:50]
+    props["inj_mca"] = len(mca_ids)
+    # Our own items (ids) + room posts; bytes = the block the agent sees.
+    props["inject_items"] = len(injected) + int(props.get("room_feed_posts") or 0)
+    props["inject_bytes"] = len(block_text.encode())
+    # inj_repeat: non-constraint ids already injected earlier in this
+    # session. Constraints are refreshed on purpose (cooldown / hash
+    # change), so they are not counted as repeats.
+    try:
+        from neptune_memory.rooms import _session_id_from_file
+        sess = _session_id_from_file(cwd) or ""
+    except Exception:
+        sess = ""
+    if not sess:
+        # No session id: no boundary to count within (never reset on a
+        # transient read failure, never count across sessions).
+        props["inj_repeat_session"] = "unknown"
+        return
+    seen = state.get("inj_seen")
+    seen = [i for i in seen if isinstance(i, str)] if isinstance(seen, list) else []
+    if state.get("inj_seen_session") != sess:
+        state["inj_seen_session"] = sess
+        seen = []
+        state["inj_seen"] = []  # persisted too: the early return below
+                                # must not leave the old session's ids
+    if not iris:
+        return   # no graph: no IRIs to count repeats by
+    counted = [iri for i, iri in zip(resolved, iris) if not i.startswith("CN-")]
+    props["inj_repeat"] = sum(1 for i in counted if i in seen)
+    state["inj_seen"] = (seen + [i for i in counted if i not in seen])[-500:]
+
+
+def _load_state(path: str) -> dict:
+    """Load steering state from JSON file. A missing or unreadable file, or
+    one whose turn count is not a whole number of 0 or more, reads as the
+    empty state (the cooldowns are counted in that turn). A cooldown or a
+    constraints turn of the wrong type, or later than the turn count (a hand
+    edit, say), reads as missing."""
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = None
+    if not isinstance(data, dict) or type(data.get("turn")) is not int or data["turn"] < 0:
+        return {"turn": 0, "last_fired": {}}
+    turn, fired = data["turn"], data.get("last_fired")
+    data["last_fired"] = ({rid: t for rid, t in fired.items() if type(t) is int and t <= turn}
+                          if isinstance(fired, dict) else {})
+    if type(data.get("constraints_turn")) is not int or data["constraints_turn"] > turn:
+        data.pop("constraints_turn", None)
+    return data
+
+
+def _save_state(path: str, state: dict):
+    """Atomic save: write to temp + rename. O_NOFOLLOW prevents symlink attacks."""
+    try:
+        dir_name = os.path.dirname(path)
+        fd, tmp_path = tempfile.mkstemp(dir=dir_name, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(state, f)
+            os.chmod(tmp_path, 0o600)
+            # If target is a symlink, remove it first (O_NOFOLLOW equivalent for rename)
+            try:
+                if os.path.islink(path):
+                    os.unlink(path)
+            except OSError:
+                pass
+            os.replace(tmp_path, path)
+        except Exception:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
+    except Exception:
+        pass  # best effort — don't crash the hook
+
+
+def _sanitize_error(msg: str) -> str:
+    """Strip endpoint URLs from error messages to avoid leaking infra details."""
+    import re
+    return re.sub(r'https?://[^\s,)]+', '<endpoint>', str(msg))
+
+
+def _log_steering(audit_dir: str, entry: dict):
+    """Append a steering audit entry to the audit log (best effort).
+
+    Security: uses O_NOFOLLOW to prevent symlink attacks, 0o600 permissions.
+    Sanitizes error messages to avoid leaking endpoint URLs.
+    """
+    try:
+        os.makedirs(audit_dir, mode=0o700, exist_ok=True)
+        audit_file = os.path.join(audit_dir, "steering-audit.jsonl")
+        # Sanitize error field — strip endpoint URLs
+        if "error" in entry:
+            entry["error"] = _sanitize_error(entry["error"])
+        fd = os.open(audit_file, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            os.write(fd, (json.dumps(entry) + "\n").encode())
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def main():
+    # Host-owned capture (KiroCrew app): the host spools the prompt and injects
+    # context itself; doing it here too duplicated both.
+    try:
+        from neptune_memory.host_capture import host_managed_capture
+        if host_managed_capture():
+            return
+    except ImportError:
+        pass
+    _hook_t0 = __import__("time").monotonic()
+    try:
+        hook_input = json.load(sys.stdin)
+    except Exception:
+        hook_input = {}
+
+    # Set HUMAN-ACTIVE color: agent is working on a human prompt.
+    # colour28 (dark green) bg, colour231 (white) fg.
+    # Skipped during dispatch (@dispatch owns the color).
+    # Cleared by stop hook (bell fires → heat replaces it).
+    # Pane resolution shared with stop hook. Only the pane this
+    # session owns: a pool worker or nested headless run must not turn
+    # another window green.
+    from neptune_memory.tmux_pane import owned_pane, claim_turn, mark_turn_start
+    _pane = owned_pane()
+    # Record this hook's engine (its parent; under Claude Code the
+    # NEPTUNE_MEMORY_ENGINE_PID its command passes) as the pane's turn owner;
+    # the stop hook acts only for that engine. A tool subprocess running this hook does not own
+    # the turn and leaves the pane alone.
+    if _pane:
+        try:
+            if not claim_turn(_pane):
+                _pane = ""
+        except Exception:
+            pass  # fail open: color as before
+    # Stamp the turn start for tmux-bell-check's missed-bell backstop: a pane
+    # the cron later reads idle with no bell since this stamp gets rung, so a
+    # Stop that never arrives or does not match costs a late bell, not a
+    # silent idle agent. Not for a proven non-owner (a tool
+    # subprocess running this hook); an unprovable owner (claim_turn raised)
+    # fails open and stamps, as the stop hook fails open and rings.
+    if _pane:
+        mark_turn_start(_pane)
+    if _pane:
+        try:
+            import subprocess as _sp
+            _name = _sp.run(["tmux", "display-message", "-t", _pane, "-p",
+                            "#{window_name}"], capture_output=True, text=True,
+                           timeout=5).stdout.strip()
+            if not _name or not re.fullmatch(r'[a-zA-Z0-9_().-]+', _name):
+                raise ValueError(f"Invalid window name: {_name!r}")
+            _widx = _sp.run(["tmux", "display-message", "-t", _pane, "-p",
+                            "#{window_index}"], capture_output=True, text=True,
+                           timeout=5).stdout.strip()
+            _session = os.environ.get("NEPTUNE_TMUX_SESSION",
+                                      os.environ.get("TMUX_BELL_SESSION", "work"))
+            # Dual targeting: =name for tmux options (stable under
+            # renumber-windows), @nm_id for bell state files (keyed win-{nm_id},
+            # matching bell-color/bell-age). Falls back to index for utility
+            # windows without @nm_id.
+            _target = f"{_session}:={_name}"
+            # Resolve @nm_id for durable bell state keying
+            _nm_id = _sp.run(["tmux", "show-option", "-wqv", "-t",
+                              _target, "@nm_id"],
+                             capture_output=True, text=True, timeout=5).stdout.strip()
+            # CWE-22: reject path traversal characters
+            import re as _re_hook
+            if _nm_id and not _re_hook.fullmatch(r'[A-Za-z0-9_.-]+', _nm_id):
+                _nm_id = ""
+            _state_key = _nm_id if _nm_id else _widx
+            # Turn origin (BellHeatMap_v1 HumanPrompt /
+            # PromptNotHuman / D8). A prompt is human only when this window
+            # is current in an attached client whose last input is fresh:
+            # tmux updates client_activity on typed or pasted input, never on
+            # send-keys (dispatch, Slack !!label). Human input sets origin
+            # back to human; otherwise a dispatched window keeps
+            # origin=dispatch and its bell state is not reset, so it stays
+            # dispatchable. @agent_state=human-active is still set: it is
+            # the busy marker that makes a dispatch EBUSY mid-turn,
+            # And the stop hook clears it.
+            _human = False
+            try:
+                _wid = _sp.run(["tmux", "display-message", "-t", _pane, "-p",
+                                "#{window_id}"], capture_output=True, text=True,
+                               timeout=5).stdout.strip()
+                _now = int(time.time())
+                for _cl in _sp.run(["tmux", "list-clients", "-F",
+                                    "#{client_activity} #{window_id}"],
+                                   capture_output=True, text=True,
+                                   timeout=5).stdout.splitlines():
+                    _act, _, _cw = _cl.partition(" ")
+                    if _wid and _cw == _wid and _act.isdigit() \
+                            and _now - int(_act) <= 10:
+                        _human = True
+                        break
+            except Exception:
+                _human = False
+            # Check @dispatch — don't override dispatch color
+            _disp = _sp.run(["tmux", "show-option", "-wqv", "-t",
+                             _target, "@dispatch"],
+                            capture_output=True, text=True, timeout=5).stdout.strip()
+            if not _disp:
+                # Mark as human-active (distinct from dispatch-active)
+                _sp.run(["tmux", "set-option", "-w", "-t", _target,
+                         "@agent_state", "human-active"],
+                        capture_output=True, timeout=5)
+                _sp.run(["tmux", "set-option", "-t", _target,
+                         "window-status-style", "fg=colour231,bg=colour28"],
+                        capture_output=True, timeout=5)
+                # Also set current-format so the active (selected) tab
+                # shows green — window-status-style alone only affects
+                # non-selected tabs; the current-format has hardcoded
+                # decorator colors that override it.
+                _sp.run(["tmux", "set-option", "-t", _target,
+                         "window-status-current-format",
+                         "#[fg=#282a36,bg=colour28]  #[fg=#282a36,bg=#f8f8f2,bold] #I:#W #[fg=#282a36,bg=colour28]  "],
+                        capture_output=True, timeout=5)
+                # Reset heat clock: human pressed enter, agent is working
+                # on fresh input. Write active_mins=0 so bell-age restarts
+                # from zero when the stop hook fires bell-color.
+                # NOTE: Preserve existing bell_epoch — writing now would
+                # suppress the debounce in tmux-bell-real for fast turns
+                # (<30s). Fall back to "0" (not now) when no file exists
+                # so the first turn's bell is never suppressed.
+                if _widx and _widx.isdigit():
+                    import tempfile as _tf
+                    _state_dir = os.path.join(
+                        os.environ.get("XDG_STATE_HOME",
+                                       os.path.expanduser("~/.local/state")),
+                        "tmux-bell")
+                    # Symlink guard (matches shell scripts' [ -L check])
+                    if not os.path.islink(_state_dir):
+                        os.makedirs(_state_dir, mode=0o700, exist_ok=True)
+                        try:
+                            os.chmod(_state_dir, 0o700)
+                        except OSError:
+                            pass
+                        _sf = os.path.join(_state_dir, f"win-{_state_key}")
+                        _lf = os.path.join(_state_dir, f"win-{_state_key}.lock")
+                        # Acquire flock BEFORE fallback resolution to prevent
+                        # TOCTOU with bell-age migration.
+                        import fcntl as _fc
+                        import time as _time_fc
+                        # Skip (and do not create a lock file) when there is no bell state to
+                        # reset under either key. This unlocked pre-check only decides whether
+                        # to try; the authoritative fallback resolution stays inside the flock
+                        # below. A bell racing in right now is indistinguishable
+                        # from one that arrives just after this prompt.
+                        _legacy_pre = os.path.join(_state_dir, f"win-{_widx}")
+                        _has_state = os.path.isfile(_sf) or (bool(_nm_id) and os.path.isfile(_legacy_pre))
+                        if _has_state:
+                            _lock_fd = open(_lf, "a")
+                            try:
+                                # Bounded lock matching shell flock -w 2.
+                                # Lock holders (bell-real, bell-age migration) hold it
+                                # for milliseconds, so poll at 50ms against a 2s
+                                # deadline: an uncontended or briefly contended lock
+                                # costs ~0-50ms on this interactive path, and there is
+                                # no sleep after the final attempt.
+                                _lock_ok = False
+                                _deadline = _time_fc.monotonic() + 2.0
+                                while True:
+                                    try:
+                                        _fc.flock(_lock_fd.fileno(), _fc.LOCK_EX | _fc.LOCK_NB)
+                                        _lock_ok = True
+                                        break
+                                    except (OSError, IOError):
+                                        if _time_fc.monotonic() >= _deadline:
+                                            break
+                                        _time_fc.sleep(0.05)
+                                if not _lock_ok:
+                                    _lock_fd.close()
+                                    raise OSError("bell state lock timeout")
+                                try:
+                                    # Migration-gap fallback INSIDE flock
+                                    if (not os.path.isfile(_sf) or os.path.islink(_sf)) and _nm_id and _widx:
+                                        _legacy = os.path.join(_state_dir, f"win-{_widx}")
+                                        if os.path.isfile(_legacy) and not os.path.islink(_legacy):
+                                            _sf = _legacy
+                                    # Only reset when bell state already exists
+                                    if not os.path.isfile(_sf) or os.path.islink(_sf):
+                                        pass  # no prior bell → nothing to reset
+                                    else:
+                                        # Read existing bell_epoch to preserve it
+                                        _bell_epoch = "0"
+                                        _locked_origin = "human"
+                                        try:
+                                            with open(_sf) as _rf:
+                                                for _rl in _rf:
+                                                    if _rl.startswith("bell_epoch="):
+                                                        _v = _rl.split("=", 1)[1].strip()
+                                                        if _v.isdigit():
+                                                            _bell_epoch = _v
+                                                    elif _rl.strip() == "origin=dispatch":
+                                                        _locked_origin = "dispatch"
+                                        except OSError:
+                                            pass
+                                        if _locked_origin == "dispatch" and not _human:
+                                            raise OSError("dispatched turn: no reset")
+                                        _fd, _tmp = _tf.mkstemp(dir=_state_dir,
+                                                                suffix=".tmp")
+                                        try:
+                                            with os.fdopen(_fd, "w") as _wf:
+                                                _wf.write(
+                                                    f"bell_epoch={_bell_epoch}\n"
+                                                    f"acked=0\nactive_mins=0\n")
+                                            os.chmod(_tmp, 0o600)
+                                            os.replace(_tmp, _sf)
+                                        except Exception:
+                                            try:
+                                                os.unlink(_tmp)
+                                            except OSError:
+                                                pass
+                                finally:
+                                    _fc.flock(_lock_fd.fileno(), _fc.LOCK_UN)
+                            finally:
+                                _lock_fd.close()
+        except Exception:
+            pass  # Non-fatal — visual indicator only
+
+    cwd = hook_input.get("cwd", os.getcwd())
+    # Turn state lives under the project folder. Claude Code's input `cwd`
+    # follows a `cd` the agent ran, so its hook commands pass the project root
+    # (CLAUDE_PROJECT_DIR) as NEPTUNE_MEMORY_PROJECT_DIR; the stop hook reads
+    # the same folder. kiro-cli hooks don't set it and keep using `cwd`.
+    state_root = os.environ.get("NEPTUNE_MEMORY_PROJECT_DIR") or cwd
+    prompt_dir = str(_si.agent_state_dir(state_root))  # <project>/neptune-memory-state/<agent>
+    # The project folder's session (USI 4c: its state file only, never env),
+    # pinned for this process. Without the pin, graph would read the state
+    # file of the process cwd, which follows a `cd` in Claude Code.
+    # When the project folder has no session file, nothing is pinned, and a
+    # session lookup with no folder (read_session_id() with no argument,
+    # graph._get_session_id(), the GraphQuery audit in server.py) reads the
+    # process cwd: after a `cd` it can return another folder's session. Pass
+    # state_root to any session lookup added to this hook.
+    _session = _si.read_session_id(state_root)
+    if _session:
+        _pin_hook_session(_session)
+    # One file per session, so two sessions in one folder don't take each
+    # other's prompt; hooks/stop reads the same name (neptune_memory.prompt_file).
+    saved_file = os.path.join(prompt_dir, prompt_file.file_name(hook_input))
+
+    # Scope for this turn: a worker's run scope (NEPTUNE_MEMORY_SCOPE_ID,
+    # set by worker-loop per task) if valid; otherwise the agent's own
+    # scope from {run dir}/neptune-memory-state/scope-id, read fresh every
+    # turn. Missing or malformed means no scope. No host-wide file.
+    # Saved with the prompt so the stop hook files the
+    # episode under the same scope steering used. The run dir is state_root:
+    # for Claude Code the project root, as its input cwd follows a `cd`.
+    from neptune_memory.run_scope import resolve_scope_id
+    scope_id = resolve_scope_id(state_root)
+
+    # 1. Save prompt (and this turn's scope) for stop hook
+    prompt = hook_input.get("prompt", "")
+    # Claude Code is told by NEPTUNE_MEMORY_CLIENT, which bin/setup puts in
+    # its hook commands: kiro-cli V3 also sends "UserPromptSubmit".
+    claude_code = os.environ.get("NEPTUNE_MEMORY_CLIENT") == "claude-code"
+    session = str(hook_input.get("session_id") or "")
+    # Claude Code also runs this hook when it hands Claude the notice of a
+    # finished background task; that is not the user's prompt.
+    notice = claude_code and prompt.lstrip().startswith("<task-notification>")
+    saved_record = None  # the record saved here, for _save_prompt below
+    if prompt and not notice:
+        os.makedirs(prompt_dir, mode=0o700, exist_ok=True)
+        record = {"prompt": prompt, "scope_id": scope_id}
+        with prompt_file.locked(prompt_dir):  # the Stop may be reading it now
+            # Claude Code also runs this hook for a message sent while a turn
+            # runs, and runs no Stop hook for a turn the user interrupts. The
+            # saved prompt is still there then: keep it, so the episode the
+            # next Stop writes has every message since the last Stop. On
+            # kiro-cli the new prompt replaces the saved one.
+            if claude_code:
+                held = prompt_file.load(saved_file) or {}
+                earlier = held.get("prompt", "")
+                if earlier:
+                    record = {"prompt": prompt_file.shorten(f"{earlier}\n\n{prompt}", prompt,
+                                                            _SAVED_PROMPT_CAP),
+                              "newest": prompt, "scope_id": scope_id}
+                    # The ids injected for the earlier messages are this
+                    # turn's too (the Stop's prov:used)
+                    if isinstance(held.get("injected"), list):
+                        record["injected"] = held["injected"]
+            try:
+                prompt_file.save(saved_file, record)
+                saved_record = record
+            except OSError as exc:  # the turn goes on; its episode has no prompt
+                print(f"Hook: prompt not saved: {_sanitize_error(exc)}", file=sys.stderr)
+        _remove_stale_prompts(prompt_dir)
+
+    def _save_prompt(injected=None):
+        """Add the ids this hook injected to the prompt record saved above,
+        after those of the turn's earlier messages: the stop hook links the
+        episode to them (prov:used, at most 50). Only onto that record: one
+        the Stop took meanwhile, or a newer message's, is left as it is."""
+        if not (injected and saved_record):
+            return
+        had = saved_record.get("injected") or []
+        ids = list(dict.fromkeys([*had, *injected]))[-50:]
+        with prompt_file.locked(prompt_dir):
+            if prompt_file.load(saved_file) == saved_record:
+                try:
+                    prompt_file.save(saved_file, {**saved_record, "injected": ids})
+                except OSError as exc:
+                    _diag(f"Hook: injected ids not saved: {_sanitize_error(exc)}")
+
+    # 2. Resolve graph (scope was resolved before the prompt was saved)
+    graph_id = os.environ.get("NEPTUNE_GRAPH_ID")
+
+    # 2b. Load state. All sections mutate this dict; the save at the end
+    #     reads the file again and applies this turn's changes to what it
+    #     holds then (see there).
+    state_file = os.path.join(prompt_dir, "steering-state.json")
+    try:
+        os.makedirs(prompt_dir, mode=0o700, exist_ok=True)
+    except OSError:
+        pass
+    state = _load_state(state_file)
+    state["turn"] = state.get("turn", 0) + 1
+    current_turn = state["turn"]
+
+    # --- Steering injection lines (collected, emitted once at end per §3) ---
+    _steering_lines = []
+    _mca_rule_ids = set()   # prompt-matched MCA reflections (3b)
+    _inj_src = {}           # injected id -> source (telemetry)
+    # Hook telemetry properties — initialized early so all sections can add to it.
+    _hook_props = {"hook_name": "userPromptSubmit"}
+    _steering_rule_ids = []  # the id of each section-3 line, in order
+    # True for a section-3 line from MCA ("kind": "mca"), not from a rule. A
+    # reflection's id is a Resource id, as a rule's is, and an MCA task can
+    # name a rule it made: one id can be on a rule line and on an MCA line.
+    _steering_is_mca = []
+    _needs = {}              # a line printed only with others (_fit_steering)
+    _mca_out = []            # section-5 stdout lines, printed after the block
+    # For Claude Code the block may be cut to fit (_fit_steering), so what is
+    # recorded as shown waits until the block is printed:
+    _mca_commit = None       # records the printed MCA reflections as delivered
+    _constraints = None      # section 4's lines, for their dedup state and counters
+
+    # 3a. Output-matched steering from previous turn
+    #     The stop hook wrote fired rules to output-steering-pending.json;
+    #     inject them before prompt-matched rules (one-shot: file deleted).
+    _output_injected = 0
+    _output_rule_ids = set()   # committed below; never rolled back by 3b
+    _os_cfg_error = False
+    try:
+        from neptune_memory.steering import consume_output_steering
+        # Feature off → consume (delete) any pending file, inject nothing.
+        # Config unreadable → fail closed AND keep the file for the next turn
+        # (a transient parse error must not discard the rules).
+        try:
+            from neptune_memory.config import get_output_steering_config
+            _os_on = bool(get_output_steering_config().get("enabled"))
+        except Exception:
+            _os_on = False
+            _os_cfg_error = True
+        for _pr in ([] if _os_cfg_error else consume_output_steering(prompt_dir)):
+            if not _os_on:
+                continue
+            _action = _pr["action"]
+            if claude_code:
+                _action = _cut(_action, _RULE_LINE_CAP, _RULE_CUT)
+            _steering_lines.append(f"- {_pr['rule']}: {_action}")
+            _steering_rule_ids.append(_pr["rule"])
+            _steering_is_mca.append(False)
+            _inj_src.setdefault(_pr["rule"], "output_rule")
+            _output_injected += 1
+            # Commit the fire to the shared per-rule cooldown (this hook is
+            # the state file's single owner), so neither the prompt match
+            # this turn nor the next output match re-injects it.
+            state.setdefault("last_fired", {})[_pr["rule"]] = current_turn
+            _output_rule_ids.add(_pr["rule"])
+    except Exception as _op_err:
+        _hook_props["output_steering"] = f"error: {type(_op_err).__name__}"
+
+    # 3b. Self-steering rules (vector-matched prompt injection)
+    audit_dir = os.path.join(os.path.expanduser("~"), ".local", "share", "neptune-memory")
+    if graph_id and prompt:
+        t0 = time.monotonic()
+        try:
+            from neptune_memory.steering import match_steering
+            agent_ctx = {
+                "iri": os.environ.get("NEPTUNE_MEMORY_AGENT_IRI"),
+                "name": _AGENT,
+                "dir": prompt_dir,
+                "cwd": cwd,
+                "episode_storage": os.environ.get(
+                    "NEPTUNE_MEMORY_EPISODE_STORAGE", "local"),
+                "defer_mca_commit": True,  # recorded once printed (below)
+            }
+            stats = {}
+            steering_json = match_steering(prompt, scope_id, state,
+                                           stats=stats, agent_ctx=agent_ctx)
+            _mca_commit = agent_ctx.get("mca_commit")
+            elapsed_ms = int((time.monotonic() - t0) * 1000)
+            if steering_json:
+                rules = []
+                injected_rule_ids = set()
+                try:
+                    parsed = json.loads(steering_json)
+                    rules = parsed.get("steering", [])
+                    for r in rules:
+                        action = r.get("action", "")
+                        rule_id = r.get("rule", "")
+                        if action and rule_id:
+                            clean = " ".join(action.replace("\n", " ").split())
+                            if claude_code:
+                                clean = _cut(clean, _RULE_LINE_CAP, _RULE_CUT)
+                            _steering_lines.append(f"- {rule_id}: {clean}")
+                            _steering_rule_ids.append(rule_id)
+                            _is_mca = r.get("kind") == "mca"
+                            _steering_is_mca.append(_is_mca)
+                            if not _is_mca:
+                                injected_rule_ids.add(rule_id)
+                            # Telemetry counts as MCA a reflection from a
+                            # task and a rule made from one: known by the
+                            # source title (an untagged one has no prefix).
+                            if _is_mca or str(r.get("title", "")).startswith("MCA reflection"):
+                                _mca_rule_ids.add(rule_id)
+                            _inj_src.setdefault(
+                                rule_id, "mca" if rule_id in _mca_rule_ids else "rule")
+                    _hook_props["inj_rules"] = len(injected_rule_ids | _mca_rule_ids)
+                    match_entry = {
+                        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        "turn": current_turn, "event": "match",
+                        "scope": scope_id, "elapsed_ms": elapsed_ms,
+                        "candidates": stats.get("candidates", 0),
+                        "cooldown_skips": stats.get("cooldown_skips", 0),
+                        "fired": stats.get("fired", 0),
+                        "rules": [{"id": r.get("rule", ""), "score": r.get("score", 0),
+                                   "title": r.get("title", "")} for r in rules],
+                    }
+                    # Surface partial failures
+                    if stats.get("steering_error"):
+                        match_entry["steering_error"] = stats["steering_error"]
+                    if stats.get("mca_error"):
+                        match_entry["mca_error"] = stats["mca_error"]
+                    _log_steering(audit_dir, match_entry)
+                except Exception as parse_exc:
+                    _log_steering(audit_dir, {
+                        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        "turn": current_turn, "event": "parse_error",
+                        "scope": scope_id, "elapsed_ms": elapsed_ms,
+                        "error": _sanitize_error(str(parse_exc)),
+                    })
+                # Roll back cooldown for rules that matched but didn't
+                # produce injection lines. This runs OUTSIDE
+                # the try block so it fires even if json.loads() fails.
+                # match_steering already advanced state["last_fired"] — undo
+                # for rules that weren't actually injected.
+                # MCA lines are left out: their ids are not in
+                # injected_rule_ids, and a reflection that shares its id with
+                # a rule must not undo that rule's cooldown.
+                from neptune_memory.steering import rollback_uninjected_cooldowns
+                rollback_uninjected_cooldowns(
+                    state.get("last_fired", {}), current_turn,
+                    [r for r in rules if r.get("kind") != "mca"],
+                    injected_rule_ids, keep=_output_rule_ids)
+                print(f"Hook: steering fired ({len(rules)} rules, {elapsed_ms}ms)",
+                      file=sys.stderr)
+            else:
+                miss_entry = {
+                    "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "turn": current_turn, "event": "miss",
+                    "scope": scope_id, "elapsed_ms": elapsed_ms,
+                    "candidates": stats.get("candidates", 0),
+                    "cooldown_skips": stats.get("cooldown_skips", 0),
+                    "fired": 0,
+                }
+                # Surface internal errors so miss ≠ silent failure
+                if stats.get("steering_error"):
+                    miss_entry["steering_error"] = stats["steering_error"]
+                if stats.get("mca_error"):
+                    miss_entry["mca_error"] = stats["mca_error"]
+                _log_steering(audit_dir, miss_entry)
+        except Exception as exc:
+            elapsed_ms = int((time.monotonic() - t0) * 1000)
+            print(f"Hook: steering failed ({elapsed_ms}ms): {_sanitize_error(exc)}", file=sys.stderr)
+            _log_steering(audit_dir, {
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "turn": current_turn, "event": "error",
+                "scope": scope_id, "elapsed_ms": elapsed_ms,
+                "error": str(exc),
+            })
+
+    # 4. Inject active constraints (turn-based dedup + hash punch-through)
+    if graph_id and scope_id:
+        try:
+            from neptune_memory.graph import _query, _resolve_id
+            from neptune_memory.vocab import DCTERMS_IS_PART_OF, DCTERMS_DESC, MEMORY_CONSTRAINT
+            from neptune_memory.steering import COOLDOWN_TURNS
+            sid = _resolve_id(scope_id)
+            MAX = 10
+            rows = _query(
+                f"MATCH (c:`{MEMORY_CONSTRAINT}`)-[:`{DCTERMS_IS_PART_OF}`]->(s {{id: $sid}}) "
+                f"RETURN c.id AS id, c.`{DCTERMS_DESC}` AS text "
+                f"ORDER BY c.id "
+                f"LIMIT {MAX + 1}",
+                {"sid": sid})
+            if rows:
+                import hashlib
+                total = len(rows)
+                showing = rows[:MAX]
+
+                constraint_lines = []
+                whole_lines = []
+                for r in showing:
+                    cid = r["id"].rsplit("/", 1)[-1] if "/" in r["id"] else r["id"]
+                    clean = " ".join(r["text"].replace("\n", " ").split())
+                    whole_lines.append(f"- {cid}: {clean}")
+                    if claude_code:
+                        clean = _cut(clean, _CONSTRAINT_LINE_CAP, _CONSTRAINT_CUT)
+                    constraint_lines.append(f"- {cid}: {clean}")
+
+                # The hash of the whole text, which kiro-cli prints: a line
+                # cut for Claude Code is then no change for a turn of the
+                # other CLI in the same state folder.
+                body = "\n".join(whole_lines)
+                body_hash = hashlib.md5(body.encode()).hexdigest()
+
+                # Dedup: shared state dict (mutated in place)
+                last_constraint_turn = state.get("constraints_turn", -COOLDOWN_TURNS)
+                prev_hash = state.get("constraints_hash", "")
+                turns_since = current_turn - last_constraint_turn
+                # Claude Code: the constraints its output limit left out on
+                # this session's last turn come first, before the cooldown
+                # starts (see below).
+                left_out = _constraints_left_out(state, session) if claude_code else {}
+                pick = []
+                if left_out.get("hash") == body_hash:
+                    pick = [j for j, r in enumerate(showing)
+                            if r["id"] in left_out.get("ids", ())]
+                if not pick and (turns_since >= COOLDOWN_TURNS or body_hash != prev_hash):
+                    pick = list(range(len(showing)))
+
+                if pick:
+                    # The dedup state and injectionCount are set for the
+                    # lines that are printed (see below).
+                    _constraints = {"first": len(_steering_lines),
+                                    "ids": [showing[j]["id"] for j in pick],
+                                    "hash": body_hash}
+                    _steering_lines.extend(constraint_lines[j] for j in pick)
+                    _hook_props["inj_constraints"] = len(pick)
+                    for j in pick:
+                        _inj_src.setdefault(constraint_lines[j][2:].split(":", 1)[0],
+                                            "constraint")
+                    if total > MAX and len(pick) == len(showing):
+                        # "10 of 11+ shown": only with the ten (see _fit_steering)
+                        _needs[len(_steering_lines)] = range(
+                            _constraints["first"], len(_steering_lines))
+                        _steering_lines.append(
+                            f"  ({MAX} of {total}+ constraints shown"
+                            f" — use ConstraintList for full list)")
+        except Exception as exc:
+            print(f"Hook: constraint injection failed: {exc}", file=sys.stderr)
+
+    # 4b. Room feed (§4.3) — after constraint injection, inside STEERING block.
+    #     Delegates entirely to rooms.py: feed_read (steps 2–7) then
+    #     feed_save (step 8).  The hook does NOT implement chain walking.
+    # Lines from here on are room posts, not our own injections: the
+    # feedback and injected-id scans below must not read them (NMC r21 f-up 4).
+    _feed_start = len(_steering_lines)
+    if graph_id:
+        try:
+            from neptune_memory.rooms import current_agent_iri, feed_read, feed_save
+
+            # The project root for Claude Code (state_root): the input cwd
+            # follows a `cd`, into another agent's run dir too.
+            self_iri = current_agent_iri(state_root)
+            if self_iri is None:
+                # §4.3 step 1: unknown identity → skip, record in telemetry
+                _hook_props["room_feed"] = "skipped_unknown_identity"
+            else:
+                try:
+                    rendering, heads = feed_read(state_root, self_iri)
+                    if rendering:
+                        for line in rendering.splitlines():
+                            _steering_lines.append(line)
+                    # §4.3 step 8: save cursors (session id + heads)
+                    from neptune_memory.rooms import _session_id_from_file
+                    sess = _session_id_from_file(state_root)
+                    # W24: with no rooms (heads == {}) still
+                    # save when saved cursors exist, so stale cursors drop;
+                    # an agent never in a room writes no state (T19).
+                    # heads None = graph unreachable: keep the saved state.
+                    from neptune_memory.rooms import _load_feed_state
+                    # A rendering means the agent is in rooms: save even with
+                    # no heads (local room with no posts yet) so the next turn
+                    # is not another first turn.
+                    # W32: save even with no session id (under
+                    # USI the launcher writes it before turn 1, so this is a
+                    # legacy/unlaunched run dir); session_id=null is then the
+                    # same session on turn 2 (§4.3 step 4).
+                    if heads is not None and (
+                            heads or rendering
+                            or _load_feed_state(state_root).get("cursors")):
+                        feed_save(state_root, sess, heads)
+                    _hook_props["room_feed"] = (
+                        "skipped_graph_unreachable" if heads is None else "ok")
+                    if heads is not None:
+                        from neptune_memory.rooms import LAST_READ_STATS
+                        if LAST_READ_STATS:
+                            _hook_props["room_feed_first_turn"] = LAST_READ_STATS.get("first_turn")
+                            _hook_props["room_feed_posts"] = LAST_READ_STATS.get("posts")
+                except Exception as exc:
+                    # Graph unreachable or other error → skip, exit 0 (§4.3)
+                    print(f"Hook: room feed failed: {_sanitize_error(exc)}",
+                          file=sys.stderr)
+                    _hook_props["room_feed"] = "error"
+        except Exception:
+            # rooms.py not available or unexpected error — skip silently
+            _hook_props["room_feed"] = "import_error"
+    else:
+        _hook_props["room_feed"] = "skipped_no_graph"
+
+    # 5. MCACritique summary for orchestrator only
+    if graph_id and scope_id and "Orchestrator" in _AGENT:
+        try:
+            from neptune_memory.graph import _query, _resolve_id
+            from neptune_memory.vocab import (
+                IBIS_ISSUE, IBIS_POSITION, IBIS_ARGUMENT, IBIS_RESPONDS_TO,
+                IBIS_SUPPORTS, IBIS_OPPOSES, MEMORY_STATUS, MEMORY_EVIDENCE,
+                MEMORY_GROUNDS, MEMORY_BACKS, MEMORY_DECISION, MEMORY_RATIONALE_IN,
+                DCTERMS_IS_PART_OF, DCTERMS_DESC, MEMORY_CLAIM,
+            )
+            from neptune_memory.graph import STATUS_OPEN, STATUS_EXPLORING, STATUS_RESOLVED, STATUS_ACTIVE
+            sid = _resolve_id(scope_id)
+            scope_match = f"MATCH ({{ENTITY}})-[:`{DCTERMS_IS_PART_OF}`]->({{id: $sid}}) "
+            counts = {}
+
+            r = _query(
+                f"MATCH (i:`{IBIS_ISSUE}`)-[:`{MEMORY_STATUS}`]->({{id: $open}}) "
+                + scope_match.replace("{ENTITY}", "i") +
+                f"WHERE NOT ()-[:`{IBIS_RESPONDS_TO}`]->(i) "
+                f"RETURN count(i) AS c",
+                {"open": STATUS_OPEN, "sid": sid})
+            if r and r[0]["c"]: counts["unanswered_issues"] = r[0]["c"]
+
+            r = _query(
+                f"MATCH (i:`{IBIS_ISSUE}`)-[:`{MEMORY_STATUS}`]->({{id: $open}}) "
+                + scope_match.replace("{ENTITY}", "i") +
+                f"MATCH (p:`{IBIS_POSITION}`)-[:`{IBIS_RESPONDS_TO}`]->(i), "
+                f"(p)-[:`{MEMORY_STATUS}`]->({{id: $exploring}}) "
+                f"WITH i, count(p) AS pc WHERE pc > 1 RETURN count(i) AS c",
+                {"open": STATUS_OPEN, "exploring": STATUS_EXPLORING, "sid": sid})
+            if r and r[0]["c"]: counts["conflicted_issues"] = r[0]["c"]
+
+            r = _query(
+                f"MATCH (i:`{IBIS_ISSUE}`)-[:`{MEMORY_STATUS}`]->({{id: $resolved}}) "
+                + scope_match.replace("{ENTITY}", "i") +
+                f"WHERE NOT (:`{MEMORY_DECISION}`)-[:`{MEMORY_RATIONALE_IN}`]->(i) "
+                f"RETURN count(i) AS c",
+                {"resolved": STATUS_RESOLVED, "sid": sid})
+            if r and r[0]["c"]: counts["orphan_resolved_issues"] = r[0]["c"]
+
+            if counts:
+                parts = [f"{v} {k.replace('_', ' ')}" for k, v in counts.items()]
+                _mca_out.append(f"\nMCACritique ({scope_id}): {', '.join(parts)}")
+                _mca_out.append("Quick check only (3/8). Run MCACritique() for the full 8-check audit.")
+        except Exception as exc:
+            print(f"Hook: MCACritique injection failed: {exc}", file=sys.stderr)
+
+    # --- Emit single steering block if any injections collected (§3) ---
+    # What is recorded as shown is what is printed. The graph write comes
+    # before the print and the local records after it: Claude Code drops the
+    # output of a hook it stops at its time limit, and a slow graph write after
+    # the print would then leave lines recorded that Claude never got.
+    _kept = list(range(len(_steering_lines)))  # indexes of the lines printed
+    _shown = _steering_lines
+    if _steering_lines and claude_code:
+        # When not all fit, the output-matched rules are kept first (their
+        # pending file is consumed: one left out would not come back), then
+        # the constraints, then the rules, then the room posts, then the MCA
+        # reflections: a reflection is long (up to MAX_MCA_INJECT_CHARS) and
+        # is offered again on the next turn.
+        # The room feed's room lines and "More posts" lines go with the
+        # constraints (their Search hints stay); a post is kept only with its
+        # room line.
+        _n_rules = len(_steering_rule_ids)
+        _feed_head, _feed_posts, _room_line = [], [], None
+        for _i in range(_feed_start, len(_steering_lines)):
+            if _steering_lines[_i].startswith("Room "):
+                _room_line = _i
+                _feed_head.append(_i)
+            else:
+                if _room_line is not None:
+                    _needs[_i] = (_room_line,)
+                (_feed_head if _steering_lines[_i].startswith("- More posts")
+                 else _feed_posts).append(_i)
+        _order = (list(range(_output_injected))
+                  + list(range(_n_rules, _feed_start)) + _feed_head
+                  + [i for i in range(_output_injected, _n_rules)
+                     if not _steering_is_mca[i]]
+                  + _feed_posts
+                  + [i for i in range(_n_rules) if _steering_is_mca[i]])
+        _kept, _shown = _fit_steering(_steering_lines,
+                                      "".join(f"{s}\n" for s in _mca_out), needs=_needs,
+                                      order=_order, feed_start=_feed_start)
+    _kept_set = set(_kept)
+    _left_out = [i for i in range(len(_steering_lines)) if i not in _kept_set]
+    if _left_out:
+        # The injection counts are of the printed lines (not of those the fit
+        # left out); taken before the fit, they are counted again here.
+        if "inj_rules" in _hook_props:
+            _hook_props["inj_rules"] = len({
+                _steering_rule_ids[i] for i in _kept
+                if _output_injected <= i < len(_steering_rule_ids)})
+        if "inj_constraints" in _hook_props and _constraints is not None:
+            _hook_props["inj_constraints"] = sum(
+                1 for j in range(len(_constraints["ids"])) if _constraints["first"] + j in _kept_set)
+        if "room_feed_posts" in _hook_props:
+            _hook_props["room_feed_posts"] = sum(
+                1 for i in _kept if i >= _feed_start and _steering_lines[i].startswith("- ")
+                and not _steering_lines[i].startswith("- More posts"))
+    _shown_ids = []
+    if _constraints is not None:
+        _shown_ids = [cid for j, cid in enumerate(_constraints["ids"])
+                      if _constraints["first"] + j in _kept_set]
+    if _shown_ids:
+        # CX Relevance: bump injectionCount + lastInjectedAt (best-effort)
+        try:
+            from neptune_memory.graph import _query
+            from neptune_memory.vocab import MEMORY
+            _now = __import__("datetime").datetime.now(
+                __import__("datetime").timezone.utc).isoformat()
+            _query(
+                f"UNWIND $ids AS cid "
+                f"MATCH (c {{id: cid}}) "
+                f"SET c.`{MEMORY}injectionCount` = coalesce(c.`{MEMORY}injectionCount`, 0) + 1, "
+                f"    c.`{MEMORY}lastInjectedAt` = $now",
+                {"ids": _shown_ids, "now": _now})
+        except Exception:
+            pass  # best-effort, never block the hook
+
+    if _steering_lines:
+        _block_text = _steering_block(_shown, sum(1 for i in _kept if i < _feed_start))
+        print(_block_text)
+    for _line in _mca_out:
+        print(_line)
+    if _steering_lines:
+        # Everything below is bookkeeping: it must never fail the turn.
+        try:
+            _mca_re = (r'^- (R-[a-f0-9]{8}): '
+                       r'\[(?:domain expert|formal spec|ibis connections)\]')
+            _mca_ids = []  # the MCA reflections printed (telemetry)
+            for _i in _kept:
+                if _i >= _feed_start:
+                    continue
+                _m = (re.match(_mca_re, _steering_lines[_i])
+                      or re.match(r'^- (R-[a-f0-9]{8}):', _steering_lines[_i]))
+                if (_m and _m.group(1) not in _mca_ids
+                        and (_m.re.pattern == _mca_re or _m.group(1) in _mca_rule_ids)):
+                    _mca_ids.append(_m.group(1))
+            _record_injection([_steering_lines[_i] for _i in _kept if _i < _feed_start],
+                              _mca_ids, _block_text, state, _hook_props, state_root,
+                              prompt, _save_prompt, _inj_src)
+        except Exception as _rec_err:
+            _hook_props["inject_record"] = f"error: {type(_rec_err).__name__}"
+
+    # --- Record as shown only the lines that were printed ---
+    # A rule left out has not fired: undo this turn's cooldown for it
+    _last_fired = state.get("last_fired", {})
+    for _i in _left_out:
+        if _i < len(_steering_rule_ids) and not _steering_is_mca[_i] and \
+                _last_fired.get(_steering_rule_ids[_i]) == current_turn:
+            del _last_fired[_steering_rule_ids[_i]]
+    if _constraints is not None:
+        _not_shown = [cid for cid in _constraints["ids"] if cid not in _shown_ids]
+    if _left_out:
+        _out_ids = []
+        for _i in _left_out:
+            _m = re.match(r"- ([^:\s]+):", _steering_lines[_i])
+            _out_ids.append("room" if _i >= _feed_start else _m.group(1) if _m else "note")
+        print(f"Hook: {len(_left_out)} steering lines left out to fit Claude Code's "
+              f"hook output limit: {', '.join(_out_ids)}", file=sys.stderr)
+        _log_steering(audit_dir, {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "turn": current_turn, "event": "fit", "scope": scope_id,
+            "shown": len(_kept), "left_out": _out_ids,
+        })
+
+    # FINAL: Emit hook EMF telemetry (M3+M4)
+    try:
+        _hook_dur = int((__import__("time").monotonic() - _hook_t0) * 1000)
+        from neptune_memory import telemetry
+        if scope_id:
+            _hook_props["scope_id"] = scope_id
+        _hook_props["steering_count"] = len(_kept)  # lines printed
+        _hook_props["output_steering_injected"] = sum(1 for i in _kept if i < _output_injected)
+        if _os_cfg_error:
+            _hook_props["output_steering"] = "config_error"
+        telemetry.emit("HookExecution", _hook_dur, "success",
+                       component="hooks", properties=_hook_props)
+    except Exception:
+        pass  # best-effort, never block the hook
+
+    # FINAL: Save state once — single write point. The sessions of one
+    # project share the file (so does kiro-cli, for a role agent), and their
+    # prompt hooks can run at the same time. A copy read at the start and
+    # saved whole would lose what another hook saved meanwhile, so this
+    # turn's changes go onto what the file holds now, under the folder lock
+    # (not held for the graph calls above): this turn's cooldowns, unless the
+    # file has a newer one (from turns that ran while this hook waited on the
+    # graph), and its constraint record. A cooldown this turn undid is only
+    # in its own copy; the file's entry for that rule is another hook's,
+    # which printed it, and stays.
+    def _this_turns_changes(now):
+        now["turn"] = max(now["turn"], current_turn)
+        fired = now["last_fired"]
+        for rid, turn in state["last_fired"].items():
+            if turn == current_turn and not (type(fired.get(rid)) is int
+                                             and fired[rid] > turn):
+                fired[rid] = turn
+        if "inj_seen_session" in state:
+            # _record_injection's repeat count: the session's injected ids
+            def ids(d):
+                v = d.get("inj_seen")
+                return [i for i in v if isinstance(i, str)] if isinstance(v, list) else []
+            seen = ids(state)
+            if now.get("inj_seen_session") == state["inj_seen_session"]:
+                had = ids(now)
+                seen = had + [i for i in seen if i not in had]
+            now["inj_seen_session"] = state["inj_seen_session"]
+            now["inj_seen"] = seen[-500:]
+        if _constraints is not None:
+            if claude_code:
+                # Left out to fit Claude Code's limit: shown on the
+                # session's next turn.
+                _record_constraints_left_out(now, session, _constraints["hash"], _not_shown)
+            if not _not_shown and current_turn >= now.get("constraints_turn", current_turn):
+                # All shown: held back for COOLDOWN_TURNS unless they change.
+                now["constraints_turn"] = current_turn
+                now["constraints_hash"] = _constraints["hash"]
+
+    # When another process holds the lock too long, this turn's record is not
+    # saved (skip_if_busy): saved without the lock, it could undo the holder's.
+    try:
+        with prompt_file.locked(prompt_dir, skip_if_busy=True):
+            # This turn's record goes only onto a file whose turn count is not
+            # lower than the one this turn read: the count only grows while a
+            # file lives (a save keeps the higher one). A lower count means the
+            # file was deleted meanwhile (by hand, say: the count starts again;
+            # a missing file reads as turn 0), maybe
+            # made again by a turn that started after the delete: the record is
+            # not written onto it. A new file whose count has reached the one
+            # this turn read takes the record (its turn numbers then fit that
+            # file). A turn that read no file makes one.
+            _now = _load_state(state_file)
+            if _now["turn"] >= current_turn - 1:
+                _this_turns_changes(_now)
+                _save_state(state_file, _now)
+    except prompt_file.LockBusy:
+        pass
+    except Exception as exc:
+        # Bookkeeping: it must never fail the turn, whose steering is printed
+        # by now (_save_state already swallows its own errors, as on mainline)
+        _diag(f"Hook: steering state not saved: {exc!r}")
+
+    if _mca_commit is not None:
+        # Last: an MCA reflection left out is offered again on the next turn
+        try:
+            _mca_commit({_steering_rule_ids[_i] for _i in _kept
+                         if _i < len(_steering_rule_ids) and _steering_is_mca[_i]})
+        except Exception as exc:
+            _diag(f"Hook: MCA delivery record failed: {exc!r}")
+
+
+def _mark_hook_process():
+    """Keep telemetry off stderr (it reaches the model). Called only from
+    the __main__ entrypoint, so importing this module (tests) never marks."""
+    try:
+        from neptune_memory import telemetry as _t
+        _t.mark_hook_process()
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    _mark_hook_process()  # hook entrypoint only: keep telemetry off stderr
+    main()

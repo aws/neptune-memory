@@ -1,0 +1,17 @@
+# wave-6 1c re-review round 3 (fix round 4): a duplicate job id
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          pip install foo
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          echo ok

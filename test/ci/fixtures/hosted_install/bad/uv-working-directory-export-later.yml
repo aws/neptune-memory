@@ -1,0 +1,11 @@
+# T144 fix-forward 2 hosted-install fixture: export UV_WORKING_DIRECTORY, uv on a later line
+name: uv-working-directory-export-later
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          export UV_WORKING_DIRECTORY=sub
+          echo ready
+          uv run --frozen pytest

@@ -1,0 +1,9 @@
+# T144 hosted-install fixture: uv sync --frozen after cd installs sub/uv.lock
+name: uv-sync-frozen-after-cd
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          cd sub && uv sync --frozen

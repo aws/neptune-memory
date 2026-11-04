@@ -1,0 +1,10 @@
+# T144 fix-forward 2 hosted-install fixture: declare -x UV_PROJECT
+name: uv-project-declare-x
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          declare -x UV_PROJECT=sub
+          uv sync --frozen

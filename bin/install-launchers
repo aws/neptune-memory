@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Install NeptuneMemory host-integration launchers onto PATH.
+
+Symlinks the bare-name launchers into --bin-dir (default ~/.local/bin):
+
+    neptune-memory-mcp       — MCP server (stdio)
+    neptune-memory-capture   — stateless episode capture (stdin JSON)
+    neptune-memory-context   — context block for a scope (stdin JSON)
+
+and any other ``neptune-memory-*`` launcher the tree ships.
+
+Idempotent: re-running repairs drifted/broken links (drift detection follows
+the same compare-then-rewrite pattern as bin/setup). Hosts (KiRoom
+external-memory provider, workspace mcp.json) reference the bare names only —
+no machine-specific interpreter paths ever leave this repo.
+
+Usage:
+    python3 bin/install-launchers [--bin-dir DIR] [--check]
+"""
+import argparse
+import os
+import sys
+
+SELF_DIR = os.path.dirname(os.path.abspath(__file__))
+#: Every tree ships these; a missing one is an error.
+REQUIRED = ("neptune-memory-mcp", "neptune-memory-capture",
+            "neptune-memory-context")
+#: Launchers are named neptune-memory-*; an edition's tree may ship more
+#: (they are linked too, in name order).
+PREFIX = "neptune-memory-"
+
+
+def launchers(bin_dir=SELF_DIR):
+    """The required launchers, then every other neptune-memory-* file here."""
+    try:
+        names = sorted(n for n in os.listdir(bin_dir)
+                       if n.startswith(PREFIX) and n not in REQUIRED
+                       and os.path.isfile(os.path.join(bin_dir, n)))
+    except OSError:
+        names = []
+    return REQUIRED + tuple(names)
+
+
+LAUNCHERS = launchers()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--bin-dir", default=os.path.expanduser("~/.local/bin"))
+    ap.add_argument("--check", action="store_true",
+                    help="report status without changing anything")
+    args = ap.parse_args()
+
+    bin_dir = os.path.abspath(os.path.expanduser(args.bin_dir))
+    ok = True
+    changed = []
+
+    if not args.check:
+        os.makedirs(bin_dir, exist_ok=True)
+
+    for name in LAUNCHERS:
+        src = os.path.join(SELF_DIR, name)
+        dst = os.path.join(bin_dir, name)
+        if not os.path.isfile(src):
+            print(f"  MISSING source: {src}", file=sys.stderr)
+            ok = False
+            continue
+        current = os.readlink(dst) if os.path.islink(dst) else None
+        if current == src:
+            print(f"  ok      {dst} -> {src}")
+            continue
+        if args.check:
+            state = "drifted" if current else \
+                ("occupied" if os.path.exists(dst) else "missing")
+            print(f"  {state:8} {dst}" + (f" -> {current}" if current else ""))
+            ok = False
+            continue
+        if os.path.lexists(dst):
+            if not os.path.islink(dst):
+                print(f"  REFUSED  {dst} exists and is not a symlink — "
+                      f"remove it manually", file=sys.stderr)
+                ok = False
+                continue
+            os.unlink(dst)
+        os.symlink(src, dst)
+        changed.append(name)
+        print(f"  linked  {dst} -> {src}")
+
+    # Warn whenever bin_dir is not on PATH — independent of `changed`. On an
+    # idempotent re-run the symlinks already exist (changed is empty), but the
+    # bare-name launchers still won't resolve if bin_dir isn't on PATH, which
+    # is exactly the verify/repair case where the note is most needed.
+    if bin_dir not in os.environ.get("PATH", "").split(":"):
+        print(f"\nNOTE: {bin_dir} is not on PATH — add it to your shell rc.")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

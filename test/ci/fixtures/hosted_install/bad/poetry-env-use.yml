@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: poetry env use
+name: poetry-env-use
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          poetry env use 3.12

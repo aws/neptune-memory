@@ -1,0 +1,9 @@
+# T144 hosted-install fixture: sh -c runs $0, the first word after the script
+name: sh-c-positional-dollar0
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          sh -ec '$0 "$@"' pip install requests

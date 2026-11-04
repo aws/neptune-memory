@@ -1,0 +1,14 @@
+# wave-6 1c re-review round 3 (fix round 4): a merge key
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - &s
+        run: |
+          umask 022
+          echo ok
+      - <<: *s
+        name: x

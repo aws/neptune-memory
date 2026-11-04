@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: pip install --upgrade pip fetches an unpinned pip
+name: pip-upgrade-pip
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python -m pip install --upgrade pip

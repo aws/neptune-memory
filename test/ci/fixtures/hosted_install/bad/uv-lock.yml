@@ -1,0 +1,10 @@
+# T139 hosted-install fixture: uv lock re-resolves the lockfile on the runner
+name: uv-lock
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv lock
+          uv sync --frozen

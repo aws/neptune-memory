@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: setup.py install resolves dependencies itself
+name: setup-py-install
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python setup.py install

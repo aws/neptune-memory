@@ -1,0 +1,807 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# tmux-dispatch-task — dispatch a task to a live tmux agent via staging session
+#
+# Staging session model (v2):
+#   1. Break agent pane from work → work-staging (atomic swap-out)
+#   2. Set up pipe-pane mirror for the agent pane
+#   3. Launch placeholder in work with live mirror + control forwarding
+#   4. Paste task instruction to agent in staging
+#   5. Return — caller polls graph; placeholder stays until swap-back
+#
+# The swap-back (join-pane from staging → work) is the caller's
+# responsibility (_execute_live in worker-loop).
+#
+# Pane location IS the lock: the agent is exclusively ours while in
+# staging. No prompt checking needed — the pane is isolated.
+#
+# Exit codes:
+#   0  — task dispatched (agent in staging, placeholder in work)
+#   1  — error (bad args, invalid input)
+#   2  — agent not idle (staging session already occupied)
+#   3  — window not found (agent not live)
+#   4  — agent process not kiro-cli (crashed to shell, wrong process)
+#   5  — agent starting (kiro-cli running but MCP not ready — prompt not visible)
+#   6  — EBUSY: human text on prompt (defer dispatch, retry next tick)
+#   7  — workspace trust: kiro-cli trust not granted for the agent's run dir,
+#        or kiro shows its trust dialog (features/v3-workspace-trust.md);
+#        the task fails (retrying cannot help)
+
+LABEL=""
+TASK_ID=""
+SESSION="${NEPTUNE_TMUX_SESSION:-work}"
+PARKED=0
+AGENT_DIR=""
+
+usage() {
+  echo "Usage: tmux-dispatch-task --label LABEL --task TASK_ID [--session SESSION] [--parked --agent-dir DIR]"
+  echo ""
+  echo "Dispatch a task to a live tmux agent via staging session."
+  echo ""
+  echo "Options:"
+  echo "  --label LABEL      Agent window label (required)"
+  echo "  --task TASK_ID     Task ID, e.g. T-00008011 (required)"
+  echo "  --session SESSION  Tmux session name (default: work)"
+  echo "  --parked           Agent is parked — create pane in staging (no break-pane)"
+  echo "  --agent-dir DIR    Agent project directory (required with --parked)"
+  echo "  -h, --help         Show this help"
+  exit 0
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --label)     [ $# -ge 2 ] || { echo "Error: --label requires a value" >&2; exit 1; }; LABEL="$2"; shift 2 ;;
+    --task)      [ $# -ge 2 ] || { echo "Error: --task requires a value" >&2; exit 1; }; TASK_ID="$2"; shift 2 ;;
+    --session)   [ $# -ge 2 ] || { echo "Error: --session requires a value" >&2; exit 1; }; SESSION="$2"; shift 2 ;;
+    --parked)    PARKED=1; shift ;;
+    --agent-dir) [ $# -ge 2 ] || { echo "Error: --agent-dir requires a value" >&2; exit 1; }; AGENT_DIR="$2"; shift 2 ;;
+    -h|--help)   usage ;;
+    *) echo "Error: unknown option: $1" >&2; exit 1 ;;
+  esac
+done
+
+[ -z "$LABEL" ] && { echo "Error: --label required" >&2; exit 1; }
+[ -z "$TASK_ID" ] && { echo "Error: --task required" >&2; exit 1; }
+if [ "$PARKED" -eq 1 ] && [ -z "$AGENT_DIR" ]; then
+  echo "Error: --agent-dir required with --parked" >&2; exit 1
+fi
+
+# Design G8: a parked launch names its kiro-cli engine explicitly. Checked
+# before any side effect (staging slot, tmux session, run-dir state).
+if [ "$PARKED" -eq 1 ]; then
+  # Same guard as the parked launch below, first, so its message wins.
+  if [ -z "$(printf '%s' "${NEPTUNE_GRAPH_ID:-}" | tr -d '[:space:]')" ]; then
+    echo "ERROR: NEPTUNE_GRAPH_ID not set — cannot dispatch (MCP server will fail)" >&2
+    exit 1
+  fi
+  case "${NEPTUNE_DISPATCH_ENGINE:-}" in
+    v2|v3) ;;
+    *) echo "ERROR: NEPTUNE_DISPATCH_ENGINE must be v2 or v3 (got '${NEPTUNE_DISPATCH_ENGINE:-}') — not dispatched" >&2
+       exit 1 ;;
+  esac
+  # The session this launch must use (T-UNIT-16); also re-checked where the
+  # run dir state is written below.
+  if [ -z "${NEPTUNE_DISPATCH_SESSION_ID:-}" ]; then
+    echo "ERROR: no NEPTUNE_DISPATCH_SESSION_ID — no session file, not dispatched" >&2
+    exit 1
+  fi
+fi
+if [ -n "$AGENT_DIR" ] && [ ! -d "$AGENT_DIR" ]; then
+  echo "Error: --agent-dir is not a directory: $AGENT_DIR" >&2; exit 1
+fi
+
+# --- Input validation ---
+# Task ID: T-{hex8} strict
+if ! echo "$TASK_ID" | grep -qE '^T-[0-9a-f]{8}$'; then
+  SHORT_TASK=$(echo "$TASK_ID" | grep -oE 'T-[0-9a-f]{8}$' || true)
+  if [ -z "$SHORT_TASK" ]; then
+    echo "Error: invalid task ID format: $TASK_ID" >&2
+    exit 1
+  fi
+else
+  SHORT_TASK="$TASK_ID"
+fi
+# Dispatch generation of this worker (set by worker-supervisor; 0 = legacy).
+# Recorded as GEN= in slot info so phase_reap_staging acts on this worker's
+# entries only. Digits only — it is written into a KEY=VALUE file.
+_DISPATCH_GEN="${NEPTUNE_DISPATCH_GEN:-0}"
+case "$_DISPATCH_GEN" in ''|*[!0-9]*) _DISPATCH_GEN=0 ;; esac
+
+# Session name: alphanumeric + dash/underscore
+if ! echo "$SESSION" | grep -qE '^[a-zA-Z0-9_-]+$'; then
+  echo "Error: invalid session name: $SESSION" >&2
+  exit 1
+fi
+
+# Label: alphanumeric + dash/underscore/dot (R3: was unvalidated)
+if ! echo "$LABEL" | grep -qE '^[a-zA-Z0-9_().-]+$'; then
+  echo "Error: invalid label: $LABEL" >&2
+  exit 1
+fi
+
+# --- Constants ---
+# Pool size: separate from headless max-workers (NEPTUNE_WORKER_MAX).
+# NEPTUNE_STAGING_POOL_SIZE controls staging session slot count.
+# Falls back to NEPTUNE_WORKER_MAX for backward compat, then default 32.
+STAGING_POOL_SIZE="${NEPTUNE_STAGING_POOL_SIZE:-${NEPTUNE_WORKER_MAX:-32}}"
+[[ "$STAGING_POOL_SIZE" =~ ^[0-9]+$ ]] || { echo "Error: invalid STAGING_POOL_SIZE: $STAGING_POOL_SIZE" >&2; exit 1; }
+
+# Staging slot directory: collocated with dispatch queue under
+# ~/.local/share/neptune-memory/dispatch/{graph}/staging/slot-{N}/
+# Prefer NEPTUNE_STAGING_BASE from Python caller (canonical path).
+# Fall back to bash derivation for standalone testing.
+if [ -n "${NEPTUNE_STAGING_BASE:-}" ]; then
+  _STAGING_BASE="$NEPTUNE_STAGING_BASE"
+else
+  _DISPATCH_DIR="$HOME/.local/share/neptune-memory/dispatch"
+  if [ -n "${NEPTUNE_ANALYTICS_ENDPOINT_URL:-}" ]; then
+    # POSIX-safe URL parsing (no GNU sed -nE: the OSS target is POSIX)
+    _url_no_scheme="${NEPTUNE_ANALYTICS_ENDPOINT_URL#*://}"
+    _HOST="${_url_no_scheme%%:*}"
+    _HOST="${_HOST%%/*}"
+    _PORT="${_url_no_scheme##*:}"
+    _PORT="${_PORT%%/*}"
+    [[ "$_PORT" =~ ^[0-9]+$ ]] || _PORT=""
+    _STAGING_BASE="${_DISPATCH_DIR}/${_HOST:-localhost}_${_PORT:-8182}/staging"
+  else
+    _STAGING_BASE="${_DISPATCH_DIR}/${NEPTUNE_GRAPH_ID:-local}/staging"
+  fi
+fi
+mkdir -p "$_STAGING_BASE"
+BUFFER_NAME="dispatch-$$"
+TMPFILE=""
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+# Shared helpers, sourced once (trust check/writer path, dialog detection).
+# lib-launch-command.sh is required on the parked path (checked there); the
+# live path runs without it, as before (a missing lib-pane-idle.sh only
+# skips its dialog check).
+[ -f "$SCRIPT_DIR/lib-launch-command.sh" ] && source "$SCRIPT_DIR/lib-launch-command.sh"
+[ -f "$SCRIPT_DIR/lib-pane-idle.sh" ] && source "$SCRIPT_DIR/lib-pane-idle.sh"
+PLACEHOLDER_SCRIPT="$SCRIPT_DIR/tmux-dispatch-placeholder"
+
+# State tracking for rollback (R3: stranded agent fix)
+PANE_MOVED=""          # set after break-pane succeeds
+PLACEHOLDER_CREATED="" # set after placeholder window created
+PANE_ID=""             # captured before break-pane (survives move)
+MIRROR_DIR=""          # mktemp -d for FIFO (R3: umask fix)
+MIRROR_FIFO=""         # FIFO path inside MIRROR_DIR
+STAGING_LOCK=""        # mkdir-based atomic lock dir (R3: TOCTOU fix)
+STAGING_SLOT=""        # pool slot number (0..N-1)
+STAGING_SESSION=""     # session name for acquired slot
+ORIGIN_SET=""          # bell gate wrote origin=dispatch
+_PRIOR_ORIGIN=""       # origin before the gate wrote it
+DISPATCH_OK=""         # set once the dispatch has landed in staging
+
+# --- Cleanup trap (single definition, flag-based rollback) ---
+cleanup() {
+  # If agent was broken out but placeholder was never created, roll back
+  # via the shared swap-back script (same path as normal completion).
+  if [ -n "$PANE_MOVED" ] && [ -z "$PLACEHOLDER_CREATED" ] && [ -n "$PANE_ID" ]; then
+    echo "WARN: rolling back break-pane via tmux-swap-back" >&2
+    SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+    "$SCRIPT_DIR/tmux-swap-back" \
+      --pane-id "$PANE_ID" --label "$LABEL" --session "$SESSION" \
+      --staging-session "$STAGING_SESSION" \
+      ${STAGING_SLOT:+--slot "$STAGING_SLOT"} \
+      ${STAGING_LOCK:+--slot-dir "$STAGING_LOCK"} \
+      ${MIRROR_FIFO:+--mirror-fifo "$MIRROR_FIFO"} \
+      $( [ "$PARKED" -eq 1 ] && echo "--parked" ) 2>&1 || true
+    # swap-back handles FIFO + slot cleanup, so clear these to avoid double-clean
+    MIRROR_FIFO=""
+    STAGING_LOCK=""
+  fi
+  [ -n "$TMPFILE" ] && rm -f "$TMPFILE"
+  [ -n "$MIRROR_FIFO" ] && rm -f "$MIRROR_FIFO"
+  [ -n "$MIRROR_DIR" ] && rm -rf "$MIRROR_DIR"
+  # Only delete staging lock if placeholder was never created.
+  # If placeholder exists, the pane is in staging — leave lock+info
+  # for supervisor to reap on worker crash.
+  if [ -z "$PLACEHOLDER_CREATED" ] && [ -n "$STAGING_LOCK" ]; then
+    rm -rf "$STAGING_LOCK"
+  fi
+  tmux delete-buffer -b "$BUFFER_NAME" 2>/dev/null || true
+  # Failed dispatch: no dispatched turn will run, so drop the origin=dispatch
+  # the bell gate wrote (unless the window already had it from an earlier
+  # dispatch). Under the same canonical flock; best effort.
+  if [ -n "$ORIGIN_SET" ] && [ -z "$DISPATCH_OK" ] && [ "$_PRIOR_ORIGIN" != dispatch ]; then
+    # The gate created the file (no prior state) and it is still exactly that
+    # stub: remove it, so the window keeps "no bell history". If another
+    # writer (a human prompt) changed it since, drop only the origin line.
+    # A lock holder (bell-real, bell-age, the prompt hook) keeps it for
+    # milliseconds: wait up to 10 s, and say so if that still fails, since a
+    # stale origin=dispatch silences the window until a human acts.
+    flock -E 75 -w 10 "$_BELL_STATE_DIR/win-$_BELL_KEY.lock" bash -c '
+      f="$1"; [ -f "$f" ] && [ ! -L "$f" ] || exit 0
+      if [ "$2" = none ] && [ "$(cat -- "$f")" = "$(printf "bell_epoch=0\nacked=1\nactive_mins=0\norigin=dispatch")" ]; then
+        rm -f -- "$f"; exit 0
+      fi
+      t=$(mktemp "$(dirname -- "$f")/.tmp.XXXXXX") || exit 1
+      # grep exits 1 when no line survives (an origin-only file): still a success.
+      { grep -v "^origin=" -- "$f" || [ $? -eq 1 ]; } > "$t" && mv -- "$t" "$f" || { rm -f -- "$t"; exit 1; }
+    ' _ "$_BELL_STATE_DIR/win-$_BELL_KEY" "${_BELL_ACKED:-}" 2>/dev/null \
+      || echo "WARN: could not remove origin=dispatch from win-$_BELL_KEY after a failed dispatch; F12 un-ack clears it" >&2
+  fi
+}
+trap cleanup EXIT
+
+# --- Find window by label and resolve pane ID ---
+# use =LABEL targeting, not numeric index.
+if [ "$PARKED" -eq 1 ]; then
+  # Parked agent: no window exists. We'll create a pane directly in staging.
+  # Skip window lookup and agent-ready checks.
+  PANE_ID=""  # Set after pane creation in staging
+else
+  # Live agent: window must exist and be ready.
+  # Two-step: verify window exists via list-windows exact match, then resolve pane.
+# (tmux display-message -t "=NAME.0" falls back to a default pane when
+# the =NAME part doesn't match, so we can't rely on its return code.)
+_FOUND_COUNT=$(tmux list-windows -t "$SESSION" -F '#{window_name}' 2>/dev/null \
+  | grep -Fxc "$LABEL" 2>/dev/null) || _FOUND_COUNT=0
+if [ "$_FOUND_COUNT" -eq 0 ]; then
+  echo "Error: window '$LABEL' not found in session '$SESSION'" >&2
+  exit 3
+fi
+if [ "$_FOUND_COUNT" -gt 1 ]; then
+  echo "Error: $_FOUND_COUNT windows named '$LABEL' in session '$SESSION' — duplicate window names are illegal" >&2
+  exit 1
+fi
+PANE_ID=$(tmux display-message -t "${SESSION}:=${LABEL}" -p '#{pane_id}' 2>/dev/null || true)
+if [ -z "$PANE_ID" ]; then
+  echo "Error: could not resolve pane ID for '$LABEL'" >&2
+  exit 1
+fi
+# A split window cannot be dispatched: PANE_ID is the window's active pane,
+# which may be the user's shell, and break-pane would leave the other pane
+# behind under the same name. Refuse before any slot, gate write or
+# break-pane; the task is retried once the split is closed.
+_WIN_PANES=$(tmux display-message -t "${SESSION}:=${LABEL}" -p '#{window_panes}' 2>/dev/null || true)
+if ! [[ "$_WIN_PANES" =~ ^[0-9]+$ ]]; then
+  echo "Error: could not read the pane count of '$LABEL' — deferring dispatch (EBUSY)" >&2
+  exit 6
+fi
+if [ "$_WIN_PANES" -gt 1 ]; then
+  echo "Error: window '$LABEL' has a split open ($_WIN_PANES panes) — close the other pane to dispatch (EBUSY)" >&2
+  exit 6
+fi
+
+# --- Verify agent is ready (running kiro at an idle prompt) ---
+# Check if an agent process (kiro-cli-chat, kiro-cli, claude) exists in the
+# pane's process tree. Uses BFS descendant walk via /proc — the single
+# source of truth for agent detection (pane-has-agent).
+# pane_current_command is NOT reliable: agents started from a shell prompt
+# report 'zsh' not 'kiro-cli'.
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+if ! "$SCRIPT_DIR/pane-has-agent" "$PANE_ID"; then
+    echo "Error: no agent process found in pane $PANE_ID process tree — agent not ready for dispatch" >&2
+    exit 4
+fi
+
+# Check that kiro-cli has finished MCP startup (prompt visible).
+# During startup, kiro-cli is running but not ready to accept instructions.
+# Dispatching during this window wastes the ack timeout (60s) and blocks the
+# task unnecessarily. Exit 5 = "agent starting" — supervisor retries later.
+# This implements the agent_ready check from the TLA+ model (2026-09-15).
+_PANE_CONTENT=$(tmux capture-pane -t "$PANE_ID" -p -S -5 2>/dev/null || true)
+if declare -F _pane_text_at_trust_dialog >/dev/null && _pane_text_at_trust_dialog "$(tmux capture-pane -t "$PANE_ID" -p -J 2>/dev/null || true)"; then
+    echo "Error: kiro-cli in '$LABEL' is asking to trust its workspace; answer it in the window (workspace trust)" >&2
+    exit 7
+fi
+case "$_PANE_CONTENT" in
+  *"›"*|*"ask a question"*) ;; # prompt visible — agent is ready
+  *)
+    echo "Error: kiro-cli running but prompt not visible — MCP still starting" >&2
+    exit 5
+    ;;
+esac
+
+# Check for human text on the prompt line. If the human is mid-typing,
+# stealing the pane would lose their input. Exit 6 = EBUSY, retry later.
+# Look for the prompt character (›) followed by non-whitespace text that
+# isn't the default placeholder ("ask a question" or "Kiro is working").
+_PROMPT_LINE=$(echo "$_PANE_CONTENT" | grep '›' | tail -1 || true)
+case "$_PROMPT_LINE" in
+  *"ask a question"*|*"Kiro is working"*|*"Type to steer"*) ;; # default prompt text — idle
+  *"› "*[a-zA-Z0-9]*|*"›  "*[a-zA-Z0-9]*)
+    echo "Error: human text on prompt — deferring dispatch (EBUSY)" >&2
+    exit 6
+    ;;
+esac
+
+# Check @agent_state — if the human submitted a prompt and the agent is
+# working on it, dispatch must not steal the pane mid-turn.
+_AGENT_STATE=$(tmux show-option -wqv -t "$PANE_ID" @agent_state 2>/dev/null || true)
+if [ -n "$_AGENT_STATE" ]; then
+    echo "Error: agent processing human prompt (@agent_state=$_AGENT_STATE) — EBUSY" >&2
+    exit 6
+fi
+
+# Check bell state — if the agent completed work and the human hasn't
+# acked (F12), don't push that output into scrollback with a new task.
+# The unacked bell is the human's "I haven't read this yet" signal.
+# Dispatch only after the human acks (F12) or submits their own prompt.
+_BELL_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/tmux-bell"
+[ -L "$_BELL_STATE_DIR" ] && { echo "Error: $_BELL_STATE_DIR is a symlink" >&2; exit 1; }
+_WIN_IDX=$(tmux display-message -t "$PANE_ID" -p '#{window_index}' 2>/dev/null || true)
+_NM_ID=$(tmux show-option -wqv -t "$PANE_ID" @nm_id 2>/dev/null || true)
+[[ "$_NM_ID" =~ ^[A-Za-z0-9_.-]+$ ]] || _NM_ID=""  # CWE-22: reject path traversal
+_BELL_KEY="${_NM_ID:-$_WIN_IDX}"
+# The state dir is created if missing: with no file to carry origin=dispatch
+# the late stop hook would create one with acked=0. If it cannot
+# be created the gate fails closed (EBUSY), as on a lock timeout.
+if [ -n "$_BELL_KEY" ]; then
+    if ! mkdir -p -m 700 "$_BELL_STATE_DIR" 2>/dev/null || [ -L "$_BELL_STATE_DIR" ]; then
+        echo "Error: bell state dir $_BELL_STATE_DIR unusable — deferring dispatch (EBUSY)" >&2
+        exit 6
+    fi
+    # Lock always on canonical key (nm_id-preferred) for migration serialization
+    _BELL_LOCK="$_BELL_STATE_DIR/win-$_BELL_KEY.lock"
+    # Resolve file INSIDE flock to prevent TOCTOU with migration.
+    # The reader prints "none" when there is no state under either key, else
+    # the acked value (missing field reads as 0). A lock timeout is a distinct
+    # exit code (75) and fails CLOSED like an unacked bell — previously the
+    # outer [ -f state ] gate made a timeout defer, and that must not regress
+    # into "allow" just because the gate moved inside the lock.
+    # The same flock also marks the turn origin=dispatch (BellHeatMap_v1
+    # DispatchSet/D8): the dispatched turn's stop hook can fire
+    # after swap-back clears @dispatch, and tmux-bell-real skips that origin,
+    # so the window lands clear and the next dispatch is not EBUSY. Written
+    # to the canonical key (the landed window carries @nm_id); a legacy
+    # win-{idx} source is folded in and removed, as bell-age migration does.
+    # Prints the acked value ("none" = no prior state) and the prior origin.
+    # A bell still owed to the human also refuses (prints "pending"): a
+    # pending-{idx} file, or an open turn-{nm_id} (stamped, no bell since)
+    # on a window whose origin is human. Dispatching would swallow it
+    # (tmux-bell-real skips origin=dispatch; the backstop closes such turns).
+    _BELL_RC=0
+    _BELL_OUT=$(flock -E 75 -w 2 "$_BELL_LOCK" bash -c '
+        c="$1/win-$2"; f="$c"
+        [ -f "$f" ] || { [ -n "$4" ] && f="$1/win-$3"; }
+        e=0 a=none m=0 o=human
+        if [ -f "$f" ]; then
+            a=0
+            while IFS="=" read -r k v; do
+                case "$k" in bell_epoch) e="$v";; acked) a="${v:-0}";; active_mins) m="$v";; origin) o="$v";; esac
+            done < "$f"
+        fi
+        [ "$o" = dispatch ] || o=human
+        if [ -e "$1/pending-$3" ] || { [ -n "$4" ] && [ -e "$1/pending-$4" ]; }; then
+            echo "pending $o"; exit 0
+        fi
+        if [ "$o" = human ] && [ -n "$4" ] && [ -f "$1/turn-$4" ] && [ ! -L "$1/turn-$4" ]; then
+            read -r t < "$1/turn-$4" 2>/dev/null || t=""
+            [[ "$e" =~ ^[0-9]+$ ]] || e=0
+            if [[ "$t" =~ ^[0-9]+$ ]] && [ "$e" -le "$t" ]; then echo "pending $o"; exit 0; fi
+        fi
+        if [ "$a" = none ] || [ "$a" = 1 ]; then
+            [[ "$e" =~ ^[0-9]+$ ]] || e=0; [[ "$m" =~ ^[0-9]+$ ]] || m=0
+            t=$(mktemp "$1/.tmp.XXXXXX") || exit 3
+            printf "bell_epoch=%d\nacked=1\nactive_mins=%d\norigin=dispatch\n" "$e" "$m" > "$t" \
+                && mv -- "$t" "$c" || { rm -f -- "$t"; exit 3; }
+            [ "$f" = "$c" ] || rm -f -- "$f"
+        fi
+        echo "$a $o"
+    ' _ "$_BELL_STATE_DIR" "$_BELL_KEY" "$_WIN_IDX" "$_NM_ID") || _BELL_RC=$?
+    _BELL_ACKED="${_BELL_OUT%% *}"
+    _PRIOR_ORIGIN="${_BELL_OUT##* }"
+    if [ "$_BELL_RC" = "75" ]; then
+        echo "Error: bell state locked (win-$_BELL_KEY.lock busy >2s) — deferring dispatch (EBUSY)" >&2
+        exit 6
+    elif [ "$_BELL_RC" != "0" ] || [ -z "$_BELL_ACKED" ]; then
+        echo "Error: could not read bell state for win-$_BELL_KEY (rc=$_BELL_RC) — deferring dispatch (EBUSY)" >&2
+        exit 6
+    elif [ "$_BELL_ACKED" = "pending" ]; then
+        echo "Error: window has a bell not yet delivered (pending bell or open turn) — deferring dispatch (EBUSY)" >&2
+        exit 6
+    elif [ "$_BELL_ACKED" != "none" ] && [ "$_BELL_ACKED" != "1" ]; then
+        echo "Error: window has unacked bell — human hasn't read prior output (EBUSY)" >&2
+        exit 6
+    fi
+    ORIGIN_SET=1  # cleanup restores the prior origin unless the dispatch lands
+fi
+fi  # end of live (non-parked) agent checks
+
+# Workspace trust (features/v3-workspace-trust.md 6.2): a parked launch that
+# cannot get trust is refused before the slot, the config rewrite or a pane.
+if [ "$PARKED" -eq 1 ]; then
+  if ! declare -F check_launch_trust >/dev/null || ! declare -F pane_at_trust_dialog >/dev/null; then
+    echo "Error: lib-launch-command.sh / lib-pane-idle.sh not found beside tmux-dispatch-task (run bin/tmux/install) — not dispatched" >&2
+    exit 1
+  fi
+  _CTRC=0
+  check_launch_trust "$AGENT_DIR" "$LABEL" || _CTRC=$?
+  if [ "$_CTRC" -eq 1 ]; then
+    echo "Error: workspace trust not grantable for '$LABEL' in $AGENT_DIR — not dispatched (workspace trust)" >&2
+    exit 7
+  elif [ "$_CTRC" -ne 0 ]; then
+    echo "Error: workspace trust check failed for '$LABEL' in $AGENT_DIR (install or I/O, see above) — not dispatched" >&2
+    exit 1
+  fi
+fi
+
+# --- Acquire a staging pool slot (scan 0..N-1, take first free) ---
+for i in $(seq 0 $(( STAGING_POOL_SIZE - 1 ))); do
+  lock="${_STAGING_BASE}/slot-${i}"
+  if mkdir "$lock" 2>/dev/null; then
+    STAGING_SLOT="$i"
+    STAGING_LOCK="$lock"
+    STAGING_SESSION="${SESSION}-staging-${i}"
+    # Write minimal info immediately — if we're SIGKILL'd between here and
+    # the full info write, the supervisor can still find and reap this slot.
+    # Atomic: write to tmp + mv to prevent partial reads on SIGKILL.
+    _INFO_TMP="${STAGING_LOCK}/info.tmp.$$"
+    cat > "$_INFO_TMP" <<EARLY_EOF
+WORKER_PID=${NEPTUNE_WORKER_PID:-$$}
+LABEL=${LABEL}
+TASK_ID=${SHORT_TASK}
+GEN=${_DISPATCH_GEN}
+PANE_ID=${PANE_ID}
+STAGING_SESSION=${STAGING_SESSION}
+PHASE=pre_break
+TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+EARLY_EOF
+    mv "$_INFO_TMP" "${STAGING_LOCK}/info"
+    chmod 0600 "${STAGING_LOCK}/info"
+    break
+  fi
+done
+
+if [ -z "$STAGING_SLOT" ]; then
+  echo "Error: all $STAGING_POOL_SIZE staging slots busy" >&2
+  exit 2
+fi
+
+# --- Ensure staging session exists (lazy creation) ---
+if ! tmux has-session -t "$STAGING_SESSION" 2>/dev/null; then
+  tmux new-session -d -s "$STAGING_SESSION" -x 200 -y 50
+fi
+
+# --- Set up mirror file (regular file, not FIFO — avoids blocking on open) ---
+MIRROR_DIR=$(mktemp -d /tmp/tmux-dispatch-mirror-XXXXXX)
+chmod 700 "$MIRROR_DIR"
+MIRROR_FIFO="$MIRROR_DIR/pipe.fifo"
+(umask 077; touch "$MIRROR_FIFO")
+
+# --- Step 1: Break agent pane to staging session ---
+# Atomically removes the pane from work and puts it in staging.
+# The window in work becomes empty and is auto-removed by tmux.
+if [ "$PARKED" -eq 1 ]; then
+  # --- PARKED PATH: create kiro-cli pane directly in staging ---
+  # No break-pane — agent has no window. Launch kiro-cli with resume-id
+  # (if available) in the staging session. This gives the agent interactive
+  # session continuity that headless --no-interactive cannot provide.
+  _RESUME_ID="${NEPTUNE_DISPATCH_RESUME_ID:-}"
+  _AGENT_NAME="${NEPTUNE_DISPATCH_AGENT:-NeptuneMemory}"
+  _ESC_AGENT_DIR=$(printf %q "$AGENT_DIR")
+  _ESC_AGENT_NAME=$(printf %q "$_AGENT_NAME")
+  _ESC_GRAPH_ID=$(printf %q "${NEPTUNE_GRAPH_ID:-}")
+  _ESC_ENDPOINT=$(printf %q "${NEPTUNE_ANALYTICS_ENDPOINT_URL:-}")
+  # Guard: NEPTUNE_GRAPH_ID must be set and non-blank for the MCP server
+  _GRAPH_ID_CHECK=$(printf '%s' "${NEPTUNE_GRAPH_ID:-}" | tr -d '[:space:]')
+  if [ -z "$_GRAPH_ID_CHECK" ]; then
+    echo "ERROR: NEPTUNE_GRAPH_ID not set — cannot dispatch (MCP server will fail)" >&2
+    exit 1
+  fi
+  # Design G8: the engine is explicit, never kiro's default
+  # (worker-loop passes config.yaml supervisor.named_agent_engine).
+  _DISPATCH_ENGINE="${NEPTUNE_DISPATCH_ENGINE:-}"
+  case "$_DISPATCH_ENGINE" in
+    v2|v3) ;;
+    *) echo "ERROR: NEPTUNE_DISPATCH_ENGINE must be v2 or v3 (got '${_DISPATCH_ENGINE}') — not dispatched" >&2
+       exit 1 ;;
+  esac
+  # Write required env vars into the per-agent config env block
+  # (kiro-cli >=2.26 no longer inherits shell env to MCP subprocesses).
+  # Uses a targeted update — NOT full bin/setup which would add 10-30s latency.
+  # The config carries NO session (USI Layer 1): the session
+  # goes only to the run dir's session-id file, below.
+  _DISPATCH_SESSION_ID="${NEPTUNE_DISPATCH_SESSION_ID:-}"
+  _AGENT_CONFIG="${AGENT_DIR}/.kiro/agents/${_AGENT_NAME}.json"
+  if [ -f "$_AGENT_CONFIG" ]; then
+    python3 -c "
+import json, sys, os, tempfile
+p = sys.argv[1]
+try:
+    with open(p) as f: cfg = json.load(f)
+except (json.JSONDecodeError, OSError) as e:
+    print(f'WARN: dispatch env-write: cannot read {p}: {e}', file=sys.stderr)
+    sys.exit(0)
+srv = cfg.get('mcpServers', {}).get('neptune-memory')
+if not srv:
+    print(f'WARN: dispatch env-write: no neptune-memory server in {p}', file=sys.stderr)
+    sys.exit(0)
+env = srv.setdefault('env', {})
+changed = False
+for k, v in [('NEPTUNE_GRAPH_ID', os.environ.get('NEPTUNE_GRAPH_ID', '')),
+             ('NEPTUNE_ANALYTICS_ENDPOINT_URL', os.environ.get('NEPTUNE_ANALYTICS_ENDPOINT_URL', '')),
+             ('AWS_PROFILE', os.environ.get('NEPTUNE_MEMORY_AWS_PROFILE', '') or os.environ.get('AWS_PROFILE', '')),
+             ('NEPTUNE_MEMORY_AGENT_NAME', os.environ.get('NEPTUNE_MEMORY_AGENT_NAME', ''))]:
+    if v and env.get(k) != v:
+        env[k] = v; changed = True
+# Clean stale endpoint URL — points to dead/wrong server if left (but never
+# delete NEPTUNE_GRAPH_ID, AWS_PROFILE, or AGENT_NAME — harmless when stale).
+if not os.environ.get('NEPTUNE_ANALYTICS_ENDPOINT_URL') and 'NEPTUNE_ANALYTICS_ENDPOINT_URL' in env:
+    del env['NEPTUNE_ANALYTICS_ENDPOINT_URL']; changed = True
+if changed:
+    d = os.path.dirname(p)
+    fd, tmp = tempfile.mkstemp(dir=d, suffix='.json')
+    try:
+        with os.fdopen(fd, 'w') as f: json.dump(cfg, f, indent=2); f.write('\n')
+        os.replace(tmp, p)
+    except OSError as e:
+        print(f'WARN: dispatch env-write: atomic write failed: {e}', file=sys.stderr)
+        try: os.unlink(tmp)
+        except OSError: pass
+" "$_AGENT_CONFIG"
+  fi
+  # USI Layer 1 + Rooms identity: creating a pane for a parked agent is a
+  # launch. Parked dispatch skips bin/setup, so it writes the run dir state
+  # itself through the one writer (nm-run-state). The session is the one the
+  # supervisor read from this entry and linked in Claim (worker-loop passes it
+  # as NEPTUNE_DISPATCH_SESSION_ID). No session file: no launch (T-UNIT-16).
+  source "$SCRIPT_DIR/lib-launch-command.sh"  # again: this block stands alone (T-UNIT-16)
+  if ! _RUN_STATE=$(nm_run_state_path); then
+    echo "ERROR: nm-run-state not found (run bin/tmux/install) — not dispatched" >&2
+    exit 1
+  fi
+  if [ -z "$_DISPATCH_SESSION_ID" ]; then
+    echo "ERROR: no NEPTUNE_DISPATCH_SESSION_ID — no session file, not dispatched" >&2
+    exit 1
+  fi
+  if ! "$_RUN_STATE" session-id --dir "$AGENT_DIR" --session "$_DISPATCH_SESSION_ID"; then
+    echo "ERROR: session file not written for '$LABEL' — not dispatched" >&2
+    exit 1
+  fi
+  "$_RUN_STATE" agent-iri --dir "$AGENT_DIR" --label "$LABEL" \
+    --workspace "${NEPTUNE_MEMORY_WORKSPACE:-$HOME/.neptune-memory/workspace.json}" || true
+  # Agent scope: the hooks read it from the run dir every turn.
+  "$_RUN_STATE" scope-id --dir "$AGENT_DIR" --label "$LABEL" \
+    --workspace "${NEPTUNE_MEMORY_WORKSPACE:-$HOME/.neptune-memory/workspace.json}" || true
+  # The launch implies trust in the run dir (13 = $HOME: answered below).
+  LAUNCH_TRUST_HOME=0
+  _TRC=0
+  "$_RUN_STATE" workspace-trust --dir "$AGENT_DIR" || _TRC=$?
+  case "$_TRC" in
+    0) ;;
+    13) LAUNCH_TRUST_HOME=1 ;;
+    11|12) echo "Error: workspace trust not granted for '$LABEL' in $AGENT_DIR — not dispatched" >&2
+       exit 7 ;;
+    *) echo "Error: workspace trust record not written for '$LABEL' in $AGENT_DIR (rc=$_TRC; install or I/O) — not dispatched" >&2
+       exit 1 ;;
+  esac
+  # Build kiro command — only include NEPTUNE_ANALYTICS_ENDPOINT_URL if non-empty
+  # (empty string overrides auto-discovery, breaking production launches)
+  # The command carries no session (the run dir's session-id is the one copy).
+  _KIRO_CMD="cd ${_ESC_AGENT_DIR}"
+  _KIRO_CMD="${_KIRO_CMD} && NEPTUNE_GRAPH_ID=${_ESC_GRAPH_ID}"
+  if [ -n "${NEPTUNE_ANALYTICS_ENDPOINT_URL:-}" ]; then
+    _KIRO_CMD="${_KIRO_CMD} NEPTUNE_ANALYTICS_ENDPOINT_URL=${_ESC_ENDPOINT}"
+  fi
+  _KIRO_CMD="${_KIRO_CMD} exec kiro-cli chat --agent ${_ESC_AGENT_NAME} --agent-engine ${_DISPATCH_ENGINE} --trust-all-tools"
+  if [ -n "$_RESUME_ID" ]; then
+    if [[ "$_RESUME_ID" =~ ^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*$ ]]; then
+      _ESC_RESUME_ID=$(printf %q "$_RESUME_ID")
+      _KIRO_CMD="${_KIRO_CMD} --resume-id ${_ESC_RESUME_ID}"
+    else
+      echo "WARN: invalid resume-id format '${_RESUME_ID}' — starting fresh" >&2
+    fi
+  fi
+  # Override for test environments (NEPTUNE_KIRO_CMD replaces the kiro-cli invocation)
+  if [ -n "${NEPTUNE_KIRO_CMD:-}" ]; then
+    _KIRO_CMD="cd ${_ESC_AGENT_DIR} && ${NEPTUNE_KIRO_CMD}"
+  fi
+  # Advance phase before creating pane — if SIGKILL'd after pane creation
+  # but before full info rewrite, supervisor needs to know pane exists in
+  # staging (same pattern as PHASE=breaking for live path).
+  sed 's/^PHASE=pre_break$/PHASE=pane_created/' "${STAGING_LOCK}/info" > "${STAGING_LOCK}/info.phase.$$" && mv "${STAGING_LOCK}/info.phase.$$" "${STAGING_LOCK}/info"
+  tmux new-window -d -t "$STAGING_SESSION:" -n "parked-${LABEL}" "$_KIRO_CMD"
+  STAGING_PANE_ID=$(tmux display-message -t "${STAGING_SESSION}:=parked-${LABEL}" -p '#{pane_id}' 2>/dev/null) || true
+  if [ -z "$STAGING_PANE_ID" ]; then
+    # Pane was created but we can't get its ID — kill it to prevent leak
+    tmux kill-window -t "${STAGING_SESSION}:=parked-${LABEL}" 2>/dev/null || true
+    echo "Error: failed to create kiro-cli pane in staging for parked agent" >&2
+    exit 1
+  fi
+  PANE_MOVED=1
+  PANE_ID="$STAGING_PANE_ID"  # cleanup trap needs this for rollback
+  _USER_WAS_FOCUSED=0
+
+  # Write PANE_ID to slot info immediately so supervisor can recover
+  # the pane if we're SIGKILLed during the readiness wait.
+  sed "s/^PANE_ID=$/PANE_ID=${STAGING_PANE_ID}/" \
+    "${STAGING_LOCK}/info" > "${STAGING_LOCK}/info.pane.$$" \
+    && mv "${STAGING_LOCK}/info.pane.$$" "${STAGING_LOCK}/info"
+
+  # --- Parked agent readiness wait (BEFORE placeholder creation) ---
+  # If the prompt wait times out (exit 5), cleanup fires with
+  # PLACEHOLDER_CREATED="" — rollback destroys the staging pane correctly.
+  echo "[dispatch] waiting for parked agent prompt..." >&2
+  _READY=0
+  _HOME_ANSWERED_AT=""
+  if [ "$LAUNCH_TRUST_HOME" = "1" ]; then
+    # Launch in $HOME: kiro cannot save trust; give it for this session
+    # (once; the helper waits for the dialog to go away).
+    if ! answer_home_trust_dialog "$STAGING_PANE_ID"; then
+      echo "Error: kiro-cli trust dialog for '$LABEL' in \$HOME not answered — not dispatched (workspace trust)" >&2
+      exit 7
+    fi
+    _HOME_ANSWERED_AT=$SECONDS
+  fi
+  for _attempt in $(seq 1 60); do
+    _PC=$(tmux capture-pane -t "$STAGING_PANE_ID" -p -S -5 2>/dev/null || true)
+    if pane_at_trust_dialog "$STAGING_PANE_ID"; then
+      # After a home answer, tolerate a not-yet-redrawn dialog for 10 s.
+      if [ -n "$_HOME_ANSWERED_AT" ] && [ $((SECONDS - _HOME_ANSWERED_AT)) -le 10 ]; then
+        sleep 1
+        continue
+      fi
+      echo "Error: kiro-cli is asking to trust $AGENT_DIR for '$LABEL' although a trust record was written; the trust record format may have changed (workspace trust)" >&2
+      exit 7
+    fi
+    case "$_PC" in
+      *"›"*|*"ask a question"*)
+        echo "[dispatch] parked agent ready after ${_attempt}s" >&2
+        _READY=1
+        break
+        ;;
+    esac
+    sleep 1
+  done
+  if [ "$_READY" -eq 0 ]; then
+    echo "Error: parked agent not ready after 60s — MCP startup timeout" >&2
+    exit 5
+  fi
+else
+  # --- LIVE PATH: break-pane from work → staging ---
+  # Focus preservation: if user is viewing the agent's window, break-pane
+  # destroys it and tmux auto-selects an adjacent window (focus jump).
+  # We restore focus to the placeholder after creating it.
+  _ACTIVE_WIN=$(tmux display-message -t "$SESSION" -p '#{window_name}' 2>/dev/null)
+  _USER_WAS_FOCUSED=0
+  if [ "$_ACTIVE_WIN" = "$LABEL" ]; then
+    _USER_WAS_FOCUSED=1
+  fi
+  # Update phase BEFORE break-pane so supervisor knows pane may be in
+  # staging if worker is SIGKILL'd between here and the full info rewrite.
+  # Without this, pre_break phase causes supervisor to release slot without
+  # swap-back — stranding the agent pane in staging.
+  # Re-check the split right before break-pane: the bell gate and slot
+  # acquire ran since the first check, and a split opened meanwhile would be
+  # left behind under the agent's name. EBUSY: nothing moved yet.
+  _WIN_PANES=$(tmux display-message -t "$PANE_ID" -p '#{window_panes}' 2>/dev/null || true)
+  if ! [[ "$_WIN_PANES" =~ ^[0-9]+$ ]] || [ "$_WIN_PANES" -gt 1 ]; then
+    echo "Error: window '$LABEL' has a split open (${_WIN_PANES:-?} panes) — close the other pane to dispatch (EBUSY)" >&2
+    exit 6
+  fi
+  sed 's/^PHASE=pre_break$/PHASE=breaking/' "${STAGING_LOCK}/info" > "${STAGING_LOCK}/info.phase.$$" && mv "${STAGING_LOCK}/info.phase.$$" "${STAGING_LOCK}/info"
+  tmux break-pane -d -s "$PANE_ID" -t "$STAGING_SESSION:"
+  PANE_MOVED=1
+
+  # R3: Reuse PANE_ID directly — it survives break-pane (no tail -1)
+  STAGING_PANE_ID="$PANE_ID"
+fi
+
+# --- Write full slot metadata for supervisor crash recovery ---
+# Overwrites the minimal pre_break info with complete metadata.
+# WORKER_PID must be the worker-loop process (not this script's $$).
+# Passed via NEPTUNE_WORKER_PID env var by _execute_live.
+_WORKER_STARTTIME=$(sed 's/.*) //' /proc/${NEPTUNE_WORKER_PID:-$$}/stat 2>/dev/null | awk '{print $20}')
+_WORKER_STARTTIME=${_WORKER_STARTTIME:-0}
+# Atomic: write to tmp + mv to prevent partial reads on SIGKILL.
+_INFO_TMP="${STAGING_LOCK}/info.tmp.$$"
+cat > "$_INFO_TMP" <<EOF
+WORKER_PID=${NEPTUNE_WORKER_PID:-$$}
+WORKER_STARTTIME=${_WORKER_STARTTIME}
+LABEL=${LABEL}
+TASK_ID=${SHORT_TASK}
+GEN=${_DISPATCH_GEN}
+PANE_ID=${STAGING_PANE_ID}
+STAGING_SESSION=${STAGING_SESSION}
+MIRROR_FIFO=${MIRROR_FIFO}
+PHASE=active
+TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+EOF
+mv "$_INFO_TMP" "${STAGING_LOCK}/info"
+chmod 0600 "${STAGING_LOCK}/info"
+
+# --- Step 2: Set up pipe-pane mirror on the agent (now in staging) ---
+tmux pipe-pane -t "$STAGING_PANE_ID" -o "cat >> \"$MIRROR_FIFO\""
+
+# --- Step 3: Create placeholder window in work ---
+# The original window was auto-removed by break-pane. Create a new
+# placeholder with the same name. Use -t SESSION: (no index) — tmux
+# assigns the next available index. =LABEL targeting finds it by name.
+# never use numeric WIN_IDX for targeting.
+# Guard: reject if a window with this name already exists (break-pane
+# should have removed it; if present, a prior dispatch left a stale
+# placeholder — fail rather than create a duplicate).
+_STALE_COUNT=$(tmux list-windows -t "$SESSION" -F '#{window_name}' 2>/dev/null \
+  | grep -Fxc "$LABEL" 2>/dev/null) || _STALE_COUNT=0
+if [ "$_STALE_COUNT" -gt 0 ]; then
+  echo "Error: a window named '$LABEL' survived break-pane (a split pane opened during dispatch, or a duplicate window)" >&2
+  echo "Error: refusing to create duplicate window (invariant: unique window names); returning the agent (EBUSY)" >&2
+  exit 6
+fi
+# Shell-escape env vars to prevent injection.
+# printf %q produces a shell-safe quoted string for any input.
+_ESC_GRAPH_ID=$(printf %q "${NEPTUNE_GRAPH_ID:-}")
+_ESC_PROJECT_ROOT=$(printf %q "$(cd "$SCRIPT_DIR/../.." && pwd)")
+_ESC_SUBMITTER=$(printf %q "${NEPTUNE_DISPATCH_SUBMITTER:-unknown}")
+# Only pass endpoint URL if non-empty — empty string overrides auto-discovery
+_ENV_PREFIX="NEPTUNE_GRAPH_ID=${_ESC_GRAPH_ID} NEPTUNE_PROJECT_ROOT=${_ESC_PROJECT_ROOT}"
+if [ -n "${NEPTUNE_ANALYTICS_ENDPOINT_URL:-}" ]; then
+  _ESC_ENDPOINT=$(printf %q "$NEPTUNE_ANALYTICS_ENDPOINT_URL")
+  _ENV_PREFIX="${_ENV_PREFIX} NEPTUNE_ANALYTICS_ENDPOINT_URL=${_ESC_ENDPOINT}"
+fi
+PLACEHOLDER_PANE_ID=$(tmux new-window -d -P -F '#{pane_id}' -t "${SESSION}:" -n "$LABEL" \
+  "${_ENV_PREFIX} $PLACEHOLDER_SCRIPT --agent-pane $STAGING_PANE_ID --task $SHORT_TASK --fifo $MIRROR_FIFO --submitter ${_ESC_SUBMITTER}")
+PLACEHOLDER_CREATED=1
+# Record the placeholder pane: swap-back kills only this pane in work:=LABEL,
+# never a pane the user opened there.
+case "$PLACEHOLDER_PANE_ID" in
+  %[0-9]*)
+    { cat "${STAGING_LOCK}/info"; echo "PLACEHOLDER_PANE_ID=${PLACEHOLDER_PANE_ID}"; } \
+      > "${STAGING_LOCK}/info.ph.$$" && chmod 0600 "${STAGING_LOCK}/info.ph.$$" \
+      && mv "${STAGING_LOCK}/info.ph.$$" "${STAGING_LOCK}/info" \
+      || echo "WARN: could not record placeholder pane in slot info" >&2 ;;
+  *) echo "WARN: placeholder pane id not reported by new-window" >&2 ;;
+esac
+# break-pane takes the agent window and its @nm_id to staging, and swap-back
+# joins the agent into this placeholder: carry @nm_id over so bell/heat state stays keyed on
+# win-{nm_id}, not win-{idx}, after the dispatch.
+if [ -n "${_NM_ID:-}" ]; then
+  tmux set-option -w -t "${SESSION}:=${LABEL}" @nm_id "$_NM_ID" 2>/dev/null || true
+fi
+
+# Set dispatch coloration — distinct from heat-map, cleared on swap-back
+if [ "${PARKED:-}" = "1" ]; then
+  # Parked-dispatched: purple (colour97 bg, colour231 white text)
+  tmux set-option -w -t "${SESSION}:=${LABEL}" @dispatch "parked" 2>/dev/null || true
+  tmux set-option -t "${SESSION}:=${LABEL}" window-status-style "fg=colour231,bg=colour97" 2>/dev/null || true
+  tmux set-option -t "${SESSION}:=${LABEL}" window-status-current-format " #W " 2>/dev/null || true
+else
+  # Live-dispatched: teal (colour24 bg, colour159 cyan text)
+  tmux set-option -w -t "${SESSION}:=${LABEL}" @dispatch "live" 2>/dev/null || true
+  tmux set-option -t "${SESSION}:=${LABEL}" window-status-style "fg=colour159,bg=colour24" 2>/dev/null || true
+  tmux set-option -t "${SESSION}:=${LABEL}" window-status-current-format " #W " 2>/dev/null || true
+fi
+
+# Restore focus if user was viewing the agent's window before dispatch.
+# The placeholder now has the same =LABEL, so select-window finds it.
+if [ "$_USER_WAS_FOCUSED" = "1" ]; then
+  tmux select-window -t "${SESSION}:=${LABEL}" 2>/dev/null || true
+fi
+
+# --- Step 4: Paste task instruction to agent in staging ---
+# Transfer resource ownership to the caller/placeholder BEFORE paste.
+# If paste fails under set -e, cleanup fires with these cleared — so
+# the mirror and slot stay alive for supervisor reap, and the placeholder
+# keeps its tail -f working.
+_SAVED_MIRROR_FIFO="$MIRROR_FIFO"
+MIRROR_FIFO=""
+MIRROR_DIR=""
+STAGING_LOCK=""
+
+INSTRUCTION="You have been dispatched task ${SHORT_TASK}. Execute: (1) Read the task description with TaskGet(task_id=..., mode=work), (2) Execute the work, (3) TaskUpdate with status=done and your outcome summary. If you cannot complete, TaskUpdate with status=blocked and explain why."
+
+TMPFILE=$(umask 077; mktemp /tmp/tmux-dispatch-XXXXXX.txt)
+printf '%s' "$INSTRUCTION" > "$TMPFILE"
+tmux load-buffer -b "$BUFFER_NAME" "$TMPFILE"
+tmux paste-buffer -b "$BUFFER_NAME" -t "$STAGING_PANE_ID"
+tmux send-keys -t "$STAGING_PANE_ID" Enter
+# The dispatched turn has been sent: from here on origin=dispatch must stay,
+# whatever happens to the caller's stdout.
+DISPATCH_OK=1
+
+# --- Output state for caller ---
+# Contract: caller parses KEY=VALUE lines. All values are validated upstream.
+# STAGING_PANE_ID is %NN format, LABEL is validated, MIRROR_FIFO is from mktemp.
+# no WIN_IDX — caller uses =LABEL targeting.
+echo "STAGING_PANE_ID=${STAGING_PANE_ID}"
+echo "LABEL=${LABEL}"
+echo "STAGING_SLOT=${STAGING_SLOT}"
+echo "STAGING_SESSION=${STAGING_SESSION}"
+echo "MIRROR_FIFO=${_SAVED_MIRROR_FIFO}"
+echo "Dispatched ${SHORT_TASK} to ${LABEL} (staging slot ${STAGING_SLOT})"
+
+exit 0

@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: python -u -m pip install
+name: python-u-m-pip
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python -u -m pip install requests

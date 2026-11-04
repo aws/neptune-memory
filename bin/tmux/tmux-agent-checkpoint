@@ -1,0 +1,141 @@
+#!/bin/bash
+# tmux-agent-checkpoint: Save agent conversation state to a checkpoint file.
+#
+# Scrapes the pane scrollback, saves any prompt text, sends /chat save,
+# and verifies the checkpoint file appears on disk.
+#
+# Usage:
+#   tmux-agent-checkpoint LABEL [--datetime DATETIME]
+#
+# DATETIME defaults to UTC ISO (e.g., 2026-09-07T1500Z).
+# Files are written to the agent's CWD (from tmux pane_current_path).
+set -euo pipefail
+
+SESSION="${TMUX_BELL_SESSION:-work}"
+WORKSPACE="${NEPTUNE_MEMORY_WORKSPACE:-$HOME/.neptune-memory/workspace.json}"
+
+# --- Parse args ---
+LABEL="" DATETIME=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help)
+      echo "Usage: tmux-agent-checkpoint LABEL [--datetime DATETIME]"
+      exit 0
+      ;;
+    --datetime) [ $# -ge 2 ] || { echo "Error: --datetime requires a value" >&2; exit 1; }; DATETIME="$2"; shift 2 ;;
+    *) [ -z "$LABEL" ] && LABEL="$1" || { echo "Error: unexpected argument '$1'" >&2; exit 1; }; shift ;;
+  esac
+done
+
+[ -z "$LABEL" ] && { echo "Usage: tmux-agent-checkpoint LABEL" >&2; exit 1; }
+[ -z "$DATETIME" ] && DATETIME=$(date -u +%Y-%m-%dT%H%MZ)
+
+# Validate DATETIME format (prevent path traversal via crafted values)
+[[ "$DATETIME" =~ ^[0-9T-]+Z?$ ]] || { echo "Error: --datetime must match [0-9T-]+Z?" >&2; exit 1; }
+
+# --- Resolve label to tmux index ---
+tmux list-windows -t "$SESSION" -F '#{window_name}' | grep -qxF "$LABEL" \
+  || { echo "Error: no window named '$LABEL'" >&2; exit 1; }
+
+TARGET="$SESSION:=$LABEL.0"
+
+# --- Check staging dispatch ---
+source "$(dirname "${BASH_SOURCE[0]}")/lib-staging-check.sh"
+if _is_in_staging "$LABEL"; then
+  echo "Error: '$LABEL' is in staging dispatch (task $STAGING_TASK) — cannot checkpoint the placeholder." >&2
+  exit 1
+fi
+
+# --- Get agent CWD ---
+CWD=$(tmux display-message -t "$TARGET" -p '#{pane_current_path}' 2>/dev/null)
+[ -z "$CWD" ] && { echo "Error: cannot determine CWD for '$LABEL'" >&2; exit 1; }
+
+# --- Verify agent is idle ---
+# The input line, not a screen grep (lib-pane-idle.sh); waits
+# briefly so the redraw after a turn ends is not read as busy.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-pane-idle.sh"
+# Enter at kiro's trust dialog would trust the directory (v3-workspace-trust.md 6.4).
+_TD=0; pane_at_trust_dialog "$TARGET" || _TD=$?
+if [ "$_TD" -ne 1 ]; then
+  if [ "$_TD" -eq 0 ]; then
+    echo "Error: kiro-cli in '$LABEL' is asking to trust its workspace; not checkpointing" >&2
+  else
+    echo "Error: cannot read the pane of '$LABEL' to rule out kiro's trust dialog; not checkpointing" >&2
+  fi
+  exit 1
+fi
+if ! _pane_wait_idle "$TARGET"; then
+  echo "Error: agent '$LABEL' is busy. Wait for it to finish." >&2
+  exit 2  # distinct from failure (exit 1) — callers use this to distinguish skip vs fail
+fi
+
+# --- Step 1: Scrape full scrollback ---
+SCRAPE_FILE="$CWD/tmux-scrape-${DATETIME}.txt"
+tmux capture-pane -t "$TARGET" -p -S - > "$SCRAPE_FILE" 2>/dev/null
+echo "  scrape: $SCRAPE_FILE ($(wc -l < "$SCRAPE_FILE") lines)"
+
+# --- Step 2: Check for prompt text and save it ---
+PROMPT_TEXT=""
+PROMPT_FILE=""
+# The prompt line starts with › — extract any text after it on the last line
+LAST_LINE=$(tmux capture-pane -t "$TARGET" -p -S -1 2>/dev/null | tail -1)
+if [[ "$LAST_LINE" =~ ›[[:space:]]+(.*) ]]; then
+  CANDIDATE="${BASH_REMATCH[1]}"
+  # Filter out default prompt text
+  if [ -n "$CANDIDATE" ] && \
+     [[ "$CANDIDATE" != *"ask a question"* ]] && \
+     [[ "$CANDIDATE" != *"copy to clipboard"* ]]; then
+    PROMPT_TEXT="$CANDIDATE"
+    PROMPT_FILE="$CWD/prompt-text-${DATETIME}.txt"
+    # Strip control chars before saving (prevent injection roundtrip)
+    PROMPT_TEXT=$(printf '%s' "$PROMPT_TEXT" | tr -d '\000-\010\013-\037\177')
+    printf '%s' "$PROMPT_TEXT" > "$PROMPT_FILE"
+    echo "  prompt text saved: $PROMPT_FILE"
+    # Clear the prompt
+    tmux send-keys -t "$TARGET" C-u
+    sleep 0.3
+  fi
+fi
+
+# --- Step 3: Send /chat save ---
+CHECKPOINT_FILE="checkpoint-${DATETIME}.json"
+tmux send-keys -t "$TARGET" "/chat save $CHECKPOINT_FILE" Enter
+
+# --- Step 4: Wait for file to appear (up to 30s) ---
+FULL_PATH="$CWD/$CHECKPOINT_FILE"
+FOUND=0
+for i in $(seq 1 6); do
+  sleep 5
+  if [ -f "$FULL_PATH" ] && [ -s "$FULL_PATH" ]; then
+    SIZE=$(stat -c%s "$FULL_PATH" 2>/dev/null || stat -f%z "$FULL_PATH" 2>/dev/null || echo "0")
+    if [ "$SIZE" -gt 1024 ]; then
+      FOUND=1
+      break
+    fi
+  fi
+done
+
+# --- Step 5: Verify ---
+if [ "$FOUND" = "1" ]; then
+  echo "  checkpoint: $FULL_PATH ($(stat -c%s "$FULL_PATH" 2>/dev/null || stat -f%z "$FULL_PATH") bytes)"
+else
+  echo "Error: checkpoint file not found or too small after 30s: $FULL_PATH" >&2
+  # Restore prompt text if we cleared it
+  if [ -n "$PROMPT_TEXT" ]; then
+    printf '%s' "$PROMPT_TEXT" | tmux load-buffer -
+    tmux paste-buffer -t "$TARGET"
+    echo "  (prompt text restored)" >&2
+  fi
+  exit 1
+fi
+
+# --- Step 6: Restore prompt text if saved (paste without Enter) ---
+if [ -n "$PROMPT_TEXT" ]; then
+  # Strip control chars (prevent injection via crafted prompt content)
+  PROMPT_TEXT=$(printf '%s' "$PROMPT_TEXT" | tr -d '\000-\010\013-\037\177')
+  printf '%s' "$PROMPT_TEXT" | tmux load-buffer -
+  tmux paste-buffer -t "$TARGET"
+  echo "  prompt text restored (no Enter)"
+fi
+
+echo "Checkpointed $LABEL"

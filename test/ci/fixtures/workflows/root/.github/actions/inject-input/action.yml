@@ -1,0 +1,12 @@
+# Synthetic local composite action interpolating an input into run:.
+name: inject-input
+description: Synthetic composite action used by run-injection--composite-input.
+inputs:
+  title:
+    description: Caller-supplied text.
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash --noprofile --norc -eo pipefail -c "umask 022 && . {0}"
+      run: echo "${{ inputs.title }}"

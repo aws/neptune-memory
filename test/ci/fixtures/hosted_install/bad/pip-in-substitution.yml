@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: an unhashed pip install inside a command substitution
+name: pip-in-substitution
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "$(pip install requests)"

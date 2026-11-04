@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# bin/telemetry-install — Install cron/systemd timer for telemetry upload
+#
+# Installs a periodic job that runs bin/telemetry-upload every 5 minutes.
+# Follows the same pattern as bin/worker-install:
+# idempotent, crontab-safe (read-modify-write under flock), with
+# install/uninstall/status subcommands.
+#
+# Usage:
+#   bin/telemetry-install install    # default if no arg
+#   bin/telemetry-install uninstall
+#   bin/telemetry-install status
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_DIR="$(dirname "$SCRIPT_DIR")"
+UPLOADER="$SCRIPT_DIR/telemetry-upload"
+
+# NEPTUNE_GRAPH_ID is only required for 'install' — status/uninstall
+# just check crontab which doesn't need the graph ID.
+# Default to empty to avoid set -u failure before case dispatch.
+NEPTUNE_GRAPH_ID="${NEPTUNE_GRAPH_ID:-}"
+
+# ── Prerequisite checks (only for install, not status/uninstall) ─────
+# Moved inside case block — uninstall/status shouldn't
+# fail when the uploader binary is missing.
+
+# ── Build cron line ──────────────────────────────────────────────────
+#
+# Propagate PATH so the uploader can find python3, aws CLI, etc.
+# Propagate NEPTUNE_GRAPH_ID and optional env vars that the uploader
+# needs to discover JSONL files and authenticate to CloudWatch.
+# quote values to handle spaces (e.g. PATH, TELEMETRY_DIR)
+# Escape single quotes within values to prevent cron command injection:
+# replace ' with '\'' (end quote, escaped literal, reopen quote).
+_sq() { printf '%s' "$1" | sed "s/'/'\\\\''/g"; }
+ENVS="PATH='$(_sq "$PATH")' NEPTUNE_GRAPH_ID='$(_sq "$NEPTUNE_GRAPH_ID")'"
+[ -n "${NEPTUNE_ANALYTICS_ENDPOINT_URL:-}" ] && ENVS="$ENVS NEPTUNE_ANALYTICS_ENDPOINT_URL='$(_sq "$NEPTUNE_ANALYTICS_ENDPOINT_URL")'"
+[ -n "${NEPTUNE_MEMORY_AWS_PROFILE:-}" ]     && ENVS="$ENVS NEPTUNE_MEMORY_AWS_PROFILE='$(_sq "$NEPTUNE_MEMORY_AWS_PROFILE")'"
+[ -n "${AWS_DEFAULT_REGION:-}" ]             && ENVS="$ENVS AWS_DEFAULT_REGION='$(_sq "$AWS_DEFAULT_REGION")'"
+[ -n "${AWS_REGION:-}" ]                     && ENVS="$ENVS AWS_REGION='$(_sq "$AWS_REGION")'"
+# if neither env var is set, resolve from AWS CLI config
+# Use the named profile if set, so the resolved region matches the uploader's auth.
+if [ -z "${AWS_DEFAULT_REGION:-}" ] && [ -z "${AWS_REGION:-}" ]; then
+  _profile_flag=""
+  [ -n "${NEPTUNE_MEMORY_AWS_PROFILE:-}" ] && _profile_flag="--profile $NEPTUNE_MEMORY_AWS_PROFILE"
+  _cli_region=$(aws configure get region $_profile_flag 2>/dev/null || true)
+  [ -n "$_cli_region" ] && ENVS="$ENVS AWS_DEFAULT_REGION='$(_sq "$_cli_region")'"
+fi
+# propagate custom telemetry dir and login so uploader finds the right files
+[ -n "${NEPTUNE_MEMORY_TELEMETRY_DIR:-}" ]   && ENVS="$ENVS NEPTUNE_MEMORY_TELEMETRY_DIR='$(_sq "$NEPTUNE_MEMORY_TELEMETRY_DIR")'"
+[ -n "${NEPTUNE_MEMORY_USER_LOGIN:-}" ]      && ENVS="$ENVS NEPTUNE_MEMORY_USER_LOGIN='$(_sq "$NEPTUNE_MEMORY_USER_LOGIN")'"
+
+# Log to file for diagnostics. Truncate to last 200 lines on
+# every run to prevent unbounded growth (runs every 5 min via cron).
+# Quote paths to handle spaces in install path.
+LOG_FILE="$REPO_DIR/telemetry-upload.log"
+CRON_CMD="$ENVS python3 \"$UPLOADER\" >> \"$LOG_FILE\" 2>&1; tail -200 \"$LOG_FILE\" > \"$LOG_FILE.tmp\" && mv \"$LOG_FILE.tmp\" \"$LOG_FILE\""
+# Every 5 minutes
+# Escape % in the cron command — cron treats unescaped % as
+# newline, which silently truncates the command. PATH and URL env vars
+# can contain % from URL-encoding.
+CRON_CMD_ESCAPED=$(printf '%s' "$CRON_CMD" | sed 's/%/\\%/g')
+CRON_LINE="*/5 * * * * $CRON_CMD_ESCAPED"
+CRON_MARKER="# neptune-memory-telemetry-upload"
+
+echo "=== Neptune Memory Telemetry Upload Setup ==="
+echo "  Repo:     $REPO_DIR"
+echo "  Graph:    $NEPTUNE_GRAPH_ID"
+echo "  Uploader: $UPLOADER"
+echo "  Schedule: every 5 minutes"
+echo ""
+
+# ── Crontab helpers (same pattern as bin/worker-install) ─────────────
+#
+# The crontab is shared global state. Installing our line is a
+# read-modify-write that needs locking so concurrent managers don't
+# clobber each other.
+LOCK_DIR="${XDG_RUNTIME_DIR:-/tmp}/neptune-memory"
+mkdir -p "$LOCK_DIR"
+LOCK_FILE="$LOCK_DIR/crontab.lock"
+
+acquire_lock() {
+  if ! command -v flock >/dev/null 2>&1; then
+    echo "  note: flock unavailable — proceeding without a crontab lock" >&2
+    return 0
+  fi
+  exec 9>"$LOCK_FILE"
+  if ! flock -w 10 9; then
+    echo "✗ Another process is modifying the crontab (lock held on $LOCK_FILE)." >&2
+    echo "  Refusing to write — retry in a moment." >&2
+    exit 1
+  fi
+}
+
+# Read the current crontab into $CURRENT_CRONTAB. Distinguishes "user
+# has no crontab" (fine, empty) from any other failure (abort).
+read_crontab() {
+  local out err rc
+  err="$(mktemp)"
+  set +e
+  out="$(LC_ALL=C crontab -l 2>"$err")"
+  rc=$?
+  set -e
+  if [ $rc -ne 0 ]; then
+    if grep -qi "no crontab" "$err"; then
+      out=""
+    else
+      echo "✗ Refusing to modify the crontab: 'crontab -l' failed (exit $rc):" >&2
+      sed 's/^/    /' "$err" >&2
+      rm -f "$err"
+      exit 1
+    fi
+  fi
+  rm -f "$err"
+  CURRENT_CRONTAB="$out"
+}
+
+# Backup + write. Backs up under the user's data dir (not tmpfs).
+BACKUP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/neptune-memory/crontab-backups"
+
+write_crontab() {
+  local new="$1" backup
+  mkdir -p "$BACKUP_DIR"
+  chmod 700 "$BACKUP_DIR" 2>/dev/null || true
+  backup="$BACKUP_DIR/crontab.$(date -u +%Y%m%dT%H%M%S)-$$-$RANDOM"
+  if ! (umask 077 && printf '%s\n' "$CURRENT_CRONTAB" >"$backup"); then
+    echo "✗ Could not write a crontab backup to $backup — refusing to modify" >&2
+    echo "  the crontab without a recovery copy." >&2
+    exit 1
+  fi
+  if ! printf '%s\n' "$new" | crontab -; then
+    echo "✗ crontab install failed. Previous crontab saved at $backup" >&2
+    exit 1
+  fi
+  echo "  (previous crontab backed up to $backup)"
+}
+
+# ── Subcommands ──────────────────────────────────────────────────────
+
+case "${1:-install}" in
+  install)
+    if [ ! -f "$UPLOADER" ]; then
+      echo "✗ bin/telemetry-upload not found at $UPLOADER" >&2
+      echo "  The uploader must exist before installing the cron job." >&2
+      exit 1
+    fi
+    if ! command -v crontab >/dev/null 2>&1; then
+      echo "✗ crontab not found — cannot install the telemetry upload timer." >&2
+      echo "  Install cron (e.g. 'yum install cronie' / 'apt-get install cron'), or" >&2
+      echo "  run the uploader manually:" >&2
+      echo "    $UPLOADER" >&2
+      exit 1
+    fi
+    : "${NEPTUNE_GRAPH_ID:?Set NEPTUNE_GRAPH_ID for install}"
+    acquire_lock
+    read_crontab
+    # Drop any prior entry of ours, then append the current one.
+    KEPT="$(printf '%s\n' "$CURRENT_CRONTAB" | grep -v "$CRON_MARKER" || true)"
+    write_crontab "$(printf '%s\n%s\n' "$KEPT" "$CRON_LINE $CRON_MARKER" | sed '/^$/d')"
+    echo "✓ Cron installed (runs every 5 minutes)"
+    echo "  Log:    $REPO_DIR/telemetry-upload.log"
+    echo "  Verify: crontab -l | grep neptune-memory-telemetry"
+    ;;
+  uninstall)
+    acquire_lock
+    read_crontab
+    write_crontab "$(printf '%s\n' "$CURRENT_CRONTAB" | grep -v "$CRON_MARKER" || true)"
+    echo "✓ Cron removed"
+    ;;
+  status)
+    echo "Cron entry:"
+    crontab -l 2>/dev/null | grep "$CRON_MARKER" || echo "  (not installed)"
+    ;;
+  *)
+    echo "Usage: $0 {install|uninstall|status}" >&2
+    exit 1
+    ;;
+esac

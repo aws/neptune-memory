@@ -1,0 +1,11 @@
+# T144 fix-forward 2 hosted-install fixture: a here-doc fed to bash (default-deny, even with no installer)
+name: heredoc-bash-benign
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          bash <<EOS
+          echo hi
+          EOS

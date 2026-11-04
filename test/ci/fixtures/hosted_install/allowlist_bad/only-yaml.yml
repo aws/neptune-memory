@@ -1,0 +1,14 @@
+# wave-6 1c re-review round 3 (fix round 4): witness for the yaml rule
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          pip install foo
+        run: |
+          umask 022
+          echo ok

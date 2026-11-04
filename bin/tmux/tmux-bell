@@ -1,0 +1,71 @@
+#!/bin/bash
+# tmux-bell: Ring bell for a tmux window. --now fires immediately.
+# when the pane is idle. Pass --now to bypass and bell immediately.
+#
+# Usage: tmux-bell [--now] <window> [window ...]
+
+SESSION="${TMUX_BELL_SESSION:-work}"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/tmux-bell"
+umask 077
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+EXCLUDE="${TMUX_BELL_EXCLUDE:-}"
+mkdir -p "$STATE_DIR"
+chmod 700 "$STATE_DIR" 2>/dev/null || true
+[ -L "$STATE_DIR" ] && { echo "ERROR: $STATE_DIR is a symlink" >&2; exit 1; }
+
+# --- Diagnostic mode ---
+if [ "${1:-}" = "--test" ]; then
+  echo "Bell state dir: $STATE_DIR"
+  echo "Exists: $([ -d "$STATE_DIR" ] && echo yes || echo no)"
+  echo "Files: $(ls "$STATE_DIR" 2>/dev/null | wc -l)"
+  echo "---"
+  idx=$(tmux display-message -p '#{window_index}' 2>/dev/null || echo "?")
+  echo "Current window index: $idx"
+  if [ "$idx" != "?" ]; then
+    echo "Ringing bell on window $idx..."
+    date +%s > "$STATE_DIR/pending-$idx.tmp" && mv "$STATE_DIR/pending-$idx.tmp" "$STATE_DIR/pending-$idx"
+    printf '\a'
+    echo "✓ Bell fired. Check status bar for indicator."
+  else
+    echo "✗ Not inside tmux."
+  fi
+  exit 0
+fi
+
+NOW=0
+if [ "${1:-}" = "--now" ]; then NOW=1; shift; fi
+
+[ $# -eq 0 ] && { echo "Usage: tmux-bell [--now] <window> [window ...]" >&2; exit 1; }
+
+for arg in "$@"; do
+  if [[ "$arg" =~ ^[0-9]+$ ]]; then
+    idx="$arg"
+  else
+    idx=$(tmux list-windows -t "$SESSION" -F '#{window_index} #{window_name}' \
+      | awk -v name="$arg" 'tolower($2) == tolower(name) {print $1; exit}')
+    [[ "$idx" =~ ^[0-9]+$ ]] || { echo "No window matching '$arg'" >&2; continue; }
+  fi
+  [[ ",$EXCLUDE," == *",$idx,"* ]] && continue
+  # No bell, pending file or heat event for a window under dispatch
+  # (BellHeatMap_v1 D7); see tmux-bell-real.
+  [ -n "$(tmux show-option -wqv -t "$SESSION:$idx" @dispatch 2>/dev/null)" ] && continue
+
+  # Record heat event by stable ID (@nm_id window option, fallback to workspace.json label match)
+  _id=$(tmux show-option -w -t "$SESSION:$idx" @nm_id 2>/dev/null | awk '{print $2}')
+  if [ -z "$_id" ]; then
+    _name=$(tmux list-windows -t "$SESSION" -F '#{window_index} #{window_name}' \
+      | awk -v i="$idx" '$1==i {$1=""; print substr($0,2); exit}')
+    if [ -n "$_name" ]; then
+      WORKSPACE="${NEPTUNE_MEMORY_WORKSPACE:-$HOME/.neptune-memory/workspace.json}"
+      [ -f "$WORKSPACE" ] && _id=$(jq -r --arg n "$_name" '.windows[] | select(.label == $n) | .id // empty' "$WORKSPACE" 2>/dev/null)
+    fi
+  fi
+  [ -n "$_id" ] && [[ "$_id" =~ ^[a-zA-Z0-9_-]+$ ]] && flock "$STATE_DIR/heat.log.lock" bash -c 'printf "%s %s\n" "$1" "$2" >> "$3"' _ "$(date +%s)" "$_id" "$STATE_DIR/heat.log"
+
+  if [ "$NOW" = "1" ]; then
+    "$SCRIPT_DIR"/tmux-bell-real "$idx"
+  else
+    date +%s > "$STATE_DIR/pending-$idx.tmp" && mv "$STATE_DIR/pending-$idx.tmp" "$STATE_DIR/pending-$idx"
+  fi
+done
+

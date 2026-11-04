@@ -1,0 +1,10 @@
+# T139 hosted-install fixture: a reusable workflow (workflow_call) that installs
+# from PyPI.
+name: reusable
+on:
+  workflow_call:
+jobs:
+  r:
+    runs-on: ubuntu-latest
+    steps:
+      - run: uv sync

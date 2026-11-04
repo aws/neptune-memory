@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""Per-file count gate (R13, R12; design 5.5 and 7.4).
+
+Compares each registered file's executed count in a run with its
+``min_executed`` floor in ``tests/registry.toml``. A total that grows is never
+accepted on its own, because one file's growth can hide another's loss. A file
+may execute fewer cases than its floor only under:
+
+- a recorded disposition (``[file.disposition]``: superseded or parked), or
+- an unexpired, CODEOWNER-approved quarantine (``[file.quarantine]``), which
+  allows at most ``len(cases)`` fewer. An expired quarantine counts as a loss.
+
+At most 1% of floor cases and at most 3 files may be under an unexpired
+quarantine at once; above either cap the gate fails.
+
+The change rules against the base revision (a registered file leaves only
+with a ``[[removed]]`` reason, a floor drops only with a new
+``floor_reason``) are ``registry_lib.history_problems``; the gate applies them
+rather than restating them.
+
+A file whose count exceeds its floor is a ratchet candidate: ``ratchet_diff``
+returns the exact ``tests/registry.toml`` diff that raises each such floor to
+the observed count. The poster puts it in the standing ratchet issue; a human
+PR applies it.
+
+Usage::
+
+    tests/count_gate.py --counts counts.json [--registry tests/registry.toml]
+        [--shard ID] [--today YYYY-MM-DD] [--ratchet-diff out.diff] [--no-base]
+
+``counts.json`` maps a repo-relative path to its executed count, or null when
+the file failed to collect. Exit 0 pass, 1 gate failure, 2 usage error.
+"""
+
+import argparse
+import dataclasses
+import datetime
+import difflib
+import json
+import re
+import sys
+from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from tests import registry_lib  # noqa: E402
+else:
+    from . import registry_lib
+
+# Quarantine caps (design 5.5): at most 1% of cases and 3 files at once.
+QUARANTINE_CASE_PERCENT = 1
+QUARANTINE_MAX_FILES = 3
+
+_FLOOR_LINE = re.compile(r"^min_executed = (\d+)\s*$")
+_PATH_LINE = re.compile(r'^path = "([^"]+)"\s*$')
+_FILE_HEADER = "[[file]]"
+
+
+@dataclasses.dataclass
+class GateResult:
+    problems: list
+    warnings: list
+    # path -> (floor, executed) for files that executed more than their floor.
+    ratchet: dict
+
+    @property
+    def ok(self):
+        return not self.problems
+
+
+def _active(q, today):
+    # Active from since to expires, both inclusive: a quarantine still covers
+    # its last day, and one that has not started covers nothing (review T07-1).
+    return registry_lib.parse_date(q["since"]) <= today <= registry_lib.parse_date(q["expires"])
+
+
+def _valid_count(n):
+    # bool is an int subclass; a JSON true is not a count.
+    return isinstance(n, int) and not isinstance(n, bool) and n >= 0
+
+
+def gate(registry, counts, *, base=None, today=None, shard=None):
+    """Check one run's executed ``counts`` against ``registry``.
+
+    ``counts`` maps path -> executed count (None: failed to collect).
+    ``base`` is the base revision's registry for the change rules (None skips
+    them). ``today`` decides quarantine expiry (default: today, UTC).
+    ``shard`` restricts the floors checked to that shard's files; the
+    quarantine caps are always registry-wide.
+    """
+    today = today or datetime.datetime.now(datetime.timezone.utc).date()
+    problems = list(registry_lib.validate(registry, today=today))
+    if problems:
+        return GateResult(problems, [], {})
+    problems += registry_lib.history_problems(base, registry)
+    warnings, ratchet = new_disposition_warnings(base, registry), {}
+    files = registry_lib.entries(registry)
+    listed = {e["path"] for e in files}
+
+    for path in sorted(set(counts) - listed):
+        problems.append(f"{path}: executed in this run but has no registry entry; register it")
+
+    for e in files:
+        path, floor = e["path"], e["min_executed"]
+        if shard is not None and e.get("shard") != shard:
+            continue
+        if "disposition" in e:
+            continue
+        if path not in counts:
+            problems.append(f"{path}: no executed count in this run (floor {floor}); a file that "
+                            "did not run is a loss")
+            continue
+        got = counts[path]
+        if got is None:
+            problems.append(f"{path}: failed to collect (floor {floor}); counted as a loss")
+            continue
+        if not _valid_count(got):
+            problems.append(f"{path}: executed count {got!r} is not a non-negative integer")
+            continue
+        if got > floor:
+            ratchet[path] = (floor, got)
+            warnings.append(f"{path}: executed {got} > floor {floor} by {got - floor}; "
+                            "raise min_executed in tests/registry.toml")
+            continue
+        if got == floor:
+            continue
+        q = e.get("quarantine")
+        if q is None:
+            problems.append(f"{path}: executed {got} < min_executed {floor} with no disposition "
+                            "or quarantine")
+        elif registry_lib.parse_date(q["since"]) > today:
+            problems.append(f"{path}: executed {got} < min_executed {floor}; its quarantine "
+                            f"starts {q['since']}, so the drop counts as a loss")
+        elif not _active(q, today):
+            problems.append(f"{path}: executed {got} < min_executed {floor}; its quarantine "
+                            f"expired {q['expires']}, so the drop counts as a loss")
+        elif floor - got > len(q["cases"]):
+            problems.append(f"{path}: executed {got} < min_executed {floor}; the quarantine covers "
+                            f"{len(q['cases'])} case(s), the drop is {floor - got}")
+        else:
+            warnings.append(f"{path}: executed {got} < floor {floor}, covered by a quarantine "
+                            f"until {q['expires']}")
+
+    problems += cap_problems(registry, today)
+    return GateResult(problems, warnings, ratchet)
+
+
+def new_disposition_warnings(base, registry):
+    """Warnings for each disposition that is new or changed versus ``base``.
+
+    A disposition takes a file out of the floor check entirely, so one that
+    arrives in a change is surfaced for review rather than passing unseen
+    (wave-3 follow-up F6). No ``base``: nothing to compare, no warning.
+    """
+    if base is None:
+        return []
+    before = {e["path"]: e.get("disposition") for e in registry_lib.entries(base)}
+    warnings = []
+    for e in registry_lib.entries(registry):
+        d = e.get("disposition")
+        if d is None or before.get(e["path"]) == d:
+            continue
+        what = "changed" if before.get(e["path"]) is not None else "new"
+        warnings.append(f"{e['path']}: disposition {d.get('kind')!r} is {what} versus the base "
+                        "revision; its floor is not checked, so review it")
+    return warnings
+
+
+def cap_problems(registry, today):
+    """Problems if unexpired quarantines exceed 1% of floor cases or 3 files."""
+    files = registry_lib.entries(registry)
+    total = sum(e["min_executed"] for e in files)
+    active = [e for e in files if "quarantine" in e and _active(e["quarantine"], today)]
+    cases = sum(len(e["quarantine"]["cases"]) for e in active)
+    problems = []
+    if cases * 100 > total * QUARANTINE_CASE_PERCENT:
+        problems.append(f"{cases} quarantined cases exceed the cap of {QUARANTINE_CASE_PERCENT}% "
+                        f"of {total} floor cases")
+    if len(active) > QUARANTINE_MAX_FILES:
+        problems.append(f"{len(active)} files are quarantined; the cap is {QUARANTINE_MAX_FILES} files")
+    return problems
+
+
+def apply_ratchet(text, ratchet):
+    """``text`` (a registry.toml) with each ratchet path's floor raised.
+
+    ``ratchet`` maps path -> (floor, executed). Only the ``min_executed`` line
+    of that path's ``[[file]]`` block changes. Raises ValueError for an
+    unknown path, a floor that does not match the text, or a lowering.
+    """
+    lines = text.splitlines(keepends=True)
+    pending = dict(ratchet)
+    current = None
+    for i, line in enumerate(lines):
+        stripped = line.rstrip("\n")
+        if stripped == _FILE_HEADER:
+            current = None
+            continue
+        m = _PATH_LINE.match(stripped)
+        if m:
+            current = m.group(1)
+            continue
+        m = _FLOOR_LINE.match(stripped)
+        if m and current in pending:
+            old, new = pending.pop(current)
+            if int(m.group(1)) != old:
+                raise ValueError(f"{current}: floor in the text is {m.group(1)}, expected {old}")
+            if new <= old:
+                raise ValueError(f"{current}: a ratchet only raises a floor ({old} -> {new})")
+            lines[i] = f"min_executed = {new}\n"
+            current = None
+    if pending:
+        raise ValueError(f"no [[file]] block with a min_executed line for: {sorted(pending)}")
+    return "".join(lines)
+
+
+def ratchet_diff(text, ratchet, path="tests/registry.toml"):
+    """The exact unified diff raising each ratchet floor; "" when nothing grew."""
+    if not ratchet:
+        return ""
+    new = apply_ratchet(text, ratchet)
+    return "".join(difflib.unified_diff(
+        text.splitlines(keepends=True), new.splitlines(keepends=True),
+        fromfile=f"a/{path}", tofile=f"b/{path}"))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Per-file count gate against tests/registry.toml.")
+    ap.add_argument("--counts", required=True, help="JSON map of path -> executed count (null: failed)")
+    ap.add_argument("--registry", default=str(registry_lib.REGISTRY_PATH))
+    ap.add_argument("--shard", help="check only this shard's files")
+    ap.add_argument("--today", help="date for quarantine expiry, YYYY-MM-DD (default: today UTC)")
+    ap.add_argument("--ratchet-diff", help="write the floor-raising registry diff to this file")
+    ap.add_argument("--no-base", action="store_true",
+                    help="skip the change rules against the base revision")
+    args = ap.parse_args(argv)
+    try:
+        today = registry_lib.parse_date(args.today) if args.today else None
+        counts = json.loads(Path(args.counts).read_text(encoding="utf-8"))
+        if not isinstance(counts, dict):
+            raise ValueError("counts must be a JSON object")
+        text = Path(args.registry).read_text(encoding="utf-8")
+        registry = registry_lib.load(args.registry)
+    except (OSError, ValueError) as exc:
+        print(f"count gate: {exc}", file=sys.stderr)
+        return 2
+    base = None
+    if not args.no_base:
+        try:
+            _label, base = registry_lib.base_registry(Path(args.registry).resolve().parents[1])
+        except RuntimeError as exc:
+            # The change rules must run; no base is a failure, not a pass.
+            print(f"count gate: {exc}", file=sys.stderr)
+            return 2
+    result = gate(registry, counts, base=base, today=today, shard=args.shard)
+    for w in result.warnings:
+        print(f"warning: {w}")
+    for p in result.problems:
+        print(f"FAIL: {p}")
+    if args.ratchet_diff:
+        try:
+            diff = ratchet_diff(text, result.ratchet)
+        except ValueError as exc:
+            # The registry text has no canonical ``min_executed = N`` line to
+            # raise: a usage error, reported without a traceback (F6).
+            print(f"count gate: cannot write the ratchet diff: {exc}", file=sys.stderr)
+            return 2
+        Path(args.ratchet_diff).write_text(diff, encoding="utf-8")
+    print("count gate: " + ("PASS" if result.ok else f"FAIL ({len(result.problems)} problem(s))"))
+    return 0 if result.ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

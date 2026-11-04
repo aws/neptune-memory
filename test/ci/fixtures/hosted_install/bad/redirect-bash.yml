@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: a script fed to bash on stdin by a redirection
+name: redirect-bash
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          bash < ci/x.sh

@@ -1,0 +1,17 @@
+{
+  "schema": "nm-harness-parity-report/1",
+  "side": "github",
+  "lane": "trusted",
+  "mode": "smoke",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "run": "fixture-github-trusted-smoke",
+  "files": [
+    {
+      "path": "test/test_kcli.py",
+      "harness": "kiro-cli",
+      "case_ids": [
+        "test/test_kcli.py::test_c1"
+      ]
+    }
+  ]
+}

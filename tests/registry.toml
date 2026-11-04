@@ -1,0 +1,4104 @@
+# Test registry: one entry per test file in the tree (design 5.5 "One registry").
+#
+# Lane selections, trusted-lane shards and the build-fleet selection are generated
+# from this file. min_executed is the per-file floor of the count gate: a
+# file executing fewer cases fails unless its entry records a disposition.
+# A file is registered with its current collected count as its floor and
+# baseline = "new". Raising a floor is a reviewed change; lowering one needs a
+# new floor_reason. A registered file leaves only with a [[removed]] record
+# (path, reason) added in the same change; a rename is a removal plus a new
+# registration. A file no lane runs yet says why in unscheduled.
+# Schema: tests/registry.schema.json. Checks: tests/registry_lib.py.
+
+schema_version = 1
+baseline_run = "nm-20261027-181527-dbf192a2"
+
+# Test roots: every directory that holds test files directly. A test file's
+# own directory must be a root here or in the internal registry
+# (edition/test/registry.internal.toml, not in the public tree); roots are not
+# recursive, so a test in a new directory fails until the directory is added.
+# hosted: the roots the hosted test-roots workflow runs whole.
+[roots]
+paths = [
+  "bin/tmux",
+  "integrations/kirocrew/test",
+  "test",
+  "test/ci",
+  "test/edition_contract",
+]
+hosted = ["test/ci", "test/edition_contract"]
+
+[[file]]
+path = "bin/tmux/test-agent-iri.sh"
+lane = "H/T"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 63
+baseline = "static"
+
+[[file]]
+path = "bin/tmux/test-agent-scope.sh"
+lane = "H/T"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 48
+baseline = "static"
+
+[[file]]
+path = "bin/tmux/test-bell-age.sh"
+lane = "H"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 20
+baseline = "static"
+
+[[file]]
+path = "bin/tmux/test-bell-check.sh"
+lane = "H"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 57
+baseline = "static"
+
+[[file]]
+path = "bin/tmux/test-bell-color.sh"
+lane = "H"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 4
+baseline = "static"
+
+[[file]]
+path = "bin/tmux/test-bell-real.sh"
+lane = "H"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 40
+baseline = "static"
+
+[[file]]
+path = "bin/tmux/test-bell-toggle.sh"
+lane = "H"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 5
+baseline = "static"
+
+[[file]]
+path = "bin/tmux/test-bell.sh"
+lane = "H"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 12
+baseline = "static"
+
+[[file]]
+path = "bin/tmux/test-dispatch-lands-clear.sh"
+lane = "H"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 35
+baseline = "static"
+
+[[file]]
+path = "bin/tmux/test-dispatch-split.sh"
+lane = "H"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 35
+baseline = "static"
+
+[[file]]
+path = "bin/tmux/test-dispatch.sh"
+lane = "H"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 15
+baseline = "static"
+
+[[file]]
+path = "bin/tmux/test-heat.sh"
+lane = "H"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 13
+baseline = "static"
+
+[[file]]
+path = "bin/tmux/test-human-active.sh"
+lane = "H"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 17
+baseline = "static"
+
+[[file]]
+path = "bin/tmux/test-install.sh"
+lane = "H"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 17
+baseline = "static"
+
+[[file]]
+path = "bin/tmux/test-lifecycle.sh"
+lane = "H"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 22
+baseline = "static"
+
+[[file]]
+path = "bin/tmux/test-pane-idle.sh"
+lane = "H"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 28
+baseline = "static"
+
+[[file]]
+path = "bin/tmux/test-park.sh"
+lane = "H"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 49
+baseline = "static"
+
+[[file]]
+path = "bin/tmux/test-setup.sh"
+lane = "H"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 7
+baseline = "static"
+
+[[file]]
+path = "bin/tmux/test-staging-dispatch.sh"
+lane = "H"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 28
+baseline = "static"
+
+[[file]]
+path = "bin/tmux/test-template.sh"
+lane = "H"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 11
+baseline = "static"
+
+[[file]]
+path = "bin/tmux/test-window.sh"
+lane = "H"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 39
+baseline = "static"
+
+[[file]]
+path = "bin/tmux/test-workspace-trust-live.sh"
+lane = "H"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 5
+baseline = "static"
+
+[[file]]
+path = "bin/tmux/test-workspace-trust.sh"
+lane = "H"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 91
+baseline = "static"
+
+[[file]]
+path = "integrations/kirocrew/test/test_admin.py"
+lane = "H/I"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 113
+floor_reason = "60 internal sign-in, install-tool, build-tool and provider cases moved to the internal edition (19 R19b, 41 E3 host_tooling)"
+baseline = "static"
+
+[[file]]
+path = "integrations/kirocrew/test/test_admin_host_tooling.py"
+lane = "H/I"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 36
+baseline = "new"
+
+[[file]]
+path = "integrations/kirocrew/test/test_app_extensions.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 21
+baseline = "new"
+
+[[file]]
+path = "integrations/kirocrew/test/test_app_reload.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 5
+baseline = "static"
+
+[[file]]
+path = "integrations/kirocrew/test/test_capture_optout_matrix.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 14
+baseline = "static"
+
+[[file]]
+path = "integrations/kirocrew/test/test_checkout_version.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 8
+baseline = "static"
+
+[[file]]
+path = "integrations/kirocrew/test/test_e2e_isolated.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 36
+floor_reason = "7 bootstrap CLI cases moved to the internal edition (E6)"
+baseline = "static"
+
+[[file]]
+path = "integrations/kirocrew/test/test_hook_swap_safety.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 15
+baseline = "static"
+
+[[file]]
+path = "integrations/kirocrew/test/test_kirocrew_app.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 243
+floor_reason = "7 internal profile-discovery cases moved to the internal edition (E3)"
+baseline = "static"
+
+[[file]]
+path = "integrations/kirocrew/test/test_ledger.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 68
+baseline = "static"
+
+[[file]]
+path = "integrations/kirocrew/test/test_manifest.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 55
+floor_reason = "24 project-bootstrap cases moved to the internal edition (E6)"
+baseline = "static"
+
+[[file]]
+path = "integrations/kirocrew/test/test_public_install_path.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 5
+baseline = "new"
+
+[[file]]
+path = "integrations/kirocrew/test/test_mcp_degraded.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 3
+baseline = "new"
+
+[[file]]
+path = "integrations/kirocrew/test/test_mcp_catalog_detect.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 80
+baseline = "static"
+
+[[file]]
+path = "integrations/kirocrew/test/test_mcp_catalog_edition.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 13
+baseline = "new"
+
+[[file]]
+path = "integrations/kirocrew/test/test_mcp_servers.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 115
+baseline = "static"
+
+[[file]]
+path = "integrations/kirocrew/test/test_mcp_shim_session.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 33
+baseline = "static"
+
+[[file]]
+path = "integrations/kirocrew/test/test_nm_agents_only.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 22
+baseline = "static"
+
+[[file]]
+path = "integrations/kirocrew/test/test_nmcore_edition.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 6
+baseline = "new"
+
+[[file]]
+path = "integrations/kirocrew/test/test_nmcore_edition_app_root.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 5
+baseline = "new"
+
+[[file]]
+path = "integrations/kirocrew/test/test_skill_drift.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 11
+baseline = "static"
+
+[[file]]
+path = "integrations/kirocrew/test/test_supervisor_mgmt.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 89
+baseline = "static"
+
+[[file]]
+path = "integrations/kirocrew/test/test_tool_capture_setting.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 9
+baseline = "static"
+
+[[file]]
+path = "integrations/kirocrew/test/test_tool_spool_isolation.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 9
+baseline = "static"
+
+[[file]]
+path = "integrations/kirocrew/test/test_ui_page.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 34
+floor_reason = "3 project-bootstrap guide cases moved to the internal edition (E6)"
+baseline = "static"
+
+[[file]]
+path = "integrations/kirocrew/test/test_wiring_multi.py"
+lane = "H?"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 116
+baseline = "static"
+
+[[file]]
+path = "test/_batch1_tests.py"
+lane = "H"
+shard = "nm-shard-3"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 11
+baseline = "fargate"
+
+[[file]]
+path = "test/_batch2_tests.py"
+lane = "T"
+shard = "nm-shard-3"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 4
+baseline = "fargate"
+
+[[file]]
+path = "test/_batch3_tests.py"
+lane = "H"
+shard = "nm-shard-4"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 7
+baseline = "fargate"
+
+[[file]]
+path = "test/_batch4_tests.py"
+lane = "H"
+shard = "nm-shard-1"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 10
+baseline = "fargate"
+
+[[file]]
+path = "test/_batch56_tests.py"
+lane = "T"
+shard = "nm-shard-5"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 41
+baseline = "fargate"
+
+[[file]]
+path = "test/_batch7_tests.py"
+lane = "T"
+shard = "nm-shard-3"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 7
+baseline = "fargate"
+
+[[file]]
+path = "test/_batch8_path_episode_tests.py"
+lane = "H"
+shard = "nm-shard-6"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 24
+baseline = "fargate"
+
+[[file]]
+path = "test/ci/test_count_gate.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 44
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_execution_proof_shard.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 65
+floor_reason = "6 Fargate-lane cases moved to the internal edition; 2 R2 cases added (T140)"
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_execution_proof_test_all.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 20
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_governance_files.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 16
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_harness_guard_per_lane.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 8
+floor_reason = "2 run-shard lane cases moved to the internal edition (run-shard.py is not exported)"
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_integration_files_are_pytest.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 28
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_registry_schema.py"
+lane = "H"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 47
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_test_roots.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 12
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_tools_lock.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 9
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_trusted_triggers.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 4
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_workflow_hardening.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 8
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_workflow_policy.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 84
+baseline = "new"
+
+[[file]]
+path = "test/edition_contract/test_contract_suite.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 27
+baseline = "new"
+
+[[file]]
+path = "test/test_000_install.py"
+lane = "H"
+shard = "nm-shard-4"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 1
+baseline = "fargate"
+
+[[file]]
+path = "test/test_010_tool_coverage.py"
+lane = "H"
+shard = "nm-shard-2"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 8
+baseline = "fargate"
+
+[[file]]
+path = "test/test_020_ltm.py"
+lane = "T"
+shard = "nm-shard-1"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 237
+baseline = "fargate"
+
+[[file]]
+path = "test/test_025_resource_versioning.py"
+lane = "T"
+shard = "nm-shard-5"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "patched"
+min_executed = 41
+baseline = "fargate"
+
+[[file]]
+path = "test/test_030_constraint_decision_versioning.py"
+lane = "T"
+shard = "nm-shard-5"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 26
+baseline = "fargate"
+
+[[file]]
+path = "test/test_030_edge_ops.py"
+lane = "T"
+shard = "nm-shard-7"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 63
+baseline = "fargate"
+
+[[file]]
+path = "test/test_031_ve_signature_promotion.py"
+lane = "T"
+shard = "nm-shard-3"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "patched"
+min_executed = 38
+baseline = "fargate"
+
+[[file]]
+path = "test/test_035_worker.py"
+lane = "T"
+shard = "nm-shard-7"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 37
+baseline = "fargate"
+
+[[file]]
+path = "test/test_036_worker_obs.py"
+lane = "T"
+shard = "nm-shard-7"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 8
+baseline = "fargate"
+
+[[file]]
+path = "test/test_037_worker_retry.py"
+lane = "T"
+shard = "nm-shard-5"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 8
+baseline = "fargate"
+
+[[file]]
+path = "test/test_038_future_semantics.py"
+lane = "T"
+shard = "nm-shard-3"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 7
+baseline = "fargate"
+
+[[file]]
+path = "test/test_039_dag_frontier.py"
+lane = "T"
+shard = "nm-shard-2"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 66
+baseline = "fargate"
+
+[[file]]
+path = "test/test_040_ibis_depth.py"
+lane = "T"
+shard = "nm-shard-7"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 22
+baseline = "fargate"
+
+[[file]]
+path = "test/test_050_people_focus.py"
+lane = "T"
+shard = "nm-shard-3"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 71
+baseline = "fargate"
+
+[[file]]
+path = "test/test_060_scenario.py"
+lane = "T"
+shard = "nm-shard-6"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 61
+baseline = "fargate"
+
+[[file]]
+path = "test/test_070_readme_scenario.py"
+lane = "T"
+shard = "nm-shard-6"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 26
+baseline = "fargate"
+
+[[file]]
+path = "test/test_080_hooks_kiro_cli.py"
+lane = "T"
+shard = "nm-shard-3"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 7
+baseline = "fargate"
+
+[[file]]
+path = "test/test_081_hooks_claude_code.py"
+lane = "T"
+shard = "nm-shard-4"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 4
+baseline = "fargate"
+
+[[file]]
+path = "test/test_085_deployment.py"
+lane = "T"
+shard = "nm-shard-6"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 44
+baseline = "fargate"
+
+[[file]]
+path = "test/test_090_acid.py"
+lane = "T"
+shard = "nm-shard-6"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 30
+baseline = "fargate"
+
+[[file]]
+path = "test/test_091_audit.py"
+lane = "H/T"
+shard = "nm-shard-4"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 33
+baseline = "fargate"
+
+[[file]]
+path = "test/test_095_atomic_batch.py"
+lane = "T"
+shard = "nm-shard-4"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 17
+baseline = "fargate"
+
+[[file]]
+path = "test/test_096_decision_provenance.py"
+lane = "T"
+shard = "nm-shard-4"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 33
+baseline = "fargate"
+
+[[file]]
+path = "test/test_097_conflict_retry.py"
+lane = "T"
+shard = "nm-shard-10a"
+harness = "kiro-cli"
+kiro_auth = true
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 26
+baseline = "fargate"
+
+[[file]]
+path = "test/test_098_dispatch_provenance.py"
+lane = "T"
+shard = "nm-shard-10b"
+harness = "kiro-cli"
+kiro_auth = true
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 9
+baseline = "fargate"
+
+[[file]]
+path = "test/test_099_lifecycle_timestamps.py"
+lane = "T"
+shard = "nm-shard-10b"
+harness = "kiro-cli"
+kiro_auth = true
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 8
+baseline = "fargate"
+
+[[file]]
+path = "test/test_100_s3.py"
+lane = "T"
+shard = "nm-shard-6"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "patched"
+min_executed = 19
+baseline = "fargate"
+
+[[file]]
+path = "test/test_110_integration_kiro_cli.py"
+lane = "T"
+shard = "nm-shard-10b"
+harness = "kiro-cli"
+kiro_auth = true
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 5
+baseline = "fargate"
+
+[[file]]
+path = "test/test_111_tooltrap_integration.py"
+lane = "T"
+shard = "nm-shard-10a"
+harness = "kiro-cli"
+kiro_auth = true
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 8
+baseline = "fargate"
+
+[[file]]
+path = "test/test_112_integration_claude_code.py"
+lane = "T"
+shard = "nm-shard-10c"
+harness = "claude-code"
+kiro_auth = false
+supervisor = false
+needs_claude = true
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 3
+baseline = "static"
+
+[[file]]
+path = "test/test_120_web.py"
+lane = "T"
+shard = "nm-shard-3"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 42
+baseline = "fargate"
+
+[[file]]
+path = "test/test_130_episodes.py"
+lane = "T"
+shard = "nm-shard-2"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 16
+baseline = "fargate"
+
+[[file]]
+path = "test/test_140_episode_index.py"
+lane = "T"
+shard = "nm-shard-1"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 11
+baseline = "fargate"
+
+[[file]]
+path = "test/test_150_telemetry_unit.py"
+lane = "T"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 26
+baseline = "fargate"
+
+[[file]]
+path = "test/test_151_telemetry_decorator.py"
+lane = "T"
+shard = "nm-shard-8a"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 14
+baseline = "fargate"
+
+[[file]]
+path = "test/test_152_telemetry_upload.py"
+lane = "T"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 8
+baseline = "fargate"
+
+[[file]]
+path = "test/test_153_telemetry_scenario.py"
+lane = "T"
+shard = "nm-shard-8c"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 31
+baseline = "fargate"
+
+[[file]]
+path = "test/test_autosde_fixes.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 5
+baseline = "fargate"
+
+[[file]]
+path = "test/test_await_backoff.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 7
+baseline = "fargate"
+
+[[file]]
+path = "test/test_bin_setup_bridge_hooks.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 24
+baseline = "fargate"
+
+[[file]]
+path = "test/test_bin_setup_cron.py"
+lane = "H"
+shard = "nm-shard-7"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 13
+baseline = "fargate"
+
+[[file]]
+path = "test/test_bin_setup_daemon.py"
+lane = "H"
+shard = "nm-shard-8a"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 72
+baseline = "fargate"
+
+[[file]]
+path = "test/test_bin_setup_global_agents.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 29
+baseline = "fargate"
+
+[[file]]
+path = "test/test_bin_setup_kiro_memory.py"
+lane = "H"
+shard = "nm-shard-7"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 36
+baseline = "fargate"
+
+[[file]]
+path = "test/test_bin_setup_kiro_memory_real.py"
+lane = "H"
+shard = "nm-shard-7"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 15
+baseline = "fargate"
+
+[[file]]
+path = "test/test_capture_cli.py"
+lane = "H"
+shard = "nm-shard-8c"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 42
+baseline = "fargate"
+
+[[file]]
+path = "test/test_check_destructive.py"
+lane = "H"
+shard = "nm-shard-2"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 149
+baseline = "fargate"
+
+[[file]]
+path = "test/test_claude_parity.py"
+lane = "H"
+shard = "nm-shard-4"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 301
+baseline = "static"
+
+[[file]]
+path = "test/test_compress_dotted_name.py"
+lane = "H"
+shard = "nm-shard-8d"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 6
+baseline = "fargate"
+
+[[file]]
+path = "test/test_config.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 63
+baseline = "fargate"
+
+[[file]]
+path = "test/test_context_cli.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 30
+floor_reason = "1 bootstrap-launcher case moved to the internal edition (E6)"
+baseline = "fargate"
+
+[[file]]
+path = "test/test_context_scope.py"
+lane = "T"
+shard = "nm-shard-9d"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 16
+baseline = "fargate"
+
+[[file]]
+path = "test/test_credential_isolation.py"
+lane = "H?"
+shard = "nm-shard-5"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 16
+baseline = "fargate"
+
+[[file]]
+path = "test/test_credential_seam.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 9
+baseline = "new"
+
+[[file]]
+path = "test/test_cron_guard.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 4
+baseline = "fargate"
+
+[[file]]
+path = "test/test_decompose.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 25
+baseline = "fargate"
+
+[[file]]
+path = "test/test_decompose_integ.py"
+lane = "T"
+shard = "nm-shard-5"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 10
+baseline = "fargate"
+
+[[file]]
+path = "test/test_dispatch_gen.py"
+lane = "T"
+shard = "nm-shard-7"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 10
+baseline = "fargate"
+
+[[file]]
+path = "test/test_dispatch_queue_scoping.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 5
+baseline = "fargate"
+
+[[file]]
+path = "test/test_display_name.py"
+lane = "H/T"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 31
+baseline = "fargate"
+
+[[file]]
+path = "test/test_dual_backend.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 17
+baseline = "fargate"
+
+[[file]]
+path = "test/test_edition_contract.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 44
+baseline = "new"
+
+[[file]]
+path = "test/test_edition_runtime.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 18
+baseline = "new"
+
+[[file]]
+path = "test/test_endpoint_cache.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 33
+baseline = "fargate"
+
+[[file]]
+path = "test/test_episode_create_storage_mode.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 4
+baseline = "fargate"
+
+[[file]]
+path = "test/test_episode_fulltext.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 20
+baseline = "static"
+
+[[file]]
+path = "test/test_episode_index_client.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 7
+baseline = "fargate"
+
+[[file]]
+path = "test/test_episode_index_integration.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 32
+baseline = "fargate"
+
+[[file]]
+path = "test/test_episode_index_lifecycle.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 7
+baseline = "fargate"
+
+[[file]]
+path = "test/test_episode_index_normalize.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 5
+baseline = "fargate"
+
+[[file]]
+path = "test/test_episode_index_query.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 45
+baseline = "fargate"
+
+[[file]]
+path = "test/test_episode_index_symlink.py"
+lane = "H"
+shard = "nm-shard-7"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 1
+baseline = "fargate"
+
+[[file]]
+path = "test/test_episode_index_uds_security.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 5
+baseline = "fargate"
+
+[[file]]
+path = "test/test_episode_search_since_until.py"
+lane = "T"
+shard = "nm-shard-6"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 7
+baseline = "fargate"
+
+[[file]]
+path = "test/test_episode_storage_default.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 2
+baseline = "fargate"
+
+[[file]]
+path = "test/test_expand_frontier.py"
+lane = "T"
+shard = "nm-shard-7"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 13
+baseline = "fargate"
+
+[[file]]
+path = "test/test_game_day_live_dispatch.py"
+lane = "T"
+shard = "nm-shard-10b"
+harness = "kiro-cli"
+kiro_auth = true
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 16
+baseline = "fargate"
+
+[[file]]
+path = "test/test_global_procedures.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 28
+baseline = "fargate"
+
+[[file]]
+path = "test/test_graphquery_audit.py"
+lane = "H"
+shard = "nm-shard-8c"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 25
+baseline = "fargate"
+
+[[file]]
+path = "test/test_graphsearch_empty_query.py"
+lane = "T"
+shard = "nm-shard-6"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 7
+baseline = "fargate"
+
+[[file]]
+path = "test/test_graphsearch_max_text_length.py"
+lane = "T"
+shard = "nm-shard-2"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 5
+baseline = "fargate"
+
+[[file]]
+path = "test/test_graphsearch_scope_fix.py"
+lane = "T"
+shard = "nm-shard-6"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 7
+baseline = "fargate"
+
+[[file]]
+path = "test/test_graphsearch_since_until.py"
+lane = "T"
+shard = "nm-shard-2"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 8
+baseline = "fargate"
+
+[[file]]
+path = "test/test_hang_watchdog.py"
+lane = "H"
+shard = "nm-shard-8d"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 11
+baseline = "fargate"
+
+[[file]]
+path = "test/test_hooks_kiro_cli_subprocess.py"
+lane = "T"
+shard = "nm-shard-7"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 9
+baseline = "fargate"
+
+[[file]]
+path = "test/test_hooks_telemetry_epic.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 12
+baseline = "fargate"
+
+[[file]]
+path = "test/test_host_capture_toolactions.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 68
+baseline = "fargate"
+
+[[file]]
+path = "test/test_human_active_heat_reset.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 3
+baseline = "fargate"
+
+[[file]]
+path = "test/test_jsonld_uri_property_validation.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 14
+baseline = "fargate"
+
+[[file]]
+path = "test/test_kiro_live_dispatch.py"
+lane = "T"
+shard = "nm-shard-10b"
+harness = "kiro-cli"
+kiro_auth = true
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 4
+baseline = "fargate"
+
+[[file]]
+path = "test/test_kirocrew_shim_real_server.py"
+lane = "H"
+shard = "nm-shard-8d"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 1
+baseline = "fargate"
+
+[[file]]
+path = "test/test_kirocrew_suite.py"
+lane = "H?"
+shard = "nm-shard-8b"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 1383
+baseline = "fargate"
+
+[[file]]
+path = "test/test_launch_command.py"
+lane = "H"
+shard = "nm-shard-8d"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 66
+baseline = "fargate"
+
+[[file]]
+path = "test/test_live_dispatch.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 5
+baseline = "fargate"
+
+[[file]]
+path = "test/test_mca_critic_proc.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 53
+baseline = "fargate"
+
+[[file]]
+path = "test/test_mca_inject.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 46
+baseline = "fargate"
+
+[[file]]
+path = "test/test_mca_outcome.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 30
+baseline = "fargate"
+
+[[file]]
+path = "test/test_mca_output_steering.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 87
+baseline = "fargate"
+
+[[file]]
+path = "test/test_mca_setup_integ.py"
+lane = "T"
+shard = "nm-shard-7"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 5
+baseline = "fargate"
+
+[[file]]
+path = "test/test_mca_staging.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 54
+baseline = "fargate"
+
+[[file]]
+path = "test/test_merge_results.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 16
+baseline = "fargate"
+
+[[file]]
+path = "test/test_model_01.py"
+lane = "H"
+shard = "nm-shard-8d"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 2
+baseline = "fargate"
+
+[[file]]
+path = "test/test_named_agent_engine.py"
+lane = "H"
+shard = "nm-shard-8d"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 14
+baseline = "fargate"
+
+[[file]]
+path = "test/test_named_worker.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 21
+baseline = "fargate"
+
+[[file]]
+path = "test/test_named_worker_integ.py"
+lane = "T"
+shard = "nm-shard-8c"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 6
+baseline = "fargate"
+
+[[file]]
+path = "test/test_nm_run_state.py"
+lane = "H"
+shard = "nm-shard-7"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 11
+baseline = "fargate"
+
+[[file]]
+path = "test/test_onto_characterize.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 35
+baseline = "fargate"
+
+[[file]]
+path = "test/test_onto_reclassify.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 41
+baseline = "fargate"
+
+[[file]]
+path = "test/test_onto_subcommands.py"
+lane = "H"
+shard = "nm-shard-8c"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 40
+baseline = "fargate"
+
+[[file]]
+path = "test/test_placeholder.py"
+lane = "H?"
+shard = "nm-shard-8c"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 8
+baseline = "fargate"
+
+[[file]]
+path = "test/test_procedure_run_integ.py"
+lane = "T"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 20
+baseline = "static"
+
+[file.disposition]
+kind = "superseded"
+reason = "Split into six files so the cases run on parallel shards; the split files carry every case."
+superseded_by = [
+  "test/test_procedure_run_integ_schema.py",
+  "test/test_procedure_run_integ_pipeline.py",
+  "test/test_procedure_run_integ_pr18.py",
+  "test/test_procedure_run_integ_pr19.py",
+  "test/test_procedure_run_integ_pr20.py",
+  "test/test_procedure_run_integ_scope.py",
+]
+
+[[file]]
+path = "test/test_procedure_run_integ_pipeline.py"
+lane = "T"
+shard = "nm-shard-9a"
+harness = "kiro-cli"
+kiro_auth = false
+supervisor = true
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 7
+baseline = "fargate"
+
+[[file]]
+path = "test/test_procedure_run_integ_pr18.py"
+lane = "T"
+shard = "nm-shard-9c1"
+harness = "kiro-cli"
+kiro_auth = false
+supervisor = true
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 3
+baseline = "fargate"
+
+[[file]]
+path = "test/test_procedure_run_integ_pr19.py"
+lane = "T"
+shard = "nm-shard-9c2"
+harness = "kiro-cli"
+kiro_auth = false
+supervisor = true
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 3
+baseline = "fargate"
+
+[[file]]
+path = "test/test_procedure_run_integ_pr20.py"
+lane = "T"
+shard = "nm-shard-9c3"
+harness = "kiro-cli"
+kiro_auth = false
+supervisor = true
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 3
+baseline = "fargate"
+
+[[file]]
+path = "test/test_procedure_run_integ_schema.py"
+lane = "T"
+shard = "nm-shard-9d"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 8
+baseline = "fargate"
+
+[[file]]
+path = "test/test_procedure_run_integ_scope.py"
+lane = "T"
+shard = "nm-shard-9b"
+harness = "kiro-cli"
+kiro_auth = false
+supervisor = true
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 6
+baseline = "fargate"
+
+[[file]]
+path = "test/test_procedure_signature.py"
+lane = "T"
+shard = "nm-shard-7"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 14
+baseline = "fargate"
+
+[[file]]
+path = "test/test_process_name.py"
+lane = "H?"
+shard = "nm-shard-8c"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 5
+baseline = "fargate"
+
+[[file]]
+path = "test/test_procinfo.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 21
+baseline = "fargate"
+
+[[file]]
+path = "test/test_prov_attribution_walk.py"
+lane = "T"
+shard = "nm-shard-8d"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 1
+baseline = "fargate"
+
+[[file]]
+path = "test/test_prov_frontier.py"
+lane = "H"
+shard = "nm-shard-8d"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 8
+baseline = "fargate"
+
+[[file]]
+path = "test/test_prov_submit.py"
+lane = "H"
+shard = "nm-shard-8d"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 15
+baseline = "fargate"
+
+[[file]]
+path = "test/test_query_read_write.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 21
+baseline = "fargate"
+
+[[file]]
+path = "test/test_queue_loss.py"
+lane = "T"
+shard = "nm-shard-7"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 14
+baseline = "fargate"
+
+[[file]]
+path = "test/test_redact.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 150
+baseline = "fargate"
+
+[[file]]
+path = "test/test_ring_bell.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 13
+baseline = "fargate"
+
+[[file]]
+path = "test/test_rooms_create.py"
+lane = "T"
+shard = "nm-shard-12"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 11
+baseline = "fargate"
+
+[[file]]
+path = "test/test_rooms_feed_modes.py"
+lane = "T"
+shard = "nm-shard-12"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 5
+baseline = "fargate"
+
+[[file]]
+path = "test/test_rooms_feed_render.py"
+lane = "T"
+shard = "nm-shard-12c"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 13
+baseline = "fargate"
+
+[[file]]
+path = "test/test_rooms_feed_state.py"
+lane = "T"
+shard = "nm-shard-12c"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 17
+baseline = "fargate"
+
+[[file]]
+path = "test/test_rooms_kiro_live.py"
+lane = "T"
+shard = "nm-shard-12b"
+harness = "kiro-cli"
+kiro_auth = true
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 37
+baseline = "fargate"
+
+[[file]]
+path = "test/test_rooms_migrate_to_graph.py"
+lane = "T"
+shard = "nm-shard-12c"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 6
+baseline = "fargate"
+
+[[file]]
+path = "test/test_rooms_post_concurrent.py"
+lane = "T"
+shard = "nm-shard-12"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 7
+baseline = "fargate"
+
+[[file]]
+path = "test/test_rooms_post_errors.py"
+lane = "T"
+shard = "nm-shard-12"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 12
+baseline = "fargate"
+
+[[file]]
+path = "test/test_rooms_post_graph.py"
+lane = "T"
+shard = "nm-shard-12c"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 10
+baseline = "fargate"
+
+[[file]]
+path = "test/test_run_scope.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 109
+baseline = "fargate"
+
+[[file]]
+path = "test/test_scope_walk.py"
+lane = "T"
+shard = "nm-shard-3"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 85
+baseline = "fargate"
+
+[[file]]
+path = "test/test_server_version.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 3
+baseline = "fargate"
+
+[[file]]
+path = "test/test_sess_09.py"
+lane = "T"
+shard = "nm-shard-13d"
+harness = "kiro-cli"
+kiro_auth = true
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 5
+baseline = "fargate"
+
+[[file]]
+path = "test/test_sess_11.py"
+lane = "T"
+shard = "nm-shard-13a"
+harness = "kiro-cli"
+kiro_auth = true
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 4
+baseline = "fargate"
+
+[[file]]
+path = "test/test_sess_12.py"
+lane = "T"
+shard = "nm-shard-13b"
+harness = "kiro-cli"
+kiro_auth = true
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 4
+baseline = "fargate"
+
+[[file]]
+path = "test/test_sess_13.py"
+lane = "T"
+shard = "nm-shard-13b"
+harness = "kiro-cli"
+kiro_auth = true
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 6
+baseline = "fargate"
+
+[[file]]
+path = "test/test_sess_14.py"
+lane = "T"
+shard = "nm-shard-13c"
+harness = "kiro-cli"
+kiro_auth = true
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 4
+baseline = "fargate"
+
+[[file]]
+path = "test/test_sess_15.py"
+lane = "T"
+shard = "nm-shard-13d"
+harness = "kiro-cli"
+kiro_auth = true
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 1
+baseline = "fargate"
+
+[[file]]
+path = "test/test_session_continuity.py"
+lane = "T"
+shard = "nm-shard-10b"
+harness = "kiro-cli"
+kiro_auth = true
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 5
+baseline = "fargate"
+
+[[file]]
+path = "test/test_session_identity.py"
+lane = "H"
+shard = "nm-shard-8d"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 146
+baseline = "fargate"
+
+[[file]]
+path = "test/test_setup_prompt_notes.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 16
+baseline = "new"
+
+[[file]]
+path = "test/test_setup_retired_roles.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 4
+baseline = "fargate"
+
+[[file]]
+path = "test/test_setup_tool_grants.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 5
+baseline = "fargate"
+
+[[file]]
+path = "test/test_staging_dispatch.py"
+lane = "H"
+shard = "nm-shard-8c"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 12
+baseline = "fargate"
+
+[[file]]
+path = "test/test_start_budget.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 11
+baseline = "fargate"
+
+[[file]]
+path = "test/test_starter_kit_summaries.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 9
+baseline = "fargate"
+
+[[file]]
+path = "test/test_steering.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 36
+baseline = "fargate"
+
+[[file]]
+path = "test/test_steering_feedback.py"
+lane = "T"
+shard = "nm-shard-4"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 29
+baseline = "fargate"
+
+[[file]]
+path = "test/test_steering_hook_subprocess.py"
+lane = "H"
+shard = "nm-shard-4"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 25
+baseline = "fargate"
+
+[[file]]
+path = "test/test_steering_hook_wiring.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 10
+baseline = "fargate"
+
+[[file]]
+path = "test/test_steering_integration.py"
+lane = "T"
+shard = "nm-shard-4"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 8
+baseline = "fargate"
+
+[[file]]
+path = "test/test_steering_rule_create.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 9
+baseline = "fargate"
+
+[[file]]
+path = "test/test_stitch_episode_chain.py"
+lane = "T"
+shard = "nm-shard-8c"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 18
+baseline = "fargate"
+
+[[file]]
+path = "test/test_stop_early_return.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 11
+baseline = "static"
+
+[[file]]
+path = "test/test_stop_hook_session.py"
+lane = "H"
+shard = "nm-shard-8d"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 7
+baseline = "fargate"
+
+[[file]]
+path = "test/test_stop_hook_storage_mode.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 6
+baseline = "fargate"
+
+[[file]]
+path = "test/test_stop_hook_tooltrap.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 8
+baseline = "fargate"
+
+[[file]]
+path = "test/test_stop_hook_v3.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 27
+baseline = "fargate"
+
+[[file]]
+path = "test/test_storage_mode_matrix.py"
+lane = "T"
+shard = "nm-shard-8c"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 15
+baseline = "fargate"
+
+[[file]]
+path = "test/test_strands_capture.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 45
+baseline = "fargate"
+
+[[file]]
+path = "test/test_strands_worker.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 55
+baseline = "fargate"
+
+[[file]]
+path = "test/test_strands_worker_integ.py"
+lane = "T"
+shard = "nm-shard-11c"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 13
+baseline = "fargate"
+
+[[file]]
+path = "test/test_supervisor_e2e.py"
+lane = "T"
+shard = "nm-shard-9d"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 21
+baseline = "fargate"
+
+[[file]]
+path = "test/test_supervisor_log.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 4
+baseline = "fargate"
+
+[[file]]
+path = "test/test_supervisor_rollup.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 34
+baseline = "fargate"
+
+[[file]]
+path = "test/test_taskget_mode.py"
+lane = "T"
+shard = "nm-shard-7"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 17
+baseline = "fargate"
+
+[[file]]
+path = "test/test_telemetry_epic.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 39
+baseline = "fargate"
+
+[[file]]
+path = "test/test_telemetry_epic_e2e.py"
+lane = "T"
+shard = "nm-shard-2"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 1
+baseline = "fargate"
+
+[[file]]
+path = "test/test_tla_view_sink.py"
+lane = "H"
+shard = "nm-shard-8d"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 5
+baseline = "fargate"
+
+[[file]]
+path = "test/test_tmux_install_link.py"
+lane = "H"
+shard = "nm-shard-7"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 7
+baseline = "fargate"
+
+[[file]]
+path = "test/test_tmux_pane_owned.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 32
+baseline = "fargate"
+
+[[file]]
+path = "test/test_tmux_park_idle.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 4
+baseline = "fargate"
+
+[[file]]
+path = "test/test_tmux_shell.py"
+lane = "H?"
+shard = "nm-shard-8a"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 101
+baseline = "fargate"
+
+[[file]]
+path = "test/test_tmux_template_apply.py"
+lane = "H"
+shard = "nm-shard-9d"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 13
+baseline = "fargate"
+
+[[file]]
+path = "test/test_token_tracking.py"
+lane = "H/T"
+shard = "nm-shard-10a"
+harness = "kiro-cli"
+kiro_auth = true
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 50
+baseline = "fargate"
+
+[[file]]
+path = "test/test_tooltrap.py"
+lane = "H"
+shard = "nm-shard-8c"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 27
+baseline = "fargate"
+
+[[file]]
+path = "test/test_tooltrap_stage.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 41
+baseline = "fargate"
+
+[[file]]
+path = "test/test_tooltrap_stage_integ.py"
+lane = "T"
+shard = "nm-shard-8c"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "patched"
+min_executed = 15
+baseline = "fargate"
+
+[[file]]
+path = "test/test_usi_attempt_telemetry.py"
+lane = "H"
+shard = "nm-shard-8d"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 26
+baseline = "fargate"
+
+[[file]]
+path = "test/test_usi_relaunch_link.py"
+lane = "H"
+shard = "nm-shard-8d"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 5
+baseline = "fargate"
+
+[[file]]
+path = "test/test_usi_unit_19_20.py"
+lane = "H"
+shard = "nm-shard-8d"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 56
+baseline = "fargate"
+
+[[file]]
+path = "test/test_usi_unit_gaps.py"
+lane = "H"
+shard = "nm-shard-8d"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 32
+baseline = "fargate"
+
+[[file]]
+path = "test/test_usi_worker_gates.py"
+lane = "T"
+shard = "nm-shard-11d"
+harness = "kiro-cli"
+kiro_auth = true
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 2
+baseline = "fargate"
+
+[[file]]
+path = "test/test_validate_procedure_summary.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 32
+baseline = "fargate"
+
+[[file]]
+path = "test/test_versioned_entity.py"
+lane = "T"
+shard = "nm-shard-5"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 56
+baseline = "fargate"
+
+[[file]]
+path = "test/test_worker_agent_config.py"
+lane = "H/T"
+shard = "nm-shard-10b"
+harness = "kiro-cli"
+kiro_auth = true
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 12
+baseline = "fargate"
+
+[[file]]
+path = "test/test_worker_contract_kiro_v2.py"
+lane = "T"
+shard = "nm-shard-11a"
+harness = "kiro-cli"
+kiro_auth = true
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 2
+baseline = "fargate"
+
+[[file]]
+path = "test/test_worker_contract_kiro_v3.py"
+lane = "T"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 1
+baseline = "static"
+
+[file.disposition]
+kind = "parked"
+reason = "Parked until kiro-cli V3 anonymous workers pass the worker contract; run on demand."
+
+[[file]]
+path = "test/test_worker_contract_strands.py"
+lane = "T"
+shard = "nm-shard-11c"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 6
+baseline = "fargate"
+
+[[file]]
+path = "test/test_worker_cwd.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 8
+baseline = "fargate"
+
+[[file]]
+path = "test/test_worker_install_cron.py"
+lane = "H"
+shard = "nm-shard-7"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 5
+baseline = "fargate"
+
+[[file]]
+path = "test/test_worker_install_launchd.py"
+lane = "H"
+shard = "nm-shard-7"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 4
+baseline = "fargate"
+
+[[file]]
+path = "test/test_worker_install_quoting.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 9
+baseline = "fargate"
+
+[[file]]
+path = "test/test_worker_loop_cmd.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 25
+baseline = "fargate"
+
+[[file]]
+path = "test/test_worker_model.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 102
+baseline = "fargate"
+
+[[file]]
+path = "test/test_worker_model_integ.py"
+lane = "T"
+shard = "nm-shard-5"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 12
+baseline = "fargate"
+
+[[file]]
+path = "test/test_worker_prompt.py"
+lane = "T"
+shard = "nm-shard-8c"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 3
+baseline = "fargate"
+
+[[file]]
+path = "test/test_worker_retry_prompt.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 14
+baseline = "fargate"
+
+[[file]]
+path = "test/test_worker_session_identity.py"
+lane = "H"
+shard = "nm-shard-8d"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 14
+baseline = "fargate"
+
+[[file]]
+path = "test/test_worker_transient_crash_retry.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 30
+baseline = "fargate"
+
+[[file]]
+path = "test/test_workspace_trust.py"
+lane = "H"
+shard = "nm-shard-8d"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 72
+baseline = "fargate"
+
+[[file]]
+path = "test/ci/test_codeowners.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 42
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_community_files.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 14
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_registry_generator.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 8
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_harness_parity.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 48
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_hosted_install_pinned.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 1029
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_public_server_startup.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 2
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_setup_supervisor_start.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 2
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_contributing.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 23
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_inventory.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 19
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_generated_up_to_date.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 8
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_derived_roles.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 20
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_engine_source.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 11
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_h_promotion.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 66
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_public_lint.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 41
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_public_account_ids.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 29
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_hosted_scripts.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 134
+baseline = "new"

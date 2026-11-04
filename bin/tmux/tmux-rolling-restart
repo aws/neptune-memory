@@ -1,0 +1,319 @@
+#!/bin/bash
+# tmux-rolling-restart: Full checkpoint → stop → start → restore cycle.
+#
+# Processes each idle agent serially with stagger. Skips active agents
+# and re-passes once after the primary loop. Uses a sentinel file to
+# prevent concurrent runs and suppress bell-check during the operation.
+#
+# Usage:
+#   tmux-rolling-restart [--yes] [--skip LABEL,...] [--stagger SECS] [--dry-run]
+set -uo pipefail
+
+SESSION="${TMUX_BELL_SESSION:-work}"
+WORKSPACE="${NEPTUNE_MEMORY_WORKSPACE:-$HOME/.neptune-memory/workspace.json}"
+[ -f "$WORKSPACE" ] || { echo "Error: $WORKSPACE not found" >&2; exit 1; }
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DATETIME=$(date -u +%Y-%m-%dT%H%MZ)
+SENTINEL="$HOME/.neptune-memory/.lifecycle-active"
+LOGFILE="$HOME/.neptune-memory/rolling-restart-${DATETIME}.log"
+START_EPOCH=$(date +%s)
+
+# --- Precondition: global gitignore ---
+GLOBAL_IGNORE="${XDG_CONFIG_HOME:-$HOME/.config}/git/ignore"
+REQUIRED_PATTERNS=("checkpoint-*.json" "tmux-scrape-*.txt" "prompt-text-*.txt")
+MISSING_PAT=()
+for pat in "${REQUIRED_PATTERNS[@]}"; do
+  grep -qF "$pat" "$GLOBAL_IGNORE" 2>/dev/null || MISSING_PAT+=("$pat")
+done
+if [ ${#MISSING_PAT[@]} -gt 0 ]; then
+  echo "Error: global gitignore ($GLOBAL_IGNORE) is missing patterns:" >&2
+  printf "  %s\n" "${MISSING_PAT[@]}" >&2
+  echo "Add them to prevent accidental commits of checkpoint data." >&2
+  exit 1
+fi
+
+# --- Parse args ---
+YES=0 SKIP_LIST="" STAGGER=5 DRY_RUN=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help)
+      echo "Usage: tmux-rolling-restart [--yes] [--skip LABEL,...] [--stagger SECS] [--dry-run]"
+      exit 0
+      ;;
+    --yes) YES=1; shift ;;
+    --skip) [ $# -ge 2 ] || { echo "Error: --skip requires a value" >&2; exit 1; }; SKIP_LIST="$2"; shift 2 ;;
+    --stagger) [ $# -ge 2 ] || { echo "Error: --stagger requires a value" >&2; exit 1; }
+      [[ "$2" =~ ^[0-9]+$ ]] || { echo "Error: --stagger must be a number" >&2; exit 1; }
+      STAGGER="$2"; shift 2 ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    *) echo "Unknown option: $1" >&2; exit 1 ;;
+  esac
+done
+
+# --- Tee output to logfile ---
+mkdir -p "$(dirname "$LOGFILE")"
+exec > >(tee -a "$LOGFILE") 2>&1
+echo "=== Rolling restart started at $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
+echo "Log: $LOGFILE"
+
+# --- Sentinel file (prevents concurrent runs, suppresses bell-check) ---
+mkdir -p "$(dirname "$SENTINEL")"
+[ -L "$SENTINEL" ] && { echo "Error: $SENTINEL is a symlink" >&2; exit 1; }
+exec 8>>"$SENTINEL"
+if ! flock -n 8; then
+  echo "Error: another lifecycle operation is running (sentinel locked)" >&2
+  echo "  Check: $SENTINEL" >&2
+  exit 1
+fi
+# Truncate after lock acquired (append-open prevents clobber before lock)
+: >"$SENTINEL"
+echo "pid=$$ started=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >&8
+trap 'flock -u 8 2>/dev/null' EXIT
+
+# --- Warning ---
+if [ "$YES" = "0" ] && [ "$DRY_RUN" = "0" ]; then
+  echo ""
+  echo "⚠  This script sends commands to agent panes."
+  echo "   Do not type in the tmux session while it runs."
+  read -rp "   Press Enter to continue, or Ctrl+C to abort. "
+fi
+
+# --- Skip set ---
+declare -A SKIP_SET
+for s in emacs shell Claude super; do SKIP_SET["$s"]=1; done
+IFS=',' read -ra EXTRA_SKIPS <<< "$SKIP_LIST"
+for s in ${EXTRA_SKIPS[@]+"${EXTRA_SKIPS[@]}"}; do [ -n "$s" ] && SKIP_SET["$s"]=1; done
+
+# --- Get agent list ---
+LABELS=()
+while IFS=$'\t' read -r label parked; do
+  [ "$parked" = "true" ] && continue
+  [ -n "${SKIP_SET[$label]:-}" ] && continue
+  LABELS+=("$label")
+done < <(jq -r '.windows[] | "\(.label)\t\(.parked // false)"' "$WORKSPACE")
+
+# --- Classify: IDLE vs ACTIVE ---
+source "$(dirname "${BASH_SOURCE[0]}")/lib-staging-check.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/lib-pane-idle.sh"
+declare -A AGENT_STATE
+IDLE_AGENTS=() ACTIVE_AGENTS=() NO_WINDOW_AGENTS=() STAGING_AGENTS=()
+for label in "${LABELS[@]}"; do
+  # Check staging dispatch first (TLA+ precondition: agent_locked = NULL)
+  if _is_in_staging "$label"; then
+    AGENT_STATE["$label"]="STAGING"
+    STAGING_AGENTS+=("$label")
+    continue
+  fi
+  if ! tmux list-windows -t "$SESSION" -F '#{window_name}' | grep -qxF "$label"; then
+    AGENT_STATE["$label"]="NO_WINDOW"
+    NO_WINDOW_AGENTS+=("$label")
+    continue
+  fi
+  # The fleet idle test (lib-pane-idle.sh); not idle includes unknown (safe side).
+  if _pane_is_idle "$SESSION:=$label.0"; then
+    AGENT_STATE["$label"]="IDLE"
+    IDLE_AGENTS+=("$label")
+  else
+    AGENT_STATE["$label"]="ACTIVE"
+    ACTIVE_AGENTS+=("$label")
+  fi
+done
+
+echo ""
+echo "Fleet: ${#LABELS[@]} agents — ${#IDLE_AGENTS[@]} idle, ${#ACTIVE_AGENTS[@]} active/unknown, ${#NO_WINDOW_AGENTS[@]} no window, ${#STAGING_AGENTS[@]} in staging"
+echo "Idle:$([ ${#IDLE_AGENTS[@]} -gt 0 ] && echo " ${IDLE_AGENTS[*]}" || echo " none")"
+echo "Active:$([ ${#ACTIVE_AGENTS[@]} -gt 0 ] && echo " ${ACTIVE_AGENTS[*]}" || echo " none")"
+echo "Staging:$([ ${#STAGING_AGENTS[@]} -gt 0 ] && echo " ${STAGING_AGENTS[*]} (skipped)" || echo " none")"
+if [ ${#NO_WINDOW_AGENTS[@]} -gt 0 ]; then
+  echo "No window: ${NO_WINDOW_AGENTS[*]}"
+  echo "  ⚠  These agents have workspace.json entries but no tmux window."
+  echo "     Investigate: tmux-window-create --label LABEL --dir DIR --resume"
+fi
+echo ""
+
+# --- Dry run ---
+if [ "$DRY_RUN" = "1" ]; then
+  echo "=== DRY RUN — no actions taken ==="
+  echo "Would restart ${#IDLE_AGENTS[@]} idle agents:"
+  for label in "${IDLE_AGENTS[@]}"; do
+    CWD=$(tmux display-message -t "$SESSION:=$label.0" -p '#{pane_current_path}' 2>/dev/null || echo "?")
+    RESUME_ID=$(jq -r --arg l "$label" '.windows[] | select(.label == $l) | .resume_id // "none"' "$WORKSPACE" 2>/dev/null)
+    shopt -s nullglob
+    CKPTS=("$CWD"/checkpoint-*.json)
+    shopt -u nullglob
+    LATEST_CKPT="none"
+    [ ${#CKPTS[@]} -gt 0 ] && LATEST_CKPT="${CKPTS[-1]}"
+    printf "  %-20s resume_id=%-8s latest_checkpoint=%s\n" "$label" "${RESUME_ID:0:8}..." "$(basename "$LATEST_CKPT")"
+  done
+  echo ""
+  echo "Would skip ${#ACTIVE_AGENTS[@]} active agents"
+  [ ${#ACTIVE_AGENTS[@]} -gt 0 ] && echo "  ${ACTIVE_AGENTS[*]}"
+  exit 0
+fi
+
+# --- Deploy updated bell/dispatch scripts ---
+# Hooks auto-load from disk each turn, but bell/dispatch scripts in
+# ~/.neptune-memory/bin/ are copied by install. Resolve the install script
+# from the first idle agent's workspace directory (canonical source checkout).
+_INSTALL_DIR=""
+for _lbl in "${IDLE_AGENTS[@]}"; do
+  _dir=$(jq -r --arg l "$_lbl" '.windows[] | select(.label == $l) | .directory // .dir // empty' "$WORKSPACE" 2>/dev/null)
+  if [ -n "$_dir" ] && [ -x "$_dir/bin/tmux/install" ]; then
+    _INSTALL_DIR="$_dir/bin/tmux"
+    break
+  fi
+done
+if [ -n "$_INSTALL_DIR" ]; then
+  echo "Deploying updated scripts via ${_INSTALL_DIR}/install --no-cron..."
+  if ! "$_INSTALL_DIR/install" --no-cron 2>&1; then
+    echo "FATAL: install --no-cron failed — aborting restart" >&2
+    exit 1
+  fi
+else
+  echo "WARNING: no install script found in any agent workspace — skipping deploy" >&2
+fi
+
+# --- Snapshot bell state (always fresh — remove stale snapshot from prior run) ---
+BELL_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/tmux-bell"
+SNAPSHOT_DIR="$BELL_STATE/snapshot"
+if [ -d "$BELL_STATE" ]; then
+  rm -rf "$SNAPSHOT_DIR"
+  mkdir -p "$SNAPSHOT_DIR"
+  cp "$BELL_STATE"/win-* "$SNAPSHOT_DIR/" 2>/dev/null || true
+  echo "Bell state snapshot: $(ls "$SNAPSHOT_DIR" 2>/dev/null | wc -l) files"
+fi
+
+# --- Process idle agents ---
+RESTARTED=0 FAILED=0
+FAILED_LABELS=""
+
+_restart_one() {
+  local label="$1"
+  local ts_start ts_end duration
+
+  ts_start=$(date +%s)
+  echo "--- $label ---"
+
+  # Workspace trust (v3-workspace-trust.md 6.2): never stop (or even
+  # checkpoint) an agent that could not be started again. The record is
+  # WRITTEN here, before checkpoint/stop (the write is idempotent; start
+  # writes again): a check alone can pass while the later write fails
+  # (held kiro lock, I/O), which would leave the agent stopped. This script
+  # runs without set -e, so it calls the writer directly rather than
+  # sourcing the launch library.
+  local _dir
+  _dir=$(jq -r --arg l "$label" '.windows[] | select(.label == $l) | (.directory // .dir // empty)' "$WORKSPACE" 2>/dev/null)
+  _dir="${_dir/#\~/$HOME}"
+  if [ -z "$_dir" ]; then
+    echo "  SKIPPED: no directory for $label in workspace.json (tmux-agent-start needs one)"
+    return 1
+  fi
+  local _trc=0
+  "$SCRIPT_DIR/nm-run-state" workspace-trust --dir "$_dir" || _trc=$?
+  case "$_trc" in
+    0|13) ;;
+    2|126|127)
+      echo "  SKIPPED: $SCRIPT_DIR/nm-run-state is missing or has no workspace-trust (rc=$_trc); run bin/tmux/install"
+      return 1 ;;
+    11|12)
+      echo "  SKIPPED: workspace trust cannot be granted for $_dir"
+      return 1 ;;
+    *)
+      echo "  SKIPPED: workspace trust record not written for $_dir (rc=$_trc; I/O, held kiro lock or trust store error, see above); agent left running"
+      return 1 ;;
+  esac
+
+  echo "  [1/4] checkpoint"
+  if ! "$SCRIPT_DIR/tmux-agent-checkpoint" "$label" --datetime "$DATETIME" 2>&1 | sed 's/^/    /'; then
+    echo "  FAILED at checkpoint"
+    return 1
+  fi
+
+  echo "  [2/4] stop"
+  if ! "$SCRIPT_DIR/tmux-agent-stop" "$label" 2>&1 | sed 's/^/    /'; then
+    echo "  FAILED at stop"
+    return 1
+  fi
+
+  echo "  [3/4] start"
+  if ! "$SCRIPT_DIR/tmux-agent-start" "$label" 2>&1 | sed 's/^/    /'; then
+    echo "  FAILED at start"
+    return 1
+  fi
+
+  echo "  [4/4] restore"
+  if ! "$SCRIPT_DIR/tmux-agent-restore" "$label" --datetime "$DATETIME" 2>&1 | sed 's/^/    /'; then
+    echo "  FLAGGED at restore (context may need manual review)"
+    # Don't fail — partial restore is better than none
+  fi
+
+  ts_end=$(date +%s)
+  duration=$((ts_end - ts_start))
+  echo "  done (${duration}s)"
+  return 0
+}
+
+for label in "${IDLE_AGENTS[@]}"; do
+  if _restart_one "$label"; then
+    RESTARTED=$((RESTARTED + 1))
+  else
+    FAILED=$((FAILED + 1))
+    FAILED_LABELS="$FAILED_LABELS $label"
+  fi
+  echo ""
+  sleep "$STAGGER"
+done
+
+# --- Re-pass: check previously-active agents ---
+if [ ${#ACTIVE_AGENTS[@]} -gt 0 ]; then
+  echo "=== Re-pass: checking ${#ACTIVE_AGENTS[@]} previously-active agents ==="
+  for label in "${ACTIVE_AGENTS[@]}"; do
+    tmux list-windows -t "$SESSION" -F '#{window_name}' | grep -qxF "$label" || continue
+    if _pane_is_idle "$SESSION:=$label.0"; then
+      echo "  $label is now idle — restarting"
+      if _restart_one "$label"; then
+        RESTARTED=$((RESTARTED + 1))
+      else
+        FAILED=$((FAILED + 1))
+        FAILED_LABELS="$FAILED_LABELS $label"
+      fi
+      sleep "$STAGGER"
+    else
+      echo "  $label still active — skipping"
+    fi
+  done
+fi
+
+# --- Restore bell state ---
+if [ -d "$SNAPSHOT_DIR" ]; then
+  BELL_RESTORED=0
+  for f in "$SNAPSHOT_DIR"/win-*; do
+    [ -f "$f" ] || continue
+    key="${f##*win-}"
+    [[ "$key" == *.lock ]] && continue
+    [[ "$key" == *.tmp ]] && continue
+    current="$BELL_STATE/win-$key"
+    [ -f "$current" ] || continue
+    snap_acked=$(grep '^acked=' "$f" 2>/dev/null | cut -d= -f2)
+    [ "${snap_acked:-0}" = "1" ] || continue
+    cur_acked=$(grep '^acked=' "$current" 2>/dev/null | cut -d= -f2)
+    [ "${cur_acked:-0}" = "0" ] || continue
+    cp "$f" "$current"
+    BELL_RESTORED=$((BELL_RESTORED + 1))
+  done
+  echo ""
+  echo "Bell state: restored $BELL_RESTORED windows from snapshot"
+fi
+
+# --- Summary ---
+ELAPSED=$(( $(date +%s) - START_EPOCH ))
+echo ""
+echo "=== Rolling restart complete at $(date -u +%Y-%m-%dT%H:%M:%SZ) (${ELAPSED}s) ==="
+echo "Restarted: $RESTARTED"
+echo "Failed:    $FAILED${FAILED_LABELS:+ ($FAILED_LABELS)}"
+echo "Skipped:   ${#ACTIVE_AGENTS[@]} (still active)"
+[ ${#NO_WINDOW_AGENTS[@]} -gt 0 ] && echo "No window: ${#NO_WINDOW_AGENTS[@]} (${NO_WINDOW_AGENTS[*]})"
+echo "Log: $LOGFILE"
+
+[ "$FAILED" -gt 0 ] && exit 1
+exit 0

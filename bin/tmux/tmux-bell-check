@@ -1,0 +1,214 @@
+#!/bin/bash
+# tmux-bell-check: Fire pending bells when pane is idle.
+# Also detects windows that went idle without a stop hook (e.g., /compact).
+# Run via cron every minute.
+umask 077
+PATH="$PATH:/usr/local/bin:/usr/bin:/bin"
+# Real location, not the invoking path: cron and tmux key bindings run these
+# through ~/bin symlinks, and lib-pane-idle.sh lives beside the target.
+# readlink -f is GNU/macOS 12.3+; python3 (required by the hooks) otherwise.
+_self="$(readlink -f "$0" 2>/dev/null)" || _self=""
+[ -n "$_self" ] || _self="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$0")"
+# Fail closed: an unresolved path would make SCRIPT_DIR the cwd and source
+# whatever lib-pane-idle.sh is there.
+case "$_self" in /*) ;; *) echo "tmux-bell-check: cannot resolve own path from $0" >&2; exit 1 ;; esac
+SCRIPT_DIR="$(cd "$(dirname "$_self")" && pwd -P)"
+# Shared idle test. A partial deploy without it must fail loudly: with the
+# function undefined every idle check is false, so no pending bell would ever
+# fire and no stale green would ever clear — silently.
+_LIB="$SCRIPT_DIR/lib-pane-idle.sh"
+if [ ! -r "$_LIB" ]; then
+  echo "tmux-bell-check: missing $_LIB — run bin/tmux/install" >&2
+  logger -t tmux-bell-check "missing $_LIB; bells disabled until bin/tmux/install" 2>/dev/null || true
+  exit 1
+fi
+# shellcheck source=lib-pane-idle.sh
+source "$_LIB"
+
+SESSION="${TMUX_BELL_SESSION:-work}"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/tmux-bell"
+EXCLUDE="${TMUX_BELL_EXCLUDE:-}"
+mkdir -p "$STATE_DIR"
+# Symlink guard: prevent symlink-following attacks on STATE_DIR
+[ -L "$STATE_DIR" ] && exit 1
+
+# Bail if tmux server or session is not running — don't delete pending bells
+timeout 5 tmux has-session -t "$SESSION" 2>/dev/null || exit 0
+
+# Bail if a lifecycle operation is running (rolling-restart, checkpoint-all, etc.)
+# The sentinel is flocked, not just present — check the lock, not the file.
+SENTINEL="$HOME/.neptune-memory/.lifecycle-active"
+if [ -f "$SENTINEL" ] && ! flock -n "$SENTINEL" true 2>/dev/null; then
+  exit 0
+fi
+
+# Serialize: prevent overlapping cron instances from double-belling
+exec 9>"$STATE_DIR/.bell-check.lock"
+flock -n 9 || exit 0
+
+# --- Phase 1: Fire pending bells ---
+for f in "$STATE_DIR"/pending-*; do
+  [ -f "$f" ] || continue
+  [ -L "$f" ] && { rm -f "$f"; continue; }  # symlink guard per-file
+  idx="${f##*pending-}"
+  [[ "$idx" =~ ^[0-9]+$ ]] || { rm -f "$f"; continue; }
+  [[ ",$EXCLUDE," == *",$idx,"* ]] && { rm -f "$f"; continue; }
+
+  # Capture pane 0 (where the agent runs)
+  pane=$(timeout 5 tmux capture-pane -J -t "$SESSION:$idx.0" -p 2>/dev/null)
+
+  # Window gone — clean up stale pending file
+  if [ -z "$pane" ]; then
+    rm -f "$f"
+    continue
+  fi
+
+  # Idle = the TUI input line shows its placeholder (lib-pane-idle.sh), not
+  # merely "ask a question" somewhere in the agent's on-screen output.
+  if _pane_text_is_idle "$pane"; then
+    rm -f "$f"
+    "$SCRIPT_DIR"/tmux-bell-real "$idx"
+  fi
+done
+
+# Turn markers of windows that no longer exist: sweep (keyed by @nm_id).
+_live_ids=",$(timeout 5 tmux list-windows -a -F '#{@nm_id}' 2>/dev/null | paste -sd, -),"
+if [ "$_live_ids" != ",," ]; then
+  for f in "$STATE_DIR"/turn-*; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    k="${f##*/turn-}"; k="${k#idle-}"
+    [[ "$_live_ids" == *",$k,"* ]] || rm -f "$f"
+  done
+fi
+
+# --- Phase 2: Detect idle windows that never got a bell ---
+# Catches: /compact, /clear, or any completion without stop hook.
+# Only bells on TRANSITION from working→idle (not perpetually idle windows).
+# Uses working-N marker files (containing epoch timestamp) to track state.
+# Markers are refreshed every cron tick while working, so age reflects
+# time since last observation of working state (not work start time).
+# s of idleness the Stop hook gets to ring first. Floor 30: tmux-bell-real's
+# debounce window, which would otherwise swallow the backstop's ring.
+TURN_GRACE=${TMUX_BELL_TURN_GRACE:-120}
+[[ "$TURN_GRACE" =~ ^[0-9]+$ ]] || TURN_GRACE=120
+[ "$TURN_GRACE" -lt 30 ] && TURN_GRACE=30
+MARKER_MAX_AGE=300  # 5 min — ignore stale markers (e.g., after suspend/resume)
+
+for idx in $(timeout 5 tmux list-windows -t "$SESSION" -F '#{window_index}' 2>/dev/null); do
+  [[ ",$EXCLUDE," == *",$idx,"* ]] && continue
+  # Resolve @nm_id for durable state keying
+  nm_id=$(tmux show-option -wqv -t "$SESSION:$idx" @nm_id 2>/dev/null || true)
+  [[ "$nm_id" =~ ^[A-Za-z0-9_.-]+$ ]] || nm_id=""  # CWE-22: reject path traversal
+  state_key="${nm_id:-$idx}"
+  state="$STATE_DIR/win-$state_key"
+  # Migration-gap fallback
+  if [ ! -f "$state" ] && [ -n "$nm_id" ] && [ -f "$STATE_DIR/win-$idx" ]; then
+    state="$STATE_DIR/win-$idx"
+  fi
+  working_marker="$STATE_DIR/working-$state_key"
+  # Migration-gap fallback for working marker
+  if [ ! -f "$working_marker" ] && [ -n "$nm_id" ] && [ -f "$STATE_DIR/working-$idx" ]; then
+    working_marker="$STATE_DIR/working-$idx"
+  fi
+
+  # Check if pane shows idle prompt
+  pane=$(timeout 5 tmux capture-pane -J -t "$SESSION:$idx.0" -p 2>/dev/null)
+
+  # Window gone — clean up stale marker
+  if [ -z "$pane" ]; then
+    rm -f "$working_marker"
+    continue
+  fi
+
+  # Idle = the TUI input line shows its placeholder (lib-pane-idle.sh)
+  if _pane_text_is_idle "$pane"; then
+    # Window is IDLE now
+
+    # Clear stale @agent_state — if the prompt is idle but human-active
+    # is still set, the stop hook didn't fire (ESC cancel, crash, etc.).
+    # This is the self-healing backstop for a stuck agent_state after ESC.
+    _as=$(tmux show-option -wqv -t "$SESSION:$idx" @agent_state 2>/dev/null || true)
+    if [ -n "$_as" ]; then
+      _disp=$(tmux show-option -wqv -t "$SESSION:$idx" @dispatch 2>/dev/null || true)
+      if [ -n "$_disp" ]; then
+        # During dispatch, just clear @agent_state — dispatch owns color
+        tmux set-option -w -u -t "$SESSION:$idx" @agent_state 2>/dev/null || true
+      else
+        tmux set-option -w -u -t "$SESSION:$idx" @agent_state 2>/dev/null || true
+        tmux set-option -u -t "$SESSION:$idx" window-status-style 2>/dev/null || true
+        tmux set-option -u -t "$SESSION:$idx" window-status-current-format 2>/dev/null || true
+        "$SCRIPT_DIR"/tmux-bell-color "$idx"
+      fi
+    fi
+
+    # Missed-bell backstop: userPromptSubmit stamps the turn
+    # start in turn-<nm_id> (only it writes that file). The first tick that
+    # sees the pane idle with no bell since then records "<turn_ts> <now>" in
+    # turn-idle-<nm_id> (only the cron writes that file; a sighting for an
+    # older turn is void). After TURN_GRACE s of idleness the window is rung
+    # once; the markers go only when bell_epoch has actually moved past the
+    # turn start, so a ring tmux-bell-real skipped (lock timeout) is retried.
+    # Skipped during dispatch: dispatch owns the window's lifecycle.
+    if [ -n "$nm_id" ] && [ -z "$(tmux show-option -wqv -t "$SESSION:$idx" @dispatch 2>/dev/null)" ]; then
+      turn_marker="$STATE_DIR/turn-$nm_id"
+      idle_marker="$STATE_DIR/turn-idle-$nm_id"
+      [ -L "$turn_marker" ] && rm -f "$turn_marker"
+      [ -L "$idle_marker" ] && rm -f "$idle_marker"
+      if [ -f "$turn_marker" ]; then
+        read -r turn_ts < "$turn_marker" 2>/dev/null || turn_ts=""
+        _bell_ts() { local b; b=$(grep '^bell_epoch=' "$state" 2>/dev/null | cut -d= -f2); [[ "$b" =~ ^[0-9]+$ ]] && echo "$b" || echo 0; }
+        if ! [[ "$turn_ts" =~ ^[0-9]+$ ]]; then
+          rm -f "$turn_marker" "$idle_marker"            # malformed
+        elif [ "$(_bell_ts)" -gt "$turn_ts" ]; then
+          rm -f "$turn_marker" "$idle_marker"            # this turn already rang
+        elif grep -q '^origin=dispatch$' "$state" 2>/dev/null; then
+          rm -f "$turn_marker" "$idle_marker"            # dispatched turn: never bells (v2.39.12)
+        else
+          seen_turn=""; idle_ts=""
+          [ -f "$idle_marker" ] && read -r seen_turn idle_ts < "$idle_marker"
+          now=$(date +%s)
+          if [ "$seen_turn" != "$turn_ts" ] || ! [[ "$idle_ts" =~ ^[0-9]+$ ]]; then
+            if _t=$(mktemp "$STATE_DIR/.turn-idle.XXXXXX"); then   # first idle sighting of this turn
+              { printf '%s %s\n' "$turn_ts" "$now" > "$_t" && mv -f "$_t" "$idle_marker"; } || rm -f "$_t"
+            fi
+          elif [ $(( now - idle_ts )) -ge "$TURN_GRACE" ]; then
+            # An F12 ack since the read above closed the turn: do not re-ring
+            # a window the user just cleared.
+            [ -f "$turn_marker" ] || continue
+            "$SCRIPT_DIR"/tmux-bell-real "$idx"
+            if [ "$(_bell_ts)" -gt "$turn_ts" ]; then
+              rm -f "$turn_marker" "$idle_marker" "$working_marker"
+              continue                                    # rung: one bell per turn
+            fi
+          fi
+          unset seen_turn idle_ts
+        fi
+        unset turn_ts
+      fi
+    fi
+
+    if [ -f "$working_marker" ] && [ ! -L "$working_marker" ]; then
+      # Check marker age — skip stale markers (e.g., after machine suspend)
+      marker_ts=$(cat "$working_marker" 2>/dev/null)
+      now=$(date +%s)
+      if [[ "$marker_ts" =~ ^[0-9]+$ ]] && [ $((now - marker_ts)) -gt $MARKER_MAX_AGE ]; then
+        rm -f "$working_marker"
+        continue
+      fi
+      # Was working last check → just transitioned to idle
+      rm -f "$working_marker"
+      # Only bell if acked or no state (don't double-bell unacked)
+      if [ -f "$state" ]; then
+        acked=$(grep '^acked=' "$state" 2>/dev/null | cut -d= -f2)
+        [ "${acked:-0}" = "0" ] && continue
+      fi
+      "$SCRIPT_DIR"/tmux-bell-real "$idx"
+    fi
+    # If no working_marker, window was already idle last check — do nothing
+  else
+    # Window is WORKING — write timestamp marker
+    date +%s > "$working_marker"
+    # A recorded idle sighting no longer holds: grace restarts at next idle.
+    [ -n "$nm_id" ] && rm -f "$STATE_DIR/turn-idle-$nm_id"
+  fi
+done

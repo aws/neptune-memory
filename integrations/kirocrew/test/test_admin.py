@@ -1,0 +1,1344 @@
+"""Tests for the maintenance pipeline.
+
+Every case here runs with the PUBLIC host tooling (``public_tooling``: the
+edition supplies nothing), or with a neutral fixture edition
+(``fixture_tooling``) that proves the app calls each ``host_tooling`` hook in
+order and honours its answers. The cases that pin the internal companion's
+tooling are tested with it, in the internal edition's own suite.
+
+@module test_admin
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+APP_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(APP_ROOT))
+
+import json  # noqa: E402
+import nmcore  # noqa: E402
+from nmcore import admin  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def isolate(tmp_path, monkeypatch):
+    d = Path(os.path.realpath(tmp_path)) / "data"
+    d.mkdir(parents=True)
+    monkeypatch.setenv("NM_KIROCREW_DATA_DIR", str(d))
+    admin._reset_for_test()
+    yield d
+    admin._reset_for_test()
+
+
+#: The real host probes, captured before any fixture replaces them. ``getattr``
+#: so this file still imports against an admin.py that predates them — the
+#: new tests are run against the old code to prove they catch the bug.
+REAL_PROBE = getattr(admin, "_probe_python", None)
+REAL_PREFLIGHT = getattr(admin, "preflight", None)
+REAL_TOOLING = admin._tooling
+REAL_HOST_TOOLING = nmcore.host_tooling
+#: A real interpreter that can build a venv: the one running the suite.
+REAL_BASE = sys.executable
+HEALTHY = {"version": (3, 12), "ensurepip": True, "pip": True}
+#: The real home, read at import (collection), before conftest moves HOME.
+_REAL_HOME = os.path.realpath(os.path.expanduser("~"))
+
+
+def _refuse_real_home(path: Path) -> None:
+    """Tripwire for tests that write under ``~``: a sign-in session file or a
+    tool manager's binary there is real. conftest pins HOME for every test,
+    but its write guard covers only ~/.kiro and ~/.aws, so these writes would
+    go unnoticed if the pin were ever lost."""
+    target = os.path.realpath(str(path))
+    assert not (target == _REAL_HOME or target.startswith(_REAL_HOME + os.sep)), (
+        f"refusing to write {path}: HOME is not isolated for this test")
+
+
+@pytest.fixture(autouse=True)
+def stub_host_probes(monkeypatch):
+    """Most tests here drive one pipeline step with a faked ``_run`` and a
+    placeholder file at ``.venv/bin/python3``. They predate interpreter
+    probing and assume that file is a healthy venv and that the host has
+    every prerequisite. This fixture makes that assumption explicit. The
+    tests for probing and preflight put the real functions back."""
+    monkeypatch.setattr(admin, "_probe_python",
+                        lambda py: dict(HEALTHY) if os.path.isfile(py) else {}, raising=False)
+    monkeypatch.setattr(admin, "preflight",
+                        lambda mode, cfg, tooling=None: {"ok": True, "checks": []}, raising=False)
+
+
+#: The host tooling the public tree answers: nothing.
+PUBLIC_TOOLING: dict = {}
+
+
+@pytest.fixture(autouse=True)
+def public_tooling(monkeypatch):
+    """The public edition's host tooling for every case here.
+
+    The suite also runs in an internal tree, whose own companion
+    ``nmcore.edition.tree_context()`` would load; this pins the public answer.
+    A case that needs an edition uses ``fixture_tooling``.
+    """
+    monkeypatch.setattr(admin, "_tooling", lambda: dict(PUBLIC_TOOLING))
+    monkeypatch.setattr(nmcore, "host_tooling", lambda: dict(PUBLIC_TOOLING))
+
+
+@pytest.fixture
+def fixture_tooling(monkeypatch):
+    """A neutral edition: one provider, a workspace marker, a package layout,
+    and recording hooks. ``record["calls"]`` lists each hook call in order;
+    set ``record["rows"]``, ``record["creds"]`` or ``record["checkout"]`` to
+    change what the hooks answer."""
+    record = {"calls": [], "rows": [], "creds": True, "checkout": True}
+
+    def preflight(mode, cfg):
+        record["calls"].append(("preflight", mode, dict(cfg.get("_host") or {})))
+        return [dict(r) for r in record["rows"]]
+
+    def ensure_credentials(cfg, io):
+        record["calls"].append(("ensure_credentials", sorted(io)))
+        io["say"]("example-idp credentials ready")
+        return record["creds"]
+
+    def create_checkout(cfg, ws, io):
+        record["calls"].append(("create_checkout", ws, sorted(io)))
+        return record["checkout"]
+
+    tooling = {
+        "bin_dirs": ["~/.example-tools/bin"],
+        "providers": [{"value": "example-idp", "label": "Example IdP", "help": "the one choice"}],
+        "default_provider": "example-idp",
+        "checkout_layouts": [os.path.join("pkgs", "NeptuneMemory")],
+        "text": {"workspace_marker": "example.workspace"},
+        "preflight": preflight,
+        "ensure_credentials": ensure_credentials,
+        "create_checkout": create_checkout,
+    }
+    monkeypatch.setattr(admin, "_tooling", lambda: tooling)
+    monkeypatch.setattr(nmcore, "host_tooling", lambda: tooling)
+    record["tooling"] = tooling
+    return record
+
+
+GOOD = {
+    "aws_profile": "neptune-memory",
+    "account_id": "123456789012",
+    "iam_role": "Admin",
+    "install_path": "",
+}
+
+
+class TestValidate:
+    def test_accepts_a_complete_config(self):
+        assert admin.validate(GOOD) == ""
+
+    @pytest.mark.parametrize(
+        "patch,fragment",
+        [
+            ({"account_id": "12345"}, "12 digits"),
+            ({"account_id": "12345678901x"}, "12 digits"),
+            ({"aws_profile": ""}, "profile"),
+            ({"aws_profile": "bad;profile"}, "profile"),
+            ({"iam_role": "  "}, "role"),
+            ({"iam_role": "role$(whoami)"}, "role"),
+            ({"install_path": "relative/path"}, "absolute"),
+            ({"install_path": "/a/../../etc"}, '".."'),
+            ({"aws_provider": "example-idp"}, "no AWS provider setting"),
+            ({"aws_provider": "x;rm"}, "no AWS provider setting"),
+        ],
+    )
+    def test_rejects_bad_values_before_they_reach_a_subprocess(self, patch, fragment):
+        assert fragment in admin.validate({**GOOD, **patch})
+
+    def test_blank_install_path_is_allowed(self):
+        """Blank means "use the default", not "invalid"."""
+        assert admin.validate({**GOOD, "install_path": ""}) == ""
+
+    def test_update_mode_needs_only_the_checkout(self):
+        """update runs git pull + bin/setup + launcher install — none of which
+        touch the account or role. Demanding them blocked "Update code" on
+        hosts with a working checkout that never configured the account fields."""
+        bare = {"aws_profile": "", "account_id": "", "iam_role": "",
+                "install_path": ""}
+        assert admin.validate(bare, "update") == ""
+        # The path checks still apply to update — that IS what it uses.
+        assert "absolute" in admin.validate(
+            {**bare, "install_path": "relative/path"}, "update")
+
+
+class TestWhich:
+    def test_refuses_a_binary_outside_the_allowlist(self):
+        assert admin._which("curl") == ""
+        assert admin._which("rm") == ""
+
+    def test_resolves_an_allowlisted_binary_when_present(self, monkeypatch):
+        monkeypatch.setattr(admin.shutil, "which", lambda n, path=None: "/usr/bin/git")
+        monkeypatch.setattr(os.path, "isfile", lambda p: False)
+        assert admin._which("git") == "/usr/bin/git"
+
+
+class TestFreshInstallSetsUpCredentialsAfterTheCheckout:
+    """The helper ships in the checkout and runs on its venv, and bin/setup
+    (inside Update code) is the first step that needs AWS."""
+
+    def test_checkout_then_credentials_then_update(self, monkeypatch):
+        seen = []
+        monkeypatch.setattr(admin, "_ensure_checkout", lambda cfg, *a, **k: seen.append("checkout") or True)
+        monkeypatch.setattr(admin, "_ensure_credentials", lambda cfg, *a, **k: seen.append("creds") or True)
+        monkeypatch.setattr(admin, "_update_code", lambda cfg, *a, **k: seen.append("update") or True)
+        admin._reset_for_test()
+        assert admin.start("fresh", GOOD)["ok"] is True
+        import time
+        for _ in range(100):
+            if admin.current() and admin.current()["status"] != "running":
+                break
+            time.sleep(0.02)
+        assert seen == ["checkout", "creds", "update"]
+        admin._reset_for_test()
+
+
+class TestSingleJobGuard:
+    def test_second_start_is_refused_not_queued(self, monkeypatch):
+        """Two pipelines against one checkout and one crontab is the bug."""
+        monkeypatch.setattr(admin.threading, "Thread", lambda **kw: type(
+            "T", (), {"start": lambda self: None}
+        )())
+        assert admin.start("update", GOOD)["ok"] is True
+        second = admin.start("update", GOOD)
+        assert second["ok"] is False
+        assert "already running" in second["error"]
+
+    def test_unknown_mode_is_refused(self):
+        res = admin.start("rm-rf", GOOD)
+        assert res["ok"] is False
+        assert "unknown mode" in res["error"]
+
+    def test_invalid_config_is_refused_before_any_thread_starts(self, monkeypatch):
+        def no_threads(**kw):
+            pytest.fail("must not spawn a worker for an invalid config")
+
+        monkeypatch.setattr(admin.threading, "Thread", no_threads)
+        res = admin.start("credentials", {**GOOD, "account_id": "nope"})
+        assert res["ok"] is False
+
+    def test_cancel_does_not_release_the_job_slot(self, monkeypatch):
+        """Clearing the slot while a pipeline winds down lets a second one in —
+        the exact ordering bug found in the KiRoom equivalent's destroy()."""
+        monkeypatch.setattr(admin.threading, "Thread", lambda **kw: type(
+            "T", (), {"start": lambda self: None}
+        )())
+        admin.start("update", GOOD)
+        assert admin.cancel() is True
+        assert admin.running() is True
+        assert admin.start("update", GOOD)["ok"] is False
+
+    def test_cancel_with_no_job_is_false(self):
+        assert admin.cancel() is False
+
+
+class TestCheckoutResolution:
+    def test_requires_a_bin_setup_marker(self, tmp_path):
+        """Without the marker, a stray path could become ``git -C <root> pull``."""
+        root = tmp_path / "notacheckout"
+        root.mkdir()
+        assert admin._resolve_root({"install_path": str(root)}) == ""
+
+    def test_accepts_a_real_checkout(self, tmp_path):
+        root = tmp_path / "checkout"
+        (root / "bin").mkdir(parents=True)
+        (root / "bin" / "setup").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+        assert admin._resolve_root({"install_path": str(root)}) == str(root)
+
+    def test_doctor_reports_the_checkout(self, tmp_path, monkeypatch):
+        root = tmp_path / "checkout"
+        (root / "bin").mkdir(parents=True)
+        (root / "bin" / "setup").write_text("x", encoding="utf-8")
+        report = nmcore.doctor({**nmcore.DEFAULT_CONFIG, "install_path": str(root)})
+        names = {c["name"]: c for c in report["checks"]}
+        assert names["checkout"]["ok"] is True
+
+
+class TestUpdateCodeBootstrapsTheVenv:
+    """``bin/setup`` refuses to run without the package installed ("Missing
+    dependencies: mcp, detect-secrets"). A FRESH checkout has no venv, so the
+    update path must create one and ``pip install .`` before calling setup —
+    the README's own sequence. This was the failure right after the workspace
+    fix landed the checkout correctly."""
+
+    def _checkout(self, tmp_path):
+        root = tmp_path / "ws" / "src" / "NeptuneMemory"
+        (root / "bin").mkdir(parents=True)
+        (root / "bin" / "setup").write_text("x", encoding="utf-8")
+        return root
+
+    def _capture(self, monkeypatch, root, venv_appears_on_create=True):
+        calls = []
+        venv_py = root / ".venv" / "bin" / "python3"
+
+        def fake_run(argv, cwd=None, env_extra=None, **kw):
+            calls.append((list(argv), cwd))
+            if argv[1:3] == ["-m", "venv"] and venv_appears_on_create:
+                venv_py.parent.mkdir(parents=True, exist_ok=True)
+                venv_py.write_text("", encoding="utf-8")
+            return 0, ""
+
+        monkeypatch.setattr(admin, "_run", fake_run)
+        monkeypatch.setattr(admin, "_which", lambda n: f"/usr/bin/{n}")
+        monkeypatch.setattr(admin, "_resolve_bin", lambda n: f"/usr/bin/{n}")
+        monkeypatch.setattr(admin, "_step", lambda label: True)
+        monkeypatch.setattr(admin, "_say", lambda *a, **k: None)
+        return calls, venv_py
+
+    def test_fresh_checkout_gets_a_venv_and_pip_install_before_setup(self, tmp_path, monkeypatch):
+        root = self._checkout(tmp_path)
+        calls, venv_py = self._capture(monkeypatch, root)
+        assert admin._update_code({"install_path": str(root), "graph_id": "g-1"}) is True
+        argvs = [c[0] for c in calls]
+        i_venv = next(i for i, a in enumerate(argvs) if a[1:3] == ["-m", "venv"])
+        i_pip = next(i for i, a in enumerate(argvs) if a[1:4] == ["-m", "pip", "install"])
+        i_setup = next(i for i, a in enumerate(argvs) if a[1].endswith("bin/setup"))
+        assert i_venv < i_pip < i_setup
+        # episode-index deps (tantivy, starlette, uvicorn) are now core —
+        # only web extra needed.
+        assert argvs[i_pip][-1] == ".[web]"
+        assert argvs[i_pip][0] == str(venv_py)
+        assert argvs[i_setup][0] == str(venv_py), "setup must run under the venv python"
+
+    def test_existing_venv_is_reused(self, tmp_path, monkeypatch):
+        root = self._checkout(tmp_path)
+        calls, venv_py = self._capture(monkeypatch, root)
+        venv_py.parent.mkdir(parents=True)
+        venv_py.write_text("", encoding="utf-8")
+        assert admin._update_code({"install_path": str(root)}) is True
+        assert not any(c[0][1:3] == ["-m", "venv"] for c in calls)
+        assert any(c[0][1:4] == ["-m", "pip", "install"] and c[0][0] == str(venv_py) for c in calls)
+
+    def test_venv_creation_failure_stops_before_setup(self, tmp_path, monkeypatch):
+        root = self._checkout(tmp_path)
+        calls, _ = self._capture(monkeypatch, root, venv_appears_on_create=False)
+        assert admin._update_code({"install_path": str(root)}) is False
+        assert not any(c[0][1].endswith("bin/setup") for c in calls if len(c[0]) > 1)
+
+
+class TestUpdateCodeRestoresSkillLinks:
+    def test_update_code_calls_install_skills(self, tmp_path, monkeypatch):
+        root = tmp_path / "ws" / "src" / "NeptuneMemory"
+        (root / "bin").mkdir(parents=True)
+        (root / "bin" / "setup").write_text("x", encoding="utf-8")
+        venv_py = root / ".venv" / "bin" / "python3"
+        venv_py.parent.mkdir(parents=True)
+        venv_py.write_text("", encoding="utf-8")
+        monkeypatch.setattr(admin, "_run", lambda argv, cwd=None, env_extra=None, **kw: (0, ""))
+        monkeypatch.setattr(admin, "_which", lambda n: f"/usr/bin/{n}")
+        monkeypatch.setattr(admin, "_resolve_bin", lambda n: f"/usr/bin/{n}")
+        monkeypatch.setattr(admin, "_step", lambda label: True)
+        monkeypatch.setattr(admin, "_say", lambda *a, **k: None)
+        from nmcore import wiring
+        called = {}
+        def fake_install(app_root, crew_dir=None):
+            called["root"] = app_root
+            return {"linked": ["neptune-memory-bootstrap"], "skipped": []}
+
+        monkeypatch.setattr(wiring, "install_skills", fake_install)
+        assert admin._update_code({"install_path": str(root)}) is True
+        assert "root" in called
+
+
+class TestUpdateCodeRewiresAgentMcp:
+    """bin/setup --global-agents overwrites the app's shim entry in every
+    NeptuneMemory* config with its own direct mcp-server form. Only on_startup
+    used to put the shim back, and a Maintenance job no longer ends in a gateway
+    restart — so after Fresh install every sandboxed agent had AWS_PROFILE (which
+    the sandbox cannot read) and no credentials (observed 2026-10-07). The
+    per-turn repair cannot cover: the kiro-cli sandbox denies ~/.kiro/agents
+    writes. The job runs in the gateway, so it must re-wire itself."""
+
+    def _setup_world(self, tmp_path, monkeypatch, *, setup_code=0):
+        home = Path(os.path.realpath(tmp_path)) / "home"
+        agents = home / ".kiro" / "agents"
+        agents.mkdir(parents=True)
+        monkeypatch.setenv("HOME", str(home))
+        root = Path(os.path.realpath(tmp_path)) / "co"
+        (root / "bin").mkdir(parents=True)
+        (root / "bin" / "setup").write_text("", encoding="utf-8")
+        server = root / "neptune-memory" / "bin" / "mcp-server"
+        server.parent.mkdir(parents=True)
+        server.write_text("", encoding="utf-8")
+        venv_py = root / ".venv" / "bin" / "python3"
+        venv_py.parent.mkdir(parents=True)
+        venv_py.write_text("", encoding="utf-8")
+        cfg = {**nmcore.load_config(), "install_path": str(root), "graph_id": "g-x"}
+        nmcore.save_config(cfg)
+        setup_form = {
+            "command": str(venv_py),
+            "args": [str(server)],
+            "env": {"NEPTUNE_GRAPH_ID": "g-x", "AWS_PROFILE": "neptune-memory"},
+        }
+
+        def fake_run(argv, cwd=None, env_extra=None, **kw):
+            # What bin/setup --global-agents does to the agent dir.
+            if len(argv) > 1 and argv[1].endswith("bin/setup"):
+                (agents / "NeptuneMemory.json").write_text(
+                    json.dumps({"name": "NeptuneMemory",
+                                "mcpServers": {"neptune-memory": setup_form}}),
+                    encoding="utf-8",
+                )
+                return setup_code, ""
+            return 0, ""
+
+        said = []
+        monkeypatch.setattr(admin, "_run", fake_run)
+        monkeypatch.setattr(admin, "_which", lambda n: f"/usr/bin/{n}")
+        monkeypatch.setattr(admin, "_resolve_bin", lambda n: f"/usr/bin/{n}")
+        monkeypatch.setattr(admin, "_step", lambda label: True)
+        monkeypatch.setattr(admin, "_say", lambda line, *a, **k: said.append(line))
+        from nmcore import wiring
+        monkeypatch.setattr(wiring, "install_skills", lambda app_root, crew_dir=None: {"linked": [], "skipped": []})
+        monkeypatch.setattr(wiring, "core_server_spec", lambda: None)
+        monkeypatch.setattr(wiring, "cron_server_spec", lambda: None)
+        return cfg, agents, setup_form, said
+
+    def test_setup_form_is_replaced_by_the_shim(self, tmp_path, monkeypatch):
+        cfg, agents, setup_form, said = self._setup_world(tmp_path, monkeypatch)
+        assert admin._update_code(cfg) is True
+        entry = json.loads((agents / "NeptuneMemory.json").read_text(encoding="utf-8"))["mcpServers"]["neptune-memory"]
+        assert entry != setup_form
+        assert any(a.endswith("nm-kirocrew-mcp-shim") for a in entry["args"])
+        assert "AWS_PROFILE" not in entry["env"]
+        assert entry["env"]["AWS_SHARED_CREDENTIALS_FILE"] == "${AWS_SHARED_CREDENTIALS_FILE}"
+        assert any("agent MCP entries" in line for line in said)
+
+    def test_failed_setup_does_not_rewire(self, tmp_path, monkeypatch):
+        cfg, agents, setup_form, _ = self._setup_world(tmp_path, monkeypatch, setup_code=1)
+        assert admin._update_code(cfg) is False
+        entry = json.loads((agents / "NeptuneMemory.json").read_text(encoding="utf-8"))["mcpServers"]["neptune-memory"]
+        assert entry == setup_form
+
+    def test_rewire_failure_is_reported_not_raised(self, tmp_path, monkeypatch):
+        cfg, _, _, said = self._setup_world(tmp_path, monkeypatch)
+        from nmcore import wiring
+
+        def boom(*a, **k):
+            raise OSError("denied")
+
+        monkeypatch.setattr(wiring, "rewire_agent_configs", boom)
+        assert admin._update_code(cfg) is True
+        assert any("re-wire failed" in line for line in said)
+
+
+class TestJobSnapshot:
+    def test_no_job_yields_none(self):
+        assert admin.current() is None
+
+    def test_log_is_bounded(self, monkeypatch):
+        admin._job = admin.Job("update")
+        for i in range(2500):
+            admin._say(f"line {i}")
+        snap = admin.current()
+        assert len(snap["lines"]) <= 400  # snapshot cap
+        assert len(admin._job.lines) <= 2000  # in-memory cap
+
+
+
+class TestSetupIsDeferredWithoutAGraph:
+    """A store user enables the app before they have a graph. The checkout,
+    venv and launchers need no AWS; bin/setup does (it refuses without
+    NEPTUNE_GRAPH_ID), so it waits for the id instead of failing the job."""
+
+    def test_no_graph_skips_bin_setup_but_still_installs_launchers(self, tmp_path, monkeypatch):
+        root = tmp_path / "co"
+        (root / "bin").mkdir(parents=True)
+        (root / "bin" / "setup").write_text("", encoding="utf-8")
+        (root / "bin" / "install-launchers").write_text("", encoding="utf-8")
+        calls = []
+
+        def fake_run(argv, cwd=None, env_extra=None, **kw):
+            calls.append(list(argv))
+            if argv[1:3] == ["-m", "venv"]:
+                (root / ".venv" / "bin").mkdir(parents=True, exist_ok=True)
+                (root / ".venv" / "bin" / "python3").write_text("", encoding="utf-8")
+            return 0, ""
+
+        said = []
+        monkeypatch.setattr(admin, "_run", fake_run)
+        monkeypatch.setattr(admin, "_which", lambda n: f"/usr/bin/{n}")
+        monkeypatch.setattr(admin, "_resolve_bin", lambda n: f"/usr/bin/{n}")
+        monkeypatch.setattr(admin, "_step", lambda label: True)
+        monkeypatch.setattr(admin, "_say", lambda line, *a, **k: said.append(line))
+        monkeypatch.setattr(admin.wiring if hasattr(admin, "wiring") else __import__("nmcore.wiring", fromlist=["x"]), "install_skills", lambda app_root: {"linked": [], "skipped": []})
+        assert admin._update_code({"install_path": str(root)}) is True
+        assert not any(a[1].endswith("bin/setup") for a in calls), "bin/setup must not run without a graph"
+        assert any(a[1].endswith("install-launchers") for a in calls)
+        assert any("deferred" in line for line in said)
+
+
+class TestCheckoutComesFromTheStoreClone:
+    """A registry install leaves the whole repo under <crew>/app-sources/
+    neptune-memory. Fresh install copies THAT (local git clone, origin re-pointed
+    at the real remote) instead of requiring Brazil and re-fetching."""
+
+    def _wire(self, monkeypatch, store, remote="ssh://git.example.com/pkg/NeptuneMemory"):
+        calls = []
+
+        def fake_run(argv, cwd=None, env_extra=None, **kw):
+            calls.append(list(argv))
+            if argv[1:4] == ["-C", store, "remote"]:
+                return 0, remote + "\n"
+            if argv[-2:] == ["--abbrev-ref", "HEAD"]:
+                return 0, "mainline\n"
+            return 0, ""
+
+        monkeypatch.setattr(admin, "_run", fake_run)
+        monkeypatch.setattr(admin, "_which", lambda n: f"/usr/bin/{n}")
+        monkeypatch.setattr(admin, "_resolve_bin", lambda n: f"/usr/bin/{n}")
+        monkeypatch.setattr(admin, "_update_code", lambda cfg, *a, **k: True)
+        monkeypatch.setattr(admin, "_step", lambda label: True)
+        monkeypatch.setattr(admin, "_say", lambda *a, **k: None)
+        monkeypatch.setattr(admin, "store_source_clone", lambda: store)
+        return calls
+
+    def test_store_clone_wins_over_brazil_and_origin_is_repointed(self, tmp_path, monkeypatch):
+        store = str(tmp_path / "crew" / "app-sources" / "neptune-memory")
+        calls = self._wire(monkeypatch, store)
+        dest = tmp_path / "NeptuneMemory"
+        assert admin._fresh_install({"install_path": str(dest)}) is True
+        assert not any(a[0].endswith("brazil") for a in calls)
+        clone = next(a for a in calls if a[1] == "clone")
+        assert clone[-2:] == [store, str(dest)]
+        seturl = next(a for a in calls if a[1:3] == ["-C", str(dest)] and "set-url" in a)
+        assert seturl[-1] == "ssh://git.example.com/pkg/NeptuneMemory"
+        refspec = next(a for a in calls if "remote.origin.fetch" in a)
+        assert refspec[-1] == "+refs/heads/mainline:refs/remotes/origin/mainline"
+
+    def test_non_empty_foreign_dir_is_refused(self, tmp_path, monkeypatch):
+        calls = self._wire(monkeypatch, str(tmp_path / "store"))
+        dest = tmp_path / "docs"
+        dest.mkdir()
+        (dest / "notes.txt").write_text("mine", encoding="utf-8")
+        assert admin._fresh_install({"install_path": str(dest)}) is False
+        assert calls == []
+
+
+class TestCheckoutModeNeedsNoCredentials:
+    def test_validate_accepts_checkout_without_account_fields(self):
+        assert admin.validate({}, "checkout") == ""
+        assert admin.validate({}, "fresh") != ""
+
+    def test_checkout_mode_runs_fresh_install_without_vending(self, monkeypatch):
+        seen = []
+        monkeypatch.setattr(admin, "_ensure_credentials", lambda cfg, *a, **k: seen.append("creds") or True)
+        monkeypatch.setattr(admin, "_fresh_install", lambda cfg, *a, **k: seen.append("fresh") or True)
+        admin._reset_for_test()
+        res = admin.start("checkout", {"install_path": "/tmp/x"})
+        assert res["ok"] is True
+        import time
+        for _ in range(50):
+            if admin.current() and admin.current()["status"] != "running":
+                break
+            time.sleep(0.02)
+        assert seen == ["fresh"]
+        admin._reset_for_test()
+
+
+class TestDefaultPathAcceptsAGitCloneAtTheRoot:
+    """The store path clones INTO ~/KiroCrew_NeptuneMemory (bin/setup at the root). With a
+    blank install_path the candidates used to be only <ws>/src/NeptuneMemory —
+    the Brazil shape — so the clone never resolved and every enable re-kicked a
+    checkout job that then refused the "non-empty" directory."""
+
+    def test_blank_install_path_resolves_a_root_clone(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(nmcore, "DEFAULT_WORKSPACE", str(tmp_path / "NeptuneMemory"))
+        co = tmp_path / "NeptuneMemory" / "bin"
+        co.mkdir(parents=True)
+        (co / "setup").write_text("", encoding="utf-8")
+        assert nmcore.checkout_root({}) == str(tmp_path / "NeptuneMemory")
+
+
+class TestVenvBaseInterpreterIsAtLeast310:
+    """Amazon Linux 2's bare python3 is 3.7; a venv built on it cannot install
+    mcp (>=3.10) and the checkout job died at `pip install`. Prefer the newest
+    qualifying pythonX.Y on PATH; fall back to the gateway's own interpreter."""
+
+    def test_skips_an_old_python3_for_a_newer_versioned_one(self, monkeypatch):
+        paths = {"python3": "/usr/bin/python3", "python3.12": "/opt/bin/python3.12"}
+        monkeypatch.setattr(admin, "_which", lambda n: paths.get(n, ""))
+        monkeypatch.setattr(admin, "_resolve_bin", lambda n: paths.get(n, ""))
+        monkeypatch.setattr(admin, "_probe_python", lambda py: {**HEALTHY, "version": (3, 7)}
+                            if py.endswith("/python3") else dict(HEALTHY))
+        assert admin._find_python() == "/opt/bin/python3.12"
+
+    def test_falls_back_to_the_gateway_interpreter(self, monkeypatch):
+        monkeypatch.setattr(admin, "_which", lambda n: "/usr/bin/python3" if n == "python3" else "")
+        monkeypatch.setattr(admin, "_resolve_bin", lambda n: "/usr/bin/python3" if n == "python3" else "")
+        monkeypatch.setattr(admin, "_probe_python", lambda py: {**HEALTHY, "version": (3, 7)}
+                            if py == "/usr/bin/python3" else dict(HEALTHY))
+        monkeypatch.setattr(admin.sys, "executable", "/opt/kirocrew/bin/python3.12")
+        assert admin._find_python() == "/opt/kirocrew/bin/python3.12"
+
+    def test_stops_probing_at_the_first_qualifying_interpreter(self, monkeypatch):
+        """every candidate was probed (a subprocess with a
+        20 s timeout each) even when the first one qualified, and _venv_base
+        probed the winner a second time."""
+        paths = {"python3.13": "/opt/bin/python3.13", "python3.12": "/opt/bin/python3.12",
+                 "python3": "/opt/bin/python3"}
+        monkeypatch.setattr(admin, "_which", lambda n: paths.get(n, ""))
+        monkeypatch.setattr(admin, "_resolve_bin", lambda n: paths.get(n, ""))
+        monkeypatch.setattr(admin.sys, "executable", "")
+        probed = []
+        monkeypatch.setattr(admin, "_probe_python", lambda py: probed.append(py) or dict(HEALTHY))
+        assert admin._find_python() == "/opt/bin/python3.13"
+        assert probed == ["/opt/bin/python3.13"]
+        probed.clear()
+        kind, py, probe = admin._venv_base()
+        assert (kind, py, probe) == ("python", "/opt/bin/python3.13", HEALTHY)
+        assert probed == ["/opt/bin/python3.13"]
+
+    def test_venv_creation_uses_the_found_interpreter(self, tmp_path, monkeypatch):
+        root = tmp_path / "co"
+        root.mkdir()
+        calls = []
+
+        def fake_run(argv, cwd=None, env_extra=None, **kw):
+            calls.append(list(argv))
+            if argv[1:3] == ["-m", "venv"]:
+                (root / ".venv" / "bin").mkdir(parents=True)
+                (root / ".venv" / "bin" / "python3").write_text("", encoding="utf-8")
+            return 0, ""
+
+        monkeypatch.setattr(admin, "_run", fake_run)
+        monkeypatch.setattr(admin, "_find_python", lambda: "/opt/bin/python3.12")
+        monkeypatch.setattr(admin, "_step", lambda label: True)
+        monkeypatch.setattr(admin, "_say", lambda *a, **k: None)
+        assert admin._ensure_venv(str(root)) == str(root / ".venv" / "bin" / "python3")
+        assert calls[0][:3] == ["/opt/bin/python3.12", "-m", "venv"]
+
+
+class TestWhichCoversHomebrewAndUserLocalBins:
+    """A launchd-started gateway on macOS has PATH=/usr/bin:/bin:..., where
+    python3 is Apple's 3.9. The user's python3.12 is in Homebrew's prefix."""
+
+    def test_homebrew_python_is_found_when_not_on_path(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("PATH", "/usr/bin:/bin")
+        brew = tmp_path / "opt" / "homebrew" / "bin"
+        brew.mkdir(parents=True)
+        py = brew / "python3.12"
+        py.write_text("#!/bin/sh\n", encoding="utf-8")
+        py.chmod(0o755)
+        monkeypatch.setattr(admin, "_EXTRA_BIN_DIRS", (str(brew),))
+        monkeypatch.setattr(admin.os.path, "expanduser", lambda p: p)
+        assert admin._which("python3.12") == str(py)
+
+    def test_search_path_appends_extras_after_path_without_duplicates(self, monkeypatch):
+        monkeypatch.setenv("PATH", "/usr/local/bin:/usr/bin")
+        monkeypatch.setattr(admin, "_EXTRA_BIN_DIRS", ("/opt/homebrew/bin", "/usr/local/bin"))
+        assert admin._search_path() == "/usr/local/bin:/usr/bin:/opt/homebrew/bin"
+
+
+class TestDefaultWorkspaceIsAppOwned:
+    """Blank install_path → ~/KiroCrew_NeptuneMemory: named for what it is, the
+    checkout THIS app manages, so it never reads as (or collides with) a
+    developer's own ~/NeptuneMemory workspace."""
+
+    def test_blank_path_means_the_app_owned_default(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(nmcore, "DEFAULT_WORKSPACE", str(tmp_path / "KiroCrew_NeptuneMemory"))
+        assert nmcore.workspace_root({}) == str(tmp_path / "KiroCrew_NeptuneMemory")
+        assert nmcore.checkout_root({}) == ""
+
+
+class TestInstallGapNamesTheMissingHalf:
+    def _co(self, tmp_path, venv=True):
+        root = tmp_path / "co"
+        (root / "bin").mkdir(parents=True)
+        (root / "bin" / "setup").write_text("", encoding="utf-8")
+        if venv:
+            (root / ".venv" / "bin").mkdir(parents=True)
+            (root / ".venv" / "bin" / "python3").write_text("", encoding="utf-8")
+        return root
+
+    def test_no_checkout_is_a_checkout_gap(self, tmp_path):
+        assert nmcore.install_gap({"install_path": str(tmp_path / "nothing")})[0] == "checkout"
+
+    def test_missing_venv_is_an_update_gap(self, tmp_path, monkeypatch):
+        root = self._co(tmp_path, venv=False)
+        monkeypatch.setattr(nmcore, "which_cli", lambda n: f"/bin/{n}")
+        assert nmcore.install_gap({"install_path": str(root)}) == ("update", "the checkout has no .venv")
+
+    def test_missing_launcher_is_an_update_gap(self, tmp_path, monkeypatch):
+        root = self._co(tmp_path)
+        monkeypatch.setattr(nmcore, "which_cli", lambda n: "" if n == "neptune-memory-mcp" else f"/bin/{n}")
+        mode, reason = nmcore.install_gap({"install_path": str(root)})
+        assert mode == "update" and "neptune-memory-mcp" in reason
+
+    def test_complete_install_has_no_gap(self, tmp_path, monkeypatch):
+        root = self._co(tmp_path)
+        monkeypatch.setattr(nmcore, "which_cli", lambda n: f"/bin/{n}")
+        assert nmcore.install_gap({"install_path": str(root)}) == ("", "")
+
+
+class TestLastJobSurvivesTheProcess:
+    """The Maintenance card asks GET /job; with the job only in memory, a
+    failure before a gateway restart (or with the page closed) vanished."""
+
+    def test_finished_job_is_persisted_and_read_back(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(admin, "_last_job_path", lambda: tmp_path / "last-job.json")
+        admin._reset_for_test()
+        j = admin.Job("checkout")
+        j.status, j.lines = "failed", ["[10:00:00] ✗ pip install . failed"]
+        admin._persist(j)
+        assert admin.current() is not None
+        got = admin.current()
+        assert got["mode"] == "checkout" and got["status"] == "failed" and got["persisted"] is True
+        assert "pip install" in got["lines"][0]
+
+    def test_in_memory_job_wins_over_the_file(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(admin, "_last_job_path", lambda: tmp_path / "last-job.json")
+        admin._persist(admin.Job("update"))
+        admin._reset_for_test()
+        with admin._lock:
+            admin._job = admin.Job("fresh")
+        try:
+            assert admin.current()["mode"] == "fresh" and "persisted" not in admin.current()
+        finally:
+            admin._reset_for_test()
+
+    def test_a_running_record_from_a_dead_process_is_not_replayed(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(admin, "_last_job_path", lambda: tmp_path / "last-job.json")
+        admin._reset_for_test()
+        (tmp_path / "last-job.json").write_text(json.dumps({"mode": "fresh", "status": "running", "lines": []}), encoding="utf-8")
+        assert admin.current() is None
+
+    def test_worker_persists_on_completion(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(admin, "_last_job_path", lambda: tmp_path / "last-job.json")
+        monkeypatch.setattr(admin, "_update_code", lambda cfg, *a, **k: False)
+        admin._reset_for_test()
+        assert admin.start("update", {"install_path": "/tmp/x"})["ok"] is True
+        import time
+        for _ in range(200):  # the status flips under the lock; the file lands just after
+            if (tmp_path / "last-job.json").exists():
+                break
+            time.sleep(0.02)
+        admin._reset_for_test()
+        assert json.loads((tmp_path / "last-job.json").read_text(encoding="utf-8"))["status"] == "failed"
+
+
+class TestDoctorNamesTheRemedy:
+    def test_launcher_detail_says_update_code_when_a_checkout_exists(self, tmp_path, monkeypatch):
+        root = tmp_path / "co" / "bin"
+        root.mkdir(parents=True)
+        (root / "setup").write_text("", encoding="utf-8")
+        monkeypatch.setattr(nmcore, "which_cli", lambda n: "")
+        checks = {c["name"]: c for c in nmcore.doctor({"install_path": str(tmp_path / "co"), "graph_id": "g-1"})["checks"]}
+        assert "run Update code" in checks["neptune-memory-mcp"]["detail"]
+
+    def test_launcher_detail_says_fresh_install_without_a_checkout(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(nmcore, "which_cli", lambda n: "")
+        checks = {c["name"]: c for c in nmcore.doctor({"install_path": str(tmp_path / "none")})["checks"]}
+        assert "run Fresh install" in checks["neptune-memory-mcp"]["detail"]
+        assert "run Fresh install" in checks["checkout"]["detail"]
+
+
+class TestDoctorCredentialsRow:
+    """The aws_credentials row reads the checkout helper's status() in-process."""
+
+    STUB = 'def status(profile):\n    return {"state": %r, "detail": "d-" + profile}\n'
+
+    def _row(self, tmp_path, monkeypatch, source=None):
+        co = tmp_path / "co"
+        (co / "bin").mkdir(parents=True)
+        (co / "bin" / "setup").write_text("", encoding="utf-8")
+        if source is not None:
+            (co / "bin" / "ada-credential-process").write_text(source, encoding="utf-8")
+        monkeypatch.setattr(nmcore, "_in_credential_sandbox", lambda: False)
+        return nmcore._credentials_check({"install_path": str(co), "aws_profile": "neptune-memory"})
+
+    @pytest.mark.parametrize("state", ["ok", "foreign", "static", "failing"])
+    def test_healthy_transient_and_legacy_states_pass(self, tmp_path, monkeypatch, state):
+        # failing (sign-in expired) is fixed by signing in, not a repair; static is
+        # the pre-on-demand setup, which still works.
+        row = self._row(tmp_path, monkeypatch, self.STUB % state)
+        assert row == {"name": "aws_credentials", "ok": True, "detail": "d-neptune-memory"}
+
+    @pytest.mark.parametrize("state", ["shadowed", "broken", "none"])
+    def test_install_defects_fail(self, tmp_path, monkeypatch, state):
+        assert self._row(tmp_path, monkeypatch, self.STUB % state)["ok"] is False
+
+    def test_a_broken_helper_never_raises(self, tmp_path, monkeypatch):
+        row = self._row(tmp_path, monkeypatch, "def status(:\n")
+        assert row["ok"] is None and row["detail"].startswith("not checked (SyntaxError")
+
+    def test_without_the_helper_it_is_not_checked(self, tmp_path, monkeypatch):
+        row = self._row(tmp_path, monkeypatch, None)
+        assert row["ok"] is None and row["detail"].startswith("not checked")
+
+    def test_inside_the_sandbox_the_row_is_neutral_not_green(self, tmp_path, monkeypatch):
+        """"not checked inside the credential sandbox" read as
+        healthy. A not-checked row is ok=None: neither green nor a failure."""
+        monkeypatch.setattr(nmcore, "_in_credential_sandbox", lambda: True)
+        row = nmcore._credentials_check({"install_path": str(tmp_path), "aws_profile": "neptune-memory"})
+        assert row["ok"] is None and "sandbox" in row["detail"]
+
+    def test_a_neutral_row_neither_fails_the_doctor_nor_reads_as_missing(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(nmcore, "_credentials_check",
+                            lambda cfg: {"name": "aws_credentials", "ok": None, "detail": "not checked"})
+        monkeypatch.setattr(nmcore, "which_cli", lambda n: f"/bin/{n}")
+        root = tmp_path / "co"
+        (root / "bin").mkdir(parents=True)
+        (root / "bin" / "setup").write_text("", encoding="utf-8")
+        report = nmcore.doctor({"install_path": str(root), "graph_id": "g-1", "aws_profile": "p"})
+        assert {c["name"]: c["ok"] for c in report["checks"]}["aws_credentials"] is None
+        assert "aws_credentials" not in nmcore.doctor_failures(report)
+        failing = [c["name"] for c in report["checks"] if c["ok"] is False]
+        assert report["ok"] is (not failing)
+
+    def test_the_status_panel_shows_a_neutral_dot(self):
+        page = (Path(__file__).resolve().parents[1] / "ui" / "dist" / "page.mjs").read_text(encoding="utf-8")
+        assert "c.ok == null" in page and "text-muted text-[11px]" in page
+
+
+class TestLauncherSetsAreDistinct:
+    """AutoSDE: a second module-level LAUNCHER_NAMES shadowed the first, so the
+    doctor silently started requiring neptune-memory-bootstrap. The teardown
+    set (4, everything install-launchers writes) and the runtime set (3, what
+    the hooks and MCP wiring need) are different things with different names."""
+
+    def test_one_definition_each(self):
+        import inspect
+
+        src = inspect.getsource(nmcore)
+        assert src.count("\nLAUNCHER_NAMES = (") == 1
+        assert src.count("\nRUNTIME_LAUNCHERS = (") == 1
+
+    def test_runtime_is_the_teardown_set_minus_bootstrap(self):
+        assert set(nmcore.RUNTIME_LAUNCHERS) == set(nmcore.LAUNCHER_NAMES) - {"neptune-memory-bootstrap"}
+
+    def test_doctor_and_install_gap_do_not_require_bootstrap(self, tmp_path, monkeypatch):
+        root = tmp_path / "co"
+        (root / "bin").mkdir(parents=True)
+        (root / "bin" / "setup").write_text("", encoding="utf-8")
+        (root / ".venv" / "bin").mkdir(parents=True)
+        (root / ".venv" / "bin" / "python3").write_text("", encoding="utf-8")
+        monkeypatch.setattr(nmcore, "which_cli", lambda n: "" if n == "neptune-memory-bootstrap" else f"/bin/{n}")
+        assert nmcore.install_gap({"install_path": str(root)}) == ("", "")
+        names = [c["name"] for c in nmcore.doctor({"install_path": str(root), "graph_id": "g-1"})["checks"]]
+        assert "neptune-memory-bootstrap" not in names
+
+
+# ============================================================================
+# D555929034 — fresh install on hosts without Python 3.12 or without ada
+# ============================================================================
+#
+# Most of these run REAL subprocesses: fake interpreters are shell scripts the
+# real probe executes, and venvs are built by a real ``python -m venv``. Only
+# the network step (``pip install .[web]``) is stubbed. That way each test
+# measures the effect (which interpreter was chosen, whether the returned
+# venv's python can install anything) and fails against the pre-fix code,
+# rather than asserting that some argument was passed.
+
+
+def _fake_python(path: Path, major: int, minor: int, ensurepip: bool = True, pip: bool = True) -> Path:
+    """A shell script that answers the probes the way a real interpreter of
+    that shape would: the current four-field probe, the old version-only one
+    (so the same test runs against the pre-fix code), and the tests' own
+    ``import pip`` check. Anything else (``-m pip``, ``-m ensurepip``) fails,
+    as it would without those modules."""
+    pip_answer = f'echo "PIPOK {major} {minor}"' if pip else "exit 1"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        f"  *PIPOK*) {pip_answer} ;;\n"
+        f'  *ensurepip*) echo "{major} {minor} {int(ensurepip)} {int(pip)}" ;;\n'
+        f'  *version_info*) echo "{major} {minor}" ;;\n'
+        "  *) exit 1 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return path
+
+
+def _installable(venv_py: str) -> tuple:
+    """``(major, minor)`` when *venv_py* runs and can import pip, else ``()``.
+    Independent of admin's own probe, so it also judges the pre-fix code."""
+    r = subprocess.run(
+        [venv_py, "-I", "-c", "import pip, sys; print('PIPOK', sys.version_info[0], sys.version_info[1])"],
+        capture_output=True, text=True, check=False,
+    )
+    fields = r.stdout.split()
+    if r.returncode != 0 or len(fields) != 3 or fields[0] != "PIPOK":
+        return ()
+    return (int(fields[1]), int(fields[2]))
+
+
+def _only_these_on_path(monkeypatch, bindir: Path, gateway: str = "") -> None:
+    """Resolve interpreters from *bindir* alone: no Homebrew/~/.local extras,
+    and *gateway* (or nothing) as the gateway's own interpreter."""
+    bindir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("PATH", str(bindir))
+    monkeypatch.setattr(admin, "_EXTRA_BIN_DIRS", ())
+    monkeypatch.setattr(admin.sys, "executable", gateway)
+    monkeypatch.setattr(admin, "_probe_python", REAL_PROBE, raising=False)
+
+
+class TestPythonRangeMatchesPyproject:
+    """The range the installer accepts is the package's ``requires-python``.
+    If they drift, the installer picks an interpreter pip then refuses."""
+
+    def test_both_ends_match_pyproject(self):
+        import re
+
+        text = (APP_ROOT.parent.parent / "pyproject.toml").read_text(encoding="utf-8")
+        spec = re.search(r'^requires-python\s*=\s*"([^"]+)"', text, re.M).group(1)
+        floor = re.search(r">=\s*(\d+)\.(\d+)", spec)
+        ceiling = re.search(r"<\s*(\d+)\.(\d+)", spec)
+        assert admin._MIN_PYTHON == (int(floor.group(1)), int(floor.group(2)))
+        assert admin._MAX_PYTHON == (int(ceiling.group(1)), int(ceiling.group(2)))
+
+    def test_every_supported_minor_has_a_candidate_name(self):
+        for minor in range(admin._MIN_PYTHON[1], admin._MAX_PYTHON[1]):
+            assert f"python3.{minor}" in admin._PYTHON_CANDIDATES
+            assert f"python3.{minor}" in admin._ALLOWED
+
+
+class TestFindPythonNeedsRangeAndEnsurepip:
+    def test_a_python_above_the_ceiling_is_not_used(self, tmp_path, monkeypatch):
+        """Homebrew's python3 is 3.15: a venv on it installs nothing
+        ("requires a different Python ... not in '<3.14,>=3.10'")."""
+        _only_these_on_path(monkeypatch, tmp_path / "bin")
+        _fake_python(tmp_path / "bin" / "python3", 3, 15)
+        assert admin._find_python() == ""
+
+    def test_an_interpreter_without_ensurepip_is_not_used(self, tmp_path, monkeypatch):
+        """Debian's python3.12 without python3.12-venv, or KiroCrew's bundled
+        python on macOS: venv fails at the pip bootstrap and leaves a pip-less
+        .venv. On PATH, so the ensurepip check is what decides (AutoSDE
+        run-7552bbcc736e: as the gateway it never reached that check)."""
+        _only_these_on_path(monkeypatch, tmp_path / "bin")
+        _fake_python(tmp_path / "bin" / "python3.12", 3, 12, ensurepip=False, pip=False)
+        assert admin._find_python() == ""
+
+    def test_a_supported_versioned_python_wins_over_a_newer_python3(self, tmp_path, monkeypatch):
+        _only_these_on_path(monkeypatch, tmp_path / "bin")
+        _fake_python(tmp_path / "bin" / "python3", 3, 15)
+        good = _fake_python(tmp_path / "bin" / "python3.12", 3, 12)
+        assert admin._find_python() == str(good)
+
+    def test_the_gateway_interpreter_is_used_when_it_can_build_a_venv(self, tmp_path, monkeypatch):
+        """A pip-installed KiroCrew runs on an ordinary interpreter."""
+        gateway = _fake_python(tmp_path / "kirocrew" / "python3.12", 3, 12)
+        _only_these_on_path(monkeypatch, tmp_path / "bin", gateway=str(gateway))
+        assert admin._find_python() == str(gateway)
+        assert admin._venv_base()[:2] == ("python", str(gateway))
+
+
+class TestNoBaseThatAnUpdateDeletes:
+    """A venv keeps pointing at its base interpreter. One built on a python
+    that a KiroCrew or Toolbox update deletes dangles after that update."""
+
+    @staticmethod
+    def _bundle(tmp_path: Path) -> Path:
+        # The macOS bundle shape (<name>.app/Contents/Resources/backend-dist);
+        # the guard keys on the backend-dist component only, so the bundle
+        # directory's own name does not matter here.
+        return tmp_path / "KiroCrew-desktop" / "Contents" / "Resources" / "backend-dist" / "bin"
+
+    def test_the_desktop_bundle_interpreter_is_never_a_base(self, tmp_path, monkeypatch):
+        """Even one that could build a venv."""
+        gateway = _fake_python(self._bundle(tmp_path) / "python3.12", 3, 12)
+        _only_these_on_path(monkeypatch, tmp_path / "bin", gateway=str(gateway))
+        monkeypatch.setattr(admin, "_uv", lambda: "")
+        assert admin._find_python() == ""
+        assert admin._venv_base()[0] == ""
+
+    def test_the_bundle_python_reached_through_path_is_never_a_base(self, tmp_path, monkeypatch):
+        """The bundle's bin is on PATH in agent shells (measured), so its
+        python3.12 is also a PATH candidate. A by-name gateway check missed
+        it (AutoSDE run-7552bbcc736e)."""
+        gateway = _fake_python(self._bundle(tmp_path) / "python3.12", 3, 12)
+        _only_these_on_path(monkeypatch, tmp_path / "bin", gateway=str(gateway))
+        os.symlink(gateway, tmp_path / "bin" / "python3.12")
+        assert admin._find_python() == ""
+
+
+class TestVenvBaseWithoutAPythonOnPath:
+    """With no Python that can carry the venv, it is built on KiroCrew's own
+    uv: a uv-managed CPython 3.12, how KiroCrew provisions its own runtimes."""
+
+    def test_kirocrews_own_uv_is_used_when_nothing_else_can(self, tmp_path, monkeypatch):
+        bundle = tmp_path / "KiroCrew-desktop" / "Contents" / "Resources" / "backend-dist" / "bin"
+        gateway = _fake_python(bundle / "python3.12", 3, 12, ensurepip=False)
+        uv = bundle / "uv"
+        uv.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        uv.chmod(0o755)
+        _only_these_on_path(monkeypatch, tmp_path / "bin", gateway=str(gateway))
+        assert admin._venv_base()[:2] == ("uv", str(uv))
+
+    def test_a_python_on_path_wins_over_uv(self, tmp_path, monkeypatch):
+        _only_these_on_path(monkeypatch, tmp_path / "bin")
+        good = _fake_python(tmp_path / "bin" / "python3.12", 3, 12)
+        monkeypatch.setattr(admin, "_uv", lambda: "/x/uv")
+        assert admin._venv_base()[:2] == ("python", str(good))
+
+    def test_nothing_usable_is_reported_as_no_base(self, tmp_path, monkeypatch):
+        _only_these_on_path(monkeypatch, tmp_path / "bin")
+        monkeypatch.setattr(admin, "_uv", lambda: "")
+        assert admin._venv_base()[0] == ""
+
+    def test_the_uv_build_requires_a_managed_python_and_seeds_pip(self, monkeypatch):
+        """--managed-python keeps uv off the bundle's python3.12 on PATH;
+        --seed gives the venv the pip that pip install and Update code use."""
+        calls = []
+        monkeypatch.setattr(admin, "_run", lambda argv, **kw: calls.append(list(argv)) or (0, ""))
+        admin._build_venv(("uv", "/x/uv", {}), "/co/.venv", True, "/co")
+        assert calls == [["/x/uv", "venv", "--quiet", "--managed-python", "--python", "3.12",
+                          "--seed", "--clear", "/co/.venv"]]
+
+
+class TestEnsureVenvRepairsWhatAFailedRunLeftBehind:
+    """Before the fix, any ``.venv/bin/python3`` that existed was reused, so
+    one failed attempt failed every later Update code the same way, even after
+    the right python was installed. Real ``python -m venv`` runs here."""
+
+    @pytest.fixture
+    def pip_installs(self, monkeypatch):
+        """Real _run for venv/ensurepip, a stub for the networked pip install."""
+        real_run = admin._run
+        calls = []
+
+        def run(argv, cwd="", env_extra=None, quiet=False):
+            if list(argv[1:4]) == ["-m", "pip", "install"]:
+                calls.append(list(argv))
+                return 0, ""
+            return real_run(argv, cwd=cwd, env_extra=env_extra, quiet=quiet)
+
+        monkeypatch.setattr(admin, "_run", run)
+        monkeypatch.setattr(admin, "_probe_python", REAL_PROBE, raising=False)
+        monkeypatch.setattr(admin, "_find_python", lambda: REAL_BASE)
+        return calls
+
+    @staticmethod
+    def _assert_installable(venv_py: str) -> None:
+        version = _installable(venv_py)
+        assert version, f"{venv_py} cannot import pip, so pip install would fail"
+        assert admin._MIN_PYTHON <= version < (3, 14), f"{venv_py} is {version}"
+
+    def test_a_venv_whose_interpreter_dangles_is_rebuilt(self, tmp_path, pip_installs):
+        """The shape a deleted or upgraded base interpreter leaves behind.
+        Re-running venv over it without --clear fails with [Errno 2]."""
+        venv = tmp_path / "co" / ".venv"
+        (venv / "bin").mkdir(parents=True)
+        (venv / "pyvenv.cfg").write_text("home = /nonexistent/bin\n", encoding="utf-8")
+        os.symlink("/nonexistent/bin/python3.12", venv / "bin" / "python3.12")
+        os.symlink("python3.12", venv / "bin" / "python3")
+        os.symlink("python3.12", venv / "bin" / "python")
+        venv_py = admin._ensure_venv(str(tmp_path / "co"))
+        assert venv_py == str(venv / "bin" / "python3")
+        self._assert_installable(venv_py)
+        assert pip_installs, "pip install never ran"
+
+    def test_a_venv_on_an_unsupported_python_is_rebuilt(self, tmp_path, pip_installs):
+        venv = tmp_path / "co" / ".venv"
+        (venv / "bin").mkdir(parents=True)
+        (venv / "pyvenv.cfg").write_text("version = 3.15.0\n", encoding="utf-8")
+        _fake_python(venv / "bin" / "python3", 3, 15)
+        venv_py = admin._ensure_venv(str(tmp_path / "co"))
+        assert venv_py
+        self._assert_installable(venv_py)
+
+    def test_a_venv_left_without_pip_is_rebuilt_on_a_base_that_has_it(self, tmp_path, pip_installs):
+        """What a venv on KiroCrew's bundled python leaves: no pip, and no
+        ensurepip to add it with."""
+        venv = tmp_path / "co" / ".venv"
+        (venv / "bin").mkdir(parents=True)
+        (venv / "pyvenv.cfg").write_text("version = 3.12.13\n", encoding="utf-8")
+        _fake_python(venv / "bin" / "python3", 3, 12, ensurepip=False, pip=False)
+        venv_py = admin._ensure_venv(str(tmp_path / "co"))
+        assert venv_py
+        self._assert_installable(venv_py)
+
+    def test_pip_is_added_in_place_when_the_venv_carries_ensurepip(self, tmp_path, pip_installs):
+        """A uv-made venv has no pip but its python has ensurepip: repair it
+        in place rather than wiping a developer's environment."""
+        root = tmp_path / "co"
+        root.mkdir()
+        subprocess.run([REAL_BASE, "-m", "venv", "--without-pip", str(root / ".venv")], check=True)
+        marker = root / ".venv" / "kept-by-in-place-repair"
+        marker.write_text("", encoding="utf-8")
+        venv_py = admin._ensure_venv(str(root))
+        assert venv_py
+        self._assert_installable(venv_py)
+        assert marker.exists(), "the venv was rebuilt instead of repaired in place"
+
+    def test_a_failed_in_place_repair_never_wipes_the_venv(self, tmp_path, pip_installs):
+        """Its python is valid and carries ensurepip, so a rebuild would not fix
+        what failed, and --clear would wipe a working (uv) environment.
+        AutoSDE run-666789a5e637. The fake's ``-m ensurepip`` really exits 1:
+        the shared fake's probe branch matched it and exited 0, so the test
+        only covered a repair that left no pip."""
+        venv = tmp_path / "co" / ".venv"
+        (venv / "bin").mkdir(parents=True)
+        (venv / "pyvenv.cfg").write_text("uv = 0.12.23\n", encoding="utf-8")
+        py = venv / "bin" / "python3"
+        py.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = "-m" ] && [ "$2" = "ensurepip" ]; then exit 1; fi\n'   # the repair fails
+            'case "$*" in *find_spec*) echo "3 12 1 0" ;; *) exit 1 ;; esac\n',  # the probe: ensurepip, no pip
+            encoding="utf-8")
+        py.chmod(0o755)
+        marker = venv / "kept"
+        marker.write_text("", encoding="utf-8")
+        assert admin._ensure_venv(str(tmp_path / "co")) == ""
+        assert marker.exists(), "a failed in-place repair fell through to venv --clear"
+        assert not pip_installs
+
+    def test_a_repair_whose_exit_code_fails_is_not_trusted(self, tmp_path, monkeypatch, pip_installs):
+        """Even when the re-probe happens to report pip, a failed ensurepip is
+        a failed repair: the code != 0 half of the guard."""
+        venv = tmp_path / "co" / ".venv"
+        (venv / "bin").mkdir(parents=True)
+        (venv / "pyvenv.cfg").write_text("uv = 0.12.23\n", encoding="utf-8")
+        (venv / "bin" / "python3").write_text("", encoding="utf-8")
+        probes = iter([{**HEALTHY, "pip": False}, dict(HEALTHY)])
+        monkeypatch.setattr(admin, "_probe_python", lambda py: next(probes))
+        monkeypatch.setattr(admin, "_run", lambda argv, **kw: (1, "") if "ensurepip" in argv else (0, ""))
+        assert admin._ensure_venv(str(tmp_path / "co")) == ""
+
+    def test_a_symlinked_venv_is_never_wiped(self, tmp_path, pip_installs):
+        """venv --clear through a symlink would empty somebody else's dir."""
+        elsewhere = tmp_path / "shared-venv"
+        (elsewhere / "bin").mkdir(parents=True)
+        (elsewhere / "pyvenv.cfg").write_text("home = /nonexistent/bin\n", encoding="utf-8")
+        (elsewhere / "keep.txt").write_text("mine", encoding="utf-8")
+        os.symlink("/nonexistent/bin/python3", elsewhere / "bin" / "python3")
+        before = sorted(p.name for p in elsewhere.iterdir())
+        root = tmp_path / "co"
+        root.mkdir()
+        os.symlink(elsewhere, root / ".venv")
+        assert admin._ensure_venv(str(root)) == ""
+        assert sorted(p.name for p in elsewhere.iterdir()) == before
+        assert not pip_installs
+
+    def test_a_symlinked_venv_is_never_repaired_in_place(self, tmp_path, pip_installs):
+        """its python has ensurepip but no pip, so the
+        in-place repair used to run ensurepip into somebody else's venv."""
+        elsewhere = tmp_path / "shared-venv"
+        (elsewhere / "bin").mkdir(parents=True)
+        (elsewhere / "pyvenv.cfg").write_text("uv = 0.12.23\n", encoding="utf-8")
+        calls = elsewhere / "calls.log"
+        py = elsewhere / "bin" / "python3"
+        py.write_text(
+            "#!/bin/sh\n"
+            'case "$*" in\n'
+            '  *find_spec*) echo "3 12 1 0" ;;\n'           # the probe: ensurepip, no pip
+            f'  *) echo "$*" >> "{calls}"; exit 1 ;;\n'      # anything else is a write attempt
+            "esac\n", encoding="utf-8")
+        py.chmod(0o755)
+        root = tmp_path / "co"
+        root.mkdir()
+        os.symlink(elsewhere, root / ".venv")
+        assert admin._ensure_venv(str(root)) == ""
+        assert not calls.exists(), f"ran inside the symlinked venv: {calls.read_text(encoding='utf-8')}"
+        assert not pip_installs
+
+    def test_a_dir_that_is_not_a_venv_is_never_repaired_in_place(self, tmp_path, pip_installs):
+        """AutoSDE second report: no pyvenv.cfg, so its python is
+        some other interpreter, and ensurepip would install pip into that
+        interpreter's own environment."""
+        venv = tmp_path / "co" / ".venv"
+        (venv / "bin").mkdir(parents=True)
+        calls = tmp_path / "calls.log"
+        py = venv / "bin" / "python3"
+        py.write_text(
+            "#!/bin/sh\n"
+            'case "$*" in\n'
+            '  *find_spec*) echo "3 12 1 0" ;;\n'
+            f'  *) echo "$*" >> "{calls}"; exit 1 ;;\n'
+            "esac\n", encoding="utf-8")
+        py.chmod(0o755)
+        assert admin._ensure_venv(str(tmp_path / "co")) == ""
+        assert not calls.exists(), f"ran inside a non-venv .venv: {calls.read_text(encoding='utf-8')}"
+
+    def test_a_dir_that_is_not_a_venv_is_never_wiped(self, tmp_path, pip_installs):
+        root = tmp_path / "co"
+        (root / ".venv").mkdir(parents=True)
+        (root / ".venv" / "notes.txt").write_text("mine", encoding="utf-8")
+        assert admin._ensure_venv(str(root)) == ""
+        assert (root / ".venv" / "notes.txt").read_text(encoding="utf-8") == "mine"
+
+
+
+
+class TestHostOs:
+    @pytest.mark.parametrize("release,expected", [
+        ('NAME="Amazon Linux"\nID="amzn"\nVERSION_ID="2"\n', "amzn2"),
+        ('ID="amzn"\nVERSION_ID="2023"\n', "amzn2023"),
+        ('ID="amzn"\nVERSION_ID="2027"\n', "linux"),
+        ("ID=ubuntu\nVERSION_ID=\"24.04\"\n", "debian"),
+        ('ID=linuxmint\nID_LIKE="ubuntu debian"\n', "debian"),
+        ("ID=fedora\n", "linux"),
+    ])
+    def test_os_release(self, tmp_path, monkeypatch, release, expected):
+        monkeypatch.setattr(admin.sys, "platform", "linux")
+        (tmp_path / "os-release").write_text(release, encoding="utf-8")
+        assert admin._host_os(str(tmp_path / "os-release")) == expected
+
+    def test_macos(self, monkeypatch):
+        monkeypatch.setattr(admin.sys, "platform", "darwin")
+        assert admin._host_os("/nonexistent") == "macos"
+
+
+def _checkout_cfg(tmp_path):
+    """An Installation path holding a NeptuneMemory checkout (the marker
+    files checkout_root looks for), for jobs that run on an existing one."""
+    root = tmp_path / "co"
+    (root / "bin").mkdir(parents=True, exist_ok=True)
+    (root / "bin" / "setup").write_text("", encoding="utf-8")
+    (root / ".git").mkdir(exist_ok=True)
+    return {"install_path": str(root)}
+
+
+class TestPreflight:
+    """Every prerequisite a mode needs, all reported before anything runs."""
+
+    @pytest.fixture
+    def host(self, tmp_path, monkeypatch):
+        """A host with nothing on it; each test adds what it needs."""
+        monkeypatch.setattr(admin, "preflight", REAL_PREFLIGHT, raising=False)
+        monkeypatch.setattr(admin, "_host_os", lambda *a: "macos")
+        state = {"bins": {}, "pythons": []}
+        monkeypatch.setattr(admin, "_which", lambda n: state["bins"].get(n, ""))
+        monkeypatch.setattr(admin, "_resolve_bin", lambda n: state["bins"].get(n, ""))
+        monkeypatch.setattr(admin, "_scan_pythons", lambda: list(state["pythons"]))
+        monkeypatch.setattr(admin, "_uv", lambda: state["bins"].get("uv", ""), raising=False)
+        monkeypatch.setattr(nmcore, "store_source_clone", lambda: "")
+        monkeypatch.setattr(admin, "store_source_clone", lambda: "", raising=False)
+        monkeypatch.setattr(nmcore, "DEFAULT_WORKSPACE", str(tmp_path / "no-checkout"))
+        return state
+
+    @staticmethod
+    def _rows(report):
+        return {c["name"]: c for c in report["checks"]}
+
+    def test_a_store_clone_needs_git_not_brazil(self, host, monkeypatch):
+        monkeypatch.setattr(admin, "store_source_clone", lambda: "/store/clone")
+        host["pythons"] = [("/p/python3.12", dict(HEALTHY))]
+        rows = self._rows(admin.preflight("checkout", {}))
+        assert "brazil" not in rows and rows["git"]["blocking"]
+        assert rows["git"]["fix"] == "xcode-select --install"
+
+    def test_a_ready_venv_needs_no_base_interpreter(self, host, tmp_path, monkeypatch):
+        root = tmp_path / "co"
+        (root / "bin").mkdir(parents=True)
+        (root / "bin" / "setup").write_text("", encoding="utf-8")
+        (root / ".git").mkdir()
+        (root / ".venv" / "bin").mkdir(parents=True)
+        (root / ".venv" / "bin" / "python3").write_text("", encoding="utf-8")
+        host["bins"] = {"git": "/usr/bin/git"}
+        rows = self._rows(admin.preflight("update", {"install_path": str(root)}))
+        assert rows["python"]["ok"] is True and rows["checkout"]["ok"] is True
+
+    def test_update_without_a_checkout_says_fresh_install(self, host):
+        rows = self._rows(admin.preflight("update", {}))
+        assert rows["checkout"]["blocking"] and "Fresh install" in rows["checkout"]["fix"]
+
+    def test_a_non_empty_foreign_install_path_blocks_the_preflight(self, host, tmp_path):
+        """_ensure_checkout refuses this target, so the
+        preflight must too, or the job passes it and then fails."""
+        target = tmp_path / "mine"
+        target.mkdir()
+        (target / "notes.txt").write_text("x", encoding="utf-8")
+        host["bins"] = {"brazil": "/x/brazil"}
+        host["pythons"] = [("/p/python3.12", dict(HEALTHY))]
+        rows = self._rows(admin.preflight("checkout", {"install_path": str(target)}))
+        assert rows["install_path"]["blocking"]
+        assert "not empty" in rows["install_path"]["detail"]
+
+    def test_an_empty_or_new_install_path_passes(self, host, tmp_path):
+        (tmp_path / "empty").mkdir()
+        host["bins"] = {"brazil": "/x/brazil"}
+        host["pythons"] = [("/p/python3.12", dict(HEALTHY))]
+        for target in (tmp_path / "empty", tmp_path / "new"):
+            assert "install_path" not in self._rows(admin.preflight("checkout", {"install_path": str(target)}))
+
+    def _checkout(self, tmp_path) -> Path:
+        root = tmp_path / "co"
+        (root / "bin").mkdir(parents=True)
+        (root / "bin" / "setup").write_text("", encoding="utf-8")
+        (root / ".git").mkdir()
+        return root
+
+    def test_a_venv_the_job_will_refuse_to_wipe_blocks_the_preflight(self, host, tmp_path, monkeypatch):
+        """a broken .venv the job will not wipe (no
+        pyvenv.cfg here) passed the preflight on a usable base interpreter,
+        then the job refused it."""
+        root = self._checkout(tmp_path)
+        (root / ".venv" / "bin").mkdir(parents=True)
+        os.symlink("/nonexistent/python3.12", root / ".venv" / "bin" / "python3")
+        host["bins"] = {"git": "/usr/bin/git"}
+        host["pythons"] = [("/opt/homebrew/bin/python3.12", dict(HEALTHY))]
+        rows = self._rows(admin.preflight("update", {"install_path": str(root)}))
+        assert rows["python"]["blocking"], rows["python"]
+        assert f"remove {root / '.venv'}" in rows["python"]["fix"]
+
+    def test_a_symlinked_venv_is_never_repaired_in_place(self, host, tmp_path, monkeypatch):
+        """ensurepip into a symlinked .venv writes to
+        somebody else's environment. Plan it as refused, not repaired."""
+        root = self._checkout(tmp_path)
+        elsewhere = tmp_path / "shared-venv"
+        (elsewhere / "bin").mkdir(parents=True)
+        (elsewhere / "pyvenv.cfg").write_text("uv = 0.12\n", encoding="utf-8")
+        (elsewhere / "bin" / "python3").write_text("", encoding="utf-8")
+        os.symlink(elsewhere, root / ".venv")
+        monkeypatch.setattr(admin, "_probe_python", lambda py: {**HEALTHY, "pip": False})
+        assert admin._venv_plan(str(root))[0] == "refuse"
+        assert self._rows(admin.preflight("update", {"install_path": str(root)}))["python"]["blocking"]
+
+    def test_no_python_on_path_but_uv_passes_and_says_it_downloads(self, host):
+        host["bins"] = {"brazil": "/x/brazil", "uv": "/x/uv"}
+        rows = self._rows(admin.preflight("checkout", {}))
+        assert rows["python"]["ok"] is True
+        assert "uv-managed CPython 3.12" in rows["python"]["detail"]
+        assert "70 MB" in rows["python"]["detail"]
+
+    @pytest.mark.parametrize("os_id,pythons,fix", [
+        ("macos", [], "brew install python@3.12"),
+        ("amzn2023", [], "sudo dnf install python3.12"),
+        ("debian", [], "sudo apt install python3.12 python3.12-venv"),
+        ("debian", [("/usr/bin/python3.11", {**HEALTHY, "version": (3, 11), "ensurepip": False})],
+         "sudo apt install python3.11-venv"),
+    ])
+    def test_python_fix_names_the_command_for_this_os(self, host, monkeypatch, os_id, pythons, fix):
+        monkeypatch.setattr(admin, "_host_os", lambda *a: os_id)
+        host["pythons"] = pythons
+        assert self._rows(admin.preflight("checkout", {}))["python"]["fix"] == fix
+
+
+class TestJobsStartWithThePreflight:
+    """The user-visible half of D555929034: a Fresh install on a bare host
+    used to stop at the first gap (``ada not found``), so the next one turned
+    up only after that was fixed and the job retried."""
+
+    def _wait(self):
+        for _ in range(250):
+            job = admin.current()
+            if job and job["status"] != "running":
+                return job
+            time.sleep(0.02)
+        raise AssertionError("job did not finish")
+
+    def test_a_passing_preflight_hands_over_to_the_pipeline(self, monkeypatch):
+        seen = []
+        monkeypatch.setattr(admin, "preflight",
+                            lambda mode, cfg, tooling=None: seen.append(f"preflight:{mode}") or {"ok": True, "checks": []})
+        monkeypatch.setattr(admin, "_update_code", lambda cfg, *a, **k: seen.append("pipeline") or True)
+        admin._reset_for_test()
+        assert admin.start("update", {"install_path": "/tmp/x"})["ok"] is True
+        assert self._wait()["status"] == "done"
+        assert seen == ["preflight:update", "pipeline"]

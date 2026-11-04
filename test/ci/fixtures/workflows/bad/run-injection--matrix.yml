@@ -1,0 +1,22 @@
+# Synthetic planted-bad fixture: violates exactly one policy (run-injection).
+# A matrix value built from event text is interpolated into run:.
+name: bad-run-injection--matrix
+on:
+  pull_request:
+permissions: {}
+defaults:
+  run:
+    shell: bash --noprofile --norc -eo pipefail -c "umask 022 && . {0}"
+jobs:
+  job:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        t: ["${{ github.event.pull_request.title }}"]
+    steps:
+      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567
+        with:
+          persist-credentials: false
+      - run: echo "${{ matrix.t }}"

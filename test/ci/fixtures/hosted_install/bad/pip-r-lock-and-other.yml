@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: the lock export plus another hashed file
+name: pip-r-lock-and-other
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python -m pip install --require-hashes --no-deps --only-binary :all: -r tests/hosted-dev.lock -r other.txt

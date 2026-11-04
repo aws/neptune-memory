@@ -1,0 +1,10 @@
+# T144 fix-forward fixture: working-directory . and --directory . are the repository root
+name: uv-run-frozen-working-directory-root
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv run --frozen --directory . pytest
+        working-directory: .

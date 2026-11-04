@@ -1,0 +1,44 @@
+# Code owners for the paths that decide what CI runs and what the project
+# ships. A change to any of them needs an approval from the maintainer team.
+#
+# The owner is one team, never a bot, an app or an individual account: an
+# automated approval must not satisfy code-owner review. The team handle is a
+# project parameter (CODEOWNERS_TEAM); to change it, replace the handle on
+# every line. test/ci/test_codeowners.py checks the file against it.
+#
+# GitHub applies the last matching line. Do not add a later line that matches
+# any of these paths with another owner or with no owner.
+
+# CI workflows, templates and this file
+/.github/                   @aws/neptune-memory
+
+# Action and dependency lockfiles, build configuration
+/actions.lock               @aws/neptune-memory
+/Makefile                   @aws/neptune-memory
+/pyproject.toml             @aws/neptune-memory
+/uv.lock                    @aws/neptune-memory
+/setup.*                    @aws/neptune-memory
+
+# Test configuration and harness, at any depth
+**/conftest.py              @aws/neptune-memory
+**/pytest.ini               @aws/neptune-memory
+/test/harness.py            @aws/neptune-memory
+/bin/setup                  @aws/neptune-memory
+/hooks/                     @aws/neptune-memory
+
+# Test registry and everything that reads or enforces it (count gate,
+# registry library, generator and schema, generated lane selections, tool
+# locks and installers), the CI policy tests and the test runner; reserved
+# paths
+/tests/                     @aws/neptune-memory
+/test/ci/                   @aws/neptune-memory
+/test/test_all.py           @aws/neptune-memory
+/RESERVED_PATHS             @aws/neptune-memory
+
+# Governance and legal files
+/LICENSE                    @aws/neptune-memory
+/NOTICE                     @aws/neptune-memory
+/.license-hashes            @aws/neptune-memory
+/SECURITY.md                @aws/neptune-memory
+/CODE_OF_CONDUCT.md         @aws/neptune-memory
+/CONTRIBUTING.md            @aws/neptune-memory

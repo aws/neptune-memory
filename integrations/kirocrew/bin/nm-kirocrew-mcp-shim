@@ -1,0 +1,448 @@
+#!/usr/bin/env python3
+"""Per-session scope resolver in front of ``neptune-memory-mcp``.
+
+KiroCrew renders **one** agent config (``~/.kiro/agents/kirocrew.json``,
+``includeMcpJson: false``) that every chat slot and every sub-agent reads, so
+an MCP server's ``env`` block in that file is instance-wide — there is no
+per-session env hook the way KiRoom's ``sessionMcp.setEnv`` provided one.
+
+This shim closes that gap. It resolves the KiroCrew session it was launched
+for (see *Session key* below), resolves the scope bound to that session,
+exports it as ``NEPTUNE_MEMORY_SCOPE_ID``, and ``exec``s the real MCP server —
+replacing this process, so no supervision layer or extra RSS is added to the
+session tree.
+
+Session key: KiroCrew puts ``KIROCREW_SESSION_KEY`` into the environment only
+of its own managed MCP servers, not of an agent-config server like this one
+(measured 2026-10-25: absent on every live NeptuneMemory server). The shim
+runs under KiroCrew's own interpreter, so it asks KiroCrew's identity ladder
+(``kiro_crew.mcp_caller.resolve_own_identity``: member binding, per-session
+token, env var, pid mapping) — the one kirocrew-core uses — and falls back to
+the env var alone when that module cannot be imported.
+
+In practice the ladder names the session only when a server is RE-launched
+inside a live kiro-cli process: its pid mapping (``session_pid_<pid>.txt``) is
+written per turn (``messaging.identity.publish_turn_identity``), after a new
+process has already started its MCP servers. A first launch therefore has no
+key and mints its own id. Once KiroCrew passes ``KIROCREW_SESSION_KEY`` to
+agent-config MCP servers, every launch derives the session's id with no change
+here. A process hosting several sessions makes the ladder refuse, which also
+mints; a sub-agent sharing its parent's process before the parent's next turn
+republishes the mapping resolves the parent's key.
+
+Credentials deliberately come from an **AWS profile**, never from env
+credentials: KiroCrew scrubs ``AWS_SECRET*`` / ``AWS_SESSION*`` from agent
+subprocesses in *every* sandbox mode, so an env-credential design would work
+at the gateway and fail inside a session.
+
+Session identity (USI launcher contract, Layer 1): the server refuses to start
+unless ``{cwd}/neptune-memory-state/session-id`` exists. Every KiroCrew session
+runs in the same directory (the gateway workspace), so one file there would
+give all of them one session id: the collision USI exists to prevent. The shim
+is the launcher here, so it gives each session its own run directory,
+``{data_dir}/mcp-run/s-{id}/``, writes the session file there through the one
+writer (``nm-run-state``, via ``session_identity.write_session_file``), and
+starts the server in it. With a session key the id is the shared
+``derive_session_id(key)`` — the same id the capture hook derives from its
+payload's session key (``parent_session_key``, else ``session_key``) — so the
+server's writes and the chat's episodes join one session. Without a key it is minted per launch: no two sessions share an
+id, but that server's writes are not joined to the chat's episodes.
+
+Servers sharing a run dir (two launches for one session) each register their
+own pid under ``pids/``; a run dir is pruned only when none of its servers is
+alive and it has been idle for ``RUN_DIR_MAX_AGE_S``.
+
+Exit codes: this process either execs (and therefore never returns) or exits
+non-zero having written a diagnostic to stderr, which KiroCrew's MCP probe
+captures and surfaces in the dashboard's MCP panel. A run dir that cannot be
+prepared is such an exit (``1``): starting the server in the shared workspace
+instead would either fail the same way or, if a session file was ever left
+there, put every session on that one id without anyone noticing. The one
+exception is an install with no ``neptune_memory/session_identity.py`` (a
+pre-USI server), which is started in place as before. Nothing is written to
+stdout before ``execve``: it becomes the server's JSON-RPC stream.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import importlib.machinery
+import importlib.util
+import os
+import shutil
+import stat
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import nmcore  # noqa: E402
+
+# Per-session run directories live here, under the app's data dir.
+RUN_ROOT_NAME = "mcp-run"
+# A run dir none of whose servers is alive is removed once idle this long.
+RUN_DIR_MAX_AGE_S = 24 * 3600
+PIDS_DIR = "pids"
+#: Lock file in the run root; one shim at a time prepares, enters or prunes.
+RUN_LOCK_NAME = ".lock"
+RUN_LOCK_WAIT_S = 10.0
+
+
+def resolve_session_key() -> tuple[str, str]:
+    """This process's KiroCrew session key and the source that named it.
+
+    Returns ``("", reason)`` when nothing names one. Never raises.
+    """
+    # "Not under KiroCrew" means the package cannot be found at all. Catching
+    # ImportError on the import would also catch an installed package whose
+    # ladder fails to import (a missing transitive dependency raises
+    # ModuleNotFoundError too), and that case must not use the env var.
+    try:
+        installed = importlib.util.find_spec("kiro_crew") is not None
+    except (ImportError, ValueError):
+        installed = True  # something named kiro_crew is there but unusable
+    if not installed:
+        key = os.environ.get("KIROCREW_SESSION_KEY", "").strip()
+        return (key, "env") if key else ("", "no-kirocrew")
+    try:
+        from kiro_crew.mcp_caller import resolve_own_identity
+    except Exception:  # noqa: BLE001 — KiroCrew is here but its ladder is broken
+        # Same as a ladder that raises below: no env fallback, since a stale
+        # env var could name a co-tenant session.
+        return "", "ladder-error"
+    try:
+        ident = resolve_own_identity()
+    except Exception:  # noqa: BLE001 — documented never to raise; belt and braces
+        return "", "ladder-error"
+    if ident.failed:
+        return "", f"refused:{ident.source}"
+    if ident.session_key:
+        return ident.session_key, ident.source
+    return "", "unresolved"
+
+
+class NoSessionModule(Exception):
+    """The server's install has no ``neptune_memory/session_identity.py``.
+
+    A pre-USI server (or a launcher outside any install) needs no session file,
+    so the shim starts it as it always did instead of failing the launch.
+    """
+
+
+def _load_session_identity(server: str):
+    """Load ``neptune_memory/session_identity.py`` from the server's install.
+
+    The shim runs under KiroCrew's interpreter, not NeptuneMemory's venv, so
+    it cannot import the package. The module is stdlib-only and is the one
+    implementation of the derivation and the writer (USI Layer 1b); loading it
+    by path keeps it that way instead of copying it here. The install root is
+    resolved the way ``bin/neptune-memory-mcp`` resolves it.
+    """
+    home = os.environ.get("NEPTUNE_MEMORY_HOME", "").strip()
+    if home:
+        # An explicit home is authoritative: bin/neptune-memory-mcp runs the
+        # server from it, so no other install may stand in for it.
+        roots = [Path(home)]
+    else:
+        roots = [Path(os.path.realpath(server)).parent.parent]
+        # A launcher that is a wrapper script rather than a symlink into an
+        # install resolves to the wrapper's own directory, which has no
+        # neptune_memory/. The checkout this app manages is the install the
+        # default launcher runs, so it is the next place to look.
+        try:
+            managed = nmcore.checkout_root(nmcore.load_config())
+        except Exception:  # noqa: BLE001 — a probe, never fatal
+            managed = ""
+        if managed and Path(managed) not in roots:
+            roots.append(Path(managed))
+    path = next(
+        (r / "neptune_memory" / "session_identity.py" for r in roots
+         if (r / "neptune_memory" / "session_identity.py").is_file()),
+        None,
+    )
+    if path is None:
+        raise NoSessionModule(", ".join(str(r / "neptune_memory") for r in roots))
+    loader = importlib.machinery.SourceFileLoader("_nm_session_identity", str(path))
+    spec = importlib.util.spec_from_loader("_nm_session_identity", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def _private_dir(path: Path) -> None:
+    """Create *path* 0o700 if absent; refuse a symlink, a non-directory, or a
+    directory another user owns or others can write."""
+    try:
+        path.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode):
+        raise OSError(f"{path} is not a directory")
+    if st.st_uid != os.getuid():
+        raise OSError(f"{path} is owned by uid {st.st_uid}")
+    if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        raise OSError(f"{path} is group- or world-writable")
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _register_pid(run_dir: Path, pid: int) -> None:
+    """Record *pid* as one of this run dir's servers (execve keeps the pid)."""
+    pids = run_dir / PIDS_DIR
+    _private_dir(pids)
+    fd = os.open(pids / str(pid), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    os.close(fd)
+
+
+def _live_servers(run_dir: Path) -> list[int]:
+    """Registered pids still alive; dead registrations are removed."""
+    alive: list[int] = []
+    try:
+        entries = list(os.scandir(run_dir / PIDS_DIR))
+    except OSError:
+        return alive
+    for e in entries:
+        if not e.name.isdigit() or not e.is_file(follow_symlinks=False):
+            continue
+        if _pid_alive(int(e.name)):
+            alive.append(int(e.name))
+        else:
+            try:
+                os.unlink(e.path)
+            except OSError:
+                pass
+    return alive
+
+
+def prune_run_dirs(root: Path, keep: Path, now: float | None = None) -> list[str]:
+    """Remove run dirs none of whose servers is alive, once idle for
+    ``RUN_DIR_MAX_AGE_S``. Best-effort; returns the names removed.
+
+    Idle time is the newest mtime of the dir, its ``pids/`` dir and the
+    session-state dir: a registration or a server's own state write refreshes
+    it. Symlinks and non-directories are never followed or removed.
+    """
+    now = time.time() if now is None else now
+    removed: list[str] = []
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return removed
+    for entry in entries:
+        try:
+            if entry.path == str(keep) or not entry.is_dir(follow_symlinks=False):
+                continue
+            d = Path(entry.path)
+            # Idle time first: _live_servers unlinks dead registrations, which
+            # bumps pids/'s mtime and would make every dir look fresh.
+            stamps = [entry.stat(follow_symlinks=False).st_mtime]
+            for sub in (PIDS_DIR, "neptune-memory-state"):
+                try:
+                    stamps.append(os.lstat(d / sub).st_mtime)
+                except OSError:
+                    pass
+            if _live_servers(d):
+                continue
+            if now - max(stamps) < RUN_DIR_MAX_AGE_S:
+                continue
+            shutil.rmtree(d)
+            removed.append(entry.name)
+        except OSError:
+            continue
+    return removed
+
+
+def _run_root(data_dir: Path) -> Path:
+    """The run root under *data_dir*, created if absent. Raises on failure."""
+    # The data dir is KiroCrew's to create and set modes on; only make sure it
+    # exists and is a real directory. The run root and run dirs are ours and
+    # are held to the private-dir rule.
+    # A symlinked data dir is followed, as the rest of nmcore does.
+    data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not stat.S_ISDIR(os.stat(data_dir).st_mode):
+        raise OSError(f"{data_dir} is not a directory")
+    root = data_dir / RUN_ROOT_NAME
+    _private_dir(root)
+    return root
+
+
+@contextlib.contextmanager
+def _run_root_lock(root: Path):
+    """Hold ``{root}/.lock`` exclusively, so one shim at a time prepares,
+    enters or prunes run dirs: a prune cannot remove a dir another shim is
+    between registering in and entering.
+
+    Waits up to ``RUN_LOCK_WAIT_S``. If the lock cannot be had (a stuck
+    holder, a filesystem without flock) it proceeds unlocked and says so:
+    the prune race is rare, and blocking every launch on it is worse. The fd
+    is close-on-exec, so it never reaches the server.
+    """
+    fd = -1
+    held = False
+    try:
+        fd = os.open(root / RUN_LOCK_NAME,
+                     os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        deadline = time.monotonic() + RUN_LOCK_WAIT_S
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = True
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.05)
+    except OSError:
+        pass
+    if not held:
+        nmcore.log(f"mcp-shim: {root / RUN_LOCK_NAME} not held; preparing unlocked")
+    try:
+        yield held
+    finally:
+        if fd >= 0:
+            os.close(fd)  # releases the flock
+
+
+def prepare_run_dir(server: str, data_dir: Path, session_key: str) -> tuple[Path, str]:
+    """Create (or reuse) this session's run dir and its session file.
+
+    Returns ``(run_dir, session_id)``. Raises on any failure.
+    """
+    si = _load_session_identity(server)
+    sid = si.derive_session_id(session_key) if session_key else si.mint_session_id()
+    if not sid:
+        raise ValueError(f"no session id derivable from {session_key!r}")
+    root = _run_root(data_dir)
+    run_dir = root / si.short_id(sid)
+    _private_dir(run_dir)
+    # Register before writing: a concurrent prune skips a dir with a live
+    # registration, so this closes all but the instant between mkdir and here.
+    _register_pid(run_dir, os.getpid())
+    # Rewritten on every launch (Layer 1: a stale or deleted file is repaired
+    # by the next launch). A derived id is the same value each time.
+    si.write_session_file(run_dir, sid)
+    prune_run_dirs(root, keep=run_dir)
+    return run_dir, sid
+
+
+def enter_run_dir(server: str, data_dir: Path, session_key: str) -> tuple[Path, str]:
+    """``prepare_run_dir`` then ``chdir`` into it, under the run-root lock,
+    retrying once if the dir was removed in between. Raises on failure."""
+    # Raises NoSessionModule for a pre-USI install before anything is created.
+    _load_session_identity(server)
+    root = _run_root(data_dir)
+    for attempt in (1, 2):
+        # Under the lock no other shim prunes, so removal here means a lock
+        # that could not be had, or something outside the shim. Removal
+        # can land inside preparation (the pids/ mkdir or the session-file
+        # write then hits a missing parent) as well as after it.
+        with _run_root_lock(root):
+            try:
+                run_dir, sid = prepare_run_dir(server, data_dir, session_key)
+                os.chdir(run_dir)
+                if (run_dir / "neptune-memory-state" / "session-id").is_file():
+                    return run_dir, sid
+                gone = f"{run_dir} was removed while starting"
+            except FileNotFoundError as exc:
+                gone = f"run dir was removed while starting: {exc}"
+        if attempt == 2:
+            raise OSError(gone)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def main() -> int:
+    # Before anything reads the environment: the MCP env block forwards the
+    # sandbox vars as ${VAR}, which a host outside the sandbox leaves empty or
+    # literal. Left in place, an empty AWS_SHARED_CREDENTIALS_FILE hides
+    # ~/.aws/credentials from botocore. graph_env's sandbox probe reads
+    # os.environ, so this must precede it.
+    dropped = nmcore.drop_unexpanded_sandbox_env(os.environ)
+    cfg = nmcore.load_config()
+    server = nmcore.which_cli("neptune-memory-mcp")
+    if not server:
+        sys.stderr.write(
+            "neptune-memory-mcp not found. Run the NeptuneMemory installer's "
+            "bin/install-launchers, or set NM_NEPTUNE_MEMORY_MCP to its path.\n"
+        )
+        return 127
+
+    session_key, key_source = resolve_session_key()
+    scope = nmcore.resolve_scope(session_key)
+
+    env = dict(os.environ)
+    env.update(nmcore.graph_env(cfg))
+    # graph_env deliberately never emits AWS_DEFAULT_REGION (it pins botocore
+    # ahead of the graph client's regional resolution — the measured
+    # wrong-region GetGraph incident), but an INHERITED one from the gateway
+    # environment would pass straight through execve. Drop it, like every
+    # other spawn path (nmcore._run, _supervisor_env) does.
+    env.pop("AWS_DEFAULT_REGION", None)
+    env.setdefault("AWS_EC2_METADATA_DISABLED", "true")
+    if scope:
+        env["NEPTUNE_MEMORY_SCOPE_ID"] = scope
+    else:
+        # Leave it unset rather than empty — an empty scope id is a value the
+        # server would have to special-case, an absent one already means
+        # "unscoped" throughout NeptuneMemory.
+        env.pop("NEPTUNE_MEMORY_SCOPE_ID", None)
+
+    nm_session = "-"
+    try:
+        run_dir, nm_session = enter_run_dir(server, nmcore.data_dir(), session_key)
+    except NoSessionModule as exc:
+        # Not a USI server: start it in place, as before this change. If the
+        # install was simply not found, a USI server will refuse to start, so
+        # say how to point the shim at it.
+        msg = (
+            f"mcp-shim: no session_identity.py in {exc}; starting without a session file "
+            "(fine for a pre-USI server; a USI server will refuse to start, so set "
+            "NEPTUNE_MEMORY_HOME to its install)"
+        )
+        sys.stderr.write(msg + "\n")
+        nmcore.log(msg)
+    except Exception as exc:  # noqa: BLE001 — reported, then a clean exit
+        msg = f"mcp-shim: session file not prepared: {type(exc).__name__}: {exc}"
+        # stderr reaches the dashboard's MCP panel even when the data dir (and
+        # so the app log) is what broke.
+        sys.stderr.write(msg + "\n")
+        nmcore.log(msg)
+        return 1
+    else:
+        env["PWD"] = str(run_dir)
+
+    # Logged when bound, or when a sandbox passthrough var was dropped: an
+    # unbound launch is the common state, so a line per launch was pure noise —
+    # but a dropped passthrough var is the signal for the sandbox credential
+    # failure ("Connection closed"), so it is always reported.
+    if scope or dropped:
+        nmcore.log(
+            f"mcp-shim: session={session_key or '-'} key-source={key_source} "
+            f"nm-session={nm_session} scope={scope or 'unbound'} "
+            f"graph={cfg.get('graph_id') or '-'}"
+            + (f" dropped-unexpanded={','.join(dropped)}" if dropped else "")
+        )
+
+    argv = [server, *sys.argv[1:]]
+    try:
+        os.execve(server, argv, env)  # noqa: S606 — absolute path, argv list
+    except OSError as exc:
+        sys.stderr.write(f"failed to exec {server}: {exc}\n")
+        return 126
+    return 0  # pragma: no cover — unreachable after a successful execve
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: uv --config-file reads other uv settings
+name: uv-config-file-option
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv sync --frozen --config-file other.toml

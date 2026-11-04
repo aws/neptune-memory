@@ -1,0 +1,8 @@
+# Synthetic local composite action hiding an event expression in run:.
+name: inject
+description: Synthetic composite action used by run-injection--composite.
+runs:
+  using: composite
+  steps:
+    - shell: bash --noprofile --norc -eo pipefail -c "umask 022 && . {0}"
+      run: echo "${{ github.event.pull_request.title }}"

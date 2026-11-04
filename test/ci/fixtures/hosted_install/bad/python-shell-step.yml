@@ -1,0 +1,11 @@
+# T139 hosted-install fixture: a shell: python step that installs from PyPI
+name: python-shell-step
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - shell: python
+        run: |
+          import subprocess, sys
+          subprocess.check_call([sys.executable, "-m", "pip", "install", "requests"])

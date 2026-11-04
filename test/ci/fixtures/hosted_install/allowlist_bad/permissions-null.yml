@@ -1,0 +1,12 @@
+# wave-6 1c re-review round 4 (R4-3): an empty permissions: value is null,
+# which sets nothing
+name: p
+on: push
+permissions:
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          echo hi

@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: pip-tools pip-sync installs without hashes
+name: pip-sync
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          pip-sync requirements.txt

@@ -1,0 +1,25 @@
+# RESERVED_PATHS: paths reserved for the internal edition.
+#
+# Generated from the project's path classification; do not edit by hand.
+# A change that adds a file matching one of these globs fails the
+# reserved-paths check. Glob syntax: "*" stays within one path segment and
+# "**" spans any number of segments.
+
+CHANGELOG.md
+Config
+LICENSE
+NOTICE
+agent-bridge-for-slack/**
+bin/migrations/migrate_source_registration.py
+bin/neptune-memory-bootstrap
+bin/test-container
+ci/**
+design/**
+docker/**
+edition/**
+features/**
+neptune_memory/kiroom.py
+resources/procedures/README.md
+test/test_kiroom_session.py
+test/test_slack_*.py
+tests/nm-test-runner

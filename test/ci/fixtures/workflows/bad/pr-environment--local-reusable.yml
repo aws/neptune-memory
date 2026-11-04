@@ -1,0 +1,11 @@
+# Synthetic planted-bad fixture: violates exactly one policy (pr-environment) through a
+# local reusable workflow called from a pull_request workflow.
+name: bad-pr-environment--local-reusable
+on:
+  pull_request:
+permissions: {}
+jobs:
+  call:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-env.yml

@@ -1,0 +1,10 @@
+# T144 fix-forward fixture: uv run --frozen under a step working-directory
+name: uv-run-frozen-working-directory
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv run --frozen pytest
+        working-directory: sub

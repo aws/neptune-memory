@@ -1,0 +1,19 @@
+# Synthetic planted-bad fixture: violates exactly one policy (aws-invocation).
+name: bad-aws-invocation--cli
+on:
+  push:
+    branches: [main]
+permissions: {}
+defaults:
+  run:
+    shell: bash --noprofile --norc -eo pipefail -c "umask 022 && . {0}"
+jobs:
+  job:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567
+        with:
+          persist-credentials: false
+      - run: aws sts get-caller-identity

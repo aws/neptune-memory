@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Report dispatch queue status for all graphs.
+
+Shows pending, active, and pid files with decoded task IRIs.
+Usage: bin/dispatch-status [--graph GRAPH_ID]
+"""
+import base64
+import os
+import sys
+from pathlib import Path
+
+DISPATCH_BASE = Path.home() / ".local" / "share" / "neptune-memory" / "dispatch"
+
+
+def decode_task_iri(filename: str) -> str:
+    """Decode base64url filename back to task IRI (drops a ".g<gen>" suffix)."""
+    filename = filename.partition(".")[0]
+    padded = filename + "=" * (-len(filename) % 4)
+    return base64.urlsafe_b64decode(padded.encode()).decode()
+
+
+def _graph_status(iri: str) -> str:
+    """Query graph for task status. Returns short status or '?' on error."""
+    try:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+        from neptune_memory.graph import _raw_query
+        from neptune_memory.vocab import MEMORY_STATUS
+        rows = _raw_query(
+            f"MATCH (t {{id: $id}})-[:`{MEMORY_STATUS}`]->(s) RETURN s.id AS sid",
+            {"id": iri})
+        if rows:
+            return rows[0]["sid"].split("#")[-1].replace("status-", "")
+        return "?"
+    except Exception:
+        return "?"
+
+
+def report_graph(graph_id: str):
+    root = DISPATCH_BASE / graph_id
+    if not root.exists():
+        print(f"  (no queue directory)")
+        return
+
+    # Collect active/pid task IRIs to batch-query graph status
+    _status_cache = {}
+
+    for subdir in ("pending", "active", "pids"):
+        path = root / subdir
+        if not path.exists():
+            continue
+        files = sorted(os.listdir(str(path)))
+        if not files:
+            print(f"  {subdir}/: (empty)")
+            continue
+        print(f"  {subdir}/: {len(files)} file(s)")
+        for f in files:
+            try:
+                # pid files have format: {encoded_iri}.{pid}
+                if subdir == "pids":
+                    parts = f.rsplit(".", 1)
+                    iri = decode_task_iri(parts[0])
+                    pid = parts[1] if len(parts) > 1 else "?"
+                    # Read starttime from file
+                    content = ""
+                    try:
+                        with open(str(path / f)) as fh:
+                            content = fh.read().strip()
+                    except OSError:
+                        pass
+                    alive = ""
+                    try:
+                        os.kill(int(pid), 0)
+                        alive = "ALIVE"
+                    except (ProcessLookupError, ValueError):
+                        alive = "DEAD"
+                    except PermissionError:
+                        alive = "running, diff user"
+                    # Get graph status for dead workers
+                    if alive == "DEAD":
+                        if iri not in _status_cache:
+                            _status_cache[iri] = _graph_status(iri)
+                        gs = _status_cache[iri]
+                        print(f"    {iri}  pid={pid} ({alive}, graph={gs})")
+                    else:
+                        print(f"    {iri}  pid={pid} ({alive})")
+                else:
+                    iri = decode_task_iri(f)
+                    gen = f.partition(".")[2] or "g0"
+                    print(f"    {iri}  {gen}")
+            except Exception as e:
+                print(f"    {f}  (decode error: {e})")
+
+
+def main():
+    import argparse
+    parser = argparse.ArgumentParser(description="Dispatch queue status")
+    parser.add_argument("--graph", help="Show only this graph ID")
+    parser.add_argument("--clean", action="store_true",
+                        help="Remove all pending/active/pid files (wipe queue)")
+    args = parser.parse_args()
+
+    if not DISPATCH_BASE.exists():
+        print(f"No dispatch directory: {DISPATCH_BASE}")
+        return
+
+    if args.graph:
+        graphs = [args.graph]
+    else:
+        graphs = sorted(d for d in os.listdir(str(DISPATCH_BASE))
+                       if (DISPATCH_BASE / d).is_dir())
+
+    if not graphs:
+        print("No graph queues found.")
+        return
+
+    for graph_id in graphs:
+        print(f"\n{'='*60}")
+        print(f"  Graph: {graph_id}")
+        print(f"  Path:  {DISPATCH_BASE / graph_id}")
+        print(f"{'='*60}")
+
+        if args.clean:
+            root = DISPATCH_BASE / graph_id
+            count = 0
+            for subdir in ("pids", "active", "pending"):
+                path = root / subdir
+                if path.exists():
+                    for f in os.listdir(str(path)):
+                        os.unlink(str(path / f))
+                        count += 1
+            print(f"  CLEANED: removed {count} files")
+        else:
+            report_graph(graph_id)
+
+    print()
+
+
+if __name__ == "__main__":
+    main()

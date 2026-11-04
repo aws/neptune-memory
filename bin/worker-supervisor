@@ -1,0 +1,1977 @@
+#!/usr/bin/env python3
+"""Worker supervisor v4 — 3-phase tick loop using local dispatch queue.
+
+The supervisor bridges the local filesystem dispatch queue and the graph.
+It is the SOLE caller of Claim(). It does NOT call Submit() (v4-C1).
+
+Three-phase tick:
+  Phase 1: Reconcile — active/ files vs graph state. Kill cancelled workers.
+  Phase 2: Reap — dead workers (pid files with no process). Mark failed.
+  Phase 3: Dispatch — pending/ files → Claim → rename → launch → write pid.
+
+All operations are crash-safe: a supervisor crash between any two steps
+is recoverable on the next tick. Proven by TLA+ model checking (357M states).
+
+Usage:
+  bin/worker-supervisor --max-workers 32
+  bin/worker-supervisor --ensure-running [same args]  # cron entry point
+  bin/worker-supervisor --run-once                    # single tick test mode
+
+Defaults read from ~/.neptune-memory/config.yaml (supervisor section).
+CLI args override config. Config created by bin/setup.
+
+Cron ensures the supervisor stays alive:
+  * * * * * bin/worker-supervisor --ensure-running
+"""
+import argparse
+import fcntl
+import json
+import os
+import re
+import signal
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from neptune_memory.telemetry import GRAPH_ID_RE as _GRAPH_ID_RE, GRAPH_ID_RULE  # noqa: E402  stdlib-only import
+
+
+def _validate_graph_id() -> None:
+    """Refuse to start on a malformed NEPTUNE_GRAPH_ID (F7).
+
+    2026-10-05: a value with embedded 'KEY=' text made every call fail and
+    created a garbage dispatch/telemetry tree. Unset stays the existing
+    path's concern (_dispatch_root raises); a set value must be a plain id.
+    """
+    gid = os.environ.get("NEPTUNE_GRAPH_ID")
+    if gid is None or gid == "":
+        return
+    if not _GRAPH_ID_RE.fullmatch(gid):   # fullmatch: "$" admits a trailing \n
+        print(f"[supervisor] refusing to start: invalid NEPTUNE_GRAPH_ID={gid!r} "
+              f"(allowed: {GRAPH_ID_RULE})", file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    # Before the neptune_memory imports below: importing server.py already
+    # creates per-graph directories, so a check in main() is too late.
+    _validate_graph_id()
+
+
+from neptune_memory.dispatch import (
+    _dispatch_root, _ensure_dirs, encode_task_iri, decode_task_iri,
+    accept, unlink_pending, unlink_active, split_entry, migrate_bare,
+    create_pid, find_pid, unlink_pid,
+    list_pending, list_active, list_active_entries,
+    process_alive_with_pid_file, read_pid_starttime, _read_starttime,
+)
+from neptune_memory.graph import _raw_query, _task_label_match, _resolve_id
+from neptune_memory.server import Claim, TaskUpdate, TaskGet
+from neptune_memory.vocab import (
+    MEMORY_STATUS, MEMORY_CLAIMED_AT, MEMORY_DISPATCH_GEN,
+    DCTERMS_MODIFIED, DCTERMS_REQUIRES,
+    STATUS_ACTIVE, STATUS_BACKLOG, STATUS_DONE,
+    STATUS_FAILED, STATUS_SUPERSEDED, STATUS_BLOCKED,
+    SKOS_CONCEPT, SKOS_PREF_LABEL, RDFS_LABEL,
+    MEMORY_OUTCOME, MEMORY_COMPLETED_AT,
+    MEMORY_ASSIGNED_TO,
+)
+
+# ── Telemetry (soft import — never blocks supervisor startup) ─────────
+try:
+    from neptune_memory.telemetry import emit as _telemetry_emit_raw
+except ImportError:
+    _telemetry_emit_raw = None
+
+# Cache server version for telemetry records (same as server.py pattern)
+_SERVER_VERSION = "unknown"
+try:
+    _pyp = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pyproject.toml")
+    try:
+        import tomllib as _tomllib
+    except ModuleNotFoundError:
+        import tomli as _tomllib
+    with open(_pyp, "rb") as _f:
+        _SERVER_VERSION = _tomllib.load(_f)["project"]["version"]
+except Exception:
+    try:
+        from importlib.metadata import version as _pkg_version
+        _SERVER_VERSION = _pkg_version("neptune-memory")
+    except Exception:
+        pass
+
+
+def _attempt(task_iri: str, kind: str, outcome: str,
+             run_session_id: str | None = None) -> None:
+    """USI v10 3c: one TaskAttempt telemetry event per attempt. Never raises."""
+    try:
+        from neptune_memory.attempt_telemetry import emit_attempt
+        emit_attempt(task_iri, kind, outcome, run_session_id,
+                     server_version=_SERVER_VERSION)
+    except Exception:
+        pass
+
+
+def _telem(event: str, duration_ms: int = 0, status: str = "success",
+           error_type: str | None = None, **props):
+    """Emit supervisor telemetry. Never raises."""
+    if _telemetry_emit_raw is None:
+        return
+    try:
+        props["server_version"] = _SERVER_VERSION
+        _telemetry_emit_raw(event, duration_ms, status, error_type,
+                            component="supervisor", properties=props)
+    except Exception:
+        pass
+
+
+# ── Structured supervisor log ─────────────────────────────────────────
+# Append-only JSONL. Same pattern as worker-loop metrics log.
+# Captures every decision the supervisor makes: claims, evictions,
+# reaps, reconciliations, kills, launches, and errors.
+
+# NEPTUNE_MEMORY_SUPERVISOR_LOG overrides the path so tests never append to
+# the production log (F8). The log stays graph-independent.
+_SUPERVISOR_LOG = Path(
+    os.environ.get("NEPTUNE_MEMORY_SUPERVISOR_LOG")
+    or Path.home() / ".local" / "share" / "neptune-memory" / "supervisor.jsonl")
+
+
+def _log(event: str, task_id: str = "", **kwargs):
+    """Append a structured JSON line to the supervisor log.
+
+    Atomic on local filesystems (writes are <4KB, under PIPE_BUF).
+    Crash-proof: never raises, never leaks file descriptors.
+    """
+    entry = {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "event": event,
+    }
+    # Which dispatch partition this supervisor serves — the shared log holds
+    # every supervisor's events, and a status probe filtering by partition
+    # must not count a test container's failures against the real graph.
+    try:
+        from neptune_memory.dispatch import _dispatch_root
+        entry["partition"] = _dispatch_root().name
+    except Exception:
+        pass
+    if task_id:
+        entry["task_id"] = task_id.split("/")[-1] if "/" in task_id else task_id
+    entry.update(kwargs)
+    try:
+        line = json.dumps(entry, separators=(",", ":")) + "\n"
+    except TypeError:
+        # Non-serializable value (Path, datetime, exception object, etc.)
+        # Fallback: repr() all values to guarantee serialization.
+        safe = {k: repr(v) if not isinstance(v, (str, int, float, bool, list)) else v
+                for k, v in entry.items()}
+        line = json.dumps(safe, separators=(",", ":")) + "\n"
+    try:
+        fd = os.open(str(_SUPERVISOR_LOG),
+                     os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
+                     | os.O_NONBLOCK, 0o600)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+                raise OSError(f"not a regular file owned by us: {_SUPERVISOR_LOG}")
+            os.write(fd, line.encode("utf-8", "replace"))
+        finally:
+            os.close(fd)
+    except OSError as e:
+        # Log write failed (disk full, permissions, etc.) — never crash,
+        # but surface it on stderr so it's not completely invisible.
+        print(f"[supervisor] log write failed: {e}", file=sys.stderr)
+
+
+# ── Startup guards ────────────────────────────────────────────────────
+
+def _local_endpoint() -> str:
+    """Return the endpoint override when it points at a local address, else ''.
+
+    A supervisor manually started with a leftover test-container environment
+    (NEPTUNE_ANALYTICS_ENDPOINT_URL=http://localhost:PORT) binds the wrong
+    dispatch partition — dispatch/localhost_PORT/ instead of the real graph's
+    dispatch/g-…/ — so real sessions probe the real partition and find no
+    supervisor. Refusing local endpoints at startup (unless --allow-local)
+    is what prevents that incident class.
+    """
+    ep = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
+    if not ep:
+        return ""
+    from urllib.parse import urlparse
+    host = urlparse(ep).hostname or ""
+    if host in ("localhost", "0.0.0.0"):  # noqa: S104 — detection, not a bind
+        return ep
+    # Any loopback form, not just the two canonical spellings: 127.0.0.2,
+    # ::1, ::ffff:127.0.0.1 all re-partition dispatch the same way.
+    # A REMOTE endpoint override is deliberately not
+    # refused — private endpoints are a documented, legitimate deployment.
+    try:
+        import ipaddress
+        if ipaddress.ip_address(host).is_loopback:
+            return ep
+    except ValueError:
+        pass  # a hostname, not an address — not local
+    return ""
+
+
+def _refuse_local_endpoint(args) -> None:
+    """Exit 2 when the endpoint override is local and --allow-local is absent."""
+    ep = _local_endpoint()
+    if ep and not args.allow_local:
+        print(
+            f"[supervisor] refusing to start: NEPTUNE_ANALYTICS_ENDPOINT_URL "
+            f"points at a local address ({ep}).\n"
+            f"[supervisor] Incident class: a supervisor manually started with "
+            f"a leftover test-container environment binds the wrong dispatch "
+            f"partition (dispatch/<host>_<port>/ instead of the configured "
+            f"graph's), so real sessions find no supervisor.\n"
+            f"[supervisor] Unset the endpoint override to serve the real "
+            f"graph, or pass --allow-local for a deliberate local container.",
+            file=sys.stderr)
+        sys.exit(2)
+
+
+# ── Process management ────────────────────────────────────────────────
+
+# worker-loop gives its child CHILD_TERM_GRACE_S (60 s), at most 5 s more
+# after SIGKILL, then up to 3 s for its output pump and a TaskUpdate. Killing
+# worker-loop sooner orphans the child, which runs in its own session that
+# this killpg does not reach.
+WORKER_TERM_GRACE_S = 75
+
+# pid -> (starttime, SIGKILL deadline). A kill is a state machine advanced
+# once per tick, never a wait inside one: a hung worker — or an inherited one
+# after a restart, which waitpid cannot reap — would otherwise stall dispatch
+# and every other reconcile for the whole grace (AutoSDE run-02b6eb2142e3).
+_pending_kills: dict[int, tuple[int, float]] = {}
+
+
+def _kill_worker(pid: int, expected_starttime: int = 0) -> bool:
+    """Stop a worker: SIGTERM its process group now, SIGKILL it on a later
+    tick once WORKER_TERM_GRACE_S has passed. Returns True when the worker is
+    gone (or was never ours to kill), False while it is still stopping.
+
+    Workers are launched with start_new_session=True, so worker PID = PGID.
+    Verifies starttime before signaling to defend against PID recycling.
+    expected_starttime 0 = unknown (no defense possible); relies on PGID
+    isolation then.
+    """
+    # worker-loop is usually our own child: once it exits it is a zombie that
+    # still answers kill(pid, 0), so reap it first (CR lifecycle review).
+    if _try_waitpid(pid):
+        _pending_kills.pop(pid, None)
+        return True
+    # PID recycling defense: the pid must still be the process we launched.
+    # dispatch._read_starttime is portable (procfs on Linux, ps lstart off it)
+    # and deliberately uncached: this is the destructive path.
+    if expected_starttime > 0:
+        actual_starttime = _read_starttime(pid)
+        if actual_starttime == 0 or actual_starttime != expected_starttime:
+            _pending_kills.pop(pid, None)
+            return True  # gone, unreadable, or recycled — do not kill
+
+    pending = _pending_kills.get(pid)
+    if pending is None or pending[0] != expected_starttime:
+        try:
+            os.killpg(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            return True  # already dead / not our process
+        _pending_kills[pid] = (expected_starttime, time.monotonic() + WORKER_TERM_GRACE_S)
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        _pending_kills.pop(pid, None)
+        return True
+    except PermissionError:
+        _pending_kills.pop(pid, None)
+        return True
+    if time.monotonic() < pending[1]:
+        return False      # still in its grace — or SIGKILLed and not yet reaped
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        _pending_kills.pop(pid, None)
+        return True
+    # SIGKILL is asynchronous: keep it pending so a later tick reaps it (top
+    # of this function) instead of leaving our own child a zombie.
+    _pending_kills[pid] = (pending[0], float("inf"))
+    return False
+
+
+def _get_task_status(task_id: str) -> str | None:
+    """Query the graph for a task's current status IRI. Returns None if not found."""
+    rows = _raw_query(
+        f"MATCH (t {{id: $id}})-[:`{MEMORY_STATUS}`]->(s) WHERE {_task_label_match()} "
+        f"RETURN s.id AS status",
+        {"id": task_id})
+    if rows:
+        return rows[0]["status"]
+    return None
+
+
+def _block_backlog(task_iri: str, outcome: str) -> bool:
+    """backlog -> blocked as a CAS on backlog only (DispatchGen_v2
+    SupEvictBlocked; mutant blockNoCas). TaskUpdate(blocked) also accepts
+    active, so a Claim landing after the re-read would be blocked mid-run.
+    Returns False on a miss: the task left backlog, so the caller keeps the
+    file and the next poll decides. Audited like the TaskUpdate it replaces.
+
+    The other supervisor block sites keep TaskUpdate on purpose: staging
+    and pre_break recovery block an ACTIVE task, and the named-session
+    block is USI's (its task cannot be claimed without that session)."""
+    from neptune_memory.server import _task_status_cas, _redact_secrets
+    from neptune_memory.graph import _now
+    from neptune_memory.audit import audit_write
+    safe, _ = _redact_secrets(outcome)
+    req = {"task_id": task_iri, "status": "blocked", "outcome": safe,
+           "required_source": "backlog"}
+    t0 = time.time()
+    try:
+        ok = bool(_task_status_cas(task_iri, STATUS_BLOCKED, "blocked",
+                                   required_source=STATUS_BACKLOG, ts=_now(),
+                                   outcome=safe))
+    except Exception as e:
+        audit_write("TaskUpdate", req, None, err=str(e),
+                    dur_ms=int((time.time() - t0) * 1000))
+        raise
+    audit_write("TaskUpdate", req, {"blocked": ok},
+                dur_ms=int((time.time() - t0) * 1000))
+    return ok
+
+
+def _get_task_state(task_id: str) -> tuple[str | None, int]:
+    """(status IRI, memory:dispatch_gen) — (None, 0) if not found."""
+    rows = _raw_query(
+        f"MATCH (t {{id: $id}})-[:`{MEMORY_STATUS}`]->(s) WHERE {_task_label_match()} "
+        f"RETURN s.id AS status, coalesce(t.`{MEMORY_DISPATCH_GEN}`, 0) AS gen",
+        {"id": task_id})
+    if rows:
+        return rows[0]["status"], int(rows[0]["gen"] or 0)
+    return None, 0
+
+
+def _is_current(status: str | None, dgen: int, entry_gen: int) -> bool:
+    """An active/ entry is current iff the task is active AT that entry's
+    generation. Legacy entries (gen 0) match on status alone."""
+    return status == STATUS_ACTIVE and (entry_gen == 0 or entry_gen == dgen)
+
+
+def _worker_alive(pid: int, pid_path: str) -> bool:
+    """Reap our own zombie first, then check liveness with the pid file."""
+    if _try_waitpid(pid):
+        return False
+    return process_alive_with_pid_file(pid, pid_path)
+
+
+# ── Dependency poll (DispatchGen_v2 SupPoll) ─────────────
+# Waiting files are never evicted; instead one batched graph read per
+# DEP_POLL_TICKS ticks reports, for every task this host has queued, its
+# status, generation, unfinished dependency count and failed dependencies.
+# Dependency state changes through hidden actors (other hosts, interactive
+# agents, people) with no event, so correctness depends on this poll, not
+# on frontier expansion. The snapshot may be stale when acted on: Claim
+# re-checks atomically, and a stale snapshot only ever keeps a file.
+DEP_POLL_TICKS = max(1, int(os.environ.get("NEPTUNE_DEP_POLL_TICKS", "5")))
+_dep_snapshot: dict = {}
+_dep_polled: set = set()   # queue keys (iri, gen) the last poll covered (absent row = not found)
+_dep_poll_age = DEP_POLL_TICKS  # poll on the first tick
+
+
+def _dep_poll(task_iris: list) -> dict:
+    """One read for all queued tasks -> {iri: (status, gen, unfinished, failed_deps)}."""
+    if not task_iris:
+        return {}
+    rows = _raw_query(
+        f"UNWIND $ids AS tid "
+        f"MATCH (t {{id: tid}})-[:`{MEMORY_STATUS}`]->(s) WHERE {_task_label_match('t')} "
+        f"OPTIONAL MATCH (t)-[:`{DCTERMS_REQUIRES}`]->(dep) WHERE {_task_label_match('dep')} "
+        f"OPTIONAL MATCH (dep)-[:`{MEMORY_STATUS}`]->(ds) "
+        f"WITH t, s, collect(CASE WHEN dep IS NULL OR ds.id IN [$done, $superseded] "
+        f"                        THEN null ELSE dep.id END) AS unfinished, "
+        f"     collect(CASE WHEN ds.id = $failed THEN dep.id ELSE null END) AS failed "
+        f"RETURN t.id AS id, s.id AS status, "
+        f"       coalesce(t.`{MEMORY_DISPATCH_GEN}`, 0) AS gen, "
+        f"       size(unfinished) AS unfinished, failed",
+        {"ids": list(task_iris), "done": STATUS_DONE,
+         "superseded": STATUS_SUPERSEDED, "failed": STATUS_FAILED})
+    return {r["id"]: (r["status"], int(r["gen"] or 0), int(r["unfinished"] or 0),
+                      list(r["failed"] or [])) for r in rows}
+
+
+def _refresh_dep_snapshot(keys: set) -> bool:
+    """Poll when due, or when a queued file is new since the last poll: a new
+    task, or a new generation of a queued task (a re-Submit), so neither
+    waits up to DEP_POLL_TICKS. Keys are (iri, gen) pairs (a bare IRI is
+    accepted too). Returns True if a poll ran."""
+    global _dep_snapshot, _dep_polled, _dep_poll_age
+    _dep_poll_age += 1
+    if _dep_poll_age < DEP_POLL_TICKS and keys <= _dep_polled:
+        return False
+    _dep_snapshot = _dep_poll(sorted({k[0] if isinstance(k, tuple) else k for k in keys}))
+    _dep_polled = set(keys)
+    _dep_poll_age = 0
+    return True
+
+
+def _try_waitpid(pid: int) -> bool:
+    """Try to reap a direct child. Returns True if reaped (dead)."""
+    try:
+        wpid, _ = os.waitpid(pid, os.WNOHANG)
+        return wpid == pid
+    except ChildProcessError:
+        return False  # Not our child
+
+
+# ── Named-worker session lookup (USI v10 design 3b) ──────────────────
+
+class AssignmentReadError(Exception):
+    """The memory:assigned_to read failed: assignment is UNKNOWN, not None."""
+
+
+def _get_task_assignment(task_iri: str) -> str | None:
+    """Return the memory:assigned_to IRI for a task, or None if unassigned.
+
+    Raises AssignmentReadError when the read fails (throttle, 5xx, ...).
+    A failed read must never read as "unassigned" (USI r16 MUST 1a): the
+    caller skips the task this tick and leaves its pending file.
+    """
+    try:
+        rows = _raw_query(
+            f"MATCH (t {{id: $id}})-[:`{MEMORY_ASSIGNED_TO}`]->(a) "
+            f"WHERE {_task_label_match()} "
+            f"RETURN a.id AS agent_iri",
+            {"id": task_iri})
+    except Exception as e:
+        _log("assignment_check_error", task_iri, error=str(e)[:200])
+        raise AssignmentReadError(str(e)[:200]) from e
+    if rows:
+        return rows[0].get("agent_iri")
+    return None
+
+
+def _lookup_named_session(assigned_iri: str) -> tuple[str | None, str]:
+    """Find the workspace.json session_id for a named agent by its IRI.
+
+    Returns (session_id, "") for a valid session_id, else (None, reason):
+    the reason names the actual cause so the blocked outcome gives the right
+    remedy (no workspace.json / agent not found / no session_id).
+    Reads workspace.json under shared flock (matches worker-loop pattern).
+    """
+    import fcntl as _fcntl
+    from neptune_memory import session_identity as _si
+
+    ws_path = Path.home() / ".neptune-memory" / "workspace.json"
+    if not ws_path.exists():
+        return None, f"not dispatched: {ws_path} not found"
+    lock_path = Path(str(ws_path) + ".lock")
+    try:
+        with open(lock_path, 'a') as lf:
+            _fcntl.flock(lf, _fcntl.LOCK_SH)
+            ws = json.loads(ws_path.read_text())
+    except (OSError, json.JSONDecodeError) as e:
+        _log("workspace_read_error", error=str(e)[:200])
+        return None, f"not dispatched: workspace.json unreadable ({type(e).__name__})"
+
+    for entry in ws.get("windows", []):
+        entry_iri = entry.get("agent_iri", "")
+        entry_label = entry.get("label", "")
+        # Match logic mirrors worker-loop._lookup_named_worker:
+        # full IRI match, or suffix match with actor/ prefix.
+        if not entry_iri:
+            # Same default as worker-loop._derive_agent_iri, so both sides
+            # resolve an entry without agent_iri to the same assignment.
+            import getpass, socket
+            entry_iri = (f"urn:neptune-memory:{getpass.getuser()}:"
+                         f"{socket.gethostname().lower()}:{entry_label}")
+        if (entry_iri == assigned_iri or
+                (entry_iri.startswith("actor/") and
+                 assigned_iri.endswith("/" + entry_iri)) or
+                (assigned_iri.startswith("actor/") and
+                 entry_iri.endswith("/" + assigned_iri))):
+            sid = entry.get("session_id")
+            if _si.valid_session_id(sid):
+                return sid, ""
+            return None, "has no session_id in workspace.json (run bin/setup)"
+    return None, "not found in workspace.json; not dispatched"
+
+
+# ── Phase 1: Reconcile ────────────────────────────────────────────────
+
+def phase_reconcile():
+    """Clean up active/ entries that are no longer current; stop their workers.
+
+    An entry active/<iri>.g<n> is current iff the task is active at
+    generation n (DispatchGen_v1 Current). For a non-current entry:
+    - failed / superseded: SIGTERM, then SIGKILL after the grace; keep
+      pid+active while it stops.
+    - active at a newer generation: a crash leftover — unlink just this entry.
+    - backlog / blocked (retry, unblock, ESC) with a live worker: wait for it
+      to exit — keep its pid file, which holds back the next generation's
+      Claim, so a retried task never gets a second worker. No signal: a live
+      dispatch worker-loop reacts to SIGTERM by sending ESC to its pane.
+    - done: no kill (worker-loop may be running frontier expansion).
+    Then unlink pid FIRST, then the exact active entry.
+    """
+    root = _dispatch_root()
+    active_dir = root / "active"
+    if not active_dir.exists():
+        return
+
+    for filename in os.listdir(str(active_dir)):
+        if _shutdown_requested:
+            return  # graceful shutdown: stop between files (F3)
+        try:
+            task_iri, entry_gen = split_entry(filename)
+        except Exception:
+            # Undecodable filename — remove it
+            try:
+                os.unlink(str(active_dir / filename))
+            except OSError:
+                pass
+            continue
+
+        status, dgen = _get_task_state(task_iri)
+        if _is_current(status, dgen, entry_gen):
+            continue  # Normal: worker is running
+
+        if status == STATUS_ACTIVE:
+            # Active at a newer generation: this entry was left by a crash
+            # between unlink(pid) and unlink(active). The pid file, if any, is
+            # the CURRENT worker's (Claim waits until no pid file exists), so
+            # remove only this stale entry.
+            _log("reconcile_stale", task_iri, graph_status=status, gen=entry_gen)
+            unlink_active(task_iri, entry_gen)
+            continue
+
+        pid_info = find_pid(task_iri)
+        # A kill already under way keeps escalating to SIGKILL even if the task
+        # was retried (failed -> backlog) meanwhile: switching to "wait" would
+        # leave a SIGTERM-ignoring worker alive and the retry wedged behind
+        # its pid (CONTRIBUTORS r2 review).
+        if pid_info and (status in (STATUS_SUPERSEDED, STATUS_FAILED)
+                         or pid_info[0] in _pending_kills):
+            # Cancelled, failed or superseded: stop the worker
+            pid, pid_path = pid_info
+            starttime = read_pid_starttime(pid_path)
+            first = pid not in _pending_kills
+            if not _kill_worker(pid, starttime):
+                if first:
+                    _log("reconcile_kill", task_iri, pid=pid, graph_status=status,
+                         gen=entry_gen)
+                continue   # still stopping: keep its pid/active files, recheck next tick
+            if first:
+                _log("reconcile_kill", task_iri, pid=pid, graph_status=status,
+                     gen=entry_gen)
+        elif pid_info and status in (STATUS_BACKLOG, STATUS_BLOCKED) \
+                and _worker_alive(*pid_info):
+            continue   # wait for the old worker to exit (see docstring)
+        elif status == STATUS_DONE:
+            _log("reconcile_done", task_iri)
+        else:
+            _log("reconcile_stale", task_iri, graph_status=status, gen=entry_gen)
+
+        # Only the pid of the worker this decision was about, and only this
+        # generation's active entry (DispatchGen_v1).
+        unlink_pid(task_iri, pid_info[0] if pid_info else None)
+        unlink_active(task_iri, entry_gen)
+
+
+# ── Phase 2: Reap ────────────────────────────────────────────────────
+
+def phase_reap():
+    """Check active/ tasks for dead workers. Mark failed if worker crashed.
+
+    For each active/ file with a pid file:
+    - If process is alive: normal, skip.
+    - If process is dead: worker crashed → mark failed in graph → cleanup.
+
+    For active/ files with NO pid file:
+    - Conservative: mark failed immediately (crash between launch and write-pid).
+    """
+    root = _dispatch_root()
+    active_dir = root / "active"
+    if not active_dir.exists():
+        return
+
+    for filename in os.listdir(str(active_dir)):
+        if _shutdown_requested:
+            return  # graceful shutdown: stop between files (F3)
+        try:
+            task_iri, entry_gen = split_entry(filename)
+        except Exception:
+            continue
+
+        status, dgen = _get_task_state(task_iri)
+        if not _is_current(status, dgen, entry_gen):
+            continue  # Phase 1 handles non-current entries
+
+        pid_info = find_pid(task_iri)
+
+        if pid_info is None:
+            # No pid file: crash between Launch and WritePid.
+            # Conservative: mark failed immediately.
+            try:
+                TaskUpdate(task_id=task_iri, status="failed",
+                          outcome="worker_crashed_no_pid")
+                _log("reap_no_pid", task_iri)
+            except Exception as e:
+                print(f"[supervisor] reap failed (no pid) {task_iri}: {e}",
+                      file=sys.stderr)
+                _log("reap_error", task_iri, error=str(e)[:200])
+            # Don't unlink active here — Phase 1 will pick it up next tick
+            # (graph now shows failed, not active)
+            continue
+
+        pid, pid_path = pid_info
+
+        # Try waitpid first (authoritative for direct children)
+        reaped = _try_waitpid(pid)
+
+        if not reaped:
+            # Not our direct child (or still running) — check /proc with starttime
+            if process_alive_with_pid_file(pid, pid_path):
+                continue  # Worker is alive, normal operation
+
+        # Worker is dead — mark failed in graph
+        try:
+            TaskUpdate(task_id=task_iri, status="failed",
+                      outcome="worker_crashed")
+            _log("reap_crashed", task_iri, pid=pid)
+            _telem("WorkerReaped", task_id=task_iri.split("/")[-1],
+                   exit_reason="crashed")
+        except Exception as e:
+            print(f"[supervisor] reap failed {task_iri}: {e}", file=sys.stderr)
+            _log("reap_error", task_iri, pid=pid, error=str(e)[:200])
+            continue
+
+        # Cleanup: unlink pid THEN unlink active (this worker's pid only)
+        unlink_pid(task_iri, pid)
+        unlink_active(task_iri, entry_gen)
+
+
+# ── Phase 2b: Reap Staging ────────────────────────────────────────────
+
+
+def phase_reap_staging():
+    """Reclaim agent panes stranded in staging by dead worker-loops.
+
+    Scans all staging slot lock directories. For each:
+    - If no metadata file: skip (lock in progress or corrupt).
+    - If worker PID is alive: skip (normal operation).
+    - If worker PID is dead: swap agent back to work, mark task blocked,
+      release the slot lock.
+
+    This is what makes worker crashes non-fatal for live dispatch.
+    Without this, a worker crash leaves the agent pane in staging
+    with no way back to the work session except manual intervention.
+    """
+    from neptune_memory.dispatch import staging_slot_dir, STAGING_POOL_SIZE as _pool_size
+    session = os.environ.get("NEPTUNE_TMUX_SESSION", "work")
+    import shutil
+
+    for slot in range(_pool_size):
+        lock_dir = str(staging_slot_dir(slot))
+        if not os.path.isdir(lock_dir):
+            continue
+
+        info_path = os.path.join(lock_dir, "info")
+
+        # Orphan slot detection (IF-3): slot dir exists but info file is
+        # missing, unparseable, or lacks WORKER_PID. If the slot is older
+        # than 30s, treat as orphan and clean — the mkdir-to-info-write
+        # window is <1s with atomic writes, so 30s is safe.
+        def _is_orphan_slot(reason: str) -> bool:
+            try:
+                slot_age = time.time() - os.path.getmtime(lock_dir)
+            except OSError:
+                return False  # can't stat — skip
+            if slot_age < 30:
+                return False  # too young — might be mid-creation
+            print(f"[supervisor] reap_staging: slot {slot} orphaned "
+                  f"({reason}, age {slot_age:.0f}s) — cleaning",
+                  file=sys.stderr)
+            shutil.rmtree(lock_dir, ignore_errors=True)
+            _log("reap_staging", "unknown", label="unknown", slot=slot,
+                 moved=False)
+            return True
+
+        if not os.path.isfile(info_path):
+            if _is_orphan_slot("no info file"):
+                continue
+            continue  # too young — retry next tick
+
+        # Parse metadata
+        info = {}
+        try:
+            with open(info_path) as f:
+                for line in f:
+                    if "=" in line:
+                        k, v = line.strip().split("=", 1)
+                        info[k] = v
+        except Exception:
+            if _is_orphan_slot("unparseable info file"):
+                continue
+            continue
+
+        worker_pid = info.get("WORKER_PID")
+        if worker_pid and not (worker_pid.isascii() and worker_pid.isdigit()
+                               and int(worker_pid) > 0):
+            worker_pid = None   # -1/0 would probe a process group, never a worker
+        if not worker_pid:
+            if _is_orphan_slot("no WORKER_PID in info"):
+                continue
+            continue
+
+        # Check if worker is still alive (with PID recycling + zombie guard)
+        try:
+            os.kill(int(worker_pid), 0)
+            # PID exists — check /proc for zombie state and starttime
+            recorded_st = info.get("WORKER_STARTTIME", "0")
+            try:
+                with open(f"/proc/{worker_pid}/stat") as f:
+                    stat_line = f.read()
+                    after_comm = stat_line[stat_line.rfind(')') + 2:]
+                    fields = after_comm.split()
+                    state = fields[0]       # field 3: R/S/D/Z/T/...
+                    current_st = fields[19]  # field 22: starttime
+                if state == "Z":
+                    pass  # zombie — treat as dead, fall through to reap
+                elif recorded_st == "0":
+                    # No starttime recorded — can't verify PID identity.
+                    # Check if task is terminal; if so, slot is definitely stale.
+                    _tid = info.get("TASK_ID", "")
+                    if _tid:
+                        try:
+                            _tinfo = json.loads(TaskGet(task_id=_tid, mode="status"))
+                            _tst = (_tinfo.get("task") or {}).get("status", "")
+                            if _tst in ("done", "failed", "blocked", "superseded"):
+                                pass  # task terminal — slot is stale, fall through to reap
+                            else:
+                                continue  # task still active, assume worker alive
+                        except Exception:
+                            continue  # can't check — assume alive
+                    else:
+                        continue  # no task ID — can't determine, assume alive
+                elif current_st == recorded_st:
+                    continue  # same process, alive — normal
+                # else: starttime mismatch = PID recycled → treat as dead
+            except (FileNotFoundError, IndexError, PermissionError):
+                continue  # can't read /proc — assume alive, skip
+        except (ProcessLookupError, ValueError):
+            pass  # dead — reclaim
+        except PermissionError:
+            continue  # alive but different user — skip
+
+        label = info.get("LABEL", "unknown")
+        pane_id = info.get("PANE_ID", "")
+        task_id = info.get("TASK_ID", "")
+        # Slot info names a short id (T-xxx); dispatch files are keyed on the
+        # full IRI. GEN is the dispatch generation this worker ran (absent or
+        # 0: a legacy worker — fall back to status-only, as before).
+        try:
+            task_iri = _resolve_id(task_id) if task_id else ""
+        except Exception:
+            task_iri = ""
+        try:
+            slot_gen = int(info.get("GEN", "0") or 0)
+        except ValueError:
+            slot_gen = 0
+
+        def _slot_current() -> bool:
+            # Only the worker of the task's CURRENT generation may move it to
+            # blocked: a dead older-generation slot must not block a retry
+            # that is already running (DispatchGen_v1 SupRSBlock).
+            if not task_iri:
+                return False
+            st_, dg_ = _get_task_state(task_iri)
+            return _is_current(st_, dg_, slot_gen)
+        staging_session = info.get("STAGING_SESSION", f"{session}-staging-{slot}")
+
+        # Reap zombie and clean dispatch queue files so phase_reap doesn't
+        # see stale entries (staging reap runs before headless reap).
+        try:
+            os.waitpid(int(worker_pid), os.WNOHANG)
+        except (ChildProcessError, ProcessLookupError, ValueError, OSError):
+            pass  # not our child / already reaped
+        if task_iri:
+            # Exactly this worker's pid file and this generation's entry. A bad
+            # WORKER_PID must not stop the active-entry cleanup below.
+            try:
+                unlink_pid(task_iri, int(worker_pid))
+            except Exception:
+                pass
+            try:
+                if slot_gen:
+                    unlink_active(task_iri, slot_gen)
+                elif _slot_current():
+                    unlink_active(task_iri, 0)
+            except Exception:
+                pass
+        phase = info.get("PHASE", "active")
+
+        # USI v10 3c / StagingPool_v1 LockLost: the worker-loop died while
+        # holding a slot before the agent was engaged (PHASE=active is only
+        # written after delivery, when the attempt already emitted launched).
+        # Best-effort (design v10.2): emitted at the behaviour, no marker; a
+        # failed swap-back that keeps the slot may repeat it next tick.
+        if task_id and phase != "active":
+            _attempt(task_iri or task_id, "named", "lock_lost")
+
+        # If SIGKILL'd before break-pane, pane is still in work — just release slot
+        if phase == "pre_break":
+            print(f"[supervisor] reap_staging: slot {slot} has pre_break phase "
+                  f"(worker died before break-pane) — releasing slot",
+                  file=sys.stderr)
+            # Mark task blocked so it doesn't stay active forever
+            if task_iri and _slot_current():
+                try:
+                    TaskUpdate(task_id=task_iri, status="blocked",
+                               outcome="Worker died before break-pane (pre_break recovery)")
+                except Exception as e:
+                    # Keep the slot: it is the only record left of this active
+                    # task (pid and active entry are gone). Retry next tick
+                    # (DispatchGen_v1 SupRSBlock: block and free are one step).
+                    print(f"[supervisor] WARNING: could not mark task blocked: {e}",
+                          file=sys.stderr)
+                    continue
+            shutil.rmtree(lock_dir, ignore_errors=True)
+            _log("reap_staging", task_id, label=label, slot=slot, moved=False)
+            continue
+
+        # PHASE=breaking, pane_created, or active: pane may be in staging — need swap-back
+
+        print(f"[supervisor] reaping stranded agent '{label}' from staging "
+              f"slot {slot} (worker pid {worker_pid} dead)", file=sys.stderr)
+
+        # Delegate to shared tmux-swap-back script (single pane-return path)
+        import subprocess as _sp
+        swap_back_script = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "tmux", "tmux-swap-back")
+        cmd = [swap_back_script,
+               "--pane-id", pane_id,
+               "--label", label,
+               "--session", session,
+               "--staging-session", staging_session,
+               "--slot", str(slot),
+               "--slot-dir", lock_dir]
+        mirror_fifo = info.get("MIRROR_FIFO", "")
+        if mirror_fifo:
+            cmd.extend(["--mirror-fifo", mirror_fifo])
+        try:
+            result = _sp.run(cmd, capture_output=True, text=True, timeout=30)
+            if result.stderr:
+                for line in result.stderr.strip().split("\n"):
+                    print(line, file=sys.stderr)
+            # Exit 0=moved, 1=pane_gone, 2=failed
+            rc = result.returncode
+        except Exception as e:
+            print(f"[supervisor] reap_staging swap-back error: {e}",
+                  file=sys.stderr)
+            rc = 2  # treat as failed — retry next tick
+        moved = rc == 0
+
+        # Release slot only when pane was returned (0) or already gone (1).
+        # On failure (2), leave the lock so the next tick retries.
+        # Blocked transition is INSIDE the release gate: a task must never be
+        # resumable while its staging slot is still held (TLA+ Unblock guard).
+        if rc in (0, 1):
+            if _slot_current():
+                try:
+                    TaskUpdate(task_id=task_iri, status="blocked",
+                               outcome=f"worker_crashed — agent '{label}' "
+                                       f"recovered from staging slot {slot}")
+                except Exception as e:
+                    # Keep the slot (see pre_break above); retry next tick.
+                    print(f"[supervisor] reap_staging TaskUpdate failed: {e}",
+                          file=sys.stderr)
+                    continue
+            shutil.rmtree(lock_dir, ignore_errors=True)
+        _log("reap_staging", task_id, label=label, slot=slot,
+             moved=moved)
+
+
+# ── Phase 3: Dispatch ─────────────────────────────────────────────────
+
+def phase_dispatch(max_workers: int, worker_agent: str, worker_options: str,
+                   worker_mode: str = "kiro"):
+    """Scan pending/ and attempt 4-step dispatch: Claim→Rename→Launch→WritePid.
+
+    Respects max_workers cap. Skips tasks whose deps aren't satisfied.
+    Per-file errors: log, skip, continue to next file.
+
+    Returns (tasks_checked, tasks_claimed, counts) for tick telemetry, where
+    counts holds waiting/ready/future_gen/dep_polls/evicted_blocked/
+    evicted_unclaimable/stale_unlinked and the pid-gate counts.
+    """
+    root = _dispatch_root()
+    pending_dir = root / "pending"
+    if not pending_dir.exists():
+        return 0, 0, _new_dispatch_counts()
+
+    # Count current active workers
+    active_dir = root / "active"
+    current_workers = len(os.listdir(str(active_dir))) if active_dir.exists() else 0
+
+    # Rate limiting: avoid thundering herd on burst launches.
+    # - First 5 launches: no delay (burst)
+    # - Launches 6-10: 3 second delay between each
+    # - Launches 11+: 5 second delay between each
+    # Per-tick cap: stop after MAX_LAUNCHES_PER_TICK to avoid starving reap/reconcile.
+    MAX_LAUNCHES_PER_TICK = 15
+    launches_this_tick = 0
+
+    def _throttle_after_launch():
+        """Common rate limit — called after every successful worker launch.
+
+        Strands workers don't need throttling — the stampeding
+        herd is a kiro-cli-specific pathology.
+        """
+        if worker_mode == "strands":
+            return  # No throttle needed
+        delay = 5 if launches_this_tick > 10 else 3 if launches_this_tick > 5 else 0
+        if delay:
+            time.sleep(delay)
+            _counts["throttle_ms"] += delay * 1000
+
+    # Per-kind eviction/unlink counts for the SupervisorTick rollup (F3).
+    _counts = _new_dispatch_counts()
+
+    # FIFO: sort pending files by mtime (oldest submitted first). One stat
+    # per file; tick() reuses the mtimes for the queue gauges.
+    _t_scan = time.time()
+    try:
+        _mt = []
+        for p in pending_dir.iterdir():
+            try:
+                _mt.append((p.stat().st_mtime, p))
+            except FileNotFoundError:
+                pass   # claimed or removed since the listing
+        _mt.sort(key=lambda e: e[0])
+        pending_files = [p for _m, p in _mt]
+    except OSError:
+        return 0, 0, _counts
+    _counts["scan_ms"] = int((time.time() - _t_scan) * 1000)
+    globals()["_last_scan"] = _mt
+
+    _tasks_checked = 0
+    _tasks_claimed = 0
+
+    queued = set()
+    for p in pending_files:
+        try:
+            queued.add(split_entry(p.name))
+        except Exception:
+            pass
+    _t_poll = time.time()
+    try:
+        if _refresh_dep_snapshot(queued):
+            _counts["dep_polls"] += 1
+            _counts["dep_poll_ms"] = int((time.time() - _t_poll) * 1000)
+    except Exception as e:
+        # No snapshot this tick: claim nothing new, drop nothing; retry next tick.
+        print(f"[supervisor] dependency poll failed: {e}", file=sys.stderr)
+        _log("dep_poll_error", "", error=str(e)[:200])
+        globals()["_dep_snapshot"] = {}
+        globals()["_dep_polled"] = set()
+        globals()["_dep_poll_age"] = DEP_POLL_TICKS
+
+    for path in pending_files:
+        # Graceful SIGTERM: checked before every file, i.e. after each launch
+        # (both the normal and the crash-recovery relaunch path) and before
+        # any new Claim. run_loop then breaks and its finally flushes the
+        # rollup and closes the lock.
+        if _shutdown_requested:
+            break
+        if current_workers >= max_workers:
+            _counts["capacity_stop"] = 1   # files left unexamined this tick
+            break  # At capacity
+        if launches_this_tick >= MAX_LAUNCHES_PER_TICK:
+            _counts["launch_cap_stop"] = 1
+            break  # Bound tick duration; remaining picked up next tick
+
+        filename = path.name
+        _open_attempt = None  # G10 M3: claim acquired, no attempt event yet
+        try:
+            task_iri, gen = split_entry(filename)
+        except Exception:
+            # Undecodable — remove
+            try:
+                os.unlink(str(path))
+            except OSError:
+                pass
+            continue
+
+        # One worker per task: while any worker of this task still has a pid
+        # file (a previous generation still stopping or exiting), leave the
+        # file for a later tick. Reconcile removes the pid only once that
+        # worker is gone (DispatchGen_v1 NoDoubleWorker).
+        old = find_pid(task_iri)
+        if old is not None:
+            if _worker_alive(*old) or list_active_entries(task_iri):
+                # Live worker, or reconcile/reap still own it via active/.
+                _counts["deferred_old_worker"] += 1
+                continue
+            # Dead worker, no active entry: nothing else will ever remove this
+            # pid (reconcile/reap walk active/), so it would hold the task back
+            # forever. Remove exactly that pid file (DispatchGen_v1
+            # SupClearDeadPid / NoPidWedge) and re-check on the next tick.
+            unlink_pid(task_iri, old[0])
+            _counts["dead_pid_cleared"] += 1
+            _log("dead_pid_cleared", task_iri, pid=old[0])
+            continue
+
+        def _drop(kind: str = "stale_unlinked") -> None:
+            # Every drop names this exact generation: a decision made on what
+            # this tick read can never remove a newer Submit's file.
+            unlink_pending(task_iri, gen)
+            _counts[kind] += 1
+
+        # Decide from the dependency poll (DispatchGen_v2 SupPick). Only a
+        # backlog task at exactly this generation with every dependency
+        # final is claimed. Never dropped: a future generation (its Submit
+        # has not bumped yet, or died before the bump) and a waiting task's
+        # current file (no soft eviction).
+        snap = _dep_snapshot.get(task_iri)
+        if snap is None and (task_iri, gen) not in _dep_polled:
+            continue  # not polled yet (new file, or poll failed): next tick
+        # (polled but no row: the task is gone; Claim reports it as before)
+        if snap is not None:
+            s_status, s_gen, s_unfinished, s_failed = snap
+            # A legacy bare file (pre-2.39.11 Submit) gets the task's current
+            # generation as its name, so the claim mark applies to it.
+            # Every tick, under the supervisor lock: an old
+            # server can still write bare names. The renamed file is picked
+            # processed in the same tick under its new name (a run-once
+            # supervisor must still launch it). At gen 0 (never bumped) the
+            # bare name is kept and claimed at gen 0 below.
+            if gen == 0 and s_gen > 0:
+                # Name it from a fresh read, not the (up to DEP_POLL_TICKS
+                # old) snapshot; and never while this generation is active
+                # (after an interrupted migration both names can be pending;
+                # recreating .g<n> next to active/.g<n> would only inflate
+                # the queue). Next tick decides.
+                _fs, _fg = _get_task_state(task_iri)
+                if _fs is None or _fg < 1 or any(
+                        g == _fg for _i, g, _n in list_active_entries(task_iri)):
+                    continue
+                try:
+                    outcome = migrate_bare(task_iri, _fg)
+                except OSError as e:
+                    print(f"[supervisor] bare-file migration failed {task_iri}: {e}",
+                          file=sys.stderr)
+                    continue
+                _counts["migrated_bare"] += 1
+                _log("migrate_bare", task_iri, gen=_fg, outcome=outcome)
+                if outcome == "gone":
+                    continue
+                gen = _fg   # the generation checks below now apply
+            # Legacy bare files (gen 0) skip the generation checks.
+            if gen and gen > s_gen:
+                # A terminal task never bumps again: its future file is inert forever.
+                if s_status in (STATUS_DONE, STATUS_SUPERSEDED):
+                    # Destructive: confirm from a fresh read, not the poll
+                    # (a reset + re-Submit may postdate it; NMR D2).
+                    try:
+                        _fs, _fg = _get_task_state(task_iri)
+                    except Exception as e:
+                        print(f"[supervisor] state read failed {task_iri}: {e}",
+                              file=sys.stderr)
+                        continue
+                    if _fs in (STATUS_DONE, STATUS_SUPERSEDED) and gen > _fg:
+                        _log("drop_future_terminal", task_iri, gen=gen)
+                        _drop("stale_unlinked")
+                    else:
+                        # The poll is stale: re-poll next tick.
+                        globals()["_dep_poll_age"] = DEP_POLL_TICKS
+                        _counts["future_gen"] += 1
+                else:
+                    _counts["future_gen"] += 1
+                continue
+            if gen and gen < s_gen:
+                _log("drop_stale_gen", task_iri, gen=gen)
+                _drop("dropped_stale_gen")
+                continue
+            if s_status == STATUS_BACKLOG:
+                if s_unfinished:
+                    if s_failed:
+                        # Permanent: dep failed -> task can never proceed.
+                        # Blocking is destructive, so re-read this task first
+                        # (the poll may be stale: a failed dep may have been
+                        # retried) and act only if it still holds. One task's
+                        # graph error must not abort the tick.
+                        try:
+                            fresh = _dep_poll([task_iri]).get(task_iri)
+                            if not (fresh and fresh[0] == STATUS_BACKLOG
+                                    and fresh[1] == s_gen and fresh[3]):
+                                # Keep the file, and replace this task's stale
+                                # snapshot entry with the fresh read, so a stale
+                                # "dependency failed" is not re-acted on every
+                                # tick until the next poll (DispatchGen_v2
+                                # mutant noFreshUpdate).
+                                if fresh:
+                                    _dep_snapshot[task_iri] = fresh
+                                else:
+                                    _dep_snapshot.pop(task_iri, None)
+                                _counts["waiting"] += 1
+                                continue
+                            dep_names = ", ".join(fresh[3][:3])
+                            if not _block_backlog(task_iri,
+                                                  f"Dependency failed: {dep_names}"):
+                                _counts["waiting"] += 1
+                                continue
+                            print(f"  evict (blocked): {task_iri} — dep failed: {dep_names}")
+                            _log("evict_blocked", task_iri, failed_deps=fresh[3][:3])
+                            _drop("evicted_blocked")
+                        except Exception as e:
+                            print(f"[supervisor] block error {task_iri}: {e}", file=sys.stderr)
+                            _log("dispatch_error", task_iri, error=str(e)[:200])
+                    else:
+                        _counts["waiting"] += 1
+                    continue
+                _counts["ready"] += 1
+
+        _tasks_checked += 1
+        try:
+            # USI v10 design 3b (NamedTaskNoWorkerSession):
+            # check if the task is assigned to a named agent before claiming.
+            # If so, read the agent's session from workspace.json and pass it
+            # to Claim. Claim uses that session (MERGE) instead of minting.
+            _named_sid = None
+            try:
+                _assigned_iri = _get_task_assignment(task_iri)
+            except AssignmentReadError:
+                # USI r16 MUST 1a: fail closed. Unknown assignment: no claim,
+                # no unlink; the pending file is retried next tick.
+                _counts["assignment_read_deferred"] += 1
+                continue
+            if _assigned_iri:
+                _named_sid, _why = _lookup_named_session(_assigned_iri)
+                if _named_sid is None:
+                    # Named agent has no valid session_id — contract violation.
+                    # Block the task (never mint), matching worker-loop behavior.
+                    # r15p2: write blocked FIRST; unlink only on success,
+                    # otherwise leave the file for the next tick.
+                    try:
+                        _ures = TaskUpdate(task_id=task_iri, status="blocked",
+                                           outcome=f"Named agent {_assigned_iri} {_why}")
+                        _uerr = None
+                        if isinstance(_ures, str) and _ures.startswith("{"):
+                            _uerr = json.loads(_ures).get("error")
+                        elif isinstance(_ures, dict):
+                            _uerr = _ures.get("error")
+                    except Exception as e:
+                        _uerr = str(e)[:200]
+                    if _uerr:
+                        _log("named_session_block_failed", task_iri,
+                             agent=_assigned_iri, error=str(_uerr)[:200])
+                        _counts["named_block_deferred"] += 1
+                        continue
+                    unlink_pending(task_iri, gen)
+                    _log("named_session_missing", task_iri, agent=_assigned_iri)
+                    _attempt(task_iri, "named", "launch_failed")
+                    _telem("NamedSessionMissing", status="error",
+                           error_type="validation_error",
+                           task_id=task_iri.split("/")[-1],
+                           agent=_assigned_iri)
+                    _counts["evicted_blocked"] += 1
+                    continue
+
+            # mode="status": only the error code is read here; the default
+            # full package is the task's whole scope-chain context.
+            # gen 0 is a bare file of a never-bumped task: still gen-checked,
+            # so the claim mark applies (a bare file is never claimed blind).
+            result_str = Claim(task_id=task_iri, gen=gen, mode="status",
+                               named_session_id=_named_sid)
+            result = json.loads(result_str) if result_str.startswith("{") else {}
+
+            if "error" in result:
+                error = result["error"]
+                if error == "stale_gen":
+                    # The poll was stale. Drop only a generation the graph has
+                    # passed; a future one stays (its Submit is mid-flight).
+                    status, dgen = _get_task_state(task_iri)
+                    if gen > dgen:
+                        _counts["future_gen"] += 1
+                    else:
+                        _log("drop_stale_gen", task_iri, gen=gen)
+                        _drop("dropped_stale_gen")
+                elif error == "gen_consumed":
+                    # This generation already ran: the file was recreated by a
+                    # stale Submit, or left by a crash before the rename, and
+                    # the task was reset. Never run it again (claim mark);
+                    # a new Submit asks with a new generation.
+                    _log("evict_consumed", task_iri, gen=gen)
+                    _drop("evicted_consumed")
+                elif error == "deps_unsatisfied":
+                    # Stale poll (a dependency left final since): keep the file;
+                    # the next poll decides (claim, blocked, or keep waiting).
+                    _counts["waiting"] += 1
+
+                elif error == "already_claimed":
+                    # Crash recovery: Claim committed, then the supervisor died
+                    # before rename. Relaunch only for the claimed generation
+                    # (a live worker was already ruled out by the pid check
+                    # above, DispatchGen_v1 NoDoubleWorker).
+                    status, dgen = _get_task_state(task_iri)
+                    if status == STATUS_ACTIVE and (gen == 0 or gen == dgen):
+                        # USI v10: the original Claim wrote a session, but
+                        # the crashed process is dead. A retry may get a new
+                        # session. Mint one and link it here;
+                        # this is the supervisor carrying data, never
+                        # attributed.
+                        # G10 m4: a named task keeps the agent's own
+                        # session (3b); the original claim
+                        # already linked it. Only anonymous runs mint.
+                        _kind = "named" if _assigned_iri else "anonymous"
+                        if _assigned_iri:
+                            _relaunch_sid = _named_sid
+                        else:
+                            from neptune_memory import session_identity as _si
+                            _relaunch_sid = _si.mint_session_id()
+                            # M2: fail closed. A run whose
+                            # Session isPartOf Task edge was not written would
+                            # be undiscoverable from the task (TaskDAGProv_v2
+                            # RunDiscoverable). Do not launch; the pending file
+                            # stays, so the next tick retries with a new id.
+                            _linked = False
+                            try:
+                                from neptune_memory.graph import _link_session_to_task
+                                _linked = _link_session_to_task(
+                                    _resolve_id(_si.to_iri(_relaunch_sid)),
+                                    _resolve_id(task_iri))
+                            except Exception as _le:
+                                print(f"[supervisor] relaunch session link failed: {_le}",
+                                      file=sys.stderr)
+                            if not _linked:
+                                print(f"[supervisor] not relaunching {task_iri}: "
+                                      "run session not linked; retry next tick",
+                                      file=sys.stderr)
+                                _attempt(task_iri, _kind, "launch_failed",
+                                         _relaunch_sid)
+                                _log("relaunch_link_failed", task_iri, gen=gen)
+                                continue
+                        # Order is link -> accept -> launch on purpose. accept
+                        # consumes the pending file, so linking after it would
+                        # lose the fail-closed retry above. accept returns False
+                        # only when the file is already gone (cancel, newer
+                        # generation), so no later tick repeats this path: at
+                        # most one unlaunched session stays linked, in that race.
+                        if not accept(task_iri, gen):
+                            _attempt(task_iri, _kind, "launch_failed",
+                                     _relaunch_sid)  # G10 M3 (853)
+                            continue
+                        try:
+                            pid = _launch_worker(task_iri, worker_agent,
+                                                 worker_options, worker_mode,
+                                                 gen, session_id=_relaunch_sid)
+                        except Exception:
+                            _attempt(task_iri, _kind, "launch_failed",
+                                     _relaunch_sid)
+                            raise
+                        if not _assigned_iri:
+                            _attempt(task_iri, _kind, "launched",
+                                     _relaunch_sid)
+                        create_pid(task_iri, pid)
+                        current_workers += 1
+                        launches_this_tick += 1
+                        _log("relaunch", task_iri, pid=pid, gen=gen)
+                        _throttle_after_launch()
+                    elif gen > dgen:
+                        _counts["future_gen"] += 1
+                    else:
+                        _drop()
+
+                elif error == "assigned_during_claim":
+                    # Assigned after our assignment read (r16 MUST 1b): Claim
+                    # claimed nothing. Keep the file; next tick reads it as named.
+                    _log("assigned_during_claim", task_iri, gen=gen)
+                    _counts["assignment_read_deferred"] += 1
+
+                else:
+                    # Any other error (not_ready, not_found, etc.) — task is
+                    # unclaimable at this generation. Remove this file, unless
+                    # it is a future generation (a retry's Submit may bump to it).
+                    if gen:
+                        _st, dgen = _get_task_state(task_iri)
+                        if _st is not None and gen > dgen and _st not in (STATUS_DONE, STATUS_SUPERSEDED):
+                            _counts["future_gen"] += 1
+                            continue
+                    _log("evict_unclaimable", task_iri, reason=error, gen=gen)
+                    _drop("evicted_unclaimable")
+                continue
+
+            # Claim succeeded — verify still active at this generation
+            # (a cancel can race; retry + Submit bump the generation).
+            _tasks_claimed += 1
+            # USI v10 design 3a/3c: Claim mints the anonymous run session and
+            # writes Session isPartOf Task in one Cypher. Extract the session_id
+            # so it can be passed to worker-loop (the worker does not mint).
+            claim_session_id = result.get("session_id")
+            _kind = "named" if _assigned_iri else "anonymous"
+            # G10 M3: from here until an attempt event is emitted, any exit
+            # (cancel race, accept failure, exception) emits launch_failed.
+            _open_attempt = (_kind, claim_session_id)
+            status, dgen = _get_task_state(task_iri)
+            if not _is_current(status, dgen, gen):
+                _drop()  # cancel-race unlink
+                _attempt(task_iri, _kind, "launch_failed", claim_session_id)
+                _open_attempt = None
+                continue
+
+            # Step 2: rename pending → active (atomic; may fail if removed by race)
+            if not accept(task_iri, gen):
+                _attempt(task_iri, _kind, "launch_failed", claim_session_id)
+                _open_attempt = None
+                continue
+
+            # Step 3: launch worker
+            # USI v10 3c: one TaskAttempt per attempt. Anonymous: the launch
+            # is the attempt. Named: worker-loop's dispatch arm emits the
+            # outcome (launched / agent_busy / no_slot / launch_failed).
+            try:
+                pid = _launch_worker(task_iri, worker_agent, worker_options,
+                                     worker_mode, gen,
+                                     session_id=claim_session_id)
+            except Exception:
+                _open_attempt = None
+                _attempt(task_iri, _kind, "launch_failed", claim_session_id)
+                raise
+            # Named: worker-loop owns the outcome from here (it emits).
+            _open_attempt = None
+            if not _assigned_iri:
+                _attempt(task_iri, _kind, "launched", claim_session_id)
+
+            # Step 4: write pid file
+            create_pid(task_iri, pid)
+            current_workers += 1
+            launches_this_tick += 1
+            print(f"[supervisor] launched worker pid={pid} task={task_iri}")
+            _log("launch", task_iri, pid=pid, gen=gen)
+            _telem("WorkerLaunched", task_id=task_iri.split("/")[-1],
+                   active_workers=current_workers)
+            _throttle_after_launch()
+
+        except Exception as e:
+            # G10 M3: an exception after a successful claim and before any
+            # attempt event (e.g. _get_task_status raised) still emits one.
+            if _open_attempt is not None:
+                _attempt(task_iri, _open_attempt[0], "launch_failed", _open_attempt[1])
+                _open_attempt = None
+            # Per-file error: log, skip, continue. Retry next tick.
+            print(f"[supervisor] dispatch error {task_iri}: {e}", file=sys.stderr)
+            _log("dispatch_error", task_iri, error=str(e)[:200])
+            # sanitize error message — strip potential openCypher
+            # content (bound params, query text) that could leak via telemetry.
+            _raw_err = str(e).split("\n")[0][:256]
+            # Remove common patterns: MATCH ..., {$param: ...}, WITH ...
+            import re as _re
+            _sanitized = _re.sub(r'(MATCH|WHERE|RETURN|WITH|CREATE|MERGE|SET|DELETE|UNWIND|OPTIONAL)\b.*', '[query redacted]', _raw_err, count=1)
+            _sanitized = _re.sub(r'\{[^}]*\$[^}]*\}', '{...}', _sanitized)
+            _telem("DispatchError", status="error", error_type="other",
+                   task_id=task_iri.split("/")[-1],
+                   error_message=_sanitized)
+            continue
+
+    return _tasks_checked, _tasks_claimed, _counts
+
+
+def _launch_worker(task_iri: str, worker_agent: str, worker_options: str,
+                   worker_mode: str = "kiro", gen: int = 0,
+                   session_id: str | None = None) -> int:
+    """Launch a worker process in its own session (process group).
+
+    Args:
+        session_id: The anonymous run session minted by Claim (design 3a/3c).
+            Passed to worker-loop via --session so the worker does not mint
+            its own. None only for crash-recovery relaunches where the
+            supervisor mints a fresh session itself.
+
+    Returns the worker PID.
+    """
+    bin_dir = Path(__file__).resolve().parent
+    worker_loop = bin_dir / "worker-loop"
+
+    cmd = [sys.executable, str(worker_loop),
+           "--task", task_iri,
+           "--agent", worker_agent]
+
+    if session_id:
+        cmd.extend(["--session", session_id])
+
+    if worker_options:
+        # Use = syntax so argparse doesn't interpret --value as a flag
+        cmd.append(f"--cli-options={worker_options}")
+
+    # Propagate worker_mode so worker-loop selects the right command
+    # (kiro-cli vs strands). Without this, worker-loop falls back to
+    # config.yaml which may disagree with the supervisor's setting.
+    env = dict(os.environ)
+    env["NM_WORKER_COMMAND"] = worker_mode or "kiro"
+    # Dispatch generation, recorded as GEN= in a staging slot's info so
+    # phase_reap_staging acts on exactly that worker's entries (0 = legacy).
+    env["NEPTUNE_DISPATCH_GEN"] = str(int(gen or 0))
+
+    proc = subprocess.Popen(
+        cmd,
+        env=env,
+        start_new_session=True,   # setsid(): new session + process group
+        close_fds=True,           # don't leak supervisor fds
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    return proc.pid
+
+
+# ── Tick loop ─────────────────────────────────────────────────────────
+
+_DISPATCH_COUNT_KEYS = ("waiting", "ready", "future_gen", "dep_polls",
+                        "evicted_blocked",
+                        "evicted_unclaimable", "stale_unlinked",
+                        "dropped_stale_gen", "deferred_old_worker",
+                        "dead_pid_cleared", "assignment_read_deferred",
+                        "named_block_deferred", "evicted_consumed",
+                        "migrated_bare", "scan_ms", "dep_poll_ms",
+                        "throttle_ms", "capacity_stop", "launch_cap_stop")
+# Per-tick gauges: the window reports their maximum, not a sum.
+_DISPATCH_GAUGE_KEYS = ("waiting", "future_gen", "scan_ms", "dep_poll_ms")
+
+
+# (mtime, path) per pending file from this tick's dispatch scan, oldest
+# first; tick() reuses it for the queue gauges instead of a second stat pass.
+_last_scan: list = []
+
+
+def _new_dispatch_counts() -> dict:
+    return {k: 0 for k in _DISPATCH_COUNT_KEYS}
+
+
+def tick(max_workers: int, worker_agent: str, worker_options: str,
+         worker_mode: str = "kiro") -> dict:
+    """Run one complete supervisor tick (4 phases).
+
+    Returns the tick's metrics; run_loop feeds them to _TickRollup, which
+    emits one SupervisorTick per 60 s window (F3).
+    """
+    t0 = time.time()
+    phase_reconcile()
+    t1 = time.time()
+    if not _shutdown_requested:
+        phase_reap_staging()  # staging reap first — marks blocked (worker crash, recoverable)
+    t2 = time.time()
+    if not _shutdown_requested:
+        phase_reap()          # headless reap second — skips tasks already handled
+    t3 = time.time()
+    globals()["_last_scan"] = []   # set by phase_dispatch's scan
+    _checked, _claimed, _counts = phase_dispatch(max_workers, worker_agent, worker_options, worker_mode)
+    t4 = time.time()
+    dur_ms = int((t4 - t0) * 1000)
+    # Tick-level metrics: queue depth + active workers
+    # scope try/except per directory so a failure in active/
+    # doesn't zero out the pending count (masks real backlog).
+    root = _dispatch_root()
+    # Queue depth = files left after dispatch (one listing). The oldest age
+    # reuses dispatch's mtimes and stats only the names it did not scan.
+    scanned = _last_scan
+    pending = 0
+    oldest_mtime = None
+    try:
+        left = set(os.listdir(str(root / "pending")))
+        pending = len(left)
+        seen = {p.name: m for m, p in scanned}
+        # Stat only files the scan did not see under this name (renamed by a
+        # bare-file migration, written since the scan, or no scan at all).
+        mtimes = [seen[n] for n in left if n in seen]
+        for n in left - seen.keys():
+            try:
+                mtimes.append((root / "pending" / n).stat().st_mtime)
+            except OSError:
+                pass
+        oldest_mtime = min(mtimes) if mtimes else None
+    except OSError:
+        pass
+    active = 0
+    try:
+        active = len(list((root / "active").iterdir()))
+    except OSError:
+        pass
+    oldest_age_s = int(time.time() - oldest_mtime) if oldest_mtime else 0
+    stats = dict(duration_ms=dur_ms,
+                 queue_depth=pending, active_workers=active,
+                 max_workers=max_workers,
+                 oldest_pending_age_s=oldest_age_s,
+                 reconcile_ms=int((t1 - t0) * 1000),
+                 reap_ms=int((t3 - t1) * 1000),
+                 dispatch_ms=int((t4 - t3) * 1000),
+                 tasks_checked=_checked, tasks_claimed=_claimed)
+    stats.update(_counts)
+    return stats
+
+
+class _TickRollup:
+    """Accumulate ticks; emit one SupervisorTick per window (F3).
+
+    Windows are measured on a monotonic clock and emitted even when idle
+    (a deliberate change from idle-skipping) so the event doubles as a remote heartbeat.
+    Telemetry must never break the supervisor: add/flush
+    swallow every exception.
+    """
+    WINDOW_S = 60.0
+    _MAX_KEYS = ("queue_depth", "active_workers", "oldest_pending_age_s",
+                 "reconcile_ms", "reap_ms", "dispatch_ms", "duration_ms",
+                 "waiting", "future_gen", "scan_ms", "dep_poll_ms")
+    # waiting / future_gen / scan_ms / dep_poll_ms are per-tick gauges (files held this tick), so the
+    # window reports their maximum; every other dispatch count is a sum.
+    _SUM_KEYS = ("tasks_checked", "tasks_claimed") + tuple(
+        k for k in _DISPATCH_COUNT_KEYS if k not in _DISPATCH_GAUGE_KEYS)
+    # Emitted names for the window sums. tasks_* carry an explicit _sum
+    # suffix; evicted_* and stale_unlinked keep their names but are ALSO
+    # sums over every tick in the window (not per-tick values).
+    _SUM_NAMES = {"tasks_checked": "tasks_checked_sum",
+                  "tasks_claimed": "tasks_claimed_sum"}
+
+    def __init__(self, clock=time.monotonic, emit=None):
+        self._clock = clock
+        self._emit = emit if emit is not None else _telem
+        self._start = clock()
+        self._reset()
+
+    def _reset(self):
+        self.ticks = 0
+        self.tick_errors = 0
+        self._max = {k: 0 for k in self._MAX_KEYS}
+        self._sum = {k: 0 for k in self._SUM_KEYS}
+        self._last = {"queue_depth": 0, "active_workers": 0}
+        self._max_workers = 0
+        self._last_failed = False
+
+    def add(self, stats: dict | None):
+        """Record one tick; stats=None records a failed tick."""
+        try:
+            self.ticks += 1
+            if stats is None:
+                self.tick_errors += 1
+                self._last_failed = True
+            else:
+                self._last_failed = False
+                for k in self._MAX_KEYS:
+                    self._max[k] = max(self._max[k], int(stats.get(k, 0) or 0))
+                for k in self._SUM_KEYS:
+                    self._sum[k] += int(stats.get(k, 0) or 0)
+                for k in self._last:
+                    self._last[k] = int(stats.get(k, 0) or 0)
+                self._max_workers = int(stats.get("max_workers", 0) or 0)
+            if self._clock() - self._start >= self.WINDOW_S:
+                self.flush()
+        except Exception:
+            pass
+
+    def flush(self):
+        """Emit the current (possibly partial) window, then start a new one."""
+        try:
+            if self.ticks:
+                props = dict(
+                    ticks=self.ticks, tick_errors=self.tick_errors,
+                    queue_depth_max=self._max["queue_depth"],
+                    # *_last is the final tick's value; null when that tick
+                    # failed (no stats), never a stale earlier value.
+                    queue_depth_last=(None if self._last_failed
+                                      else self._last["queue_depth"]),
+                    active_workers_max=self._max["active_workers"],
+                    active_workers_last=(None if self._last_failed
+                                         else self._last["active_workers"]),
+                    max_workers=self._max_workers,
+                    oldest_pending_age_s_max=self._max["oldest_pending_age_s"],
+                    reconcile_ms_max=self._max["reconcile_ms"],
+                    reap_ms_max=self._max["reap_ms"],
+                    dispatch_ms_max=self._max["dispatch_ms"],
+                    waiting_max=self._max["waiting"],
+                    future_gen_max=self._max["future_gen"],
+                    scan_ms_max=self._max["scan_ms"],
+                    dep_poll_ms_max=self._max["dep_poll_ms"],
+                )
+                props.update({self._SUM_NAMES.get(k, k): v
+                              for k, v in self._sum.items()})
+                if self.tick_errors == self.ticks:
+                    # Every tick in the window failed: the heartbeat is an error.
+                    props.update(status="error", error_type="other")
+                try:
+                    props["partition"] = _dispatch_root().name
+                except Exception:
+                    pass
+                # Duration = the slowest tick in the window.
+                self._emit("SupervisorTick", duration_ms=self._max["duration_ms"],
+                           **props)
+        except Exception:
+            pass
+        finally:
+            self._start = self._clock()
+            self._reset()
+
+
+# Set by the SIGTERM/SIGHUP handler; polled by run_loop (top of each
+# iteration), tick (between phases), phase_reconcile/phase_reap (between
+# active files) and phase_dispatch (before each file, i.e. after each
+# launch), so shutdown waits at most for the graph call in flight (plus
+# its retries) before flushing and releasing the lock. A flag, not an
+# exception: raising from the handler could land mid-flush (a second SIGTERM
+# would abort it) or between a launch and its pid-file write.
+_shutdown_requested = False
+_shutdown_signum = signal.SIGTERM
+
+
+def _sigterm_handler(signum, frame):
+    """SIGTERM/SIGHUP → set the shutdown flag only; run_loop exits cleanly (F3)."""
+    global _shutdown_requested, _shutdown_signum
+    _shutdown_signum = signum
+    _shutdown_requested = True
+
+
+def run_loop(args):
+    """Main supervisor loop with flock and CLOEXEC."""
+    _ensure_dirs()
+    _SUPERVISOR_LOG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    root = _dispatch_root()
+    lock_path = root / "supervisor.lock"
+
+    # Exclusive lock (single-instance enforcement). Retried, not single-shot:
+    # a status probe (nmcore.supervisor_status fallback) grabs LOCK_EX|LOCK_NB
+    # and releases immediately — a single-shot acquire racing that probe would
+    # exit believing a peer runs when nothing holds the partition. Three
+    # attempts over ~1.5s outlast any probe's momentary steal, while a REAL
+    # peer holds the lock for its whole lifetime and still wins every attempt.
+    lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    os.set_inheritable(lock_fd, False)  # CLOEXEC: children must NOT inherit
+    acquired = False
+    for attempt in range(3):
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            acquired = True
+            break
+        except BlockingIOError:
+            if attempt < 2:
+                time.sleep(0.75)
+    if not acquired:
+        os.close(lock_fd)
+        print("[supervisor] another instance is running", file=sys.stderr)
+        sys.exit(0)
+
+    # Lock-file metadata: who holds this partition, and against which graph.
+    # The flock is on the lock fd — the metadata is informational, read by
+    # status probes (nmcore.supervisor_status) to detect a graph-binding
+    # mismatch. It lives in a SEPARATE supervisor.meta file written
+    # atomically via os.replace: truncate-then-write on the live lock file
+    # gave probes (which read with their own fd; flock does not block reads)
+    # a torn-read window between the truncate and the write. Never
+    # os.replace over the lock file itself — that swaps the inode and the
+    # held flock (bound to the original inode) would stop protecting it.
+    try:
+        meta = json.dumps({
+            "pid": os.getpid(),
+            "graph_id": os.environ.get("NEPTUNE_GRAPH_ID", ""),
+            "endpoint": os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", ""),
+            "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            # Read by Submit (dispatch.supervisor_reads_gen): .g<n> entries
+            # are written only for a supervisor that reports a gen-aware
+            # version; older ones get the bare legacy name.
+            "version": _SERVER_VERSION,
+        }, separators=(",", ":")) + "\n"
+        tmp = root / "supervisor.meta.tmp"
+        tmp.write_text(meta, encoding="utf-8")
+        os.replace(tmp, root / "supervisor.meta")
+        # No mirror into the lock file: graph_id/endpoint are variable-
+        # length, so a shorter JSON over a dead predecessor's longer one
+        # leaves stale trailing bytes a lockless reader parses as garbage.
+        # supervisor.meta (atomic replace) is the one read path; a stale
+        # lock-file body from an old release is emptied here so no probe
+        # ever parses it again.
+        os.ftruncate(lock_fd, 0)
+        os.fsync(lock_fd)
+    except OSError as e:
+        # Metadata is best-effort — the lock itself is what enforces
+        # single-instance, and a probe can still count pending/active.
+        print(f"[supervisor] lock metadata write failed: {e}", file=sys.stderr)
+
+    mode = "run-once" if args.run_once else "loop"
+    print(f"[supervisor] started pid={os.getpid()} max_workers={args.max_workers} "
+          f"mode={mode} agent={args.worker_agent} worker_mode={args.worker_mode}")
+    _log("started", max_workers=args.max_workers, mode=mode, agent=args.worker_agent,
+         worker_mode=args.worker_mode)
+
+    consecutive_errors = 0
+    heartbeat_path = root / "heartbeat"
+    rollup = _TickRollup()
+    try:
+        signal.signal(signal.SIGTERM, _sigterm_handler)
+        # Closing the tmux pane sends SIGHUP: flush instead of dying. Under
+        # nohup SIGHUP is ignored on purpose — keep that.
+        if signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:
+            signal.signal(signal.SIGHUP, _sigterm_handler)
+    except (ValueError, OSError):   # not the main thread
+        pass
+
+    try:
+        while True:
+            if _shutdown_requested:
+                try:
+                    print(f"[supervisor] signal {_shutdown_signum}: shutting down")
+                except OSError:
+                    pass   # stdout is a hung-up pty after SIGHUP
+                _log("exit_sigterm", signal=int(_shutdown_signum))
+                break
+            # Heartbeat: an idle supervisor is distinguishable from a dead one
+            # by this file's mtime. Touched every tick, before the tick runs.
+            try:
+                heartbeat_path.touch()
+            except OSError:
+                pass
+            try:
+                stats = tick(args.max_workers, args.worker_agent,
+                             args.worker_options, args.worker_mode)
+                rollup.add(stats)
+                consecutive_errors = 0
+                if args.run_once:
+                    print("[supervisor] run-once: tick complete, exiting")
+                    break
+            except Exception as e:
+                consecutive_errors += 1
+                rollup.add(None)
+                print(f"[supervisor] tick error ({consecutive_errors}): {e}",
+                      file=sys.stderr)
+                if consecutive_errors >= 60:
+                    print("[supervisor] too many consecutive errors, exiting",
+                          file=sys.stderr)
+                    _log("exit_errors", consecutive_errors=consecutive_errors)
+                    sys.exit(1)
+
+            time.sleep(1)  # 1-second tick interval
+    finally:
+        # Flush the partial window: covers run-once, sys.exit(1) and SIGTERM.
+        rollup.flush()
+        os.close(lock_fd)
+    if _shutdown_requested:
+        sys.exit(128 + int(_shutdown_signum))
+
+
+# Path/config overrides a forked supervisor must inherit, so it reads the
+# same config and writes where its parent does (test isolation).
+_FORK_PATH_ENV = (
+    "NEPTUNE_MEMORY_HOME", "NEPTUNE_MEMORY_TELEMETRY_DIR",
+    "NEPTUNE_MEMORY_AUDIT_DIR", "NEPTUNE_MEMORY_EPISODE_DIR",
+    "NEPTUNE_MEMORY_SUPERVISOR_LOG", "NEPTUNE_MEMORY_WORKER_METRICS",
+    "NEPTUNE_MEMORY_TOOL_EVENTS_DIR", "NEPTUNE_MEMORY_USER_LOGIN",
+)
+
+
+#: The variables ``--ensure-running`` carries into the supervisor it forks.
+#:
+#: An allowlist, not ``os.environ``: cron's env is minimal anyway, and a
+#: supervisor must not inherit secrets (AWS_SECRET_ACCESS_KEY, ...) from
+#: whatever shell happened to launch it. The cost of an allowlist is drift: a
+#: variable a launcher sets but this list omits is silently dropped. That is
+#: how the KiroCrew app's worker plane lost its credential hint
+#: (NEPTUNE_MEMORY_AWS_ACCOUNT_ID/ROLE, 2026-10-11): nmcore._supervisor_env
+#: set them, the fork dropped them, and every sandboxed worker failed with
+#: "no AWS credentials". The integration's test suite pins every key that
+#: launcher can emit against this tuple.
+FORK_ENV_KEYS = (
+    # Graph binding and dispatch shape.
+    "NEPTUNE_TMUX_SESSION", "NEPTUNE_GRAPH_ID",
+    "NEPTUNE_ANALYTICS_ENDPOINT_URL", "NEPTUNE_WORKER_MAX",
+    "NEPTUNE_MEMORY_S3_BUCKET", "NEPTUNE_MEMORY_EPISODE_STORAGE",
+    # Credential resolution. The profile serves an unsandboxed worker; the
+    # account/role/provider are the get_aws_creds hint a SANDBOXED worker
+    # needs, because it cannot read ~/.aws and so cannot use the profile.
+    "NEPTUNE_MEMORY_AWS_PROFILE", "NEPTUNE_MEMORY_AWS_ACCOUNT_ID",
+    "NEPTUNE_MEMORY_AWS_ROLE", "NEPTUNE_MEMORY_AWS_PROVIDER",
+    "AWS_PROFILE", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+    # Region. AWS_REGION is what the KiroCrew launcher sets (never
+    # AWS_DEFAULT_REGION, which pins botocore ahead of the graph client's
+    # regional resolution); AWS_DEFAULT_REGION stays for existing cron
+    # launchers that set it.
+    "AWS_REGION", "AWS_DEFAULT_REGION",
+    # Worker identity.
+    "NEPTUNE_MEMORY_AGENT_NAME",
+    # Output-path overrides (test isolation): a forked supervisor
+    # must write where its parent does. Carried here rather than inline at the
+    # fork site, because _fork_env is now the single place the allowlist
+    # lives — splitting it was how the credential hint went missing.
+    *_FORK_PATH_ENV,
+    # kiro-cli headless auth: workers have no other credential when kiro-cli
+    # runs on a Kiro API key (e.g. CI shards). Mainline added it inline.
+    "KIRO_API_KEY",
+    # Process basics.
+    "HOME", "PATH", "USER", "LANG",
+)
+
+
+def _fork_env(environ) -> dict:
+    """The environment for the supervisor ``--ensure-running`` forks.
+
+    @param environ  the launcher's environment (``os.environ`` in production)
+    @returns the non-empty values of :data:`FORK_ENV_KEYS`, nothing else —
+        minus ``AWS_DEFAULT_REGION`` when ``AWS_REGION`` is set, since a
+        lingering default pins botocore ahead of the graph client's regional
+        resolution. Kept when it is the ONLY region (worker-install's
+        restarts pass just that one), so those hosts keep their region.
+    """
+    env = {key: environ[key] for key in FORK_ENV_KEYS if environ.get(key)}
+    if env.get("AWS_REGION"):
+        env.pop("AWS_DEFAULT_REGION", None)
+    return env
+
+
+def _ensure_running(args):
+    """Cron entry point: start supervisor if not already running."""
+    _ensure_dirs()
+    root = _dispatch_root()
+    lock_path = root / "supervisor.lock"
+
+    # Try to acquire lock — if we can't, supervisor is running. Retried,
+    # for the inverse of run_loop's probe-steal hazard: a status probe
+    # momentarily holding LOCK_EX|LOCK_NB would make a single-shot check
+    # read BlockingIOError as "supervisor is running" when none is,
+    # silently skipping a needed restart until the next cron tick.
+    try:
+        lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+        acquired = False
+        for attempt in range(3):
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+                break
+            except BlockingIOError:
+                if attempt < 2:
+                    time.sleep(0.5)
+        if not acquired:
+            os.close(lock_fd)
+            return  # Supervisor is running (held across all attempts)
+        # We got the lock — no supervisor running. Release and fork one.
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
+    except OSError:
+        return
+
+    fork_env = _fork_env(os.environ)
+    cmd = [sys.executable, str(Path(__file__).resolve()),
+           "--max-workers", str(args.max_workers),
+           "--worker-agent", args.worker_agent]
+    if args.worker_options:
+        cmd.append(f"--worker-options={args.worker_options}")
+    # Always forward: the forked supervisor re-reads config.yaml, so an
+    # explicit --worker-mode=kiro must not turn into the config default.
+    cmd.append(f"--worker-mode={args.worker_mode}")
+    if args.allow_local:
+        cmd.append("--allow-local")
+    subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True, env=fork_env)
+
+
+# ── CLI ───────────────────────────────────────────────────────────────
+
+from neptune_memory.config import WORKER_BACKENDS  # noqa: E402 — the one list
+
+
+def _config_error_marker() -> Path:
+    return _dispatch_root() / "config-error"
+
+
+def _report_config_error(msg: str, ensure_running: bool) -> None:
+    """A bad config.yaml stops the supervisor (exit 2), loudly but once.
+
+    The cron entry (--ensure-running, every minute, no redirect) would mail
+    the same error every minute; it prints only when the error is new or
+    changed, and keeps it in {dispatch_root}/config-error for status checks.
+    A direct start always prints.
+    """
+    try:
+        marker = _config_error_marker()
+    except RuntimeError:              # no dispatch root (no graph id)
+        marker = None
+    previous = None
+    if marker is not None:
+        try:
+            previous = marker.read_text()
+        except OSError:               # first occurrence
+            pass
+    # Cron mode with no marker to remember the error in: stay quiet rather
+    # than mail it every minute; the exit code still reports it, and a
+    # direct start always prints.
+    if not ensure_running or (marker is not None and previous != msg):
+        print(f"[supervisor] refusing to start: {msg}", file=sys.stderr)
+    if marker is not None:
+        try:
+            _ensure_dirs()
+            tmp = marker.with_name(f"config-error.{os.getpid()}.tmp")
+            tmp.write_text(msg)
+            os.replace(tmp, marker)
+        except (OSError, RuntimeError):
+            pass
+    sys.exit(2)
+
+
+def main():
+    # Defaults come from ~/.neptune-memory/config.yaml. A present-but-invalid
+    # file is an error (neptune_memory.config policy) — never a silent
+    # fallback to hardcoded defaults.
+    from neptune_memory.config import ConfigError, get_supervisor_config
+    ensure_running = "--ensure-running" in sys.argv[1:]
+    try:
+        cfg = get_supervisor_config()
+    except ConfigError as e:
+        _report_config_error(str(e), ensure_running)
+    try:
+        _config_error_marker().unlink()
+    except (OSError, RuntimeError):   # nothing recorded, or no graph id yet
+        pass
+    _cfg_source = "config.yaml"
+    parser = argparse.ArgumentParser(
+        description="Worker supervisor v4 — 3-phase tick loop with local dispatch queue.")
+    parser.add_argument("--ensure-running", action="store_true",
+                        help="Cron mode: start supervisor if not running, then exit")
+    parser.add_argument("--run-once", action="store_true",
+                        help="Single tick test mode: run one tick then exit")
+    parser.add_argument("--max-workers", type=int, default=cfg["max_workers"],
+                        help="Max concurrent workers (default from config.yaml)")
+    parser.add_argument("--worker-agent", default=cfg["worker_agent"],
+                        help="Agent config for launched workers (default from config.yaml)")
+    parser.add_argument("--worker-options", default=cfg["worker_options"],
+                        help="Extra kiro-cli options passed to workers (default from config.yaml)")
+    parser.add_argument("--worker-mode", choices=WORKER_BACKENDS,
+                        default=cfg["worker_command"],
+                        help="Worker backend, passed to worker-loop as NM_WORKER_COMMAND: "
+                             "kiro (kiro-cli picks its engine), kiro-v2 / kiro-v3 (pinned "
+                             "--agent-engine), or strands (skips the launch "
+                             "throttle). Default: config.yaml supervisor.worker_command.")
+    parser.add_argument("--allow-local", action="store_true",
+                        help="Permit a localhost NEPTUNE_ANALYTICS_ENDPOINT_URL "
+                             "(deliberate local-container use only)")
+    args = parser.parse_args()
+    # (config.yaml values are validated by get_supervisor_config above.)
+
+    # Log config source after parse_args — skip for --ensure-running (cron, every minute)
+    if not args.ensure_running:
+        print(f"[supervisor] config source={_cfg_source} max_workers={args.max_workers} "
+              f"worker_agent={args.worker_agent}", file=sys.stderr)
+
+    _refuse_local_endpoint(args)
+
+    if args.ensure_running:
+        _ensure_running(args)
+    else:
+        run_loop(args)
+
+
+if __name__ == "__main__":
+    main()

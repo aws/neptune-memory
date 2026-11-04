@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: uv sync re-resolves without --frozen/--locked
+name: uv-sync-unfrozen
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv sync --extra dev

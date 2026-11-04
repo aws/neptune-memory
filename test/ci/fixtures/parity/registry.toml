@@ -1,0 +1,104 @@
+# Fixture registry for test/ci/test_harness_parity.py: one file per harness,
+# one parked file, one internal-only file and one H/I file.
+schema_version = 1
+baseline_run = "fixture-run"
+
+[[file]]
+path = "test/test_kc.py"
+lane = "H"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = false
+min_executed = 3
+baseline = "new"
+
+[[file]]
+path = "bin/tmux/test-x.sh"
+lane = "H/T"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 2
+baseline = "new"
+
+[[file]]
+path = "test/test_kcli.py"
+lane = "T"
+harness = "kiro-cli"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 2
+baseline = "new"
+
+[[file]]
+path = "test/test_claude.py"
+lane = "T"
+harness = "claude-code"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 1
+baseline = "new"
+
+[[file]]
+path = "test/test_plain.py"
+lane = "H"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 2
+baseline = "new"
+
+[[file]]
+path = "test/test_parked.py"
+lane = "T"
+harness = "kiro-cli"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 1
+baseline = "new"
+
+[file.disposition]
+kind = "parked"
+reason = "Parked fixture file: runs on demand only, so its cases may differ."
+
+[[file]]
+path = "test/test_internal.py"
+lane = "I"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 1
+baseline = "new"
+
+[[file]]
+path = "integrations/kirocrew/test/test_split.py"
+lane = "H/I"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = false
+min_executed = 2
+baseline = "new"

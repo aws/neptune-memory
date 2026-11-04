@@ -1,0 +1,83 @@
+#!/bin/bash
+# tmux-bell-real: Send bell immediately and record bell timestamp.
+# Usage: tmux-bell-real <window> [window ...]
+# Windows can be numeric indices or name substrings.
+
+SESSION="${TMUX_BELL_SESSION:-work}"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/tmux-bell"
+EXCLUDE="${TMUX_BELL_EXCLUDE:-}"
+umask 077
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+mkdir -p "$STATE_DIR"
+chmod 700 "$STATE_DIR" 2>/dev/null || true
+[ -L "$STATE_DIR" ] && { echo "ERROR: $STATE_DIR is a symlink" >&2; exit 1; }
+
+if [ $# -eq 0 ]; then
+  echo "Usage: tmux-bell-real <window> [window ...]" >&2
+  exit 1
+fi
+
+for arg in "$@"; do
+  if [[ "$arg" =~ ^[0-9]+$ ]]; then
+    idx="$arg"
+  else
+    idx=$(tmux list-windows -t "$SESSION" -F '#{window_index} #{window_name}' \
+      | awk -v name="$arg" '{n=substr($0, index($0," ")+1)} n == name {print $1; exit}')
+    if [ -z "$idx" ]; then
+      echo "No window matching '$arg'" >&2
+      continue
+    fi
+  fi
+  [[ ",$EXCLUDE," == *",$idx,"* ]] && continue
+  # Never bell a window under dispatch (BellHeatMap_v1 D7): the
+  # dispatched agent's own stop hook resolves to the placeholder (same name),
+  # and every dispatch is agent-submitted, so the submitter reads the result
+  # from the task. Writing acked=0 here would land the window belled and make
+  # the next dispatch EBUSY.
+  [ -n "$(tmux show-option -wqv -t "$SESSION:$idx" @dispatch 2>/dev/null)" ] && continue
+  # Resolve @nm_id for durable bell state keying
+  nm_id=$(tmux show-option -wqv -t "$SESSION:$idx" @nm_id 2>/dev/null || true)
+  [[ "$nm_id" =~ ^[A-Za-z0-9_.-]+$ ]] || nm_id=""  # CWE-22: reject path traversal
+  state_key="${nm_id:-$idx}"
+  # Debounce: skip if belled within last 30s and not yet acked
+  # Debounce + flock: protect the full read-modify-write cycle
+  state="$STATE_DIR/win-$state_key"
+  # Lock always on the canonical (nm_id-preferred) key so migration and
+  # writers serialize on the same inode
+  _lock="$STATE_DIR/win-$state_key.lock"
+  (
+    flock -w 2 9 || exit 1
+    # Migration-gap fallback INSIDE flock to prevent TOCTOU with migration
+    # TLA+ model BellMigration_v2 proves this ordering is safe.
+    if [ ! -f "$state" ] && [ -n "$nm_id" ] && [ -f "$STATE_DIR/win-$idx" ]; then
+      state="$STATE_DIR/win-$idx"
+    fi
+    bell_epoch=0 acked=0 active_mins=0 origin=human
+    if [ -f "$state" ]; then
+      while IFS="=" read -r _k _v; do
+        case "$_k" in bell_epoch) bell_epoch="$_v";; acked) acked="$_v";; active_mins) active_mins="$_v";; origin) origin="$_v";; esac
+      done < "$state"
+      # A dispatched turn never bells, even when its stop hook fires after
+      # swap-back cleared @dispatch (BellHeatMap_v1 D8). origin goes back to
+      # human only on human input in the focused window or F12.
+      [ "$origin" = "dispatch" ] && exit 0
+      [[ "$bell_epoch" =~ ^[0-9]+$ ]] || bell_epoch=0
+      now=$(date +%s)
+      if [ "${acked:-1}" = "0" ] && [ $((now - bell_epoch)) -lt 30 ]; then
+        exit 0  # debounce — skip
+      fi
+    fi
+    tty=$(tmux list-panes -t "$SESSION:$idx" -F '#{pane_tty}' 2>/dev/null | head -1)
+    if [ -n "$tty" ] && [ -c "$tty" ] && [ -O "$tty" ]; then
+      printf '\a' > "$tty"
+      printf 'bell_epoch=%d\nacked=0\nactive_mins=0\n' "$(date +%s)" > "${state}.tmp" && mv "${state}.tmp" "$state"
+    else
+      echo "Window '$arg': no valid tty" >&2
+    fi
+  ) 9>"$_lock"
+  _flock_rc=$?
+  # bell-color outside the lock — only reads state + calls tmux.
+  # bell-color has its own migration-gap fallback, so no state existence guard needed.
+  # Skip only if flock failed to avoid applying color from stale/partial state.
+  [ "$_flock_rc" -eq 0 ] && "$SCRIPT_DIR"/tmux-bell-color "$idx" "$state_key"
+done

@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: nox builds its sessions from PyPI
+name: nox-session
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          nox -s tests

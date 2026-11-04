@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: yarn installs from the npm registry
+name: yarn
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          yarn install

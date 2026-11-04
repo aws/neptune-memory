@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: an fd redirection before the command word
+name: redirect-fd-first-pip
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          2>/dev/null pip install requests

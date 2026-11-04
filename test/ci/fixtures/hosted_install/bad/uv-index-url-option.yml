@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: uv sync --frozen with another index (the lock keeps hashes; fails closed)
+name: uv-index-url-option
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv sync --frozen --index-url https://mirror.example/simple

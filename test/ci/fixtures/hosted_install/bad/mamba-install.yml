@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: mamba install
+name: mamba-install
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          mamba install -y numpy

@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: curl piped into a shell runs an unpinned installer
+name: curl-pipe-sh
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh

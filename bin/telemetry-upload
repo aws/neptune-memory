@@ -1,0 +1,747 @@
+#!/usr/bin/env python3
+"""Cron uploader: deliver local JSONL telemetry to CloudWatch Logs.
+
+Reads new lines from telemetry JSONL files under
+~/.local/share/neptune-memory/telemetry/ and calls PutLogEvents in
+batches. Tracks position via a cursor file (byte offset per JSONL path)
+so incremental runs are cheap.
+
+Intended to run every 5 minutes via cron (or manually).
+
+Design doc:  features/telemetry-design.md §"Cron uploader (bin/telemetry-upload)"
+Constraints: cron delivery, cursor, 5 req/s, never crash
+             server never calls CW directly
+             log groups /neptune-memory/mcp-server and /neptune-memory/worker
+             JSONL path convention
+             soft-failure mandatory
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+# ── Constants ─────────────────────────────────────────────────────────────
+
+# CloudWatch Logs constraints
+_LOG_GROUP_SERVER = "/neptune-memory/mcp-server"
+_LOG_GROUP_WORKER = "/neptune-memory/worker"
+
+# Components that route to the worker log group
+_WORKER_COMPONENTS = frozenset({"supervisor", "worker"})
+
+# PutLogEvents limits
+_MAX_BATCH_SIZE = 1_048_576  # 1 MB (AWS limit)
+_MAX_BATCH_EVENTS = 10_000   # AWS limit per PutLogEvents call
+_EVENT_OVERHEAD = 26          # Per-event overhead in bytes (AWS adds this)
+_MAX_EVENT_SIZE = 262_144    # 256 KB per event (AWS limit)
+_MAX_BATCH_SPAN_MS = 24 * 3600 * 1000  # Events in a batch must span ≤24h
+_MAX_EVENT_AGE_MS = 14 * 24 * 3600 * 1000  # Events older than 14 days are rejected
+
+# Rate limiting: 5 requests/second
+_MIN_REQUEST_INTERVAL = 0.2  # 200ms → 5 req/s
+
+# Read chunk size: bound memory usage when reading JSONL files.
+# JSONL files rotate at 1 MB, so this is typically the whole file,
+# but protects against pre-rotation accumulation or missed rotations.
+_READ_CHUNK_SIZE = 2 * 1024 * 1024  # 2 MB
+
+# Cursor file location
+_CURSOR_FILENAME = "upload-cursors.json"
+
+
+# ── Helpers ───────────────────────────────────────────────────────────────
+
+def _telemetry_base() -> Path:
+    """Resolve the telemetry base directory."""
+    return Path(os.environ.get(
+        "NEPTUNE_MEMORY_TELEMETRY_DIR",
+        str(Path.home() / ".local" / "share" / "neptune-memory" / "telemetry"),
+    ))
+
+
+def _cursor_path() -> Path:
+    """Path to the cursor state file."""
+    base = _telemetry_base()
+    base.mkdir(parents=True, exist_ok=True)
+    return base / _CURSOR_FILENAME
+
+
+def _load_cursors() -> dict[str, int]:
+    """Load cursor state: {absolute_path: byte_offset}."""
+    path = _cursor_path()
+    if not path.exists():
+        return {}
+    try:
+        with open(path, "r") as f:
+            data = json.load(f)
+        # Validate: must be dict of str → int
+        if not isinstance(data, dict):
+            return {}
+        return {k: int(v) for k, v in data.items() if isinstance(v, (int, float))}
+    except Exception as e:
+        _warn(f"Failed to load cursors: {e}")
+        return {}
+
+
+def _save_cursors(cursors: dict[str, int]) -> None:
+    """Persist cursor state atomically."""
+    path = _cursor_path()
+    tmp = path.with_suffix(".tmp")
+    try:
+        with open(tmp, "w") as f:
+            json.dump(cursors, f, indent=2)
+        tmp.rename(path)
+    except Exception as e:
+        _warn(f"Failed to save cursors: {e}")
+        # Clean up temp file
+        try:
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+def _warn(msg: str) -> None:
+    """Print a warning to stderr (never crash)."""
+    try:
+        print(f"[telemetry-upload] {msg}", file=sys.stderr, flush=True)
+    except Exception:
+        pass
+
+
+def _discover_jsonl_files() -> list[Path]:
+    """Find all .jsonl files under the telemetry base directory.
+
+    Returns files sorted by modification time (oldest first) so we
+    process in chronological order.
+    """
+    base = _telemetry_base()
+    if not base.exists():
+        return []
+
+    files = []
+    try:
+        for p in base.rglob("*.jsonl"):
+            if p.is_file() and not p.is_symlink():
+                files.append(p)
+    except Exception as e:
+        _warn(f"Error discovering JSONL files: {e}")
+        return []
+
+    # Sort by mtime (oldest first) — handle TOCTOU race where
+    # JSONL rotation deletes a file between rglob and sort
+    def _safe_mtime(p: Path) -> float:
+        try:
+            return p.stat().st_mtime
+        except OSError:
+            return 0.0  # deleted file sorts first, will be skipped by caller
+    files.sort(key=_safe_mtime)
+    return files
+
+
+def _read_new_lines(path: Path, offset: int) -> tuple[list[str], int]:
+    """Read new lines from a JSONL file starting at byte offset.
+
+    Returns (lines, new_offset). Handles:
+    - File truncated/rotated (offset > size → reset to 0)
+    - Partial last line (only return complete lines)
+    - Large files (reads at most _READ_CHUNK_SIZE bytes per call to bound
+      memory usage — remaining data is picked up on the next cycle)
+    """
+    try:
+        file_size = path.stat().st_size
+    except OSError as e:
+        _warn(f"Cannot stat {path}: {e}")
+        return [], offset
+
+    # File was truncated or replaced — reset cursor
+    if offset > file_size:
+        _warn(f"File {path} appears truncated (offset {offset} > size {file_size}), resetting")
+        offset = 0
+
+    if offset >= file_size:
+        return [], offset  # Nothing new
+
+    lines = []
+    try:
+        with open(path, "rb") as f:
+            f.seek(offset)
+            # Read at most _READ_CHUNK_SIZE bytes to bound memory usage.
+            # JSONL files rotate at 1 MB, so this is typically the whole
+            # file, but protects against pre-rotation accumulation.
+            data = f.read(_READ_CHUNK_SIZE)
+            new_offset = offset + len(data)
+
+            # Decode, split into lines, only keep complete lines (ending with \n)
+            text = data.decode("utf-8", errors="replace")
+            if text.endswith("\n"):
+                lines = [line for line in text.split("\n") if line.strip()]
+            else:
+                # Last line is incomplete — don't consume it.
+                # Compute remaining bytes from raw data to avoid cursor drift
+                # when invalid UTF-8 causes replacement character expansion.
+                last_newline = data.rfind(b"\n")
+                if last_newline == -1:
+                    # No complete lines in the chunk. Two cases:
+                    # (a) Full chunk (len == _READ_CHUNK_SIZE): oversized record or
+                    #     corruption. Skip forward to avoid permanent stall — the
+                    #     data can't be delivered anyway (> _MAX_EVENT_SIZE).
+                    # (b) Partial chunk (len < _READ_CHUNK_SIZE): a write in
+                    #     progress. Hold cursor so next cycle re-reads after the
+                    #     writer appends a newline.
+                    if len(data) >= _READ_CHUNK_SIZE:
+                        _warn(f"No newline in full {_READ_CHUNK_SIZE}-byte chunk "
+                              f"from {path} at offset {offset} — skipping to "
+                              f"avoid permanent stall")
+                        return [], new_offset
+                    return [], offset
+                complete_data = data[:last_newline + 1]
+                new_offset = offset + len(complete_data)
+                decoded = complete_data.decode("utf-8", errors="replace")
+                lines = [line for line in decoded.split("\n") if line.strip()]
+
+    except Exception as e:
+        _warn(f"Error reading {path}: {e}")
+        return [], offset
+
+    return lines, new_offset
+
+
+def _parse_record(line: str) -> dict[str, Any] | None:
+    """Parse a JSONL line into a dict. Returns None on parse failure."""
+    try:
+        record = json.loads(line)
+        if isinstance(record, dict):
+            return record
+    except (json.JSONDecodeError, ValueError):
+        pass
+    return None
+
+
+def _route_record(record: dict[str, Any]) -> str:
+    """Determine the CloudWatch log group for a record.
+
+    Server and hooks → /neptune-memory/mcp-server
+    Supervisor and worker → /neptune-memory/worker
+    """
+    component = record.get("Component", "server")
+    if component in _WORKER_COMPONENTS:
+        return _LOG_GROUP_WORKER
+    return _LOG_GROUP_SERVER
+
+
+def _log_stream_name(record: dict[str, Any]) -> str:
+    """Build log stream name: {graph_id}/{user}/{YYYY-MM-DD}."""
+    graph_id = record.get("graph_id", os.environ.get("NEPTUNE_GRAPH_ID", "unknown"))
+    user = os.environ.get("NEPTUNE_MEMORY_USER_LOGIN", os.environ.get("USER", "unknown"))
+
+    # Extract date from the EMF _aws.Timestamp (ms since epoch)
+    try:
+        ts_ms = record.get("_aws", {}).get("Timestamp", 0)
+        if ts_ms:
+            from datetime import datetime, timezone
+            dt = datetime.fromtimestamp(ts_ms / 1000, tz=timezone.utc)
+            date_str = dt.strftime("%Y-%m-%d")
+        else:
+            date_str = time.strftime("%Y-%m-%d", time.gmtime())
+    except Exception:
+        date_str = time.strftime("%Y-%m-%d", time.gmtime())
+
+    return f"{graph_id}/{user}/{date_str}"
+
+
+# ── CloudWatch delivery ──────────────────────────────────────────────────
+
+class CloudWatchUploader:
+    """Delivers batched log events to CloudWatch Logs.
+
+    Respects:
+    - 5 req/s rate limit
+    - PutLogEvents batch limits (1MB, 10K events)
+    - Soft failure on all errors
+    """
+
+    def __init__(self) -> None:
+        self._client = None
+        self._last_request_time = 0.0
+        self._known_groups: set[str] = set()    # cache to avoid redundant API calls
+        self._known_streams: set[str] = set()   # cache: "{group}/{stream}"
+        self._assumed_groups: set[str] = set()   # groups assumed via AccessDenied
+        self._assumed_streams: set[str] = set()  # streams assumed via AccessDenied
+        self._denied_streams: set[str] = set()   # streams where log group confirmed missing
+
+    def _get_client(self) -> Any:
+        """Lazy-init the CloudWatch Logs client."""
+        if self._client is None:
+            import boto3
+            profile = os.environ.get("NEPTUNE_MEMORY_AWS_PROFILE") or None
+            # Resolve region explicitly and consistently with bin/setup's
+            # _ensure_cloudwatch_logs. Without this, a cron
+            # environment missing AWS_DEFAULT_REGION would raise NoRegionError
+            # or target the wrong region.
+            region = (os.environ.get("AWS_DEFAULT_REGION")
+                      or os.environ.get("AWS_REGION")
+                      or "us-east-1")
+            session = boto3.Session(profile_name=profile, region_name=region)
+            self._client = session.client("logs")
+        return self._client
+
+    def _ensure_log_group(self, log_group: str) -> bool:
+        """Create log group if it doesn't exist. Returns True on success."""
+        if log_group in self._known_groups:
+            return True
+        try:
+            client = self._get_client()
+            self._rate_limit()  # respect 5 req/s across all CW calls
+            client.create_log_group(logGroupName=log_group)
+        except ImportError:
+            # missing boto3 is permanent — won't self-resolve
+            _warn("boto3 not installed — CloudWatch delivery disabled")
+            return False
+        except Exception as e:
+            err_code = getattr(e, "response", {}).get("Error", {}).get("Code", "")
+            if err_code == "ResourceAlreadyExistsException":
+                self._known_groups.add(log_group)
+                return True
+            if err_code == "AccessDeniedException":
+                # Treat AccessDenied on create as "group may already
+                # exist" (e.g., created by bin/setup with broader permissions).
+                # Proceed to PutLogEvents — if the group truly doesn't exist,
+                # PutLogEvents will surface a ResourceNotFoundException.
+                # Track as "assumed" so we can detect the infinite
+                # retry loop if the group doesn't actually exist.
+                _warn(f"Cannot create log group {log_group} (AccessDenied) — "
+                      f"proceeding (may already exist from bin/setup)")
+                self._known_groups.add(log_group)
+                self._assumed_groups.add(log_group)
+                return True
+            _warn(f"Error creating log group {log_group}: {e}")
+            return False
+        self._known_groups.add(log_group)
+        return True
+
+    def _ensure_log_stream(self, log_group: str, log_stream: str) -> bool:
+        """Create log stream if it doesn't exist. Returns True on success."""
+        stream_key = f"{log_group}/{log_stream}"
+        if stream_key in self._known_streams:
+            return True
+        # _denied_streams tracks streams where the log GROUP doesn't exist
+        # (ResourceNotFound on stream create with assumed group). AccessDenied
+        # on stream create is now handled optimistically (assume stream exists).
+        if stream_key in self._denied_streams:
+            return False
+        try:
+            client = self._get_client()
+            self._rate_limit()  # respect 5 req/s across all CW calls
+            client.create_log_stream(
+                logGroupName=log_group,
+                logStreamName=log_stream,
+            )
+        except Exception as e:
+            err_code = getattr(e, "response", {}).get("Error", {}).get("Code", "")
+            if err_code == "ResourceAlreadyExistsException":
+                self._known_streams.add(stream_key)
+                return True
+            if err_code == "AccessDeniedException":
+                # Mirror log-group logic — optimistically assume the
+                # stream already exists. A caller with PutLogEvents permission but
+                # not CreateLogStream can still write to pre-existing streams.
+                # Track as assumed so a subsequent ResourceNotFound
+                # from PutLogEvents is classified permanent (stream doesn't exist)
+                # instead of infinite transient retry.
+                _warn(f"AccessDenied creating log stream {log_group}/{log_stream} "
+                      f"— assuming stream exists, proceeding to PutLogEvents")
+                self._known_streams.add(stream_key)
+                self._assumed_streams.add(stream_key)
+                return True
+            # ResourceNotFound on stream create when the group was
+            # assumed (AccessDenied-on-group-create) means the group truly
+            # doesn't exist. Permanent — retrying will loop forever.
+            if err_code == "ResourceNotFoundException" and \
+                    log_group in self._assumed_groups:
+                _warn(f"Log group {log_group} does not exist (confirmed via "
+                      f"stream create) — marking permanent.")
+                self._assumed_groups.discard(log_group)
+                self._known_groups.discard(log_group)
+                self._denied_streams.add(stream_key)
+                return False
+            _warn(f"Error creating log stream {log_group}/{log_stream}: {e}")
+            return False
+        self._known_streams.add(stream_key)
+        return True
+
+    def _rate_limit(self) -> None:
+        """Enforce 5 req/s rate limit."""
+        now = time.monotonic()
+        elapsed = now - self._last_request_time
+        if elapsed < _MIN_REQUEST_INTERVAL:
+            time.sleep(_MIN_REQUEST_INTERVAL - elapsed)
+        self._last_request_time = time.monotonic()
+
+    def upload_batch(
+        self,
+        log_group: str,
+        log_stream: str,
+        events: list[dict[str, Any]],
+    ) -> str:
+        """Upload a batch of log events to CloudWatch.
+
+        Each event: {"timestamp": epoch_ms, "message": json_string}
+
+        Returns:
+            "success"   — batch delivered
+            "transient" — transient failure (auth, throttle, sequence token);
+                          keep cursor for retry next cycle
+            "permanent" — permanent failure; advance cursor to avoid stall
+        Never raises.
+        """
+        if not events:
+            return "success"
+
+        try:
+            # Ensure log group and stream exist
+            if not self._ensure_log_group(log_group):
+                # Could be ImportError (permanent) or other setup error.
+                # Return permanent to avoid infinite retry on missing boto3.
+                return "permanent"
+            if not self._ensure_log_stream(log_group, log_stream):
+                # if stream is in _denied_streams, this is permanent
+                stream_key = f"{log_group}/{log_stream}"
+                if stream_key in self._denied_streams:
+                    return "permanent"
+                return "transient"
+
+            self._rate_limit()
+
+            client = self._get_client()
+            kwargs: dict[str, Any] = {
+                "logGroupName": log_group,
+                "logStreamName": log_stream,
+                "logEvents": events,
+            }
+
+            response = client.put_log_events(**kwargs)
+
+            # check for rejected events in the response
+            rejected = response.get("rejectedLogEventsInfo", {})
+            if rejected:
+                expired = rejected.get("expiredLogEventEndIndex")
+                too_new = rejected.get("tooNewLogEventStartIndex")
+                too_old = rejected.get("tooOldLogEventEndIndex")
+                parts = []
+                if expired is not None:
+                    parts.append(f"expired(end={expired})")
+                if too_new is not None:
+                    parts.append(f"tooNew(start={too_new})")
+                if too_old is not None:
+                    parts.append(f"tooOld(end={too_old})")
+                _warn(f"PutLogEvents partial rejection for {log_group}/{log_stream}: "
+                      f"{', '.join(parts)} — {len(events)} events submitted")
+                # With the 2h pre-filter, tooNew at
+                # the CW API means the event slipped through (race or bad data).
+                # Treat as permanent — advance cursor past the batch to avoid
+                # infinite retry. expired/tooOld are also permanent.
+                # Clock-skew tooNew (events slightly ahead) is harmless: the
+                # pre-filter has a 2h window that accommodates normal skew.
+            return "success"
+
+        except Exception as e:
+            err_code = getattr(e, "response", {}).get("Error", {}).get("Code", "")
+            # Transient failures: keep cursor for retry next cycle
+            if err_code in ("AccessDeniedException", "ExpiredTokenException",
+                            "ExpiredToken", "UnrecognizedClientException",
+                            "ResourceNotFoundException"):
+                # ResourceNotFound on an assumed group (AccessDenied
+                # on create) means the group truly doesn't exist AND we can't
+                # create it. That's permanent — retrying will loop forever.
+                if err_code == "ResourceNotFoundException" and \
+                        log_group in self._assumed_groups:
+                    _warn(f"Log group {log_group} does not exist and cannot be "
+                          f"created (AccessDenied) — marking permanent. "
+                          f"Run bin/setup with broader permissions to create it.")
+                    self._assumed_groups.discard(log_group)
+                    self._known_groups.discard(log_group)
+                    return "permanent"
+                # ResourceNotFound on an assumed stream (AccessDenied
+                # on stream create) means the stream doesn't exist AND we can't
+                # create it. Permanent — retrying loops forever.
+                stream_key = f"{log_group}/{log_stream}"
+                if err_code == "ResourceNotFoundException" and \
+                        stream_key in self._assumed_streams:
+                    _warn(f"Log stream {stream_key} does not exist and cannot be "
+                          f"created (AccessDenied) — marking permanent.")
+                    self._assumed_streams.discard(stream_key)
+                    self._known_streams.discard(stream_key)
+                    return "permanent"
+                _warn(f"CloudWatch target not ready for {log_group}/{log_stream} "
+                      f"(will retry next cycle): {e}")
+                return "transient"
+            elif err_code in ("ThrottlingException", "TooManyRequestsException"):
+                _warn(f"Throttled for {log_group}/{log_stream} (will retry next cycle): {e}")
+                return "transient"
+            elif err_code == "InvalidSequenceTokenException":
+                _warn(f"Sequence token error for {log_group}/{log_stream} (will retry next cycle): {e}")
+                return "transient"
+            else:
+                # botocore connection/timeout errors have no .response
+                # dict, so err_code is "". Classify by exception type before
+                # falling through to permanent.
+                _etype = type(e).__name__
+                if _etype in ("EndpointConnectionError", "ConnectTimeoutError",
+                              "ReadTimeoutError", "ConnectionError",
+                              "ConnectionClosedError", "BotoCoreError"):
+                    _warn(f"Connection error for {log_group}/{log_stream} "
+                          f"(will retry next cycle): {_etype}: {e}")
+                    return "transient"
+                _warn(f"PutLogEvents failed for {log_group}/{log_stream}: {e}")
+                return "permanent"
+
+
+def _build_batches(
+    records: list[tuple[dict[str, Any], str]],
+) -> dict[tuple[str, str], list[list[dict[str, Any]]]]:
+    """Group records into CloudWatch batches by (log_group, log_stream).
+
+    Each batch respects the 1MB / 10K events limits.
+    Records are sorted by timestamp within each batch (AWS requirement).
+
+    Args:
+        records: list of (parsed_record, raw_json_line) tuples
+
+    Returns:
+        {(log_group, log_stream): [batch1, batch2, ...]}
+        where each batch is a list of {"timestamp": ms, "message": str}
+    """
+    # Group by (log_group, log_stream)
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
+
+    for record, raw_line in records:
+        log_group = _route_record(record)
+        log_stream = _log_stream_name(record)
+        key = (log_group, log_stream)
+
+        # Extract timestamp from EMF record
+        try:
+            ts_ms = record.get("_aws", {}).get("Timestamp", 0)
+            if not ts_ms:
+                ts_ms = int(time.time() * 1000)
+        except Exception:
+            ts_ms = int(time.time() * 1000)
+
+        event = {
+            "timestamp": ts_ms,
+            "message": raw_line,
+        }
+
+        if key not in grouped:
+            grouped[key] = []
+        grouped[key].append(event)
+
+    # Split into sub-batches respecting size limits
+    result: dict[tuple[str, str], list[list[dict[str, Any]]]] = {}
+
+    for key, events in grouped.items():
+        # Sort by timestamp (AWS requirement)
+        events.sort(key=lambda e: e["timestamp"])
+        now_ms = int(time.time() * 1000)
+
+        batches: list[list[dict[str, Any]]] = []
+        current_batch: list[dict[str, Any]] = []
+        current_size = 0
+
+        for event in events:
+            event_size = len(event["message"].encode("utf-8")) + _EVENT_OVERHEAD
+
+            # Skip events that exceed 256KB per-event limit (permanent reject)
+            if event_size > _MAX_EVENT_SIZE:
+                _warn(f"Skipping oversized event ({event_size} bytes > {_MAX_EVENT_SIZE})")
+                continue
+
+            # Skip events older than 14 days (permanent reject by CloudWatch)
+            if now_ms - event["timestamp"] > _MAX_EVENT_AGE_MS:
+                _warn(f"Skipping event older than 14 days (ts={event['timestamp']})")
+                continue
+
+            # Skip events >2h in the future. CloudWatch rejects
+            # events >2h ahead with tooNewLogEventStartIndex. Without this
+            # pre-filter, rejected events return transient, cursor never
+            # advances, and the uploader retries the same batch forever.
+            _2H_MS = 7_200_000
+            if event["timestamp"] - now_ms > _2H_MS:
+                _warn(f"Skipping far-future event (ts={event['timestamp']}, "
+                      f"now={now_ms}, delta={event['timestamp'] - now_ms}ms)")
+                continue
+
+            # Check if adding this event would exceed limits
+            batch_span = (event["timestamp"] - current_batch[0]["timestamp"]) if current_batch else 0
+            if (current_batch and
+                (len(current_batch) >= _MAX_BATCH_EVENTS or
+                 current_size + event_size > _MAX_BATCH_SIZE or
+                 batch_span > _MAX_BATCH_SPAN_MS)):
+                batches.append(current_batch)
+                current_batch = []
+                current_size = 0
+
+            current_batch.append(event)
+            current_size += event_size
+
+        if current_batch:
+            batches.append(current_batch)
+
+        result[key] = batches
+
+    return result
+
+
+# ── Main ──────────────────────────────────────────────────────────────────
+
+def run() -> int:
+    """Main upload loop. Returns 0 on success, 1 on partial failure."""
+    cursors = _load_cursors()
+    files = _discover_jsonl_files()
+
+    if not files:
+        return 0
+
+    # Upload per-file so cursor advancement is per-file, not all-or-nothing.
+    # Successfully uploaded files advance their cursor; failed files keep
+    # their old cursor and retry next cycle.
+    uploader = CloudWatchUploader()
+    any_failure = False
+    committed_cursors = dict(cursors)
+    total_uploaded = 0
+
+    for path in files:
+        abs_path = str(path.resolve())
+        offset = cursors.get(abs_path, 0)
+        lines, new_offset = _read_new_lines(path, offset)
+        if not lines:
+            committed_cursors[abs_path] = new_offset
+            continue
+
+        file_records = []
+        for line in lines:
+            record = _parse_record(line)
+            if record is not None:
+                file_records.append((record, line))
+
+        if not file_records:
+            committed_cursors[abs_path] = new_offset
+            continue
+
+        batches = _build_batches(file_records)
+        # With rotate-before-write, each file is ≤1MB
+        # and maps to exactly one PutLogEvents batch. Multi-batch can only occur
+        # for legacy files written before rotate-before-write, or if the 24h
+        # time span / 10K event limits split the batch. In any case, we treat
+        # the file atomically: all batches must succeed or the cursor holds.
+        file_ok = True
+        delivered_count = 0
+        has_transient = False
+        for (log_group, log_stream), batch_list in batches.items():
+            for batch in batch_list:
+                result = uploader.upload_batch(log_group, log_stream, batch)
+                if result == "success":
+                    delivered_count += len(batch)
+                elif result == "transient":
+                    file_ok = False
+                    has_transient = True
+                else:  # permanent
+                    file_ok = False
+
+        if file_ok:
+            committed_cursors[abs_path] = new_offset
+            total_uploaded += len(file_records)
+        elif has_transient:
+            # Any transient failures (auth, throttle, expired token) — do NOT
+            # advance cursor so ALL records retry next cycle.
+            # With rotate-before-write, files are
+            # ≤1MB = one PutLogEvents batch. Holding the cursor retries the
+            # entire file atomically. Re-sent records that were already
+            # delivered may produce duplicates in CloudWatch — this is accepted
+            # as the safer alternative to data loss from advancing past
+            # undelivered records.
+            any_failure = True
+            _warn(f"Transient failure for {abs_path} — cursor not advanced, "
+                  f"{len(file_records)} records ({delivered_count} already delivered) "
+                  f"will retry next cycle")
+        else:
+            # Total permanent failure (no transient) — advance cursor to avoid
+            # infinite stall on permanently undeliverable records.
+            committed_cursors[abs_path] = new_offset
+            any_failure = True
+            _warn(f"Permanent failure for {abs_path} — cursor advanced past "
+                  f"{len(file_records)} undeliverable records "
+                  f"(local JSONL preserved)")
+
+    # Prune stale cursors before saving to avoid double-write
+    _prune_stale_cursors(committed_cursors)
+    _save_cursors(committed_cursors)
+
+    if any_failure:
+        _warn(f"Partial upload: {total_uploaded} events delivered, some files will retry next cycle")
+        return 0  # NS-074: exit 0 regardless of delivery outcome
+
+    _warn(f"Successfully uploaded {total_uploaded} events")
+    return 0
+
+
+def _prune_stale_cursors(cursors: dict[str, int]) -> None:
+    """Remove cursor entries for files that no longer exist.
+
+    Prevents unbounded growth of the cursor file as JSONL files
+    are rotated and eventually cleaned up. Modifies cursors in place;
+    caller is responsible for saving.
+    """
+    stale = [path for path in cursors if not Path(path).exists()]
+    if stale:
+        for path in stale:
+            del cursors[path]
+        _warn(f"Pruned {len(stale)} stale cursor entries")
+
+
+def main() -> None:
+    """Entry point with top-level exception handler (never crash).
+
+    Uses flock to prevent overlapping cron executions — a slow upload
+    that exceeds the 5-minute cron interval must not race with the next
+    invocation (cursor file corruption, duplicate uploads).
+    """
+    import fcntl
+    try:
+        lock_dir = Path(os.environ.get(
+            "NEPTUNE_MEMORY_TELEMETRY_DIR",
+            str(Path.home() / ".local" / "share" / "neptune-memory" / "telemetry"),
+        ))
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        lock_path = lock_dir / ".upload.lock"
+    except Exception as e:
+        _warn(f"Cannot prepare lock directory: {e}")
+        sys.exit(0)  # soft-failure
+    try:
+        lock_fd = open(lock_path, "w")
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (IOError, OSError):
+            _warn("Another telemetry-upload is already running — skipping this cycle")
+            lock_fd.close()
+            sys.exit(0)
+        try:
+            sys.exit(run())
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            lock_fd.close()
+    except SystemExit:
+        raise  # Let sys.exit() through
+    except Exception as e:
+        # Soft-failure: log to stderr and exit 1
+        _warn(f"Unexpected error: {e}")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

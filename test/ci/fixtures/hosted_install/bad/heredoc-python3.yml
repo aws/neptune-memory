@@ -1,0 +1,11 @@
+# T144 fix-forward 2 hosted-install fixture: a here-doc fed to python3
+name: heredoc-python3
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python3 <<EOS
+          print(1)
+          EOS

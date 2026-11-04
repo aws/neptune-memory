@@ -1,0 +1,169 @@
+{
+  "name": "neptune-memory",
+  "version": "0.1.0",
+  "displayName": "NeptuneMemory",
+  "iconPath": "assets/icon.png",
+  "description": "Long-term memory for your agents, shared across the team. Most agents lose everything between sessions; NeptuneMemory keeps decisions, procedures and project history in a knowledge graph on Amazon Neptune Analytics, in your own AWS account. Bind a chat or a folder to a project scope: every turn is captured as an episode, working fixes become versioned, rated procedures, and the scope\u2019s decisions and constraints are injected into each prompt \u2014 so Bob\u2019s agent finds the decision Alice\u2019s agent recorded, with its full reasoning chain. Per-chat exclusion and a private mode. Enabling the app installs NeptuneMemory for you.",
+  "author": "Amazon Neptune",
+  "license": "",
+  "tags": [
+    "memory",
+    "graph",
+    "team",
+    "neptune"
+  ],
+  "jobFamilies": [
+    "SDE",
+    "TPM",
+    "PM",
+    "BIE",
+    "Scientist"
+  ],
+  "lifecycle": "gateway",
+  "resources": "gateway",
+  "backend": {
+    "hooks": {
+      "routes": "backend.routes:register_routes",
+      "on_startup": "backend.hooks:on_startup",
+      "on_shutdown": "backend.hooks:on_shutdown"
+    }
+  },
+  "ui": {
+    "entry": "dist/page.mjs",
+    "pages": [
+      {
+        "route": "/apps/neptune-memory",
+        "label": "Neptune Memory",
+        "icon": "Share2",
+        "entryPoint": "dist/page.mjs"
+      }
+    ],
+    "sidebar": {
+      "section": "Apps",
+      "order": 20
+    }
+  },
+  "contributes": {
+    "sessionControls": [
+      {
+        "id": "memory-scope",
+        "entryPoint": "dist/session-control.mjs",
+        "label": "Memory scope",
+        "icon": "Tag",
+        "statusPath": "session-status"
+      }
+    ]
+  },
+  "permissions": {
+    "api": [
+      "/api/apps/neptune-memory"
+    ],
+    "network": true
+  },
+  "dependencies": {
+    "managedBy": "app",
+    "commands": [
+      "neptune-memory-context",
+      "neptune-memory-capture",
+      "neptune-memory-mcp"
+    ]
+  },
+  "setup": {
+    "onUninstall": "python3 backend/hooks.py unwire",
+    "configSchema": {
+      "type": "object",
+      "properties": {
+        "graph_id": {
+          "type": "string",
+          "title": "Neptune graph ID",
+          "description": "Neptune Analytics graph identifier, e.g. g-abc123xyz."
+        },
+        "aws_profile": {
+          "type": "string",
+          "title": "AWS profile",
+          "description": "Profile used to reach the graph. Env credentials are scrubbed from agent sessions in every sandbox mode, so a profile is required."
+        },
+        "aws_region": {
+          "type": "string",
+          "title": "AWS region",
+          "default": "us-west-2"
+        },
+        "episode_storage": {
+          "type": "string",
+          "title": "Episode storage",
+          "enum": [
+            "local",
+            "graph",
+            "both"
+          ],
+          "default": "both"
+        },
+        "capture_enabled": {
+          "type": "boolean",
+          "title": "Capture turns as episodes",
+          "default": true
+        },
+        "capture_tool_actions": {
+          "type": "boolean",
+          "title": "Capture tool calls as ToolActions",
+          "description": "Off by default. On, each turn's tool calls are written to the graph as ToolActions (content in S3), linked to the episode. KiroCrew does not yet send tool_name, tool_input or tool_call_id, so records are mostly the tool title and its output.",
+          "default": false
+        },
+        "inject_enabled": {
+          "type": "boolean",
+          "title": "Inject scope constraints into prompts",
+          "default": true
+        },
+        "nm_agents_only": {
+          "type": "boolean",
+          "title": "NeptuneMemory agents only",
+          "description": "Opt the other agents out: agents not named NeptuneMemory* get no neptune-memory MCP server, no context injection and no capture.",
+          "default": false
+        },
+        "context_timeout_ms": {
+          "type": "integer",
+          "title": "Context CLI timeout (ms)",
+          "description": "Budget for one neptune-memory-context run. The fetch happens on the Stop hook (write-behind), so a generous budget costs the turn nothing and an overrun is what drops the context block.",
+          "default": 4000,
+          "minimum": 500,
+          "maximum": 10000
+        },
+        "capture_timeout_ms": {
+          "type": "integer",
+          "title": "Capture CLI timeout (ms)",
+          "default": 10000,
+          "minimum": 1000,
+          "maximum": 30000
+        },
+        "context_refresh_s": {
+          "type": "integer",
+          "title": "Context refresh interval (s)",
+          "description": "Minimum seconds between context refreshes for one scope. The Stop hook claims the window before fetching, so a burst of turns refreshes once.",
+          "default": 60,
+          "minimum": 5,
+          "maximum": 3600
+        },
+        "context_stale_max_s": {
+          "type": "integer",
+          "title": "Context max age before an inline fetch (s)",
+          "description": "Age at which the prompt path stops serving the cached block and fetches inline. A re-fetch trigger, not a trust ceiling: an aged block is still served when that fetch fails.",
+          "default": 3600,
+          "minimum": 60,
+          "maximum": 86400
+        },
+        "bootstrap_autonomy_consent": {
+          "type": "boolean",
+          "title": "Let unattended runs auto-approve their tools",
+          "description": "Your consent for approval_mode=auto on this project's crons. Off, every prompted call in an unattended run deny-fasts after 180s, so such a run cannot finish.",
+          "default": false
+        }
+      }
+    }
+  },
+  "platform": {
+    "os": [
+      "macos",
+      "linux"
+    ]
+  }
+}

@@ -1,0 +1,153 @@
+# tests/public-lint.allow: what tests/public_lint.py lets through.
+#
+# public-lint is default-deny: every host, e-mail domain, home-path user name
+# and pattern match (12-digit runs, graph ids, entity ids, CR ids) is a
+# finding unless it is listed here. Each line is
+#
+#     <host|email|user|value> <value>  # reason
+#
+# and needs its reason. "*.suffix" allows a host or e-mail domain and every
+# name under it. Add a host only when it is a public site anyone can reach
+# and the tree has a reason to name it; an internal host is never listed.
+# "value" lines are exact synthetic fixture values, nothing else.
+
+# --- reserved and documentation names (RFC 2606, RFC 6761) ---------------
+host localhost  # loopback
+host 127.0.0.1  # loopback
+host 0.0.0.0  # bind-all address in examples
+host example.com  # RFC 2606 documentation domain
+host example.org  # RFC 2606 documentation domain
+host example.net  # RFC 2606 documentation domain
+host *.example.com  # RFC 2606 documentation domain
+host *.example.org  # RFC 2606 documentation domain
+host *.example.net  # RFC 2606 documentation domain
+host *.invalid  # RFC 2606 reserved, never resolves
+host *.example  # RFC 2606 reserved, never resolves
+host *.test  # RFC 2606 reserved, never resolves
+host *.localhost  # RFC 6761 loopback names
+email example.com  # RFC 2606 documentation domain
+email example.org  # RFC 2606 documentation domain
+email example.net  # RFC 2606 documentation domain
+email *.example.com  # RFC 2606 documentation domain
+email *.invalid  # RFC 2606 reserved, never resolves
+email *.example  # RFC 2606 reserved, never resolves
+email *.test  # RFC 2606 reserved, never resolves
+
+# --- GitHub (where the project lives) ------------------------------------
+host github.com  # the public repository, issues, PRs
+host api.github.com  # GitHub REST API used by CI tooling
+host docs.github.com  # GitHub documentation
+host raw.githubusercontent.com  # raw files of public repositories
+host objects.githubusercontent.com  # release assets
+host token.actions.githubusercontent.com  # GitHub Actions OIDC issuer
+host gist.github.com  # public gists
+host users.noreply.github.com  # the noreply address domain below
+host noreply.github.com  # the notification address domain below
+email users.noreply.github.com  # GitHub noreply commit addresses
+email noreply.github.com  # GitHub notification sender
+
+# --- AWS public sites and endpoints --------------------------------------
+host aws.amazon.com  # public AWS product pages
+host docs.aws.amazon.com  # public AWS documentation
+host console.aws.amazon.com  # AWS console sign-in (public)
+host *.console.aws.amazon.com  # regional AWS console (public)
+host signin.aws.amazon.com  # AWS sign-in page (public)
+host repost.aws  # AWS re:Post community site
+host *.amazonaws.com  # public AWS service endpoints (graph ids are still flagged by graph-id)
+host *.api.aws  # public AWS dual-stack endpoints
+host awscli.amazonaws.com  # AWS CLI installer
+# --- Amazon open-source community texts (CODE_OF_CONDUCT.md owner text) --
+host aws.github.io  # Amazon Open Source Code of Conduct and its FAQ, named in CODE_OF_CONDUCT.md
+email opensource-codeofconduct@amazon.com  # public code-of-conduct mailbox named in CODE_OF_CONDUCT.md; this address only, not the domain
+host *.awsstatic.com  # AWS static assets
+
+# --- Python packaging and tooling -----------------------------------------
+host pypi.org  # Python Package Index
+host files.pythonhosted.org  # PyPI file host
+host test.pypi.org  # PyPI test index
+host docs.python.org  # Python documentation
+host www.python.org  # Python project site
+host peps.python.org  # Python enhancement proposals
+host packaging.python.org  # Python packaging guide
+host docs.pytest.org  # pytest documentation
+host astral.sh  # uv installer
+host docs.astral.sh  # uv documentation
+
+# --- standards and vocabularies the graph model cites ----------------------
+host www.w3.org  # W3C vocabularies (RDF, PROV-O, OA, ORG, ActivityStreams)
+host w3.org  # W3C
+host purl.org  # Dublin Core terms
+host schema.org  # Schema.org vocabulary
+host vocab.methodandstructure.com  # IBIS vocabulary
+host www.iana.org  # IANA link relations
+host json-schema.org  # JSON Schema
+host json-ld.org  # JSON-LD
+host datatracker.ietf.org  # IETF RFCs
+host tools.ietf.org  # IETF RFCs
+host www.rfc-editor.org  # RFC editor
+host spdx.org  # SPDX licence ids
+host www.apache.org  # Apache License text
+host opensource.org  # OSI licences
+host semver.org  # semantic versioning
+host www.conventionalcommits.org  # commit message convention
+host keepachangelog.com  # changelog convention
+host lamport.azurewebsites.net  # TLA+ home page
+host modelcontextprotocol.io  # MCP specification
+host spec.modelcontextprotocol.io  # MCP specification
+host en.wikipedia.org  # background references
+host www.contributor-covenant.org  # code of conduct template
+
+# --- placeholder user names in example paths ------------------------------
+user user  # generic placeholder
+user alice  # test persona
+user bob  # test persona
+user runner  # GitHub Actions runner user
+user me  # placeholder
+user you  # placeholder
+user example  # placeholder
+user someone  # placeholder
+user ubuntu  # default cloud image user
+user ec2-user  # default Amazon Linux user
+user root  # superuser
+user u  # placeholder
+user x  # placeholder
+user test  # placeholder
+
+# --- more public sites and addresses ----------------------------------------
+host amazonaws.com  # AWS endpoint domain itself
+host public.ecr.aws  # Amazon ECR Public gallery
+host docker.io  # Docker Hub registry
+host codeload.github.com  # GitHub archive downloads
+host install.python-poetry.org  # Poetry installer
+host cheatsheetseries.owasp.org  # OWASP security cheat sheets
+host www.dublincore.org  # Dublin Core vocabulary
+host usefulinc.com  # DOAP RDF vocabulary namespace
+host 169.254.170.2  # ECS task metadata endpoint (documented AWS address)
+host 169.254.170.23  # EKS Pod Identity endpoint (documented AWS address)
+host 169.254.169.254  # EC2 instance metadata endpoint (documented AWS address)
+host 192.0.2.1  # RFC 5737 documentation address
+host ::1  # IPv6 loopback
+host 127.1  # loopback shorthand
+
+# --- Slack public API (agent-bridge-for-slack, exported when OD-9 is public) --
+host slack.com  # Slack Web API base (https://slack.com/api/...) called by the bridge scripts
+host api.slack.com  # Slack app setup and API documentation named in the bridge setup guide
+host files.slack.com  # Slack file download host for messages with attachments
+
+# --- synthetic fixture values (exact) ---------------------------------------
+value 123456789012  # placeholder account id in tests and docs
+value 111122223333  # AWS documentation placeholder account id
+value 000000000000  # placeholder account id
+value 987654321098  # placeholder account id
+value 111111111111  # placeholder account id
+value 222222222222  # placeholder account id
+value evil.com  # attacker host in URL-validation tests
+value x.com  # placeholder host in tests
+value localhost.evil.com  # attacker host in URL-validation tests
+value 127.0.0.1.evil.com  # attacker host in URL-validation tests
+value g-abc123.evil.com  # attacker host in URL-validation tests
+value old-style.com  # placeholder host in tests
+value foo.github.io  # placeholder host in tests
+value new.url  # placeholder host in tests
+value db.host  # placeholder host in tests
+email evil.com  # attacker address in redaction tests

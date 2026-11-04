@@ -1,0 +1,11 @@
+# T139 hosted-install fixture: a runtime export installed with hashes; only the
+# committed tests/hosted-dev.lock is checked against uv.lock (review M4)
+name: pip-r-runtime-export
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv export --frozen --extra dev --no-emit-project -o /tmp/req.txt
+          uv pip install --require-hashes --no-deps --only-binary :all: -r /tmp/req.txt

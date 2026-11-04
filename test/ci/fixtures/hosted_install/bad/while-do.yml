@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: an install in a while loop body
+name: while-do
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          while false; do pip install requests; done

@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: an install as the if condition
+name: if-condition
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          if pip install requests; then echo ok; fi

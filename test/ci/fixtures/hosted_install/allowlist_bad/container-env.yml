@@ -1,0 +1,15 @@
+# wave-6 1c re-review round 3 (allowlist): container.env sets UV_PROJECT
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    container:
+      image: python:3.12
+      env:
+        UV_PROJECT: sub
+    steps:
+      - run: |
+          umask 022
+          uv sync --frozen

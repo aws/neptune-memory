@@ -1,0 +1,80 @@
+#!/bin/bash
+# tmux-heat: Query interaction heat per window.
+# Usage: tmux-heat [--sort] [--window ID]
+#
+# Output: ID LABEL 1h 4h 24h 7d
+
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/tmux-bell"
+WORKSPACE="${NEPTUNE_MEMORY_WORKSPACE:-$HOME/.neptune-memory/workspace.json}"
+HEAT_LOG="$STATE_DIR/heat.log"
+HEAT_DAILY="$STATE_DIR/heat-daily.log"
+
+SORT=0; FILTER=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --sort) SORT=1 ;;
+    --window) [ -z "${2:-}" ] && { echo "Usage: tmux-heat [--sort] [--window ID]" >&2; exit 1; }; FILTER="$2"; shift ;;
+    *) echo "Usage: tmux-heat [--sort] [--window ID]" >&2; exit 1 ;;
+  esac
+  shift
+done
+
+now=$(date +%s)
+c1=$((now - 3600))
+c4=$((now - 14400))
+c24=$((now - 86400))
+
+# Count from heat.log (last 24h full-res)
+declare -A h1 h4 h24
+if [ -f "$HEAT_LOG" ]; then
+  while read -r ts id; do
+    [[ "$ts" =~ ^[0-9]+$ ]] || continue
+    [[ "$id" =~ ^[a-zA-Z0-9_-]+$ ]] || continue
+    [ -n "$FILTER" ] && [ "$id" != "$FILTER" ] && continue
+    ((ts > c1)) && h1[$id]=$(( ${h1[$id]:-0} + 1 ))
+    ((ts > c4)) && h4[$id]=$(( ${h4[$id]:-0} + 1 ))
+    ((ts > c24)) && h24[$id]=$(( ${h24[$id]:-0} + 1 ))
+  done < "$HEAT_LOG"
+fi
+
+# Count from heat-daily.log (older than 24h, up to 7d)
+declare -A h7d
+cutoff_hour=$(date -d "@$c24" +%Y-%m-%dT%H 2>/dev/null || date -r "$c24" +%Y-%m-%dT%H 2>/dev/null || echo "")
+c7d=$((now - 604800))
+floor_hour=$(date -d "@$c7d" +%Y-%m-%dT%H 2>/dev/null || date -r "$c7d" +%Y-%m-%dT%H 2>/dev/null || echo "")
+if [ -f "$HEAT_DAILY" ] && [ -n "$cutoff_hour" ]; then
+  while read -r hour id count; do
+    [[ "$count" =~ ^[0-9]+$ ]] || continue
+    [[ "$id" =~ ^[a-zA-Z0-9_-]+$ ]] || continue
+    [ -n "$FILTER" ] && [ "$id" != "$FILTER" ] && continue
+    # Skip hours within 24h window (those events are in heat.log)
+    [[ "$hour" > "$cutoff_hour" ]] && continue
+    [ -n "$floor_hour" ] && [[ "$hour" < "$floor_hour" ]] && continue
+    h7d[$id]=$(( ${h7d[$id]:-0} + count ))
+  done < "$HEAT_DAILY"
+fi
+
+# Merge: 7d total = 24h events + daily rollup
+# Get all known IDs from workspace
+output=""
+while IFS=$'\t' read -r id label; do
+  [ -n "$FILTER" ] && [ "$id" != "$FILTER" ] && continue
+  v1=${h1[$id]:-0}
+  v4=${h4[$id]:-0}
+  v24=${h24[$id]:-0}
+  v7d=$(( ${h7d[$id]:-0} + v24 ))
+  output+="$(printf '%s\t%s\t%d\t%d\t%d\t%d\n' "$id" "$label" "$v1" "$v4" "$v24" "$v7d")"$'\n'
+done < <(jq -r '.windows[] | [.id, .label] | @tsv' "$WORKSPACE" 2>/dev/null)
+
+# Header + output
+printf '%-8s %-12s %4s %4s %5s %5s\n' "ID" "LABEL" "1h" "4h" "24h" "7d"
+printf '%-8s %-12s %4s %4s %5s %5s\n' "------" "----------" "---" "---" "----" "----"
+if [ "$SORT" = "1" ]; then
+  echo -n "$output" | sort -t$'\t' -k6 -rn | while IFS=$'\t' read -r id label v1 v4 v24 v7d; do
+    printf '%-8s %-12s %4d %4d %5d %5d\n' "$id" "$label" "$v1" "$v4" "$v24" "$v7d"
+  done
+else
+  echo -n "$output" | while IFS=$'\t' read -r id label v1 v4 v24 v7d; do
+    printf '%-8s %-12s %4d %4d %5d %5d\n' "$id" "$label" "$v1" "$v4" "$v24" "$v7d"
+  done
+fi

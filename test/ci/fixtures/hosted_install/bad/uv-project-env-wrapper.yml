@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: env UV_PROJECT=DIR wrapper
+name: uv-project-env-wrapper
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          env UV_PROJECT=sub uv run --frozen pytest

@@ -1,0 +1,64 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "neptune-memory"
+
+version = "2.45.2"
+requires-python = ">=3.10,<3.14"
+dependencies = [
+    "boto3>=1.35,<2",
+    "mcp[cli]>=1.0,<2",
+    "detect-secrets>=1.4,<2",
+    "pyyaml>=6.0,<7",
+    "strands-agents>=1.50,<2",
+    "tantivy>=0.22,<1",
+    "starlette>=1.0,<2",
+    "uvicorn>=0.20,<1",
+    # Security floors for transitive dependencies (SecG). Every
+    # install path is pip install -e from this file, so the floor must be here,
+    # not only in uv.lock: GHSA-6q48-6c7w-9gw2 (certifi, fixed in 2026.10.19;
+    # 2026.10.18 is not fixed) and CVE-2026-114603 (opentelemetry-api 1.45.1).
+    # certifi has no upper bound on purpose: it is a CA bundle versioned by
+    # date, and a cap would block future root-store security updates.
+    "certifi>=2026.10.19",
+    "opentelemetry-api>=1.45.1,<2",
+    "opentelemetry-sdk>=1.45.1,<2",
+]
+
+# The public repository (tests/repo_identity.py). Private until
+# go-public, so these resolve only for people with access until then.
+[project.urls]
+Homepage = "https://github.com/aws/neptune-memory"
+Repository = "https://github.com/aws/neptune-memory"
+Issues = "https://github.com/aws/neptune-memory/issues"
+
+[tool.setuptools.packages.find]
+include = ["neptune_memory", "neptune_memory.*"]
+
+[project.optional-dependencies]
+web = ["fastapi>=0.100,<1", "uvicorn[standard]>=0.20,<1", "lxml>=5.0,<7"]
+# setuptools matches [build-system].requires: the ServerVersion wheel test
+# builds a wheel with --no-build-isolation, so the backend must be importable.
+# setuptools and pip: test/test_edition_contract.py builds wheels and editable
+# installs through `python -m pip` with --no-build-isolation. python:3.12-slim
+# (the Fargate base) and uv-created venvs ship neither, so without them the
+# tests pass or fail depending on what an earlier test happened to install.
+# botocore: test/test_fargate_ci_lib.py imports it directly (CA bundle path);
+# declared here rather than relied on through boto3.
+# neptune-memory[web,ontology,oss-gate]: the test roots import the shipped
+# extras (test/test_120_web.py needs lxml; test/ci/test_governance_files.py
+# walks their licence closure). The hosted lane installs only the dev-extra
+# lock (tests/hosted-dev.lock), so dev must carry them.
+dev = ["pytest>=9.0,<10", "pytest-anyio>=0.0.0", "httpx>=0.27,<1", "moto[s3]>=5.2,<6", "cryptography>=42,<51", "setuptools>=68.0", "pip>=23.0", "botocore>=1.35,<2", "neptune-memory[web,ontology,oss-gate]"]
+# The OSS publication gate (edition/oss_gate) verifies its signed ruleset
+# with cryptography; install this extra wherever the gate runs.
+oss-gate = ["cryptography>=42,<51"]
+ontology = ["rdflib>=7.0,<8"]
+
+[tool.uv]
+# uv reuses a cached editable build until a cache key changes. Without the
+# env key, `NEPTUNE_MEMORY_BUILD_EDITION=amazon uv sync` after a plain
+# `uv sync` could reuse the oss build and skip setup.py's editable refusal.
+cache-keys = [{ file = "pyproject.toml" }, { file = "setup.py" }, { file = "setup.cfg" }, { env = "NEPTUNE_MEMORY_BUILD_EDITION" }]

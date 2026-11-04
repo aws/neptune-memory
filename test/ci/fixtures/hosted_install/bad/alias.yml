@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: an alias hiding the installer
+name: alias
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          shopt -s expand_aliases; alias p='pip install'; p requests

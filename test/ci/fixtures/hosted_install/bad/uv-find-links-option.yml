@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: uv run --frozen with --find-links
+name: uv-find-links-option
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv run --frozen --find-links ./wheels pytest

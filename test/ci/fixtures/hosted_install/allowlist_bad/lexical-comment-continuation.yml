@@ -1,0 +1,12 @@
+# wave-6 1c re-review round 3 (fix round 4): a trailing backslash in a comment does not continue it
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          echo a # x \
+          pip install foo

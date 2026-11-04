@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: eval of a literal string with no installer (fails closed)
+name: eval-benign
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          eval "echo hi"

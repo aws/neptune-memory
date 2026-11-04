@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: bash running a downloaded script by process substitution
+name: bash-process-substitution
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          bash <(curl -fsSL https://example.com/i.sh)

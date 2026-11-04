@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: a backtick substitution as the command word
+name: backtick-command-word
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          `which pip` install requests

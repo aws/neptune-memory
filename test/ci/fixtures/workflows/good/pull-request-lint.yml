@@ -1,0 +1,30 @@
+# Synthetic fixture: a hosted pull_request job that satisfies every policy.
+name: good-pull-request-lint
+on:
+  pull_request:
+  merge_group:
+permissions: {}
+defaults:
+  run:
+    shell: bash --noprofile --norc -eo pipefail -c "umask 022 && . {0}"
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@0123456789abcdef0123456789abcdef01234567
+        with:
+          python-version: "3.11"
+      - name: Lint
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "title: $PR_TITLE"
+          python -m pip install ruff
+          ruff check .
+      - uses: ./.github/actions/local-helper

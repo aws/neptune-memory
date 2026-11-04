@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: an unhashed pip install after && on one line
+name: pip-after-and
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          cd sub && pip install requests

@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""NeptuneMemory context CLI — stateless context block for host integrations.
+
+Prints a context block (active Constraints + Focus summary) for a scope,
+suitable for injection into an agent's system prompt by a host (e.g. KiRoom's
+external-memory context command). Stateless: the scope arrives in the request
+payload — no ~/.neptune-memory/current-scope file, no env fallback chain.
+
+stdin (JSON, one document):
+    {
+      "contract_version": 1,
+      "scope_id": "scope/S-00008008",   // required
+      "max_constraints": 10,             // optional (default 10, cap 50)
+      "include_focus": false             // optional — append FocusGet summary
+    }
+
+stdout: the context block (plain text). EMPTY stdout with exit 0 means
+"no context for this scope" — hosts must inject nothing in that case.
+
+--list-scopes mode (no stdin): prints the scope tree as one JSON document,
+for host binding pickers (e.g. KiRoom's scope dropdown):
+    {
+      "contract_version": 1,
+      "scopes": [
+        {"id": "scope/S-00008008", "label": "VersionCurrency",
+         "kind": "project", "parent": "scope/S-0000800d"}
+      ]
+    }
+IDs are path form (scope/S-{hex8}) — valid input for scope_id above and
+for the capture CLI's binding field. parent is null for roots.
+
+Exit codes:
+    0 — success (block on stdout, possibly empty)
+    1 — query failure (host should degrade to no block)
+    2 — invalid input / missing NEPTUNE_GRAPH_ID
+"""
+import json
+import os
+import sys
+
+# Self-locate: when invoked via a PATH symlink (~/.local/bin) under a bare
+# system python, re-exec under the install root's venv so imports resolve.
+# NEPTUNE_MEMORY_HOME overrides the root (developer → checkout).
+# Guarded by __main__ so test imports via exec_module don't trigger the
+# re-exec (an unguarded os.execv would replace the pytest process).
+_REAL = os.path.realpath(__file__)
+_ROOT = os.environ.get("NEPTUNE_MEMORY_HOME") or os.path.dirname(os.path.dirname(_REAL))
+if __name__ == "__main__":
+    _VENV_PY = os.path.join(_ROOT, ".venv", "bin", "python3")
+    # Re-exec into the venv unless we are ALREADY running from it. Compare
+    # sys.prefix (the active environment), NOT realpath(sys.executable): a venv's
+    # python3 is a symlink to the base interpreter, so their realpaths are
+    # identical even though only the venv has the project's site-packages. The
+    # old realpath check saw them equal and skipped the re-exec whenever the
+    # caller's python happened to be the same base (e.g. a Homebrew python first
+    # on PATH), leaving the body under a boto3-less interpreter — the measured
+    # "No module named 'boto3'" / 0-scopes failure.
+    #
+    # _NEPTUNE_MEMORY_REEXEC is a loop breaker: a damaged venv (no pyvenv.cfg)
+    # makes .venv/bin/python3 report the BASE prefix, so the comparison would
+    # fire again after the exec — forever. Exec at most once; if we still are
+    # not in the venv afterwards, run in place and let the import error speak.
+    if (os.path.exists(_VENV_PY)
+            and os.path.realpath(sys.prefix) != os.path.realpath(os.path.join(_ROOT, ".venv"))
+            and not os.environ.get("_NEPTUNE_MEMORY_REEXEC")):
+        os.environ["_NEPTUNE_MEMORY_REEXEC"] = "1"
+        os.execv(_VENV_PY, [_VENV_PY, _REAL] + sys.argv[1:])
+
+sys.path.insert(0, _ROOT)
+
+CONTRACT_VERSION = 1
+DEFAULT_MAX = 10
+HARD_MAX = 50
+
+
+def _fail(code: int, message: str) -> None:
+    print(f"[neptune-memory-context] {message}", file=sys.stderr)
+    sys.exit(code)
+
+
+def _short_id(iri):
+    """Compact a full entity IRI to path form (scope/S-00008008)."""
+    if not iri:
+        return None
+    if "://" in iri:
+        return "/".join(iri.rstrip("/").split("/")[-2:])
+    return iri
+
+
+def list_scopes() -> None:
+    """Print the scope tree as JSON for host binding pickers."""
+    if not os.environ.get("NEPTUNE_GRAPH_ID"):
+        _fail(2, "NEPTUNE_GRAPH_ID not set")
+    try:
+        from neptune_memory.graph import _query
+        from neptune_memory.vocab import (
+            RDFS_LABEL, SKOS_NARROWER, SCOPE_KIND_LABELS,
+        )
+        kinds = SCOPE_KIND_LABELS
+        # Label disjunction in WHERE (index-backed). CASE lists kinds in
+        # SCOPE_KIND_LABELS order so its winner matches the kind_rank
+        # dedupe below.
+        label_pred = " OR ".join(f"s:`{iri}`" for iri in kinds.values())
+        kind_case = "CASE " + " ".join(
+            f"WHEN s:`{iri}` THEN '{kind}'" for kind, iri in kinds.items()
+        ) + " END"
+        q = (
+            f"MATCH (s) WHERE {label_pred} "
+            f"OPTIONAL MATCH (p)-[:`{SKOS_NARROWER}`]->(s) "
+            f"RETURN s.id AS id, s.`{RDFS_LABEL}` AS label, "
+            f"{kind_case} AS kind, p.id AS parent"
+        )
+        rows = _query(q)
+
+        # Dedupe deterministically — result row order is unspecified, so
+        # "first row wins" would let kind/parent flap between refreshes:
+        #   multi-label scope → lowest-ranked kind in SCOPE_KIND_LABELS order
+        #   multi-parent scope → lexically smallest parent id
+        # Rows without a usable id are dropped (a node with no path-form id
+        # is not a selectable binding); a parent without one degrades to
+        # parentless, which the picker renders as a root.
+        kind_rank = {k: i for i, k in enumerate(kinds)}
+        scopes: dict = {}
+        for r in rows:
+            sid = _short_id(r.get("id"))
+            if not sid:
+                continue
+            kind = r.get("kind")
+            parent = _short_id(r.get("parent"))
+            entry = scopes.get(sid)
+            if entry is None:
+                scopes[sid] = {
+                    "id": sid,
+                    "label": r.get("label") or sid,
+                    "kind": kind,
+                    "parent": parent,
+                }
+                continue
+            if kind_rank.get(kind, 99) < kind_rank.get(entry["kind"], 99):
+                entry["kind"] = kind
+            if parent and (entry["parent"] is None or parent < entry["parent"]):
+                entry["parent"] = parent
+        out = sorted(scopes.values(),
+                     key=lambda s: (s["label"] or "").lower())
+        print(json.dumps({"contract_version": CONTRACT_VERSION,
+                          "scopes": out}))
+    except SystemExit:
+        raise
+    except Exception as exc:
+        _fail(1, f"scope listing failed: {exc}")
+
+
+def main() -> None:
+    try:
+        payload = json.load(sys.stdin)
+    except Exception as e:
+        _fail(2, f"invalid JSON on stdin: {e}")
+    if not isinstance(payload, dict):
+        _fail(2, "stdin payload must be a JSON object")
+
+    scope_id = str(payload.get("scope_id", "") or "")
+    if not scope_id:
+        _fail(2, "missing required field: scope_id")
+    if not os.environ.get("NEPTUNE_GRAPH_ID"):
+        _fail(2, "NEPTUNE_GRAPH_ID not set")
+
+    try:
+        max_constraints = int(payload.get("max_constraints", DEFAULT_MAX))
+    except (TypeError, ValueError):
+        _fail(2, "max_constraints must be an integer")
+    max_constraints = max(1, min(max_constraints, HARD_MAX))
+    include_focus = bool(payload.get("include_focus", False))
+    # Focus is keyed by (owner, scope). FocusGet REQUIRES a user; the stateless
+    # context payload may carry an explicit `owner`, otherwise fall back to the
+    # same identity convention episodes.py uses (NEPTUNE_MEMORY_USER_LOGIN, then
+    # $USER). Without this, FocusGet(scope_id=...) raised a TypeError that the
+    # except below swallowed, so include_focus could never produce output.
+    focus_owner = str(
+        payload.get("owner")
+        or os.environ.get("NEPTUNE_MEMORY_USER_LOGIN")
+        or os.environ.get("USER", "")
+    )
+
+    try:
+        from neptune_memory.graph import _query, _resolve_id
+        from neptune_memory.vocab import (
+            DCTERMS_IS_PART_OF, DCTERMS_DESC, MEMORY_CONSTRAINT,
+        )
+        sid = _resolve_id(scope_id)
+
+        sections: list[str] = []
+
+        rows = _query(
+            f"MATCH (c:`{MEMORY_CONSTRAINT}`)-[:`{DCTERMS_IS_PART_OF}`]->(s {{id: $sid}}) "
+            f"RETURN c.id AS id, c.`{DCTERMS_DESC}` AS text "
+            f"LIMIT {max_constraints + 1}",
+            {"sid": sid})
+        if rows:
+            total = len(rows)
+            showing = rows[:max_constraints]
+            lines = []
+            for r in showing:
+                cid = r["id"].rsplit("/", 1)[-1] if "/" in r["id"] else r["id"]
+                lines.append(f"- {cid}: {r['text']}")
+            header = f"Active constraints for scope {scope_id}"
+            if total > max_constraints:
+                header += (f" ({max_constraints} of {total}+ — "
+                           f"use ConstraintList for full list)")
+            sections.append(header + "\n" + "\n".join(lines))
+
+        if include_focus and focus_owner:
+            try:
+                from neptune_memory.server import FocusGet
+                # create=False: a context READ must never create a focus scope
+                # as a side effect (FocusGet defaults create=True).
+                #
+                # FocusGet is an MCP tool: it is declared `-> str` and every
+                # return path serialises (json.dumps / _jsonld), so the result
+                # is a JSON STRING, and its member list is keyed "items" — not
+                # "members". Calling .get("members") on a str raised an
+                # AttributeError that the except below swallowed as "focus
+                # lookup failed", so include_focus could never produce output.
+                raw = FocusGet(scope_id=scope_id, user=focus_owner, create=False)
+                focus = json.loads(raw) if isinstance(raw, str) else raw
+                if not isinstance(focus, dict):
+                    focus = {}
+                # An {"error": ...} payload is how FocusGet reports "no focus
+                # for this user in this scope" — the normal empty answer, not a
+                # failure. Treat it as no items rather than logging noise.
+                items = [] if focus.get("error") else (focus.get("items") or [])
+                lines = []
+                for m in items[:10]:
+                    if not isinstance(m, dict):
+                        continue
+                    mid = m.get("id", "?")
+                    label = (m.get("label") or m.get("title") or m.get("name")
+                             or m.get("prefLabel") or m.get("description") or "")
+                    if isinstance(label, str) and len(label) > 120:
+                        label = label[:117] + "..."
+                    lines.append(f"- {mid}: {label}")
+                if lines:
+                    sections.append(
+                        f"Focus items for scope {scope_id}\n" + "\n".join(lines))
+            except Exception as exc:
+                # Focus is optional garnish — degrade to constraints-only.
+                print(f"[neptune-memory-context] focus lookup failed: {exc}",
+                      file=sys.stderr)
+
+        if sections:
+            print("\n\n".join(sections))
+    except SystemExit:
+        raise
+    except Exception as exc:
+        _fail(1, f"context query failed: {exc}")
+
+
+if __name__ == "__main__":
+    if "--list-scopes" in sys.argv[1:]:
+        list_scopes()
+    else:
+        main()

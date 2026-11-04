@@ -1,0 +1,9 @@
+# T144 fix-forward fixture: uv run --frozen after cd syncs sub/uv.lock first
+name: uv-run-frozen-after-cd
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          cd sub && uv run --frozen pytest

@@ -1,0 +1,10 @@
+# T139 hosted-install fixture: a downloaded installer run by path; the script is not in the repository, so it cannot be scanned
+name: curl-download-then-run
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          curl -fsSL -o install.sh https://example.com/i.sh
+          bash install.sh

@@ -1,0 +1,9 @@
+# T144 fix-forward fixture: uv --project sub run --frozen syncs sub's lock
+name: uv-run-frozen-project-option
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv --project sub run --frozen pytest

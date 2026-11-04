@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: pip in su -c
+name: su-c-pip
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          su -c 'pip install requests' runner

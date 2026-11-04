@@ -1,0 +1,11 @@
+# T144 fix-forward 2 hosted-install fixture: UV_PROJECT_ENVIRONMENT in the workflow env
+name: uv-project-environment-workflow-env
+on: push
+env:
+  UV_PROJECT_ENVIRONMENT: /tmp/venv
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv run --frozen pytest

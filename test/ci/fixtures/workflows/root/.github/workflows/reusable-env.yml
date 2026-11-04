@@ -1,0 +1,17 @@
+# Synthetic local reusable workflow that binds an environment.
+name: reusable-env
+on:
+  workflow_call:
+permissions: {}
+defaults:
+  run:
+    shell: bash --noprofile --norc -eo pipefail -c "umask 022 && . {0}"
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Build
+        run: echo build

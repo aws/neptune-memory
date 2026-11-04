@@ -1,0 +1,12 @@
+# wave-6 1c re-review round 3 (allowlist): a step shell that sets UV_PROJECT before bash
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          uv sync --frozen
+        shell: env UV_PROJECT=sub bash -e {0}

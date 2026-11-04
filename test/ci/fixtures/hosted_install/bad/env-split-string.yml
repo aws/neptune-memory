@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: pip in env -S
+name: env-split-string
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          env -S 'pip install requests'

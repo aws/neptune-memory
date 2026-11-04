@@ -1,0 +1,11 @@
+# wave-6 1c re-review round 3 (fix round 4): write-all
+name: p
+on: push
+permissions: write-all
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          echo hi

@@ -1,0 +1,12 @@
+# T144 fix-forward 2 hosted-install fixture: a here-doc fed to python -
+name: heredoc-python-dash
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python - <<'EOS'
+          import subprocess
+          subprocess.run(['pip', 'install', 'foo'])
+          EOS

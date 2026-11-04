@@ -1,0 +1,12 @@
+# wave-6 1c re-review round 3 (fix round 4): uv sync then a syncing uv run
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          uv sync --frozen
+          uv run --frozen pytest -q

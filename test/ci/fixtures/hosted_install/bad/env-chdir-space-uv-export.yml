@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: env --chdir DIR moves a frozen uv export
+name: env-chdir-space-uv-export
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          env --chdir sub uv export --frozen -o req.txt

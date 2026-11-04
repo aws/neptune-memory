@@ -1,0 +1,13 @@
+# wave-6 1c re-review round 4 (R4-4): YAML 1.1 reads the key yes as True,
+# GitHub as the string "yes"
+name: p
+"on": push
+yes: pull_request_target
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          echo hi

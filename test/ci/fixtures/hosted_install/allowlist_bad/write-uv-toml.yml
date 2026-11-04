@@ -1,0 +1,11 @@
+# wave-6 1c re-review round 3 (allowlist): uv.toml written before a frozen sync
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          echo "index-url='https://e'" > uv.toml; uv sync --frozen

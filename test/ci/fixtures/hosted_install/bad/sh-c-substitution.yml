@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: sh -c running a downloaded script
+name: sh-c-substitution
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          sh -c "$(curl -fsSL https://example.com/i.sh)"

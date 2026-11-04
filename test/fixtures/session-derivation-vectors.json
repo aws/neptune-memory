@@ -1,0 +1,18 @@
+[
+  {
+    "session_key": "dashboard:chat-2-1787557359",
+    "expected": "session/s-e9ee29728b0e"
+  },
+  {
+    "session_key": "slot:dashboard/14",
+    "expected": "session/s-6e9062e0c9d7"
+  },
+  {
+    "session_key": "kiroom/room/42",
+    "expected": "session/s-a2dc947e99f1"
+  },
+  {
+    "session_key": "",
+    "expected": null
+  }
+]

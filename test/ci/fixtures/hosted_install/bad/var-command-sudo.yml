@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: a variable command word after a wrapper
+name: var-command-sudo
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          sudo -E $X

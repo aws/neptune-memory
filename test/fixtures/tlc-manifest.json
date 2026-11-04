@@ -1,0 +1,701 @@
+{
+  "_comment": "T-MODEL-01 expected TLC outcomes (test/tlc_models.py, test/test_model_01.py). expect: 'pass' or the invariant/property TLC must report violated. group 'ci' runs on Fargate (nm-shard-14a); 'full' runs with `python3 test/tlc_models.py` before a model change lands. seconds_12w: recorded wall time with 12 TLC workers (2026-10-17). Group 'standalone': too slow for the default run (over its 30 min timeout); never run unless named: `nice -n 10 env NM_TLC_WORKERS=4 python3 test/tlc_models.py --group standalone --only <cfg>`, one at a time, under the TLA+ disk-safety rule.",
+  "cfgs": {
+    "features/TOOLTRAP/HookPipeline.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 2,
+      "timeout": 600
+    },
+    "features/TOOLTRAP/HookPipeline_hooksheadless.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 3,
+      "timeout": 600
+    },
+    "features/TOOLTRAP/HookPipeline_hooksheadless_v3.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 3,
+      "timeout": 600
+    },
+    "features/TOOLTRAP/HookPipeline_v3.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 2,
+      "timeout": 600
+    },
+    "features/TOOLTRAP/HookPipeline_v3_mutant_casesensitive.cfg": {
+      "expect": "NoDroppedToolEvents",
+      "group": "ci",
+      "seconds_12w": 3,
+      "timeout": 600
+    },
+    "features/tlaplus/BellHeatMap_v1.cfg": {
+      "expect": "pass",
+      "group": "full",
+      "seconds_12w": 1621
+    },
+    "features/tlaplus/BellHeatMap_v1_nobackstop.cfg": {
+      "expect": "temporal:EveryTurnRings",
+      "group": "ci",
+      "seconds_12w": 5,
+      "timeout": 600
+    },
+    "features/tlaplus/BellHeatMap_v1_safety.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 29,
+      "timeout": 600
+    },
+    "features/tlaplus/BellMigration_v2_no_nmid.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 2,
+      "timeout": 600
+    },
+    "features/tlaplus/BellMigration_v2_prefix.cfg": {
+      "expect": "Safety",
+      "group": "ci",
+      "seconds_12w": 3,
+      "timeout": 600
+    },
+    "features/tlaplus/BellMigration_v2_safety.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 2,
+      "timeout": 600
+    },
+    "features/tlaplus/StagingPoolId_v1_safety.cfg": {
+      "expect": "pass",
+      "group": "full",
+      "seconds_12w": 4374,
+      "_note": "re-measured 2026-10-22 with the trust model (17,630,314 distinct states, depth 61) on a host at load ~88/96; 589 predates the trust variables"
+    },
+    "features/tlaplus/StagingPoolId_v1_trust.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 56,
+      "timeout": 600
+    },
+    "features/tlaplus/StagingPoolId_v1_trust_mutant_notrust.cfg": {
+      "expect": "LaunchedV3IsTrusted",
+      "group": "ci",
+      "seconds_12w": 2,
+      "timeout": 600
+    },
+    "features/tlaplus/StagingPoolId_v1_trust_mutant_noverify.cfg": {
+      "expect": "NoProcAtDialog",
+      "group": "ci",
+      "seconds_12w": 1,
+      "timeout": 600
+    },
+    "features/tlaplus/StagingPoolId_v1_trust_mutant_refusehang.cfg": {
+      "expect": "SupNotStuckAtLaunch",
+      "group": "ci",
+      "seconds_12w": 7,
+      "timeout": 600
+    },
+    "features/tlaplus/StagingPoolId_v1_trust_refused.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 6,
+      "timeout": 600
+    },
+    "features/tlaplus/StagingPoolId_v1_trust_wit_refused.cfg": {
+      "expect": "WitnessLaunchRefused",
+      "group": "ci",
+      "seconds_12w": 6,
+      "timeout": 600
+    },
+    "features/tlaplus/StagingPoolId_v1_trust_wit_retrust.cfg": {
+      "expect": "WitnessRetrustAfterLoss",
+      "group": "ci",
+      "seconds_12w": 2,
+      "timeout": 600
+    },
+    "features/tlaplus/StagingPoolId_v1_trust_wit_v3running.cfg": {
+      "expect": "WitnessV3Running",
+      "group": "ci",
+      "seconds_12w": 2,
+      "timeout": 600
+    },
+    "features/tlaplus/StagingPool_v1.cfg": {
+      "expect": "pass",
+      "group": "full",
+      "seconds_12w": 232
+    },
+    "features/tlaplus/StagingPool_v1_liveness.cfg": {
+      "expect": "pass",
+      "group": "full",
+      "seconds_12w": 927
+    },
+    "features/tlaplus/StagingPool_v1_reliable.cfg": {
+      "expect": "pass",
+      "group": "full",
+      "seconds_12w": 835
+    },
+    "features/tlaplus/StagingPool_v1_safety.cfg": {
+      "expect": "pass",
+      "group": "full",
+      "seconds_12w": 55
+    },
+    "features/tlaplus/TaskDAGProv_v2_fanin.cfg": {
+      "expect": "pass",
+      "group": "full",
+      "seconds_12w": 1464
+    },
+    "features/tlaplus/TaskDAGProv_v2_first_call.cfg": {
+      "expect": "RunDiscoverable",
+      "group": "ci",
+      "seconds_12w": 2,
+      "timeout": 600
+    },
+    "features/tlaplus/TaskDAGProv_v2_late.cfg": {
+      "expect": "CallsRecorded",
+      "group": "ci",
+      "seconds_12w": 2,
+      "timeout": 600
+    },
+    "features/tlaplus/TaskDAGProv_v2_loop_hop.cfg": {
+      "expect": "NonAgentNeverDispatcher",
+      "group": "ci",
+      "seconds_12w": 3,
+      "timeout": 600
+    },
+    "features/tlaplus/TaskDAGProv_v2_proposed.cfg": {
+      "expect": "pass",
+      "group": "full",
+      "seconds_12w": 331
+    },
+    "features/tlaplus/TaskDAGProv_v2_today.cfg": {
+      "expect": "CallsRecorded",
+      "group": "ci",
+      "seconds_12w": 1,
+      "timeout": 600
+    },
+    "features/tlaplus/TaskDAGProv_v2_wit.cfg": {
+      "expect": "WitnessRetry",
+      "group": "ci",
+      "seconds_12w": 3,
+      "timeout": 600
+    },
+    "features/tlaplus/TaskDAGProv_v2_witchain.cfg": {
+      "expect": "WitnessChain",
+      "group": "ci",
+      "seconds_12w": 1,
+      "timeout": 600
+    },
+    "features/tlaplus/TaskDAGProv_v2_witfan.cfg": {
+      "expect": "WitnessFanIn",
+      "group": "ci",
+      "seconds_12w": 1,
+      "timeout": 600
+    },
+    "features/tlaplus/TaskDAGProv_v2_witstray.cfg": {
+      "expect": "WitnessFullStray",
+      "group": "ci",
+      "seconds_12w": 1,
+      "timeout": 600
+    },
+    "features/tlaplus/TaskDAGProv_v2_witstray_noprecheck.cfg": {
+      "expect": "WitnessFullStray",
+      "group": "ci",
+      "seconds_12w": 1,
+      "timeout": 600
+    },
+    "features/tlaplus/TaskDAG_v4.cfg": {
+      "expect": "pass",
+      "group": "full",
+      "seconds_12w": 1207
+    },
+    "features/tlaplus/TaskDAG_v4_chain_liveness.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 11,
+      "timeout": 600
+    },
+    "features/tlaplus/TaskDAG_v4_directdone_witness.cfg": {
+      "expect": "NoDoneFromQueued",
+      "group": "ci",
+      "seconds_12w": 1,
+      "timeout": 600
+    },
+    "features/tlaplus/TaskDAG_v4_frontier_liveness.cfg": {
+      "expect": "pass",
+      "group": "standalone",
+      "seconds_12w": 587,
+      "timeout": 5400,
+      "seconds_32w": 1624
+    },
+    "features/tlaplus/TaskDAG_v4_liveness.cfg": {
+      "expect": "pass",
+      "group": "standalone",
+      "seconds_12w": 752,
+      "timeout": 5400,
+      "seconds_4w": 2606
+    },
+    "features/tlaplus/TaskDAG_v4_no_expand.cfg": {
+      "expect": "pass",
+      "group": "full",
+      "seconds_12w": 172
+    },
+    "features/tlaplus/TaskDAG_v4_rundir_mutant_pidlive.cfg": {
+      "expect": "StepSafety",
+      "group": "ci",
+      "seconds_12w": 1,
+      "timeout": 600
+    },
+    "features/tlaplus/TaskDAG_v4_rundir_mutant_sweeplive.cfg": {
+      "expect": "LiveWorkerHasTrace",
+      "group": "ci",
+      "seconds_12w": 1,
+      "timeout": 600
+    },
+    "features/tlaplus/TaskDAG_v4_rundir_prov2_safety.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 2,
+      "timeout": 600
+    },
+    "features/tlaplus/TaskDAG_v4_serial.cfg": {
+      "expect": "pass",
+      "group": "full",
+      "seconds_12w": 974
+    },
+    "features/tlaplus/TaskDAG_v4_terminal_cleanup_mutant_noclean.cfg": {
+      "expect": "temporal:TerminalCleanedUp",
+      "group": "ci",
+      "seconds_12w": 4,
+      "timeout": 600
+    },
+    "features/tlaplus/TaskDAG_v4_terminal_cleanup_prov2_sf.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 6,
+      "timeout": 600
+    },
+    "features/tlaplus/TaskDAG_v4_terminal_cleanup_prov2_wf.cfg": {
+      "expect": "temporal:TerminalCleanedUp",
+      "group": "ci",
+      "seconds_12w": 3,
+      "timeout": 600
+    },
+    "features/tlaplus/VersionedEntity.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 3,
+      "timeout": 600
+    },
+    "features/tlaplus/VersionedEntitySplit.cfg": {
+      "expect": "pass",
+      "group": "full",
+      "seconds_12w": 31
+    },
+    "features/tlaplus/VersionedEntitySplit_buggy.cfg": {
+      "expect": "temporal:CommittedSwapEventuallyOk",
+      "group": "ci",
+      "seconds_12w": 5,
+      "timeout": 600
+    },
+    "features/tlaplus/VersionedEntitySplit_lazy.cfg": {
+      "expect": "pass",
+      "group": "full",
+      "seconds_12w": 153
+    },
+    "features/tlaplus/VersionedEntitySplit_liveness.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 9,
+      "timeout": 600
+    },
+    "features/tlaplus/VersionedEntitySplit_meta.cfg": {
+      "expect": "pass",
+      "group": "full",
+      "seconds_12w": 156
+    },
+    "features/tlaplus/VersionedEntitySplit_meta_buggy.cfg": {
+      "expect": "NoLostCommitOnConflict",
+      "group": "ci",
+      "seconds_12w": 3,
+      "timeout": 600
+    },
+    "features/tlaplus/VersionedEntitySplit_mixed.cfg": {
+      "expect": "pass",
+      "group": "full",
+      "seconds_12w": 74
+    },
+    "features/tlaplus/VersionedEntitySplit_orphan_buggy.cfg": {
+      "expect": "NoOrphanInteraction",
+      "group": "ci",
+      "seconds_12w": 7,
+      "timeout": 600
+    },
+    "features/tlaplus/VersionedEntitySplit_snapshot.cfg": {
+      "expect": "pass",
+      "group": "full",
+      "seconds_12w": 57
+    },
+    "features/tlaplus/VersionedEntity_lazy.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 4,
+      "timeout": 600
+    },
+    "features/tlaplus/VersionedEntity_liveness.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 5,
+      "timeout": 600
+    },
+    "features/tlaplus/VersionedEntity_meta_liveness.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 10,
+      "timeout": 600
+    },
+    "features/tlaplus/VersionedEntity_mixed.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 5,
+      "timeout": 600
+    },
+    "features/tlaplus/VersionedEntity_snapshot.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 5,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/DispatchGen_v1/DispatchGen_v1.cfg": {
+      "expect": "pass",
+      "group": "full",
+      "seconds_12w": 197
+    },
+    "features/tlaplus/dispatch/DispatchGen_v1/DispatchGen_v1_staging.cfg": {
+      "expect": "pass",
+      "group": "full",
+      "seconds_12w": 89
+    },
+    "features/tlaplus/dispatch/DispatchGen_v1/mutants/DispatchGen_v1_cancelUnlinksPending.cfg": {
+      "expect": "NotStranded",
+      "group": "ci",
+      "seconds_12w": 2,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/DispatchGen_v1/mutants/DispatchGen_v1_claimIgnoresGen.cfg": {
+      "expect": "NoOrphanActive",
+      "group": "ci",
+      "seconds_12w": 2,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/DispatchGen_v1/mutants/DispatchGen_v1_claimIgnoresGenNoRecheck.cfg": {
+      "expect": "pass",
+      "group": "full",
+      "seconds_12w": 1252
+    },
+    "features/tlaplus/dispatch/DispatchGen_v1/mutants/DispatchGen_v1_claimWhileOldWorker.cfg": {
+      "expect": "NoDoubleWorker",
+      "group": "ci",
+      "seconds_12w": 4,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/DispatchGen_v1/mutants/DispatchGen_v1_killAllStale.cfg": {
+      "expect": "pass",
+      "group": "full",
+      "seconds_12w": 144
+    },
+    "features/tlaplus/dispatch/DispatchGen_v1/mutants/DispatchGen_v1_launchNoRecheck.cfg": {
+      "expect": "pass",
+      "group": "full",
+      "seconds_12w": 168
+    },
+    "features/tlaplus/dispatch/DispatchGen_v1/mutants/DispatchGen_v1_noClearDeadPid.cfg": {
+      "expect": "NoPidWedge",
+      "group": "ci",
+      "seconds_12w": 1,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/DispatchGen_v1/mutants/DispatchGen_v1_noFrontierOnSupersede.cfg": {
+      "expect": "NotStranded",
+      "group": "ci",
+      "seconds_12w": 2,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/DispatchGen_v1/mutants/DispatchGen_v1_noWaitOnRetry.cfg": {
+      "expect": "NoUntrackedWorker",
+      "group": "ci",
+      "seconds_12w": 3,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/DispatchGen_v1/mutants/DispatchGen_v1_reapStagingBlind.cfg": {
+      "expect": "NoUntrackedWorker",
+      "group": "ci",
+      "seconds_12w": 5,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/DispatchGen_v2/DispatchGen_v2.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 4,
+      "timeout": 900
+    },
+    "features/tlaplus/dispatch/DispatchGen_v2/DispatchGen_v2_directdone_witness.cfg": {
+      "expect": "NoDirectDoneQueued",
+      "group": "ci",
+      "seconds_12w": 2,
+      "timeout": 900
+    },
+    "features/tlaplus/dispatch/DispatchGen_v2/DispatchGen_v2_eexist.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 38,
+      "timeout": 900
+    },
+    "features/tlaplus/dispatch/DispatchGen_v2/DispatchGen_v2_gen3.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 12,
+      "timeout": 900
+    },
+    "features/tlaplus/dispatch/DispatchGen_v2/DispatchGen_v2_liveness.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 22,
+      "timeout": 900
+    },
+    "features/tlaplus/dispatch/DispatchGen_v2/DispatchGen_v2_supcrash.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 10,
+      "timeout": 900
+    },
+    "features/tlaplus/dispatch/DispatchGen_v2/mutants/DispatchGen_v2_blockNoCas.cfg": {
+      "expect": "NoWrongBlock",
+      "group": "ci",
+      "seconds_12w": 4,
+      "timeout": 900
+    },
+    "features/tlaplus/dispatch/DispatchGen_v2/mutants/DispatchGen_v2_blockNoReread.cfg": {
+      "expect": "NoWrongBlock",
+      "group": "ci",
+      "seconds_12w": 4,
+      "timeout": 900
+    },
+    "features/tlaplus/dispatch/DispatchGen_v2/mutants/DispatchGen_v2_claimNoGen.cfg": {
+      "expect": "NotStranded",
+      "group": "ci",
+      "seconds_12w": 4,
+      "timeout": 900
+    },
+    "features/tlaplus/dispatch/DispatchGen_v2/mutants/DispatchGen_v2_claimNoReady.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 44,
+      "timeout": 900
+    },
+    "features/tlaplus/dispatch/DispatchGen_v2/mutants/DispatchGen_v2_dropFuture.cfg": {
+      "expect": "NotStranded",
+      "group": "ci",
+      "seconds_12w": 4,
+      "timeout": 900
+    },
+    "features/tlaplus/dispatch/DispatchGen_v2/mutants/DispatchGen_v2_fixNone.cfg": {
+      "expect": "NoReclaim",
+      "group": "ci",
+      "seconds_12w": 10,
+      "timeout": 900
+    },
+    "features/tlaplus/dispatch/DispatchGen_v2/mutants/DispatchGen_v2_fixUnlinkCreated.cfg": {
+      "expect": "NotStranded",
+      "group": "ci",
+      "seconds_12w": 4,
+      "timeout": 900
+    },
+    "features/tlaplus/dispatch/DispatchGen_v2/mutants/DispatchGen_v2_keepTerminal.cfg": {
+      "expect": "temporal:TerminalDrained",
+      "group": "ci",
+      "seconds_12w": 6,
+      "timeout": 900
+    },
+    "features/tlaplus/dispatch/DispatchGen_v2/mutants/DispatchGen_v2_markAfterClaim.cfg": {
+      "expect": "NoReclaim",
+      "group": "ci",
+      "seconds_12w": 6,
+      "timeout": 900
+    },
+    "features/tlaplus/dispatch/DispatchGen_v2/mutants/DispatchGen_v2_noFreshUpdate.cfg": {
+      "expect": "temporal:AskedEventuallyClaimed",
+      "group": "ci",
+      "seconds_12w": 10,
+      "timeout": 900
+    },
+    "features/tlaplus/dispatch/DispatchGen_v2/mutants/DispatchGen_v2_noMarkCheck.cfg": {
+      "expect": "NoReclaim",
+      "group": "ci",
+      "seconds_12w": 12,
+      "timeout": 900
+    },
+    "features/tlaplus/dispatch/DispatchGen_v2/mutants/DispatchGen_v2_noPoll.cfg": {
+      "expect": "temporal:AskedEventuallyClaimed",
+      "group": "ci",
+      "seconds_12w": 4,
+      "timeout": 900
+    },
+    "features/tlaplus/dispatch/DispatchGen_v2/mutants/DispatchGen_v2_recordAfterBump.cfg": {
+      "expect": "AskRecorded",
+      "group": "ci",
+      "seconds_12w": 4,
+      "timeout": 900
+    },
+    "features/tlaplus/dispatch/DispatchGen_v2/mutants/DispatchGen_v2_softEvict.cfg": {
+      "expect": "NotStranded",
+      "group": "ci",
+      "seconds_12w": 4,
+      "timeout": 900
+    },
+    "features/tlaplus/dispatch/DispatchGen_v2/mutants/DispatchGen_v2_softEvictLive.cfg": {
+      "expect": "temporal:AskedEventuallyClaimed",
+      "group": "ci",
+      "seconds_12w": 6,
+      "timeout": 900
+    },
+    "features/tlaplus/dispatch/DispatchGen_v2/mutants/DispatchGen_v2_unlinkOnCasFail.cfg": {
+      "expect": "NotStranded",
+      "group": "ci",
+      "seconds_12w": 4,
+      "timeout": 900
+    },
+    "features/tlaplus/dispatch/DispatchQueue_v1/DispatchQueue_v1_branch.cfg": {
+      "expect": "NotStranded",
+      "group": "ci",
+      "seconds_12w": 1,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/DispatchQueue_v1/DispatchQueue_v1_fix.cfg": {
+      "expect": "NotStranded",
+      "group": "ci",
+      "seconds_12w": 2,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/DispatchQueue_v1/DispatchQueue_v1_mainline.cfg": {
+      "expect": "NotStranded",
+      "group": "ci",
+      "seconds_12w": 2,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/DispatchQueue_v1/DispatchQueue_v1_sole.cfg": {
+      "expect": "NotStranded",
+      "group": "ci",
+      "seconds_12w": 2,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/WorkerKill_v1/WorkerKill_v1.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 3,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/WorkerKill_v1/WorkerKill_v1_M1_split_signal.cfg": {
+      "expect": "NoRecycledSignal",
+      "group": "ci",
+      "seconds_12w": 2,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/WorkerKill_v1/WorkerKill_v1_M2_ppid_discovery.cfg": {
+      "expect": "TruthfulReport",
+      "group": "ci",
+      "seconds_12w": 1,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/WorkerKill_v1/WorkerKill_v1_M3_pidfile_report.cfg": {
+      "expect": "TruthfulReport",
+      "group": "ci",
+      "seconds_12w": 1,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/WorkerKill_v1/WorkerKill_v1_M4_no_guard.cfg": {
+      "expect": "NoRelaunchWhileAlive",
+      "group": "ci",
+      "seconds_12w": 1,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/WorkerKill_v1/WorkerKill_v1_M5_no_escalation.cfg": {
+      "expect": "temporal:CancelKillsTree",
+      "group": "ci",
+      "seconds_12w": 4,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/WorkerKill_v1/WorkerKill_v1_M6_stale_unlink.cfg": {
+      "expect": "temporal:RetryKillsTree",
+      "group": "ci",
+      "seconds_12w": 5,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/WorkerKill_v1/WorkerKill_v1_M7_no_sweep.cfg": {
+      "expect": "NoRelaunchWhileAlive",
+      "group": "ci",
+      "seconds_12w": 1,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/WorkerKill_v1/WorkerKill_v1_W_EscapedKilled.cfg": {
+      "expect": "Wit_EscapedKilled",
+      "group": "ci",
+      "seconds_12w": 1,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/WorkerKill_v1/WorkerKill_v1_W_RecycleOfMarked.cfg": {
+      "expect": "Wit_RecycleOfMarked",
+      "group": "ci",
+      "seconds_12w": 1,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/WorkerKill_v1/WorkerKill_v1_W_Relaunch.cfg": {
+      "expect": "Wit_Relaunch",
+      "group": "ci",
+      "seconds_12w": 2,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/WorkerKill_v1/WorkerKill_v1_W_ReportTrue.cfg": {
+      "expect": "Wit_ReportTrue",
+      "group": "ci",
+      "seconds_12w": 1,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/WorkerKill_v1/WorkerKill_v1_W_RestartMidKill.cfg": {
+      "expect": "Wit_RestartMidKill",
+      "group": "ci",
+      "seconds_12w": 1,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/WorkerKill_v1/WorkerKill_v1_W_RetryMidKill.cfg": {
+      "expect": "Wit_RetryMidKill",
+      "group": "ci",
+      "seconds_12w": 1,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/WorkerKill_v1/WorkerKill_v1_W_SweepAfterBlock.cfg": {
+      "expect": "Wit_SweepAfterBlock",
+      "group": "ci",
+      "seconds_12w": 1,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/WorkerKill_v1/WorkerKill_v1_liveness.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 10,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/WorkerKill_v1/WorkerKill_v1_mainline.cfg": {
+      "expect": "TruthfulReport",
+      "group": "ci",
+      "seconds_12w": 2,
+      "timeout": 600
+    },
+    "features/tlaplus/dispatch/WorkerKill_v1/WorkerKill_v1_memory_marker.cfg": {
+      "expect": "pass",
+      "group": "ci",
+      "seconds_12w": 12,
+      "timeout": 600
+    }
+  }
+}

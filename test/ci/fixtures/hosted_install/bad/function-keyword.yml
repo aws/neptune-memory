@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: an install in a function-keyword body
+name: function-keyword
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          function f { pip install requests; }; f

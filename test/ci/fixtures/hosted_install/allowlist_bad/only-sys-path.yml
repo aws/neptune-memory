@@ -1,0 +1,11 @@
+# wave-6 1c re-review round 5 R5-1: witness for the sys-path rule (the hashed install without -P or -I imports a committed pip/ first)
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          python -m pip install --require-hashes --no-deps --only-binary :all: -r tests/hosted-dev.lock

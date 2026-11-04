@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: sudo -D (sudo --chdir) moves a frozen uv sync
+name: sudo-chdir-uv-sync
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          sudo -D sub uv sync --frozen

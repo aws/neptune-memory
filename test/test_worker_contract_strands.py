@@ -1,0 +1,41 @@
+"""Anonymous-worker contract for the 'strands' backend (see test/worker_contract.py).
+
+Real graph, real bin/worker-loop, real backend and model — no mocks.
+"""
+import pytest
+
+import worker_contract as wc
+
+
+def test_worker_contract_strands():
+    # Selection path (a): NM_WORKER_COMMAND=strands straight into worker-loop.
+    wc.run_contract("strands")
+
+
+def test_worker_contract_strands_via_supervisor_flag():
+    # Selection path (c): the supervisor's --worker-mode flag.
+    wc.run_contract_via_supervisor("strands", select="flag")
+
+
+def test_worker_contract_strands_via_supervisor_config():
+    # Selection path (b): config.yaml supervisor.worker_command, NO flag.
+    wc.run_contract_via_supervisor("strands", select="config")
+
+
+def test_capture_failures_are_surfaced():
+    wc.run_capture_failures_surfaced("strands")
+
+
+def test_unknown_config_backend_refused():
+    wc.run_unknown_config_backend_refused()
+
+
+def test_unknown_backend_refused():
+    # Backend-independent (worker-loop refuses before spawning anything);
+    # lives in one shard only.
+    wc.run_unknown_backend_refused()
+
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(pytest.main([__file__, "-xvs", "-p", "no:cacheprovider"]))

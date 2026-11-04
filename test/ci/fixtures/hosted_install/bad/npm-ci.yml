@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: npm ci fetches from the npm registry
+name: npm-ci
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          npm ci

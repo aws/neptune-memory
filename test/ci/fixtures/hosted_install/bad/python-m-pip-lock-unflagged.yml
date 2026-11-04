@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: the hashed lock install through python -m pip without -P or -I (wave-6 1c re-review round 5, R5-1)
+name: python-m-pip-lock-unflagged
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python -m pip install --require-hashes --no-deps --only-binary :all: -r tests/hosted-dev.lock

@@ -1,0 +1,304 @@
+#!/bin/bash
+# tmux-window-park: Gracefully park an agent — capture resume-id, remove window.
+#
+# Sends /quit to the agent, captures the resume-id from kiro-cli's exit output,
+# stores it in workspace.json, and removes the tmux window. Checks that the
+# agent is idle first — /quit mid-turn would abort work in progress.
+#
+# Lock discipline: LOCK_EX is held only for brief workspace.json reads/writes,
+# NOT during the /quit wait or resume-id capture (~10s). This reduces contention
+# during batch park operations from ~10s/agent to ~100ms/agent.
+#
+# Usage:
+#   tmux-window-park LABEL
+#   tmux-window-park TMUX_INDEX
+#
+# Examples:
+#   tmux-window-park GenMC
+#   tmux-window-park 63
+set -euo pipefail
+
+SESSION="${TMUX_BELL_SESSION:-work}"
+WORKSPACE="${NEPTUNE_MEMORY_WORKSPACE:-$HOME/.neptune-memory/workspace.json}"
+LOCKFILE="${WORKSPACE}.lock"
+
+# --- Parse args ---
+TARGET=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help)
+      echo "Usage: tmux-window-park LABEL|TMUX_INDEX"
+      echo ""
+      echo "Park an agent. Sends /quit, captures resume-id, removes window."
+      echo "Requires agent to be idle (not mid-turn)."
+      exit 0
+      ;;
+    *) [ -z "$TARGET" ] && TARGET="$1" || { echo "Error: unexpected argument '$1'" >&2; exit 1; }; shift ;;
+  esac
+done
+
+[ -z "$TARGET" ] && { echo "Usage: tmux-window-park LABEL|TMUX_INDEX" >&2; exit 1; }
+
+# --- Validate workspace.json exists ---
+[ -f "$WORKSPACE" ] || { echo "Error: $WORKSPACE not found" >&2; exit 1; }
+
+# ============================================================
+# PHASE 1: Validate under lock (brief — workspace.json checks)
+# ============================================================
+exec 9>"$LOCKFILE"
+flock 9
+
+# --- Check if already parked in workspace.json (before tmux lookup) ---
+if [[ ! "$TARGET" =~ ^[0-9]+$ ]]; then
+  ALREADY_PARKED=$(jq -r --arg l "$TARGET" '.windows[] | select(.label == $l) | .parked // false' "$WORKSPACE" 2>/dev/null)
+  [ "$ALREADY_PARKED" = "true" ] && { echo "Error: '$TARGET' is already parked" >&2; exit 1; }
+fi
+
+# --- Resolve TARGET to tmux index and label (inside lock) ---
+if [[ "$TARGET" =~ ^[0-9]+$ ]]; then
+  IDX="$TARGET"
+  LABEL=$(tmux list-windows -t "$SESSION" -F '#{window_index} #{window_name}' \
+    | awk -v i="$IDX" '$1==i {$1=""; print substr($0,2); exit}')
+  [ -z "$LABEL" ] && { echo "Error: no window at index $IDX" >&2; exit 1; }
+  LABEL="${LABEL# }"
+  ALREADY_PARKED=$(jq -r --arg l "$LABEL" '.windows[] | select(.label == $l) | .parked // false' "$WORKSPACE" 2>/dev/null)
+  [ "$ALREADY_PARKED" = "true" ] && { echo "Error: '$LABEL' is already parked" >&2; exit 1; }
+else
+  LABEL="$TARGET"
+  IDX=$(tmux list-windows -t "$SESSION" -F '#{window_index} #{window_name}' \
+    | awk -v name="$LABEL" '$2 == name {print $1; exit}')
+  [ -z "$IDX" ] && { echo "Error: no window named '$LABEL'" >&2; exit 1; }
+fi
+
+# --- Verify label exists in workspace.json ---
+WS_ENTRY=$(jq -r --arg l "$LABEL" '.windows[] | select(.label == $l) | .id' "$WORKSPACE" 2>/dev/null)
+[ -z "$WS_ENTRY" ] && { echo "Error: no workspace.json entry for label '$LABEL'" >&2; exit 1; }
+
+# Stable pane target — name-based, immune to concurrent move-window
+# Dots in label break =$LABEL.0 (tmux parses .N as pane suffix)
+if [[ "$LABEL" == *.* ]]; then
+  echo "Error: label '$LABEL' contains a dot — cannot safely target by name." >&2
+  echo "  Rename the window (tmux rename-window) to remove dots before parking." >&2
+  exit 1
+fi
+PANE_TARGET="$SESSION:=$LABEL.0"
+
+# Release lock — validation complete
+flock -u 9
+
+# ============================================================
+# PHASE 2: Idle check + /quit + resume-id capture (NO lock held)
+# ============================================================
+
+# --- Check .worker-lock (headless task may be running) ---
+CWD=$(tmux display-message -t "$PANE_TARGET" -p '#{pane_current_path}' 2>/dev/null || true)
+if [ -n "$CWD" ] && [ -f "$CWD/.worker-lock" ]; then
+  if ! flock -n "$CWD/.worker-lock" true 2>/dev/null; then
+    echo "Error: '$LABEL' has a headless task running (.worker-lock held). Skipping." >&2
+    exit 1
+  fi
+fi
+
+# --- Check staging dispatch (TLA+ precondition: agent_locked = NULL) ---
+source "$(dirname "${BASH_SOURCE[0]}")/lib-staging-check.sh"
+if _is_in_staging "$LABEL"; then
+  echo "Error: '$LABEL' is executing a live dispatch (task $STAGING_TASK)." >&2
+  echo "  Wait for the task to complete or cancel it first." >&2
+  exit 1
+fi
+
+# --- Check if agent is idle (prevents /quit mid-turn) ---
+# The input line, not a screen grep (lib-pane-idle.sh); waits
+# briefly so the redraw after a turn ends is not read as busy.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-pane-idle.sh"
+if ! _pane_wait_idle "$PANE_TARGET"; then
+  echo "Error: agent '$LABEL' is busy (mid-turn). Wait for it to finish." >&2
+  exit 1
+fi
+
+# --- Signal trap: attempt resume-id capture on interrupt ---
+QUIT_SENT=0
+RESUME_ID=""
+_emergency_capture() {
+  if [ "$QUIT_SENT" = "1" ] && [ -z "$RESUME_ID" ]; then
+    echo "Warning: /quit was sent but resume-id not captured." >&2
+    echo "  Attempting emergency capture..." >&2
+    RESUME_ID=$(tmux capture-pane -t "$PANE_TARGET" -p -S -200 2>/dev/null \
+      | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\x1b\][^\x07]*\x07//g' \
+      | grep -F 'Resume with: kiro-cli --resume-id' \
+      | grep -oP '(?<=--resume-id )[a-zA-Z0-9_.][a-zA-Z0-9_.-]*' \
+      | tail -1 || true)
+    if [ -n "$RESUME_ID" ]; then
+      echo "  Captured: $RESUME_ID — writing to workspace.json" >&2
+      # Best-effort write under lock
+      flock 9
+      python3 - "$WORKSPACE" "$LABEL" "$RESUME_ID" << 'PYEOF'
+import json, sys, os, tempfile
+ws_path, label, resume_id = sys.argv[1:4]
+with open(ws_path) as f:
+    ws = json.load(f)
+for w in ws["windows"]:
+    if w.get("label") == label:
+        w["parked"] = True
+        w["resume_id"] = resume_id
+        break
+else:
+    print(f"Error: label '{label}' not found in workspace.json", file=sys.stderr)
+    sys.exit(1)
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(ws_path), suffix=".tmp")
+try:
+    with os.fdopen(fd, "w") as f:
+        json.dump(ws, f, indent=2)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.rename(tmp, ws_path)
+except Exception:
+    try: os.unlink(tmp)
+    except OSError: pass
+    raise
+PYEOF
+      flock -u 9
+      echo "  Written. Window left in place — kill manually if needed." >&2
+    else
+      echo "  FAILED — check: tmux capture-pane -t $PANE_TARGET -p -S -200 | grep resume-id" >&2
+    fi
+  fi
+  exit 130
+}
+trap _emergency_capture INT TERM
+
+# --- Send /quit (clear prompt text first in case user typed partial input) ---
+tmux send-keys -t "$PANE_TARGET" C-u
+sleep 0.1
+tmux send-keys -t "$PANE_TARGET" '/quit' Enter
+QUIT_SENT=1
+
+# --- Wait for kiro-cli to exit (up to 10s) ---
+for i in $(seq 1 20); do
+  sleep 0.5
+  PANE_CHECK=$(tmux capture-pane -t "$PANE_TARGET" -p -S -10 2>/dev/null || true)
+  if echo "$PANE_CHECK" | grep -qF 'Resume with: kiro-cli --resume-id'; then
+    RESUME_ID=$(echo "$PANE_CHECK" \
+      | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\x1b\][^\x07]*\x07//g' \
+      | grep -oP '(?<=--resume-id )[a-zA-Z0-9_.][a-zA-Z0-9_.-]*' \
+      | tail -1 || true)
+    break
+  fi
+  if echo "$PANE_CHECK" | grep -qE '❯|\$\s*$|dev-dsk.*%'; then
+    break
+  fi
+done
+
+# --- Validate resume-id ---
+if [ -z "${RESUME_ID:-}" ]; then
+  PANE_OUTPUT=$(tmux capture-pane -t "$PANE_TARGET" -p -S -200 2>/dev/null || true)
+  RESUME_ID=$(echo "$PANE_OUTPUT" \
+    | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\x1b\][^\x07]*\x07//g' \
+    | grep -F 'Resume with: kiro-cli --resume-id' \
+    | grep -oP '(?<=--resume-id )[a-zA-Z0-9_.][a-zA-Z0-9_.-]*' \
+    | tail -1 || true)
+fi
+
+if [ -z "$RESUME_ID" ]; then
+  echo "Error: could not capture resume-id for '$LABEL'." >&2
+  echo "  Window left in place for investigation." >&2
+  echo "  Check: tmux capture-pane -t $PANE_TARGET -p -S -200 | grep resume-id" >&2
+  exit 1
+fi
+
+# Clear trap — resume-id captured successfully
+trap - INT TERM
+
+# ============================================================
+# PHASE 3: Write workspace.json + cleanup (under lock)
+# ============================================================
+flock 9
+
+# Re-resolve index inside lock (may have shifted during phase 2)
+# Always resolve by LABEL, even if TARGET was numeric — the index may have
+# shifted due to auto-close + renumber during /quit.
+IDX=$(tmux list-windows -t "$SESSION" -F '#{window_index} #{window_name}' \
+  | awk -v name="$LABEL" '$2 == name {print $1; exit}')
+if [ -z "$IDX" ]; then
+  echo "Warning: window '$LABEL' no longer exists (may have auto-closed)" >&2
+  # Still write workspace.json — the resume-id is the important artifact
+  IDX=""
+fi
+
+# --- Update workspace.json: set parked fields (atomic write) ---
+python3 - "$WORKSPACE" "$LABEL" "$RESUME_ID" << 'PYEOF'
+import json, sys, os, tempfile
+
+ws_path, label, resume_id = sys.argv[1:4]
+
+with open(ws_path) as f:
+    ws = json.load(f)
+
+found = False
+for w in ws["windows"]:
+    if w.get("label") == label:
+        w["parked"] = True
+        w["resume_id"] = resume_id
+        found = True
+        break
+
+if not found:
+    print(f"Error: label '{label}' not found in workspace.json", file=sys.stderr)
+    sys.exit(1)
+
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(ws_path), suffix=".tmp")
+try:
+    with os.fdopen(fd, "w") as f:
+        json.dump(ws, f, indent=2)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.rename(tmp, ws_path)
+except Exception:
+    try: os.unlink(tmp)
+    except OSError: pass
+    raise
+PYEOF
+
+# --- Kill remaining processes in the pane (defense-in-depth) ---
+if [ -n "${IDX:-}" ]; then
+  _PANE_PID=$(tmux list-panes -t "$PANE_TARGET" -F '#{pane_pid}' 2>/dev/null || true)
+  if [ -n "$_PANE_PID" ] && [[ "$_PANE_PID" =~ ^[0-9]+$ ]] && [ "$_PANE_PID" != "$$" ]; then
+    _ALL_PIDS="$_PANE_PID"
+    _QUEUE="$_PANE_PID"
+    while [ -n "$_QUEUE" ]; do
+      _NEXT=""
+      for _pid in $_QUEUE; do
+        _CHILDREN=$(pgrep -P "$_pid" 2>/dev/null | tr '\n' ' ' || true)
+        if [ -n "$_CHILDREN" ]; then
+          _ALL_PIDS="$_ALL_PIDS $_CHILDREN"
+          _NEXT="$_NEXT $_CHILDREN"
+        fi
+      done
+      _QUEUE="$_NEXT"
+    done
+    echo "$_ALL_PIDS" | tr ' ' '\n' | xargs -r kill -TERM 2>/dev/null || true
+    sleep 1
+    for _dpid in $_ALL_PIDS; do
+      kill -0 "$_dpid" 2>/dev/null && kill -9 "$_dpid" 2>/dev/null || true
+    done
+  fi
+
+  # --- Kill the tmux window ---
+  tmux kill-window -t "$SESSION:=$LABEL" 2>/dev/null || true
+fi
+
+# --- Renumber to close gaps ---
+tmux move-window -r -t "$SESSION" 2>/dev/null || true
+
+# --- Clear stale bell state (renumbering shifts indices) ---
+BELL_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/tmux-bell"
+if [ -d "$BELL_STATE" ] && [ ! -L "$BELL_STATE" ]; then
+  rm -f "$BELL_STATE"/pending-* 2>/dev/null || true
+fi
+
+# --- Release lock ---
+flock -u 9
+
+echo "Parked $LABEL (resume_id=$RESUME_ID)"

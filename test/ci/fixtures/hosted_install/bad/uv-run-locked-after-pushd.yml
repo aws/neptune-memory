@@ -1,0 +1,10 @@
+# T144 fix-forward fixture: uv run --locked after pushd syncs sub/uv.lock first
+name: uv-run-locked-after-pushd
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          pushd sub
+          uv run --locked pytest

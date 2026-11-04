@@ -1,0 +1,2179 @@
+#!/usr/bin/env python3
+"""Ontology induction utilities — deterministic processing for harvest Procedures.
+
+Subcommands:
+    discover        Scan directories for documents and produce a deduped manifest
+    extract-parse   Parse LLM extraction output into structured JSON
+    assemble        Convert parsed JSON into OWL 2 QL Turtle
+    validate        Check Turtle for parse validity + QL profile compliance
+    align-apply     Apply alignment actions to Turtle files
+    unify           Merge per-document Turtle files into a unified ontology
+
+Usage:
+    bin/onto-induction discover --source-dirs /path/to/repo --glob "**/*.md" --output manifest.json
+    bin/onto-induction extract-parse --input raw.txt --output parsed.json
+    bin/onto-induction assemble --input parsed.json --output result.ttl [--source docname] [--namespace URI]
+    bin/onto-induction validate --input result.ttl [--json]
+    bin/onto-induction align-apply --alignment report.json --input a.ttl b.ttl --output aligned.ttl
+    bin/onto-induction unify --input a.ttl b.ttl --output unified.ttl [--alignment report.json]
+
+Exit codes:
+    0  Success
+    1  Processing failure (parse error, invalid input, validation failure)
+    2  Environment error (missing rdflib, ROBOT unavailable when requested)
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import atexit
+
+# ── Orphan temp file cleanup ────────────────────────────
+# When TaskCancel sends SIGTERM, Python's default handler terminates the
+# process *without* running atexit handlers.  We install a SIGTERM handler
+# that raises SystemExit so atexit handlers fire.  Track active temp files
+# so they are cleaned up on exit even if SIGTERM arrives during a
+# C-extension call (rdflib serialize) that defers Python signal delivery.
+import signal
+
+_active_temp_files: set = set()
+
+
+def _sigterm_handler(signum, frame):
+    """Convert SIGTERM into SystemExit so atexit handlers run."""
+    raise SystemExit(128 + signum)
+
+
+# Only install SIGTERM handler when running as a CLI tool, not when imported
+# by test runners via exec_module().
+if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, _sigterm_handler)
+
+
+def _cleanup_temps():
+    """Remove any tracked temp files on process exit."""
+    for p in list(_active_temp_files):
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
+
+
+atexit.register(_cleanup_temps)
+
+# ── Lazy rdflib import ────────────────────────────────────────────────
+# rdflib is loaded lazily to avoid sys.exit(2) at module level, which
+# would abort test runners that import via SourceFileLoader.exec_module().
+
+rdflib = None
+Graph = Namespace = URIRef = Literal = RDF = RDFS = OWL = None
+
+
+def _ensure_rdflib():
+    """Import rdflib on first use; abort with exit 2 if missing."""
+    global rdflib, Graph, Namespace, URIRef, Literal, RDF, RDFS, OWL
+    if rdflib is not None:
+        return
+    try:
+        import rdflib as _rdflib
+        rdflib = _rdflib
+        from rdflib import Graph as _G, Namespace as _N, URIRef as _U, Literal as _L
+        from rdflib import RDF as _RDF, RDFS as _RDFS, OWL as _OWL
+        Graph, Namespace, URIRef, Literal = _G, _N, _U, _L
+        RDF, RDFS, OWL = _RDF, _RDFS, _OWL
+    except ImportError:
+        print("rdflib not installed. Install with: pip install neptune-memory[ontology]",
+              file=sys.stderr)
+        sys.exit(2)
+
+# ── Constants ────────────────────────────────────────────────────────
+
+DEFAULT_NAMESPACE = "http://example.org/ibis-induced#"
+
+# IRI-safe characters for namespace validation
+_NAMESPACE_RE = re.compile(r'^https?://[A-Za-z0-9._~:/?#\[\]@!$&\'()*+,;=%-]+[#/]$')
+
+
+def _validate_namespace(ns: str) -> str:
+    """Validate and normalize a namespace IRI. Must end with # or /.
+
+    Rejects characters that could inject Turtle syntax (>, newlines, etc.)."""
+    ns = ns.strip()
+    if not ns.endswith('#') and not ns.endswith('/'):
+        ns += '#'
+    if not _NAMESPACE_RE.match(ns):
+        raise ValueError(f"Invalid namespace IRI: {ns}")
+    return ns
+
+PREFIXES_TEMPLATE = """@prefix ind: <{namespace}> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+"""
+
+NONE_VALS = {'none', 'n/a', 'na', '', '-'}
+
+# OWL/RDFS top-class names that should be treated as "no superclass".
+# When LLMs output these as a superclass, we must NOT emit rdfs:subClassOf
+# and must NOT auto-declare them as local ind: classes.
+TOP_CLASS_VALS = {
+    'owl:thing', 'thing', 'owl_thing', 'rdfs:resource', 'resource',
+    'owl:class',   # Sometimes LLMs confuse type declaration with superclass
+}
+
+# OWL 2 QL allowed datatypes
+QL_DATATYPES = {'xsd:string', 'xsd:integer', 'xsd:decimal', 'xsd:dateTime',
+                'xsd:float', 'xsd:double', 'xsd:nonNegativeInteger',
+                'xsd:positiveInteger', 'xsd:long', 'xsd:int', 'xsd:short',
+                'xsd:byte', 'xsd:anyURI', 'rdfs:Literal'}
+
+# ── XSD type mapping (ported from document_pipeline.py) ──────────────
+# Maps both prefixed ("xsd:string") and bare ("string") type names to
+# OWL 2 QL-safe Turtle prefixed names.  boolean→integer and float/double→
+# decimal per W3C OWL 2 Profiles §8.2.  Unknown types default to xsd:string.
+_XSD_MAP = {
+    "xsd:string": "xsd:string", "xsd:integer": "xsd:integer",
+    "xsd:boolean": "xsd:integer",        # QL: boolean→integer
+    "xsd:dateTime": "xsd:dateTime", "xsd:decimal": "xsd:decimal",
+    "xsd:float": "xsd:decimal",           # QL: float→decimal
+    "xsd:double": "xsd:decimal",          # QL: double→decimal
+    "xsd:long": "xsd:long", "xsd:anyURI": "xsd:anyURI",
+    "xsd:int": "xsd:int", "xsd:short": "xsd:short",
+    "xsd:byte": "xsd:byte",
+    "xsd:nonNegativeInteger": "xsd:nonNegativeInteger",
+    "xsd:positiveInteger": "xsd:positiveInteger",
+    "xsd:date": "xsd:dateTime",           # QL: date→dateTime
+    # Bare-name mappings: LLMs often omit the xsd: prefix
+    "string": "xsd:string", "integer": "xsd:integer",
+    "boolean": "xsd:integer",             # QL: boolean→integer
+    "dateTime": "xsd:dateTime", "float": "xsd:decimal",
+    "double": "xsd:decimal", "decimal": "xsd:decimal",
+    "long": "xsd:long", "anyURI": "xsd:anyURI",
+    "int": "xsd:int", "short": "xsd:short", "byte": "xsd:byte",
+    "nonNegativeInteger": "xsd:nonNegativeInteger",
+    "positiveInteger": "xsd:positiveInteger",
+    "date": "xsd:dateTime",               # Common LLM output; map to dateTime
+}
+
+
+def _xsd_uri(s: str) -> str:
+    """Resolve a type name to a QL-safe Turtle prefixed XSD datatype.
+
+    Accepts both prefixed ("xsd:string") and bare ("string") names.
+    Unknown values default to xsd:string (safe fallback for LLM output).
+    """
+    return _XSD_MAP_LC.get(s.strip().lower(), "xsd:string") if s else "xsd:string"
+
+
+# Pre-compute lowercase keys for case-insensitive lookup
+_XSD_MAP_LC = {k.lower(): v for k, v in _XSD_MAP.items()}
+
+
+def _is_object_type(raw_type: str) -> bool:
+    """Determine if a raw type string denotes owl:ObjectProperty.
+
+    Trust the LLM's declared type unconditionally — normalize all common
+    variants.  Returns True for object-property indicators,
+    False for everything else (datatype default).
+
+    Accepted object forms (case-insensitive):
+        object, objectproperty, owl:objectproperty
+    """
+    t = raw_type.strip().lower()
+    return t in ('object', 'objectproperty', 'owl:objectproperty')
+
+
+# ── PN_LOCAL validation ─────────────────────────────────
+# W3C Turtle §6.4: PN_LOCAL allows [A-Za-z0-9_] plus some extended chars.
+# We use a conservative pattern: alphanumeric + underscore + hyphen + dot.
+# Trailing dots/hyphens are invalid per the grammar (PN_LOCAL_ESC / PN_CHARS).
+_PN_LOCAL_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_.\-]*[A-Za-z0-9_]$|^[A-Za-z_]$')
+
+
+def _sanitize_pn_local(name: str) -> str:
+    """Validate/sanitize a name for use as a Turtle PN_LOCAL.
+
+    Returns the name unchanged if valid, or an underscore-sanitized form.
+    Invalid characters are replaced with underscores — note that distinct
+    source names differing only in invalid characters will collapse to the
+    same PN_LOCAL (e.g., "Foo Bar", "Foo/Bar" → Foo_Bar).
+    Rejects empty names by returning empty string.
+    """
+    if not name or _is_none(name):
+        return ''
+    name = name.strip()
+    if _PN_LOCAL_RE.match(name):
+        return name
+    # Sanitize: replace invalid chars with underscore
+    sanitized = re.sub(r'[^A-Za-z0-9_.\-]', '_', name)
+    # Ensure starts with letter or underscore
+    if sanitized and sanitized[0].isdigit():
+        sanitized = '_' + sanitized
+    # Strip leading/trailing dots/hyphens (invalid in PN_LOCAL start/end)
+    sanitized = sanitized.strip('.-')
+    return sanitized if sanitized else ''
+
+
+# ── Core functions (ported from onto-workbench extract_tsv.py) ───────
+
+def _is_none(val: str) -> bool:
+    """Check if value represents 'no value'."""
+    return val.strip().lower() in NONE_VALS
+
+
+def _is_top_class(val: str) -> bool:
+    """Check if value represents an OWL/RDFS top class.
+
+    These should be treated as "no superclass" — emitting rdfs:subClassOf
+    for them creates a spurious local class (e.g. ind:owl_Thing, ind:Thing)
+    instead of recognizing owl:Thing as the built-in OWL top class.
+    """
+    return val.strip().lower() in TOP_CLASS_VALS
+
+
+def detect_doc_prefixes(entity_names: list[str]) -> set:
+    """Auto-detect document-derived prefixes from a list of entity local names.
+
+    A prefix is detected when:
+    - It matches the pattern: one or more lowercase chars followed by underscore
+      (the standard document prefix pattern prefix_EntityName).
+    - More than 50% of the entities in the list share the same prefix.
+
+    The >50% threshold is what distinguishes a document-derived prefix from
+    coincidental underscore usage.  Both CamelCase (cryptix_License) and
+    camelCase (cryptix_hasLicense) remainders count, since OWL properties
+    often use lowerCamelCase.
+
+    Returns a set of detected prefix strings (without the trailing underscore).
+
+    Examples:
+        ['cryptix_Damage', 'cryptix_hasLicense', 'cryptix_Org'] → {'cryptix'}
+        ['asm_License', 'asm_Damage']                            → {'asm'}
+        ['write_ahead_log', 'log_entry', 'WAL']                  → set()  (no >50% prefix)
+    """
+    if not entity_names:
+        return set()
+
+    from collections import Counter
+    prefix_counts = Counter()
+    total = 0
+    for name in entity_names:
+        if not name or '_' not in name:
+            total += 1
+            continue
+        total += 1
+        idx = name.index('_')
+        prefix = name[:idx]
+        remainder = name[idx + 1:]
+        # Prefix must be all-lowercase, remainder must be non-empty
+        if prefix and prefix.islower() and remainder:
+            prefix_counts[prefix] += 1
+
+    detected = set()
+    for prefix, count in prefix_counts.items():
+        if total > 0 and count / total > 0.5:
+            detected.add(prefix)
+    return detected
+
+
+def strip_doc_prefix(name: str, detected_prefixes: set = None) -> str:
+    """Strip document-derived prefix from a class/property name.
+
+    Two modes of operation:
+    1. If detected_prefixes is provided, strip any prefix in that set
+       regardless of remainder case (handles both CamelCase classes and
+       camelCase properties like cryptix_hasLicense).
+    2. Fallback: if no detected_prefixes, use heuristic — strip prefixes
+       of 1-4 lowercase characters where remainder starts with uppercase
+       (backward-compatible default).
+
+    The prefix must be all lowercase and followed by an underscore.
+
+    Examples:
+        strip_doc_prefix('cryptix_Damage', {'cryptix'})      → 'Damage'
+        strip_doc_prefix('cryptix_hasLicense', {'cryptix'})   → 'hasLicense'
+        strip_doc_prefix('asm_License', {'asm'})              → 'License'
+        strip_doc_prefix('write_ahead_log', {'cryptix'})      → 'write_ahead_log'
+        strip_doc_prefix('WAL', {'cryptix'})                  → 'WAL'
+    """
+    if not name or '_' not in name:
+        return name
+    idx = name.index('_')
+    prefix = name[:idx]
+    remainder = name[idx + 1:]
+
+    if not (prefix.islower() and remainder):
+        return name
+
+    if detected_prefixes is not None:
+        # Strip ONLY if the prefix was detected as a document prefix
+        # When detected_prefixes is provided, skip the length heuristic entirely
+        if prefix in detected_prefixes:
+            return remainder
+        return name
+
+    # Fallback: short prefix heuristic (1-4 chars, CamelCase remainder)
+    if 1 <= len(prefix) <= 4 and remainder[0].isupper():
+        return remainder
+    return name
+
+
+def _ql_safe_range(range_val: str) -> str:
+    """Map non-QL-compliant datatypes to QL-safe equivalents.
+
+    OWL 2 QL (W3C OWL 2 Profiles §8.2) permits only specific XSD datatypes.
+    This function maps known non-QL types and validates against QL_DATATYPES.
+    """
+    if range_val == 'xsd:boolean':
+        return 'xsd:integer'
+    if range_val == 'xsd:float':
+        return 'xsd:decimal'
+    if range_val == 'xsd:double':
+        return 'xsd:decimal'
+    # Validate against QL allowlist; unmapped types get a warning on stderr
+    if range_val.startswith('xsd:') or range_val.startswith('rdfs:'):
+        if range_val not in QL_DATATYPES:
+            print(f"Warning: datatype {range_val} not in OWL 2 QL profile, "
+                  f"mapping to xsd:string", file=sys.stderr)
+            return 'xsd:string'
+    return range_val
+
+
+def escape_turtle(s: str) -> str:
+    """Escape a string for use in a Turtle literal.
+
+    Handles all ECHAR characters per W3C Turtle §6.4: \\, ", \n, \r, \t.
+    """
+    return (s.replace('\\', '\\\\')
+             .replace('"', '\\"')
+             .replace('\n', ' ')
+             .replace('\r', ' ')
+             .replace('\t', ' '))
+
+
+def _is_property_type(val: str) -> bool:
+    """Check if value is a property type indicator, not a valid superclass name.
+
+    When LLM output places property rows in the class section, parts[1]
+    (which the class parser reads as 'superclass') will be a property type
+    like 'object' or 'datatype'.  Real superclass names are class names
+    (PascalCase identifiers), never these OWL property-type keywords.
+    """
+    return val.strip().lower() in (
+        'object', 'datatype', 'owl:objectproperty', 'owl:datatypeproperty',
+    )
+
+
+def _is_camel_case(name: str) -> bool:
+    """Check if a name is camelCase (starts with lowercase letter).
+
+    Property names in OWL conventions are camelCase (hasLicense, startTime),
+    while class names are PascalCase (Transaction, ReadTransaction).
+    """
+    return bool(name) and name[0].islower() and name[0].isalpha()
+
+
+def parse_tables(raw: str) -> tuple[list[dict], list[dict]]:
+    """Parse two pipe-separated tables from LLM output.
+
+    Returns (classes, properties) where each is a list of dicts.
+
+    Includes content-based validation to detect property rows
+    that the LLM misplaced in the class section.  Two heuristics:
+
+    1. Inline: if the 'superclass' field is a property type indicator
+       ('object', 'datatype'), reclassify immediately as a property.
+    2. Post-parse: camelCase names in the class list whose 'superclass'
+       matches property type patterns are reclassified as properties.
+    """
+    raw = re.sub(r'```\w*', '', raw).strip()
+
+    lines = raw.split('\n')
+    classes, props = [], []
+    current = None
+
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        lower = line.lower()
+        # Detect table headers — normalize by stripping spaces around pipes
+        # so that "| class | superclass |" matches the same as "class|superclass"
+        lower_cells = [c.strip() for c in lower.split('|')]
+        # Strip empty edge cells from markdown-framed headers: |class|superclass| → ['class', 'superclass']
+        while lower_cells and lower_cells[0] == '':
+            lower_cells = lower_cells[1:]
+        while lower_cells and lower_cells[-1] == '':
+            lower_cells = lower_cells[:-1]
+        lower_joined = '|'.join(lower_cells)
+        if 'class' in lower_cells and 'superclass' in lower_cells:
+            current = 'classes'
+            continue
+        if 'property' in lower_cells and 'type' in lower_cells and 'domain' in lower_cells:
+            current = 'props'
+            continue
+        if line.startswith('#') or line.startswith('TABLE'):
+            continue
+
+        parts = [p.strip() for p in line.split('|')]
+        # Strip empty edge cells from markdown-framed tables: |A|B|C| → ['', 'A', 'B', 'C', '']
+        while parts and parts[0] == '':
+            parts = parts[1:]
+        while parts and parts[-1] == '':
+            parts = parts[:-1]
+        # Skip markdown table separator rows like |---|---|---|
+        if all(re.match(r'^[:\-\s]*$', p) for p in parts):
+            continue
+        if current == 'classes' and len(parts) >= 3:
+            # ── Content-based reclassification ──────────
+            # Heuristic 1: if parts[1] (superclass position) is a property
+            # type indicator ('object', 'datatype'), this is a misplaced
+            # property row.  Reclassify with correct field mapping:
+            #   parts[0]=name, parts[1]=type, parts[2]=domain, parts[3]=range
+            if len(parts) >= 4 and _is_property_type(parts[1]):
+                prop = {
+                    'property': parts[0],
+                    'type': parts[1].lower(),
+                    'domain': parts[2] if len(parts) > 2 else '',
+                    'range': parts[3] if len(parts) > 3 else '',
+                    'label': parts[4] if len(parts) > 4 else parts[0],
+                    'comment': parts[5] if len(parts) > 5 else ''
+                }
+                if prop['property'] and prop['property'].lower() != 'property':
+                    props.append(prop)
+                continue
+
+            cls = {
+                'class': parts[0],
+                'superclass': parts[1] if len(parts) > 1 and parts[1].upper() != 'NONE' else '',
+                'label': parts[2] if len(parts) > 2 else parts[0],
+                'comment': parts[3] if len(parts) > 3 else '',
+            }
+            # Parse optional 5th column: kind (class|individual)
+            # Supports both 4-col legacy format and 5-col BFO-grounded format
+            if len(parts) > 4 and parts[4].strip().lower() in ('individual', 'instance', 'named_individual'):
+                cls['kind'] = 'individual'
+            elif len(parts) > 4 and parts[4].strip().lower() in ('class', 'category', 'type'):
+                cls['kind'] = 'class'
+            # else: no 'kind' key → heuristic fallback in _demote_instances
+            if cls['class'] and cls['class'].lower() != 'class':
+                classes.append(cls)
+        elif current == 'props' and len(parts) >= 3:
+            prop = {
+                'property': parts[0],
+                'type': parts[1].lower() if len(parts) > 1 else 'object',
+                'domain': parts[2] if len(parts) > 2 else '',
+                'range': parts[3] if len(parts) > 3 else '',
+                'label': parts[4] if len(parts) > 4 else parts[0],
+                'comment': parts[5] if len(parts) > 5 else ''
+            }
+            if prop['property'] and prop['property'].lower() != 'property':
+                props.append(prop)
+
+    # ── Post-parse reclassification ────────────────────
+    # Heuristic 2+3: scan classes for camelCase names that look like
+    # properties.  A class with a camelCase name whose 'superclass'
+    # (which would be the property type in a misplaced row) matches
+    # property type patterns gets reclassified.
+    surviving_classes = []
+    for cls in classes:
+        reclassify = False
+        # Heuristic 2: camelCase name + superclass looks like a property type
+        if _is_camel_case(cls['class']) and _is_property_type(cls.get('superclass', '')):
+            reclassify = True
+        if reclassify:
+            prop = {
+                'property': cls['class'],
+                'type': cls.get('superclass', 'object').lower(),
+                'domain': cls.get('label', ''),
+                'range': cls.get('comment', ''),
+                'label': cls['class'],
+                'comment': ''
+            }
+            props.append(prop)
+        else:
+            surviving_classes.append(cls)
+
+    return surviving_classes, props
+
+
+def assemble_turtle(classes: list[dict], props: list[dict], source: str = '',
+                    namespace: str = DEFAULT_NAMESPACE) -> str:
+    """Assemble valid OWL 2 QL Turtle from parsed tables."""
+    _ensure_rdflib()
+
+    prefixes = PREFIXES_TEMPLATE.format(namespace=namespace)
+    lines = [prefixes]
+    lines.append(f'<{namespace.rstrip("#").rstrip("/")}> a owl:Ontology ;')
+    lines.append(f'    rdfs:label "IBIS Induced Ontology" ;')
+    lines.append(f'    rdfs:comment "Induced from: {escape_turtle(source)}" .\n')
+
+    # Collect declared class names for auto-declaration
+    # Per-doc files keep original names; stripping is only done in unify
+    declared = set()
+    for c in classes:
+        safe = _sanitize_pn_local(c['class'])
+        if safe:
+            declared.add(safe)
+
+    # Auto-declare any superclass/domain/range classes not in the table
+    referenced = set()
+    for c in classes:
+        if c['superclass'] and not _is_none(c['superclass']):
+            # Skip top-class values unless they're explicitly declared classes
+            # Skip property-type keywords that leak into class hierarchy
+            safe = _sanitize_pn_local(c['superclass'])
+            if safe and not (_is_top_class(c['superclass']) and safe not in declared) and not _is_property_type(c['superclass']):
+                referenced.add(safe)
+    for p in props:
+        raw_ptype = p.get('type', '').lower()
+        p_is_object = _is_object_type(raw_ptype)
+        if p_is_object and p['range'] and not _is_none(p['range']):
+            safe = _sanitize_pn_local(p['range'])
+            if safe:
+                referenced.add(safe)
+        if p['domain'] and not _is_none(p['domain']):
+            safe = _sanitize_pn_local(p['domain'])
+            if safe:
+                referenced.add(safe)
+    for name in referenced - declared:
+        # Don't auto-declare OWL/RDFS top classes as local classes
+        if _is_top_class(name):
+            continue
+        classes.append({
+            'class': name, 'superclass': '', 'label': name,
+            'comment': 'Auto-declared class (referenced but not extracted).'
+        })
+        declared.add(name)
+
+    # Classes (and NamedIndividuals from kind column)
+    for c in classes:
+        name = _sanitize_pn_local(c['class'])
+        if not name:
+            continue
+        # BFO+CCO grounded: kind=individual → emit as NamedIndividual
+        if c.get('kind') == 'individual':
+            lines.append(f'ind:{name} a owl:NamedIndividual ;')
+            # Add rdf:type of superclass (the individual is an instance of its type)
+            superclass = _sanitize_pn_local(c.get('superclass', ''))
+            if superclass and not (_is_top_class(c.get('superclass', '')) and superclass not in declared):
+                lines.append(f'    a ind:{superclass} ;')
+            lines.append(f'    rdfs:label "{escape_turtle(c["label"])}" ;')
+            lines.append(f'    rdfs:comment "{escape_turtle(c["comment"])}" .\n')
+            continue
+        lines.append(f'ind:{name} a owl:Class ;')
+        superclass = _sanitize_pn_local(c.get('superclass', ''))
+        if superclass and not (_is_top_class(c.get('superclass', '')) and superclass not in declared):
+            lines.append(f'    rdfs:subClassOf ind:{superclass} ;')
+        # If the model explicitly said kind=class, mark it so demotion heuristic skips it
+        if c.get('kind') == 'class':
+            lines.append(f'    ind:bfoGrounded "true"^^xsd:boolean ;')
+        lines.append(f'    rdfs:label "{escape_turtle(c["label"])}" ;')
+        lines.append(f'    rdfs:comment "{escape_turtle(c["comment"])}" .\n')
+
+    # Properties
+    for p in props:
+        name = _sanitize_pn_local(p['property'])
+        if not name:
+            continue
+        # Normalize type: trust p['type'] unconditionally.
+        # Accept all common LLM variants: 'object', 'ObjectProperty',
+        # 'owl:ObjectProperty', etc.  Range MUST NOT influence type decision.
+        raw_type = p.get('type', '')
+        is_object = _is_object_type(raw_type)
+        is_datatype = not is_object  # everything else defaults to datatype
+        ptype = 'owl:ObjectProperty' if is_object else 'owl:DatatypeProperty'
+        lines.append(f'ind:{name} a {ptype} ;')
+        domain = _sanitize_pn_local(p.get('domain', ''))
+        if domain:
+            lines.append(f'    rdfs:domain ind:{domain} ;')
+        if p['range'] and not _is_none(p['range']):
+            if is_datatype:
+                lines.append(f'    rdfs:range {_xsd_uri(p["range"])} ;')
+            elif is_object:
+                range_name = _sanitize_pn_local(p['range'])
+                if range_name and not _is_top_class(p['range']):
+                    lines.append(f'    rdfs:range ind:{range_name} ;')
+        elif is_datatype:
+            # Default to xsd:string when range is missing for datatype properties
+            lines.append(f'    rdfs:range {_xsd_uri("")} ;')
+        lines.append(f'    rdfs:label "{escape_turtle(p["label"])}" ;')
+        lines.append(f'    rdfs:comment "{escape_turtle(p["comment"])}" .\n')
+
+    return '\n'.join(lines)
+
+
+def validate(ttl_path: str, robot: str = None) -> dict:
+    """Validate a Turtle file: parse + profile check via rdflib, optionally ROBOT.
+
+    Args:
+        ttl_path: Path to Turtle file
+        robot: ROBOT invocation method. One of:
+            None — skip ROBOT checks (rdflib only)
+            "docker:IMAGE" — run via Docker (e.g. "docker:hermit-validator")
+            path — local ROBOT binary or wrapper script
+    """
+    _ensure_rdflib()
+    results = {}
+    try:
+        g = rdflib.Graph()
+        g.parse(ttl_path, format='turtle')
+        results['parse_ok'] = True
+        results['triples'] = len(g)
+
+        # Count entities by type
+        results['classes'] = len(set(g.subjects(RDF.type, OWL.Class)))
+        results['object_properties'] = len(set(g.subjects(RDF.type, OWL.ObjectProperty)))
+        results['datatype_properties'] = len(set(g.subjects(RDF.type, OWL.DatatypeProperty)))
+
+        # Advisory checks (do NOT gate exit code)
+        # QL compliance: no owl:Restriction, no owl:intersectionOf, etc.
+        has_restriction = len(set(g.subjects(RDF.type, OWL.Restriction))) > 0
+        has_intersection = len(list(g.triples((None, OWL.intersectionOf, None)))) > 0
+        results['ql_compliant'] = not (has_restriction or has_intersection)
+
+        # All classes labeled?
+        all_labeled = True
+        for cls in g.subjects(RDF.type, OWL.Class):
+            if not list(g.objects(cls, RDFS.label)):
+                all_labeled = False
+                break
+        results['all_labeled'] = all_labeled
+
+        # All properties have domain+range?
+        all_dr = True
+        for prop_type in (OWL.ObjectProperty, OWL.DatatypeProperty):
+            for prop in g.subjects(RDF.type, prop_type):
+                if not list(g.objects(prop, RDFS.domain)) or not list(g.objects(prop, RDFS.range)):
+                    all_dr = False
+                    break
+            if not all_dr:
+                break
+        results['all_have_domain_range'] = all_dr
+
+    except Exception as e:
+        results['parse_ok'] = False
+        results['parse_error'] = str(e)
+
+    # ROBOT validation (OWL profile check + consistency) — optional
+    if robot and results.get('parse_ok'):
+        robot_results = _run_robot(ttl_path, robot)
+        results.update(robot_results)
+
+    return results
+
+
+def _run_robot(ttl_path: str, robot: str) -> dict:
+    """Run ROBOT validate-profile and measure against a Turtle file.
+
+    Args:
+        ttl_path: Absolute path to Turtle file
+        robot: "docker:IMAGE" for Docker invocation, or path to local ROBOT binary
+
+    Returns dict with robot_available, ql_profile_ok, consistency_ok, robot_metrics.
+    """
+    results = {'robot_available': False}
+
+    # Build the command prefix
+    if robot.startswith('docker:'):
+        image = robot[len('docker:'):]
+        # Sanitize Docker image name: allow only alphanumeric, /, -, _, ., :
+        if not re.match(r'^[a-zA-Z0-9/_\-.:]+$', image):
+            results['robot_error'] = f'Invalid Docker image name: {image}'
+            return results
+        # Check if Docker is available
+        try:
+            result = subprocess.run(['docker', 'info'], capture_output=True, timeout=5)
+            if result.returncode != 0:
+                results['robot_error'] = 'Docker daemon not running'
+                return results
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            results['robot_error'] = 'Docker not available'
+            return results
+
+        abs_path = os.path.abspath(ttl_path)
+        abs_dir = os.path.dirname(abs_path)
+        filename = os.path.basename(abs_path)
+        # Use --name for each container so we can kill it on timeout
+        container_base = f'robot-validate-{os.getpid()}'
+        cmd_prefix = ['docker', 'run', '--rm', '-v', f'{abs_dir}:/data:ro']
+        input_ref = f'/data/{filename}'
+        is_docker = True
+    else:
+        # Local ROBOT binary
+        if not os.path.isfile(robot) and not shutil.which(robot):
+            results['robot_error'] = f'ROBOT not found: {robot}'
+            return results
+        cmd_prefix = [robot]
+        input_ref = ttl_path
+        is_docker = False
+        container_base = ''
+
+    results['robot_available'] = True
+
+    def _run_with_timeout(cmd, timeout_secs, container_name=None):
+        """Run a subprocess with timeout, killing Docker container on expiry."""
+        try:
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_secs)
+        except subprocess.TimeoutExpired:
+            if is_docker and container_name:
+                try:
+                    subprocess.run(['docker', 'kill', container_name],
+                                   capture_output=True, timeout=5)
+                except Exception:
+                    pass
+            raise
+
+    # 1. OWL 2 QL profile check
+    ql_container = f'{container_base}-ql' if is_docker else None
+    if is_docker:
+        ql_cmd = ['docker', 'run', '--rm', '--name', ql_container,
+                  '-v', f'{abs_dir}:/data:ro', image,
+                  'validate-profile', '--input', input_ref, '--profile', 'QL']
+    else:
+        ql_cmd = cmd_prefix + ['validate-profile', '--input', input_ref, '--profile', 'QL']
+    try:
+        r = _run_with_timeout(ql_cmd, 60, ql_container)
+        results['ql_profile_ok'] = r.returncode == 0
+        if r.returncode != 0:
+            results['ql_profile_output'] = r.stderr.strip() or r.stdout.strip()
+    except subprocess.TimeoutExpired:
+        results['ql_profile_ok'] = False
+        results['ql_profile_output'] = 'ROBOT timed out (60s)'
+        results['robot_execution_error'] = True
+    except Exception as e:
+        results['ql_profile_ok'] = False
+        results['ql_profile_output'] = str(e)
+        results['robot_execution_error'] = True
+
+    # 2. Consistency check (HermiT reasoner)
+    reason_container = f'{container_base}-reason' if is_docker else None
+    if is_docker:
+        reason_cmd = ['docker', 'run', '--rm', '--name', reason_container,
+                      '-v', f'{abs_dir}:/data:ro', image,
+                      'reason', '--input', input_ref, '--reasoner', 'HermiT']
+    else:
+        reason_cmd = cmd_prefix + ['reason', '--input', input_ref, '--reasoner', 'HermiT']
+    try:
+        r = _run_with_timeout(reason_cmd, 120, reason_container)
+        results['consistency_ok'] = r.returncode == 0
+        if r.returncode != 0:
+            results['consistency_output'] = r.stderr.strip() or r.stdout.strip()
+    except subprocess.TimeoutExpired:
+        results['consistency_ok'] = False
+        results['consistency_output'] = 'HermiT timed out (120s)'
+        results['robot_execution_error'] = True
+    except Exception as e:
+        results['consistency_ok'] = False
+        results['consistency_output'] = str(e)
+        results['robot_execution_error'] = True
+
+    # 3. Metrics
+    metrics_container = f'{container_base}-metrics' if is_docker else None
+    if is_docker:
+        metrics_cmd = ['docker', 'run', '--rm', '--name', metrics_container,
+                       '-v', f'{abs_dir}:/data:ro', image,
+                       'measure', '--input', input_ref, '--metrics', 'all',
+                       '--output', '/dev/stdout']
+    else:
+        metrics_cmd = cmd_prefix + ['measure', '--input', input_ref, '--metrics', 'all',
+                                    '--output', '/dev/stdout']
+    try:
+        r = _run_with_timeout(metrics_cmd, 60, metrics_container)
+        if r.returncode == 0:
+            metrics = {}
+            for line in r.stdout.split('\n'):
+                parts = line.split('\t')
+                if len(parts) >= 2 and parts[0] in (
+                    'class_count', 'obj_property_count', 'dataproperty_count',
+                    'logical_axiom_count', 'individual_count'
+                ):
+                    metrics[parts[0]] = parts[1]
+            results['robot_metrics'] = metrics
+    except (subprocess.TimeoutExpired, Exception):
+        pass  # Metrics are advisory
+
+    return results
+
+
+def apply_alignment(alignment_path: str, input_paths: list[str], output_path: str) -> dict:
+    """Apply alignment actions to one or more Turtle files.
+
+    Reads alignment report (collisions + near_misses) and applies:
+    - HOMONYM split: create domain-prefixed subclasses
+    - EQUIVALENT merge: add owl:equivalentClass / owl:equivalentProperty
+    - SKIP: no action
+
+    Returns stats dict.
+    """
+    _ensure_rdflib()
+    with open(alignment_path) as f:
+        report = json.load(f)
+
+    # Load and merge all input graphs
+    g = Graph()
+    for path in input_paths:
+        g.parse(path, format='turtle')
+    initial_count = len(g)
+
+    stats = {
+        'initial_triples': initial_count,
+        'splits': 0,
+        'merges': 0,
+        'skips': 0,
+    }
+
+    # Detect namespace from the first input file
+    # Look for ind: prefix binding or use default
+    ns_str = DEFAULT_NAMESPACE
+    for path in input_paths:
+        with open(path) as f:
+            for line in f:
+                m = re.match(r'@prefix\s+ind:\s+<([^>]+)>', line)
+                if m:
+                    ns_str = m.group(1)
+                    break
+            if ns_str != DEFAULT_NAMESPACE:
+                break
+    NS = Namespace(ns_str)
+
+    # Process collisions
+    for collision in report.get('collisions', []):
+        action = collision.get('action', '').lower()
+        name = collision.get('name', '')
+        classification = collision.get('classification', '')
+
+        if action == 'skip' or not name:
+            stats['skips'] += 1
+            continue
+
+        if classification == 'HOMONYM' and action == 'split':
+            domains = collision.get('domains', [])
+            old_uri = NS[name]
+            # Create domain-prefixed copies as subclasses
+            split_uris = []
+            for domain in domains:
+                prefix = domain.replace('-', '_')
+                new_uri = NS[f'{prefix}_{name}']
+                split_uris.append((new_uri, domain))
+                # Copy type (include DatatypeProperty branch)
+                split_done = False
+                if (old_uri, RDF.type, OWL.Class) in g:
+                    g.add((new_uri, RDF.type, OWL.Class))
+                    g.add((new_uri, RDFS.subClassOf, old_uri))
+                    split_done = True
+                elif (old_uri, RDF.type, OWL.ObjectProperty) in g:
+                    g.add((new_uri, RDF.type, OWL.ObjectProperty))
+                    g.add((new_uri, RDFS.subPropertyOf, old_uri))
+                    split_done = True
+                elif (old_uri, RDF.type, OWL.DatatypeProperty) in g:
+                    g.add((new_uri, RDF.type, OWL.DatatypeProperty))
+                    g.add((new_uri, RDFS.subPropertyOf, old_uri))
+                    split_done = True
+                # Copy label with domain suffix (only if type was matched)
+                if split_done:
+                    for label in g.objects(old_uri, RDFS.label):
+                        g.add((new_uri, RDFS.label,
+                               Literal(f"{label} ({prefix} domain)")))
+                    stats['splits'] += 1
+            # Re-point domain/range references from properties whose
+            # provenance (rdfs:isDefinedBy) matches a split domain to
+            # the domain-specific subclass.
+            if split_uris and (old_uri, RDF.type, OWL.Class) in g:
+                for prop_s, prop_p, prop_o in list(g.triples((None, RDFS.domain, old_uri))):
+                    prov = list(g.objects(prop_s, RDFS.isDefinedBy))
+                    prov_str = str(prov[0]).lower() if prov else ''
+                    for new_uri, domain in split_uris:
+                        if domain.lower() in prov_str:
+                            g.remove((prop_s, RDFS.domain, old_uri))
+                            g.add((prop_s, RDFS.domain, new_uri))
+                            break
+                for prop_s, prop_p, prop_o in list(g.triples((None, RDFS.range, old_uri))):
+                    prov = list(g.objects(prop_s, RDFS.isDefinedBy))
+                    prov_str = str(prov[0]).lower() if prov else ''
+                    for new_uri, domain in split_uris:
+                        if domain.lower() in prov_str:
+                            g.remove((prop_s, RDFS.range, old_uri))
+                            g.add((prop_s, RDFS.range, new_uri))
+                            break
+        else:
+            # Non-HOMONYM/split collision — warn
+            stats.setdefault('skips_unhandled', 0)
+            stats['skips_unhandled'] += 1
+            print(f"Warning: skipped collision classification={classification!r} action={action!r} "
+                  f"for {name}", file=sys.stderr)
+
+    # Process near-misses
+    for nm in report.get('near_misses', []):
+        action = nm.get('action', '').lower()
+        classification = nm.get('classification', '')
+
+        if action == 'skip' or action == '':
+            stats['skips'] += 1
+            continue
+
+        entity_a = nm.get('entity_a', '')
+        entity_b = nm.get('entity_b', '')
+        # Strip prefix if present (e.g. "ind:WAL" → "WAL")
+        a_local = entity_a.split(':')[-1] if ':' in entity_a else entity_a
+        b_local = entity_b.split(':')[-1] if ':' in entity_b else entity_b
+        a_uri = NS[a_local]
+        b_uri = NS[b_local]
+
+        if action == 'merge' and classification == 'EQUIVALENT':
+            # Add equivalentClass or equivalentProperty — both directions
+            # for non-reasoning consumers.
+            # Guard: require BOTH entities exist in graph
+            a_exists = any(g.triples((a_uri, RDF.type, None)))
+            b_exists = any(g.triples((b_uri, RDF.type, None)))
+            if not (a_exists and b_exists):
+                stats['skips'] += 1
+                continue
+            if (a_uri, RDF.type, OWL.Class) in g or (b_uri, RDF.type, OWL.Class) in g:
+                g.add((a_uri, OWL.equivalentClass, b_uri))
+                g.add((b_uri, OWL.equivalentClass, a_uri))
+            else:
+                g.add((a_uri, OWL.equivalentProperty, b_uri))
+                g.add((b_uri, OWL.equivalentProperty, a_uri))
+            stats['merges'] += 1
+
+        elif action in ('seealso', 'related'):
+            # Guard: require both entities exist in graph
+            a_exists = any(g.triples((a_uri, RDF.type, None)))
+            b_exists = any(g.triples((b_uri, RDF.type, None)))
+            if not (a_exists and b_exists):
+                stats['skips'] += 1
+                continue
+            g.add((a_uri, RDFS.seeAlso, b_uri))
+            g.add((b_uri, RDFS.seeAlso, a_uri))
+
+        elif action == 'hierarchy':
+            # Guard: require both entities exist in graph
+            a_exists = any(g.triples((a_uri, RDF.type, None)))
+            b_exists = any(g.triples((b_uri, RDF.type, None)))
+            if not (a_exists and b_exists):
+                stats['skips'] += 1
+                continue
+            # Use subPropertyOf for properties, subClassOf for classes
+            if any(g.triples((b_uri, RDF.type, OWL.ObjectProperty))) or \
+               any(g.triples((b_uri, RDF.type, OWL.DatatypeProperty))):
+                g.add((b_uri, RDFS.subPropertyOf, a_uri))
+            else:
+                g.add((b_uri, RDFS.subClassOf, a_uri))
+        else:
+            # Unhandled action or merge without EQUIVALENT — warn
+            stats.setdefault('skips_unhandled', 0)
+            stats['skips_unhandled'] += 1
+            print(f"Warning: skipped near-miss action={action!r} classification={classification!r} "
+                  f"for {entity_a} / {entity_b}", file=sys.stderr)
+
+    stats['final_triples'] = len(g)
+
+    # Write output — atomic write via temp-then-rename with fsync for durability
+    outdir = os.path.dirname(os.path.abspath(output_path))
+    os.makedirs(outdir, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(suffix='.ttl', dir=outdir)
+    _active_temp_files.add(tmp_path)
+    try:
+        os.close(fd)
+        g.serialize(tmp_path, format='turtle')
+        # fsync to ensure data is on disk before rename (POSIX durability)
+        with open(tmp_path, 'rb') as f:
+            os.fsync(f.fileno())
+        os.rename(tmp_path, output_path)
+        _active_temp_files.discard(tmp_path)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+    return stats
+
+
+def discover(source_dirs: list[str], file_glob: str = "**/*.md",
+             min_size: int = 1024, exclude: list[str] = None) -> dict:
+    """Discover and deduplicate documents from source directories.
+
+    Port of batch_pipeline.py:discover_and_dedup().
+
+    Returns dict with 'files' list and 'stats'.
+    """
+    import glob as globmod
+    import hashlib
+
+    _DEFAULT_EXCLUDES = {".git", "node_modules", ".repo", "__pycache__", "build"}
+    exclude_patterns = _DEFAULT_EXCLUDES | set(exclude or [])
+    files = []
+    for src_dir in source_dirs:
+        repo = os.path.basename(os.path.abspath(src_dir))
+        for f in sorted(globmod.glob(os.path.join(src_dir, file_glob), recursive=True)):
+            # Use path relative to src_dir for exclude matching — don't match
+            # ancestor directories of src_dir itself
+            rel = os.path.relpath(f, src_dir)
+            parts = rel.replace(os.sep, '/').split('/')
+            if any(ex in parts for ex in exclude_patterns):
+                continue
+            try:
+                size = os.path.getsize(f)
+            except OSError:
+                continue
+            if size < min_size:
+                continue
+            files.append({"path": os.path.abspath(f), "repo": repo, "size": size})
+
+    # Dedup by SHA-256 content hash
+    seen = {}
+    unique = []
+    for f in files:
+        try:
+            with open(f["path"], "rb") as fh:
+                sha = hashlib.sha256()
+                for chunk in iter(lambda: fh.read(65536), b''):
+                    sha.update(chunk)
+                h = sha.hexdigest()
+        except OSError:
+            continue
+        if h not in seen:
+            seen[h] = f["path"]
+            f["hash"] = h
+            unique.append(f)
+
+    return {
+        "files": unique,
+        "stats": {
+            "found": len(files),
+            "unique": len(unique),
+            "deduped": len(files) - len(unique),
+        }
+    }
+
+
+def unify(input_paths: list[str], alignment_path: str = None,
+          namespace: str = DEFAULT_NAMESPACE, max_files: int = 1000) -> tuple:
+    """Merge multiple per-document Turtle files into a unified ontology.
+
+    Port of alignment_pipeline.py:build_unified_ontology() + merge.py.
+
+    Steps:
+    1. Parse all input files into concept dicts (class name → instances)
+    2. Dedup classes by name (pick best label/comment by length)
+    3. Resolve property type conflicts by majority vote
+    4. Apply alignment actions if report provided
+    5. Auto-declare classes referenced in domain/range but not defined
+    6. Add provenance annotations
+
+    Returns (rdflib.Graph, stats_dict).
+    """
+    _ensure_rdflib()
+    from collections import Counter, defaultdict
+
+    NS = Namespace(namespace)
+    g = Graph()
+    g.bind("ind", NS)
+    g.bind("owl", OWL)
+    g.bind("rdfs", RDFS)
+
+    # Ontology declaration
+    ont = URIRef(namespace.rstrip("#").rstrip("/"))
+    g.add((ont, RDF.type, OWL.Ontology))
+    g.add((ont, RDFS.label, Literal("Unified Induced Ontology")))
+
+    # Parse all input files and collect concepts by name
+    class_instances = defaultdict(list)  # name → [{label, comment, superclass, repo, source}]
+    prop_instances = defaultdict(list)   # name → [{label, type, domain, range, repo}]
+    individual_instances = defaultdict(list)  # name → [{label, comment, class_types, repo}]
+
+    # ── Prefix detection pass ──────────────────────────────
+    # Scan each input file for document-derived prefixes.  A prefix is any
+    # lowercase string followed by _CamelCase that appears in >50% of a
+    # file's entities.  The union of all per-file prefixes is used during
+    # normalization below so that prefixes like "cryptix_" (7 chars) are
+    # stripped just like "asm_" (3 chars).
+    # ── OOM backstop ──────────────────────────────────────
+    # On the no-swap shared machine, uncontrolled memory
+    # accumulation triggers the OOM killer.  Refuse to process more than
+    # max_files without an explicit override.
+    import gc
+    if len(input_paths) > max_files:
+        print(f"Error: {len(input_paths)} input files exceeds max-files limit "
+              f"({max_files}). Use --max-files to raise the limit.",
+              file=sys.stderr)
+        return Graph(), {"error": "max_files_exceeded", "count": len(input_paths)}
+
+    all_detected_prefixes = set()
+    for path in input_paths:
+        scan_g = Graph()
+        scan_g.parse(path, format='turtle')
+        entity_names = []
+        for subj in set(scan_g.subjects(RDF.type, None)):
+            uri = str(subj)
+            local = uri.rsplit("#", 1)[-1] if "#" in uri else uri.rsplit("/", 1)[-1]
+            if local:
+                entity_names.append(local)
+        file_prefixes = detect_doc_prefixes(entity_names)
+        all_detected_prefixes.update(file_prefixes)
+        del scan_g
+        gc.collect()  # Force collection of discarded Graph
+
+    for path in input_paths:
+        src_g = Graph()
+        src_g.parse(path, format='turtle')
+        repo = os.path.splitext(os.path.basename(path))[0]
+
+        for cls in src_g.subjects(RDF.type, OWL.Class):
+            raw_local = str(cls).rsplit("#", 1)[-1] if "#" in str(cls) else str(cls).rsplit("/", 1)[-1]
+            local = strip_doc_prefix(raw_local, all_detected_prefixes)  # Normalize: asm_License → License
+            labels = list(src_g.objects(cls, RDFS.label))
+            comments = list(src_g.objects(cls, RDFS.comment))
+            sups = list(src_g.objects(cls, RDFS.subClassOf))
+            raw_sup = str(sups[0]).rsplit("#", 1)[-1] if sups and "#" in str(sups[0]) else str(sups[0]).rsplit("/", 1)[-1] if sups else ""
+            # Check if any bfoGrounded marker exists (may use per-doc namespace)
+            bfo_grounded = any(
+                str(p).endswith('bfoGrounded') for p in src_g.predicates(cls, None)
+                if any(str(o) == 'true' for o in src_g.objects(cls, p))
+            )
+            class_instances[local].append({
+                "label": str(labels[0]) if labels else local,
+                "comment": str(comments[0]) if comments else "",
+                "superclass": strip_doc_prefix(raw_sup, all_detected_prefixes),
+                "repo": repo,
+                "bfo_grounded": bfo_grounded,
+            })
+
+        for prop_type in (OWL.ObjectProperty, OWL.DatatypeProperty):
+            ptype_str = "object" if prop_type == OWL.ObjectProperty else "datatype"
+            for prop in src_g.subjects(RDF.type, prop_type):
+                raw_local = str(prop).rsplit("#", 1)[-1] if "#" in str(prop) else str(prop).rsplit("/", 1)[-1]
+                local = strip_doc_prefix(raw_local, all_detected_prefixes)  # Normalize property names too
+                labels = list(src_g.objects(prop, RDFS.label))
+                comments = list(src_g.objects(prop, RDFS.comment))
+                domains = list(src_g.objects(prop, RDFS.domain))
+                ranges = list(src_g.objects(prop, RDFS.range))
+                raw_domain = str(domains[0]).rsplit("#", 1)[-1] if domains and "#" in str(domains[0]) else str(domains[0]).rsplit("/", 1)[-1] if domains else ""
+                raw_range = str(ranges[0]).rsplit("#", 1)[-1] if ranges and "#" in str(ranges[0]) else str(ranges[0]).rsplit("/", 1)[-1] if ranges else ""
+                prop_instances[local].append({
+                    "label": str(labels[0]) if labels else local,
+                    "comment": str(comments[0]) if comments else "",
+                    "type": ptype_str,
+                    "domain": strip_doc_prefix(raw_domain, all_detected_prefixes),
+                    "range": strip_doc_prefix(raw_range, all_detected_prefixes),
+                    "repo": repo,
+                })
+
+        # Collect NamedIndividuals
+        for ind in src_g.subjects(RDF.type, OWL.NamedIndividual):
+            raw_local = str(ind).rsplit("#", 1)[-1] if "#" in str(ind) else str(ind).rsplit("/", 1)[-1]
+            local = strip_doc_prefix(raw_local, all_detected_prefixes)
+            labels = list(src_g.objects(ind, RDFS.label))
+            comments = list(src_g.objects(ind, RDFS.comment))
+            # Collect class types (rdf:type values that aren't NamedIndividual)
+            class_types = []
+            for t in src_g.objects(ind, RDF.type):
+                if t != OWL.NamedIndividual:
+                    raw_t = str(t).rsplit("#", 1)[-1] if "#" in str(t) else str(t).rsplit("/", 1)[-1]
+                    class_types.append(strip_doc_prefix(raw_t, all_detected_prefixes))
+            individual_instances[local].append({
+                "label": str(labels[0]) if labels else local,
+                "comment": str(comments[0]) if comments else "",
+                "class_types": class_types,
+                "repo": repo,
+            })
+
+    # Emit classes: dedup by name, pick best label/comment by length
+    # Pre-compute full set so top-class guards are order-independent
+    emitted_classes = {name for name in class_instances if name and " " not in name}
+    skipped_space_names = []
+    for name, instances in class_instances.items():
+        if not name or " " in name:
+            if name and " " in name:
+                skipped_space_names.append(name)
+            continue
+        cls = NS[name]
+        g.add((cls, RDF.type, OWL.Class))
+        best = max(instances, key=lambda x: len(x.get("comment", "")))
+        g.add((cls, RDFS.label, Literal(best["label"])))
+        if best["comment"]:
+            g.add((cls, RDFS.comment, Literal(best["comment"][:500])))
+        # Select superclass independently — don't lose it if best-comment instance has empty superclass
+        sup = best["superclass"]
+        if not sup or sup.lower() in NONE_VALS:
+            for inst in instances:
+                if inst["superclass"] and inst["superclass"].lower() not in NONE_VALS:
+                    sup = inst["superclass"]
+                    break
+        if sup and sup.lower() not in NONE_VALS and " " not in sup and not (_is_top_class(sup) and sup not in emitted_classes):
+            g.add((cls, RDFS.subClassOf, NS[sup]))
+        # Propagate bfoGrounded marker if ANY instance was grounded
+        if any(inst.get("bfo_grounded") for inst in instances):
+            g.add((cls, URIRef(f'{namespace}bfoGrounded'), Literal("true", datatype=rdflib.namespace.XSD.boolean)))
+        # Provenance: which repos
+        repos = sorted(set(i["repo"] for i in instances))
+        g.add((cls, RDFS.isDefinedBy, Literal(", ".join(repos))))  # W3C: isDefinedBy expects URI; using Literal for repo names (non-URI provenance)
+
+    # Emit properties: majority-vote type, best label
+    XSD_NS = rdflib.namespace.XSD
+    xsd_map = {
+        "string": XSD_NS.string, "integer": XSD_NS.integer,
+        "boolean": XSD_NS.integer,  # QL safe
+        "dateTime": XSD_NS.dateTime, "decimal": XSD_NS.decimal,
+        "float": XSD_NS.decimal,
+        # Additional QL-safe types
+        "anyURI": XSD_NS.anyURI, "long": XSD_NS.long,
+        "short": XSD_NS.short, "byte": XSD_NS.byte,
+        "date": XSD_NS.dateTime,  # date→dateTime for QL safety
+        "int": XSD_NS.int,
+        "double": XSD_NS.decimal,  # QL: double→decimal
+        "nonNegativeInteger": XSD_NS.nonNegativeInteger,
+        "positiveInteger": XSD_NS.positiveInteger,
+    }
+    for name, instances in prop_instances.items():
+        if not name or " " in name:
+            if name and " " in name:
+                skipped_space_names.append(name)
+            continue
+        types = Counter(i["type"] for i in instances if i.get("type"))
+        ptype = types.most_common(1)[0][0] if types else "datatype"
+        prop = NS[name]
+        g.add((prop, RDF.type, OWL.ObjectProperty if ptype == "object" else OWL.DatatypeProperty))
+        best = max(instances, key=lambda x: len(x.get("label", "")))
+        g.add((prop, RDFS.label, Literal(best["label"])))
+        # Comment: pick longest (same strategy as classes)
+        best_comment = max(instances, key=lambda x: len(x.get("comment", "")))
+        if best_comment.get("comment"):
+            g.add((prop, RDFS.comment, Literal(best_comment["comment"][:500])))
+        # Domain: majority vote
+        domains = Counter(i["domain"] for i in instances
+                         if i.get("domain") and i["domain"].lower() not in NONE_VALS)
+        if domains:
+            dom = domains.most_common(1)[0][0]
+            if dom and " " not in dom:
+                g.add((prop, RDFS.domain, NS[dom]))
+        # Range: majority vote
+        ranges = Counter(i["range"] for i in instances
+                        if i.get("range") and i["range"].lower() not in NONE_VALS)
+        if ranges:
+            rng = ranges.most_common(1)[0][0]
+            if ptype == "datatype" and rng in xsd_map:
+                g.add((prop, RDFS.range, xsd_map[rng]))
+            elif ptype == "datatype":
+                # Unknown range for datatype property — fallback to xsd:string
+                # Consistent with _xsd_uri() default in assemble_turtle()
+                g.add((prop, RDFS.range, XSD_NS.string))
+            elif ptype == "object" and " " not in rng:
+                # Object properties: range is always a class reference
+                g.add((prop, RDFS.range, NS[rng]))
+        elif ptype == "datatype":
+            # No range from any source doc — default to xsd:string
+            # Under CWA, xsd:string is the safe QL-compliant default,
+            # consistent with assemble_turtle()'s _xsd_uri("") fallback.
+            g.add((prop, RDFS.range, XSD_NS.string))
+        # Provenance: which repos
+        repos = sorted(set(i["repo"] for i in instances))
+        g.add((prop, RDFS.isDefinedBy, Literal(", ".join(repos))))  # W3C: isDefinedBy expects URI; using Literal for repo names (non-URI provenance)
+
+    # Emit NamedIndividuals: dedup by name, class-wins rule
+    emitted_individuals = set()
+    ni_skipped_class_wins = 0
+    for name, instances in individual_instances.items():
+        if not name or " " in name:
+            if name and " " in name:
+                skipped_space_names.append(name)
+            continue
+        # Class-wins rule: if this name already appears as a Class, skip NI
+        if name in emitted_classes:
+            ni_skipped_class_wins += 1
+            continue
+        emitted_individuals.add(name)
+        ind_uri = NS[name]
+        g.add((ind_uri, RDF.type, OWL.NamedIndividual))
+        # Dedup: pick best label/comment by length (same strategy as classes)
+        best = max(instances, key=lambda x: len(x.get("comment", "")))
+        g.add((ind_uri, RDFS.label, Literal(best["label"])))
+        if best["comment"]:
+            g.add((ind_uri, RDFS.comment, Literal(best["comment"][:500])))
+        # Add class types from all instances (union of class_types across docs)
+        all_class_types = set()
+        for inst in instances:
+            for ct in inst.get("class_types", []):
+                if ct and ct.lower() not in NONE_VALS:
+                    all_class_types.add(ct)
+        for ct in sorted(all_class_types):
+            if " " not in ct:
+                g.add((ind_uri, RDF.type, NS[ct]))
+        # Provenance: which repos
+        repos = sorted(set(i["repo"] for i in instances))
+        g.add((ind_uri, RDFS.isDefinedBy, Literal(", ".join(repos))))  # W3C: isDefinedBy expects URI; using Literal for repo names (non-URI provenance)
+
+    # Apply alignment if provided
+    alignment_stats = {}
+    if alignment_path and os.path.isfile(alignment_path):
+        with open(alignment_path) as f:
+            alignment = json.load(f)
+        alignment_stats = _apply_unify_alignment(g, NS, alignment, all_detected_prefixes)
+
+    # Auto-declare classes referenced in domain/range but not emitted
+    # Extract local names handling both # and / namespace delimiters
+    def _local_name(uri_str):
+        """Extract local name after last # or / delimiter."""
+        if "#" in uri_str:
+            return uri_str.rsplit("#", 1)[-1]
+        return uri_str.rsplit("/", 1)[-1]
+
+    declared = {_local_name(str(c)) for c in g.subjects(RDF.type, OWL.Class)
+                if "#" in str(c) or str(c).startswith(namespace)}
+    referenced = set()
+    for s, p, o in g.triples((None, RDFS.domain, None)):
+        if str(o).startswith(namespace):
+            referenced.add(_local_name(str(o)))
+    for s, p, o in g.triples((None, RDFS.range, None)):
+        if str(o).startswith(namespace):
+            referenced.add(_local_name(str(o)))
+    for s, p, o in g.triples((None, RDFS.subClassOf, None)):
+        if str(o).startswith(namespace):
+            referenced.add(_local_name(str(o)))
+    # Also scan rdf:type targets from NamedIndividuals — their class types
+    # need to be declared too
+    for s, p, o in g.triples((None, RDF.type, None)):
+        o_str = str(o)
+        if o_str.startswith(namespace) and o_str != str(OWL.Class) and o_str != str(OWL.NamedIndividual) and o_str != str(OWL.ObjectProperty) and o_str != str(OWL.DatatypeProperty):
+            referenced.add(_local_name(o_str))
+    for name in referenced - declared:
+        # Don't auto-declare OWL/RDFS top classes as local classes
+        if _is_top_class(name):
+            continue
+        cls = NS[name]
+        g.add((cls, RDF.type, OWL.Class))
+        g.add((cls, RDFS.label, Literal(name)))
+        # Mark as auto-declared so _demote_instances() skips it
+        g.add((cls, URIRef(f'{namespace}autoClsDeclared'), Literal("true", datatype=rdflib.namespace.XSD.boolean)))
+
+    stats = {
+        "input_files": len(input_paths),
+        "classes": len(set(g.subjects(RDF.type, OWL.Class))),
+        "named_individuals": len(set(g.subjects(RDF.type, OWL.NamedIndividual))),
+        "ni_skipped_class_wins": ni_skipped_class_wins,
+        "object_properties": len(set(g.subjects(RDF.type, OWL.ObjectProperty))),
+        "datatype_properties": len(set(g.subjects(RDF.type, OWL.DatatypeProperty))),
+        "triples": len(g),
+        "skipped_space_names": len(skipped_space_names),
+    }
+    if skipped_space_names:
+        print(f"Warning: {len(skipped_space_names)} entities with spaces in names skipped: "
+              f"{', '.join(skipped_space_names[:10])}"
+              f"{' ...' if len(skipped_space_names) > 10 else ''}", file=sys.stderr)
+    stats.update(alignment_stats)
+    return g, stats
+
+
+def _apply_unify_alignment(g: 'rdflib.Graph', NS: 'rdflib.Namespace',
+                           alignment: list[dict], detected_prefixes: set = None) -> dict:
+    """Apply alignment actions during unification."""
+    stats = {"alignment_applied": {}}
+    from collections import Counter
+    counts = Counter()
+    if detected_prefixes is None:
+        detected_prefixes = set()
+
+    # Handle class alignments
+    for entry in alignment.get("classes", []):
+        atype = entry.get("type", "")
+        name = entry.get("name", "")
+        name = strip_doc_prefix(name, detected_prefixes)  # Match unified graph names
+        if not name:
+            continue
+
+        if atype == "noMatch":
+            # Split: would need domain info — mark with annotation
+            cls = NS[name]
+            # Guard: require entity exists in graph
+            if not any(g.triples((cls, RDF.type, None))):
+                continue
+            g.add((cls, RDFS.comment, Literal(f"Alignment: noMatch — homonym requiring domain split")))
+            counts["noMatch"] += 1
+        elif atype in ("exactMatch", "closeMatch"):
+            # Already merged by name dedup — add annotation
+            cls = NS[name]
+            # Guard: require entity exists in graph
+            if not any(g.triples((cls, RDF.type, None))):
+                continue
+            counts[atype] += 1
+            g.add((cls, RDFS.comment, Literal(f"Alignment: {atype}")))
+        elif atype == "broadMatch":
+            counts["broadMatch"] += 1
+        elif atype == "narrowMatch":
+            counts["narrowMatch"] += 1
+        elif atype == "relatedMatch":
+            counts["relatedMatch"] += 1
+
+    # Handle collision-style alignments (from TLA+ format)
+    for collision in alignment.get("collisions", []):
+        classification = collision.get("classification", "")
+        name = collision.get("name", "")
+        name = strip_doc_prefix(name, detected_prefixes)  # Match unified graph names
+        if not name:
+            continue
+
+        if classification == "HOMONYM":
+            domains = collision.get("domains", [])
+            old_uri = NS[name]
+            split_uris = []
+            any_split_done = False  # Track if any split actually created
+            for domain in domains:
+                prefix = domain.replace("-", "_")
+                new_uri = NS[f"{prefix}_{name}"]
+                split_uris.append((new_uri, domain))
+                if (old_uri, RDF.type, OWL.Class) in g:
+                    g.add((new_uri, RDF.type, OWL.Class))
+                    g.add((new_uri, RDFS.subClassOf, old_uri))
+                    for label in g.objects(old_uri, RDFS.label):
+                        g.add((new_uri, RDFS.label, Literal(f"{label} ({prefix} domain)")))
+                    any_split_done = True
+                elif (old_uri, RDF.type, OWL.ObjectProperty) in g:
+                    g.add((new_uri, RDF.type, OWL.ObjectProperty))
+                    g.add((new_uri, RDFS.subPropertyOf, old_uri))
+                    for label in g.objects(old_uri, RDFS.label):
+                        g.add((new_uri, RDFS.label, Literal(f"{label} ({prefix} domain)")))
+                    any_split_done = True
+                elif (old_uri, RDF.type, OWL.DatatypeProperty) in g:
+                    g.add((new_uri, RDF.type, OWL.DatatypeProperty))
+                    g.add((new_uri, RDFS.subPropertyOf, old_uri))
+                    for label in g.objects(old_uri, RDFS.label):
+                        g.add((new_uri, RDFS.label, Literal(f"{label} ({prefix} domain)")))
+                    any_split_done = True
+            # Re-point domain/range references by provenance
+            # Mirrors the repointing in apply_alignment (per-doc path)
+            if split_uris and (old_uri, RDF.type, OWL.Class) in g:
+                for prop_s, prop_p, prop_o in list(g.triples((None, RDFS.domain, old_uri))):
+                    prov = list(g.objects(prop_s, RDFS.isDefinedBy))
+                    prov_str = str(prov[0]).lower() if prov else ''
+                    for new_uri, domain in split_uris:
+                        if domain.lower() in prov_str:
+                            g.remove((prop_s, RDFS.domain, old_uri))
+                            g.add((prop_s, RDFS.domain, new_uri))
+                            break
+                for prop_s, prop_p, prop_o in list(g.triples((None, RDFS.range, old_uri))):
+                    prov = list(g.objects(prop_s, RDFS.isDefinedBy))
+                    prov_str = str(prov[0]).lower() if prov else ''
+                    for new_uri, domain in split_uris:
+                        if domain.lower() in prov_str:
+                            g.remove((prop_s, RDFS.range, old_uri))
+                            g.add((prop_s, RDFS.range, new_uri))
+                            break
+            # Only count splits when old_uri was actually in the graph
+            if any_split_done:
+                counts["homonym_split"] += 1
+        elif classification == "EQUIVALENT":
+            counts["equivalent"] += 1
+
+    # Handle near-miss alignments
+    for nm in alignment.get("near_misses", []):
+        action = nm.get("action", "").lower()
+        classification = nm.get("classification", "")
+        entity_a = nm.get("entity_a", "")
+        entity_b = nm.get("entity_b", "")
+        a_local = entity_a.split(":")[-1] if ":" in entity_a else entity_a
+        b_local = entity_b.split(":")[-1] if ":" in entity_b else entity_b
+        # Strip doc prefixes so names match the unified graph
+        a_local = strip_doc_prefix(a_local, detected_prefixes)
+        b_local = strip_doc_prefix(b_local, detected_prefixes)
+
+        if action == "merge" and classification == "EQUIVALENT":
+            a_uri, b_uri = NS[a_local], NS[b_local]
+            # Guard: require BOTH entities exist in graph
+            a_exists = any(g.triples((a_uri, RDF.type, None)))
+            b_exists = any(g.triples((b_uri, RDF.type, None)))
+            if not (a_exists and b_exists):
+                counts["skip_orphan"] += 1
+                continue
+            if (a_uri, RDF.type, OWL.Class) in g or (b_uri, RDF.type, OWL.Class) in g:
+                g.add((a_uri, OWL.equivalentClass, b_uri))
+                g.add((b_uri, OWL.equivalentClass, a_uri))  # both directions for non-reasoning consumers
+            else:
+                g.add((a_uri, OWL.equivalentProperty, b_uri))
+                g.add((b_uri, OWL.equivalentProperty, a_uri))  # both directions for non-reasoning consumers
+            counts["merge"] += 1
+        elif action in ("seealso", "related"):  # match apply_alignment
+            a_uri, b_uri = NS[a_local], NS[b_local]
+            # Guard: require both entities exist in graph
+            a_exists = any(g.triples((a_uri, RDF.type, None)))
+            b_exists = any(g.triples((b_uri, RDF.type, None)))
+            if not (a_exists and b_exists):
+                counts["skip_orphan"] += 1
+                continue
+            g.add((a_uri, RDFS.seeAlso, b_uri))
+            g.add((b_uri, RDFS.seeAlso, a_uri))
+            counts["seeAlso"] += 1
+        elif action == "hierarchy":
+            a_uri, b_uri = NS[a_local], NS[b_local]
+            # Guard: require both entities exist in graph
+            a_exists = any(g.triples((a_uri, RDF.type, None)))
+            b_exists = any(g.triples((b_uri, RDF.type, None)))
+            if not (a_exists and b_exists):
+                counts["skip_orphan"] += 1
+                continue
+            # Use subPropertyOf for properties, subClassOf for classes
+            if any(g.triples((b_uri, RDF.type, OWL.ObjectProperty))) or \
+               any(g.triples((b_uri, RDF.type, OWL.DatatypeProperty))):
+                g.add((b_uri, RDFS.subPropertyOf, a_uri))
+            else:
+                g.add((b_uri, RDFS.subClassOf, a_uri))
+            counts["hierarchy"] += 1
+        elif action == "skip" or action == "":
+            counts.setdefault("skip", 0)
+            counts["skip"] += 1
+        else:
+            # Unhandled action or merge without EQUIVALENT — warn so user knows
+            counts.setdefault("skip_unhandled", 0)
+            counts["skip_unhandled"] += 1
+            print(f"Warning: skipped near-miss action={action!r} classification={classification!r} "
+                  f"for {entity_a} / {entity_b}", file=sys.stderr)
+
+    stats["alignment_applied"] = dict(counts)
+    return stats
+
+
+# ── Subcommand handlers ──────────────────────────────────────────────
+
+def cmd_extract_parse(args):
+    """Parse LLM output into structured JSON."""
+    if not os.path.isfile(args.input):
+        print(f"Error: input file not found: {args.input}", file=sys.stderr)
+        return 1
+
+    try:
+        with open(args.input, errors='replace') as f:
+            raw = f.read()
+    except (PermissionError, OSError) as e:
+        print(f"Error: cannot read input file: {e}", file=sys.stderr)
+        return 1
+
+    classes, props = parse_tables(raw)
+
+    data = {"classes": classes, "properties": props}
+
+    # Atomic write with fsync for durability
+    outdir = os.path.dirname(os.path.abspath(args.output))
+    os.makedirs(outdir, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(suffix='.json', dir=outdir)
+    _active_temp_files.add(tmp_path)
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(data, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.rename(tmp_path, args.output)
+        _active_temp_files.discard(tmp_path)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        _active_temp_files.discard(tmp_path)
+        raise
+
+    return 0
+
+
+# ── Instance demotion heuristic ────────────────────────
+# LLMs over-extract concrete instances as owl:Class.  Proper nouns like
+# "California", "SipHash", "OASIS" are individuals, not class definitions.
+# This post-processing step reclassifies leaf classes to NamedIndividual
+# when they match a proper-noun heuristic.
+
+def _is_proper_noun(name: str) -> bool:
+    """Heuristic: does this class name look like a concrete instance?
+
+    Returns True when name is likely a proper noun / product / place:
+    - Single PascalCase word with NO internal CamelCase boundary
+      (e.g. "California", "France" — not "CaliforniaState", "ReadTransaction")
+    - ALL-CAPS word (e.g. "OASIS", "NASA", "TCP")
+    - Mixed-case product/hash name with digits (e.g. "SipHash", "SHA256")
+
+    Returns False for names that look like abstract class definitions:
+    - Multi-word CamelCase ("ReadTransaction", "LicenseType")
+    - Generic single words that commonly appear as OWL classes
+    - Gerunds / -tion nouns: Distribution, Reproduction, Installation, Merging
+    - Role nouns: Licensor, Licensee, Contributor, Developer, User
+    - Plurals: Damages, Terms, Rights (but not -ss words like "Access")
+
+    Conservative: when in doubt, return False (keep as Class).
+    """
+    if not name or len(name) < 2:
+        return False
+
+    # All-caps → likely acronym/org/standard (OASIS, NASA, TCP)
+    if name.isupper():
+        return True
+
+    # ── Common-noun exclusions ──────────────────────────
+    # These patterns indicate abstract/common nouns, NOT proper nouns.
+    # Applied BEFORE the PascalCase check to prevent false positives.
+    lower = name.lower()
+
+    # Gerunds and -tion/-sion nominalizations: Distribution, Merging, Copying
+    if lower.endswith(('ing', 'tion', 'sion')):
+        return False
+
+    # Role nouns: Licensor, Licensee, Contributor, Developer, User
+    if lower.endswith(('or', 'er', 'ee')) and len(name) > 3:
+        return False
+
+    # Plurals: Damages, Terms, Rights (but not -ss words like "Access")
+    if lower.endswith('s') and not lower.endswith('ss') and len(name) > 3:
+        return False
+
+    # Single PascalCase word: starts uppercase, has NO internal upper→lower
+    # boundary beyond the first character.  "California" matches (no boundary),
+    # "CaliforniaState" doesn't (boundary at S).
+    if name[0].isupper():
+        # Count uppercase-to-lowercase transitions AFTER position 0.
+        # "California" → 0 transitions (all lowercase after C).
+        # "CaliforniaState" → 1 transition (at S).
+        # "SipHash" → 1 transition (at H) — but this is a product name.
+        # Strategy: a word with exactly ONE uppercase letter (the first) is
+        # likely a proper noun.  Words with 2+ uppercase letters could be
+        # either CamelCase compounds OR product names with mixed case.
+        internal_uppers = sum(1 for c in name[1:] if c.isupper())
+        if internal_uppers == 0:
+            # Pure single-word PascalCase: "California", "France"
+            # This is the strongest proper-noun signal.
+            return True
+        # Mixed case with digits → likely product/hash: "SipHash128", "SHA256"
+        if any(c.isdigit() for c in name):
+            return True
+        # Short mixed-case with exactly 1 internal boundary → product name:
+        # "SipHash" (7 chars, 1 boundary) vs "ReadTransaction" (15 chars)
+        # or "LicenseType" (11 chars).  Threshold: ≤10 chars total with
+        # 1 internal uppercase is likely a product name, not a compound.
+        if internal_uppers == 1 and len(name) <= 10:
+            return True
+
+    return False
+
+
+def _demote_instances(g, namespace: str = DEFAULT_NAMESPACE):
+    """Heuristic instance demotion: reclassify leaf proper-noun classes → NamedIndividual.
+
+    For each owl:Class in the graph, demote to owl:NamedIndividual when ALL of:
+    1. Class has no children (no other class lists it as superclass via rdfs:subClassOf)
+    2. Class has no properties in its domain (no property has rdfs:domain pointing to it)
+    3. Superclass is NOT an abstract concept type (Action, Concept, Role, etc.)
+    4. Class name matches proper-noun heuristic (_is_proper_noun)
+
+    When demoted:
+    - Remove owl:Class type, add owl:NamedIndividual type
+    - If the class had a superclass via rdfs:subClassOf, add rdf:type of
+      that superclass (the individual is an instance of its former parent)
+
+    Args:
+        g: rdflib.Graph to modify in place
+        namespace: Ontology namespace to extract local names from
+
+    Returns:
+        dict with demotion stats: {demoted: [names], kept: [names], total_classes: int}
+    """
+    _ensure_rdflib()
+
+    # ── Abstract superclass labels that indicate conceptual classes ──
+    # When a class's superclass label contains any of these words, the class
+    # is almost certainly a category/concept, not a real-world instance.
+    ABSTRACT_SUPERCLASS_WORDS = {
+        'action', 'concept', 'type', 'category', 'kind', 'class', 'role',
+        'entity', 'element', 'attribute', 'relation', 'operation', 'process',
+        'event', 'state', 'status',
+    }
+
+    # Build indexes for efficient lookup
+    # 1. Which classes are someone's superclass? (have children)
+    has_children = set()
+    for s, p, o in g.triples((None, RDFS.subClassOf, None)):
+        has_children.add(o)
+
+    # 2. Which classes are in some property's domain?
+    has_domain_props = set()
+    for s, p, o in g.triples((None, RDFS.domain, None)):
+        has_domain_props.add(o)
+
+    # 3. Which classes are used as some property's range?
+    is_property_range = set()
+    for s, p, o in g.triples((None, RDFS.range, None)):
+        is_property_range.add(o)
+
+    def _extract_local(uri_str):
+        """Extract local name from IRI."""
+        if "#" in uri_str:
+            return uri_str.rsplit("#", 1)[-1]
+        elif "/" in uri_str:
+            return uri_str.rsplit("/", 1)[-1]
+        return uri_str
+
+    def _has_abstract_superclass(cls):
+        """Check whether any superclass label contains an abstract-concept word."""
+        for sup in g.objects(cls, RDFS.subClassOf):
+            sup_local = _extract_local(str(sup))
+            # Split CamelCase into words for matching:
+            # "LegalConcept" → ["Legal", "Concept"] → ["legal", "concept"]
+            words = [w.lower() for w in re.sub(r'([A-Z])', r' \1', sup_local).split()]
+            for w in words:
+                if w in ABSTRACT_SUPERCLASS_WORDS:
+                    return True
+        return False
+
+    # Scan all owl:Class nodes
+    demoted = []
+    kept = []
+    all_classes = list(g.subjects(RDF.type, OWL.Class))
+
+    for cls in all_classes:
+        cls_str = str(cls)
+        # Extract local name from IRI
+        local = _extract_local(cls_str)
+
+        # Skip the ontology node itself if it somehow got typed as Class
+        if not local or local == cls_str:
+            kept.append(local)
+            continue
+
+        # Skip BFO+CCO grounded classes (explicitly classified by the model)
+        bfo_grounded = list(g.objects(cls, URIRef(f'{namespace}bfoGrounded')))
+        if bfo_grounded:
+            kept.append(local)
+            continue
+
+        # Skip auto-declared classes (referenced in domain/range but not extracted)
+        # These are pipeline artifacts, not real entity classifications
+        auto_declared = list(g.objects(cls, URIRef(f'{namespace}autoClsDeclared')))
+        if auto_declared:
+            kept.append(local)
+            continue
+
+        # Condition 1: no children
+        if cls in has_children:
+            kept.append(local)
+            continue
+
+        # Condition 2: no properties with this as domain
+        if cls in has_domain_props:
+            kept.append(local)
+            continue
+
+        # Condition 2b: not used as any property's range
+        if cls in is_property_range:
+            kept.append(local)
+            continue
+
+        # Condition 3: superclass is NOT an abstract concept type
+        if _has_abstract_superclass(cls):
+            kept.append(local)
+            continue
+
+        # Condition 4: proper-noun heuristic
+        if not _is_proper_noun(local):
+            kept.append(local)
+            continue
+
+        # All conditions met → demote
+        # Find superclass (if any) before removing Class type
+        superclasses = list(g.objects(cls, RDFS.subClassOf))
+
+        # Remove owl:Class, add owl:NamedIndividual
+        g.remove((cls, RDF.type, OWL.Class))
+        g.add((cls, RDF.type, OWL.NamedIndividual))
+
+        # Add rdf:type of superclass (the individual is an instance of its parent)
+        for sup in superclasses:
+            g.add((cls, RDF.type, sup))
+            # Remove rdfs:subClassOf — individuals don't have subclass relations
+            g.remove((cls, RDFS.subClassOf, sup))
+
+        demoted.append(local)
+
+    return {
+        "demoted": demoted,
+        "kept": kept,
+        "total_classes": len(all_classes),
+    }
+
+
+def cmd_assemble(args):
+    """Assemble Turtle from parsed JSON."""
+    if not os.path.isfile(args.input):
+        print(f"Error: input file not found: {args.input}", file=sys.stderr)
+        return 1
+
+    try:
+        with open(args.input) as f:
+            data = json.load(f)
+    except (json.JSONDecodeError, ValueError) as e:
+        print(f"Error: invalid JSON: {e}", file=sys.stderr)
+        return 1
+    except (PermissionError, OSError) as e:
+        print(f"Error: cannot read input file: {e}", file=sys.stderr)
+        return 1
+
+    if not isinstance(data, dict):
+        print(f"Error: expected JSON object, got {type(data).__name__}", file=sys.stderr)
+        return 1
+
+    classes = data.get('classes', [])
+    props = data.get('properties', [])
+    namespace = args.namespace
+    try:
+        namespace = _validate_namespace(namespace)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+    # Defensive: ensure every class/property entry is a dict with required keys
+    classes = [c for c in classes if isinstance(c, dict)]
+    props = [p for p in props if isinstance(p, dict)]
+    for c in classes:
+        for key in ('class', 'superclass', 'label', 'comment'):
+            c[key] = str(c.get(key) or '')
+        if not c['label']:
+            c['label'] = c['class']
+    for p in props:
+        for key in ('property', 'type', 'domain', 'range', 'label', 'comment'):
+            p[key] = str(p.get(key) or '')
+        if not p['type']:
+            p['type'] = 'datatype'
+        if not p['label']:
+            p['label'] = p['property']
+
+    ttl = assemble_turtle(classes, props, source=args.source or '', namespace=namespace)
+
+    # Post-assembly instance demotion
+    if getattr(args, 'demote_instances', False):
+        _ensure_rdflib()
+        g = Graph()
+        g.parse(data=ttl, format='turtle')
+        demote_stats = _demote_instances(g, namespace=namespace)
+        if demote_stats['demoted']:
+            ttl = g.serialize(format='turtle')
+            print(f"Demoted {len(demote_stats['demoted'])} instances: "
+                  f"{', '.join(demote_stats['demoted'])}", file=sys.stderr)
+
+    # NOTE: bfoGrounded markers are intentionally KEPT in per-doc output.
+    # unify() needs them to preserve the demotion guard across merge.
+    # They are stripped in cmd_unify's final output instead.
+
+    # Atomic write with fsync for durability
+    outdir = os.path.dirname(os.path.abspath(args.output))
+    os.makedirs(outdir, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(suffix='.ttl', dir=outdir)
+    _active_temp_files.add(tmp_path)
+    try:
+        with os.fdopen(fd, 'w') as f:
+            f.write(ttl)
+            f.flush()
+            os.fsync(f.fileno())
+        os.rename(tmp_path, args.output)
+        _active_temp_files.discard(tmp_path)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        _active_temp_files.discard(tmp_path)
+        raise
+
+    return 0
+
+
+def cmd_validate(args):
+    """Validate a Turtle file."""
+    if not os.path.isfile(args.input):
+        print(f"Error: input file not found: {args.input}", file=sys.stderr)
+        return 1
+
+    results = validate(args.input, robot=args.robot)
+
+    if args.json:
+        print(json.dumps(results, indent=2))
+    else:
+        ok = "✅" if results.get('parse_ok') else "❌"
+        print(f"Parse: {ok}")
+        if results.get('parse_ok'):
+            print(f"Triples: {results.get('triples', '?')}")
+            print(f"Classes: {results.get('classes', '?')}")
+            print(f"Object properties: {results.get('object_properties', '?')}")
+            print(f"Datatype properties: {results.get('datatype_properties', '?')}")
+            print(f"OWL 2 QL compliant (rdflib): {'✅' if results.get('ql_compliant') else '⚠️'}")
+            print(f"All labeled: {'✅' if results.get('all_labeled') else '⚠️'}")
+            print(f"All have domain+range: {'✅' if results.get('all_have_domain_range') else '⚠️'}")
+            # ROBOT results
+            if results.get('robot_available'):
+                print(f"ROBOT QL profile: {'✅' if results.get('ql_profile_ok') else '❌'}")
+                print(f"HermiT consistency: {'✅' if results.get('consistency_ok') else '❌'}")
+                if results.get('robot_metrics'):
+                    for k, v in results['robot_metrics'].items():
+                        print(f"  {k}: {v}")
+            elif args.robot:
+                print(f"ROBOT: unavailable ({results.get('robot_error', 'unknown')})")
+        else:
+            print(f"Error: {results.get('parse_error', 'unknown')}")
+
+    # Exit 1 if parse failed OR if ROBOT was requested and reported failures
+    if not results.get('parse_ok'):
+        return 1
+    if args.robot and results.get('robot_available'):
+        if results.get('robot_execution_error'):
+            print("Error: ROBOT/Docker execution failed (timeout or crash) — not an ontology defect", file=sys.stderr)
+            return 2
+        if not results.get('ql_profile_ok') or not results.get('consistency_ok'):
+            return 1
+    if args.robot and not results.get('robot_available'):
+        print(f"Error: --robot requested but unavailable: {results.get('robot_error', 'unknown')}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def cmd_align_apply(args):
+    """Apply alignment actions to Turtle files."""
+    if not os.path.isfile(args.alignment):
+        print(f"Error: alignment file not found: {args.alignment}", file=sys.stderr)
+        return 1
+    for path in args.input:
+        if not os.path.isfile(path):
+            print(f"Error: input file not found: {path}", file=sys.stderr)
+            return 1
+
+    try:
+        stats = apply_alignment(args.alignment, args.input, args.output)
+    except Exception as e:
+        import traceback
+        print(f"Error: alignment failed: {e}", file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(stats, indent=2))
+    else:
+        print(f"Alignment complete: {stats['initial_triples']} → {stats['final_triples']} triples")
+        print(f"  Splits: {stats['splits']}, Merges: {stats['merges']}, Skips: {stats['skips']}")
+
+    return 0
+
+
+def cmd_discover(args):
+    """Discover and deduplicate documents."""
+    source_dirs = args.source_dirs
+    for d in source_dirs:
+        if not os.path.isdir(d):
+            print(f"Error: source directory not found: {d}", file=sys.stderr)
+            return 1
+
+    exclude = [e.strip() for e in args.exclude.split(",")] if args.exclude else None
+    result = discover(source_dirs, file_glob=args.glob, min_size=args.min_size, exclude=exclude)
+
+    if not result["files"]:
+        print("No matching files found.", file=sys.stderr)
+        return 1
+
+    # Atomic write
+    outdir = os.path.dirname(os.path.abspath(args.output))
+    os.makedirs(outdir, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(suffix='.json', dir=outdir)
+    _active_temp_files.add(tmp_path)
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(result, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.rename(tmp_path, args.output)
+        _active_temp_files.discard(tmp_path)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        _active_temp_files.discard(tmp_path)
+        raise
+
+    if args.json:
+        print(json.dumps(result["stats"], indent=2))
+    else:
+        s = result["stats"]
+        print(f"Found {s['found']} files, {s['unique']} unique ({s['deduped']} deduped)")
+
+    return 0
+
+
+def cmd_unify(args):
+    """Merge multiple Turtle files into a unified ontology."""
+    for path in args.input:
+        if not os.path.isfile(path):
+            print(f"Error: input file not found: {path}", file=sys.stderr)
+            return 1
+    if args.alignment and not os.path.isfile(args.alignment):
+        print(f"Error: alignment file not found: {args.alignment}", file=sys.stderr)
+        return 1
+
+    namespace = args.namespace
+    try:
+        namespace = _validate_namespace(namespace)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    try:
+        g, stats = unify(args.input, alignment_path=args.alignment, namespace=namespace,
+                         max_files=getattr(args, 'max_files', 1000))
+    except Exception as e:
+        import traceback
+        print(f"Error: unification failed: {e}", file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
+        return 1
+
+    # Check for error in stats (e.g. max_files exceeded)
+    if stats.get("error"):
+        print(f"Error: unify returned error: {stats['error']}", file=sys.stderr)
+        return 1
+
+    # Post-unification instance demotion
+    if getattr(args, 'demote_instances', False):
+        demote_stats = _demote_instances(g, namespace=namespace)
+        stats['demoted_instances'] = demote_stats['demoted']
+        if demote_stats['demoted']:
+            # Recount classes after demotion
+            stats['classes'] = len(set(g.subjects(RDF.type, OWL.Class)))
+            stats['named_individuals'] = len(set(g.subjects(RDF.type, OWL.NamedIndividual)))
+            print(f"Demoted {len(demote_stats['demoted'])} instances: "
+                  f"{', '.join(demote_stats['demoted'])}", file=sys.stderr)
+
+    # Strip pipeline-internal marker triples before serialization
+    # autoClsDeclared is used internally by unify() to mark auto-declared classes
+    # for _demote_instances(), but must not leak into the output ontology.
+    _ensure_rdflib()
+    auto_cls_pred = URIRef(f'{namespace}autoClsDeclared')
+    auto_cls_triples = list(g.triples((None, auto_cls_pred, None)))
+    for s, p, o in auto_cls_triples:
+        g.remove((s, p, o))
+    if auto_cls_triples:
+        print(f"Removed {len(auto_cls_triples)} autoClsDeclared marker triples",
+              file=sys.stderr)
+
+    # Strip bfoGrounded marker triples
+    # bfoGrounded is used internally by _demote_instances() to skip explicitly
+    # classified classes, but must not leak into the output ontology.
+    bfo_pred = URIRef(f'{namespace}bfoGrounded')
+    bfo_triples = list(g.triples((None, bfo_pred, None)))
+    for s, p, o in bfo_triples:
+        g.remove((s, p, o))
+    if bfo_triples:
+        print(f"Removed {len(bfo_triples)} bfoGrounded marker triples",
+              file=sys.stderr)
+
+    # Recompute triple count after all marker stripping/demotion
+    stats['triples'] = len(g)
+
+    # Atomic write
+    outdir = os.path.dirname(os.path.abspath(args.output))
+    os.makedirs(outdir, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(suffix='.ttl', dir=outdir)
+    _active_temp_files.add(tmp_path)
+    try:
+        os.close(fd)
+        g.serialize(tmp_path, format='turtle')
+        # Ensure data is flushed to disk before atomic rename
+        tmp_fd = os.open(tmp_path, os.O_RDONLY)
+        try:
+            os.fsync(tmp_fd)
+        finally:
+            os.close(tmp_fd)
+        os.rename(tmp_path, args.output)
+        _active_temp_files.discard(tmp_path)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+    if args.json:
+        print(json.dumps(stats, indent=2))
+    else:
+        print(f"Unified: {stats['classes']} classes, {stats['object_properties']} obj props, "
+              f"{stats['datatype_properties']} dt props, {stats['triples']} triples")
+        if stats.get("alignment_applied"):
+            print(f"  Alignment: {stats['alignment_applied']}")
+
+    return 0
+
+
+# ── CLI ──────────────────────────────────────────────────────────────
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog='onto-induction',
+        description='Ontology induction utilities — deterministic processing for harvest Procedures.',
+    )
+    sub = parser.add_subparsers(dest='command')
+
+    # extract-parse
+    ep = sub.add_parser('extract-parse', help='Parse LLM output into structured JSON')
+    ep.add_argument('--input', required=True, help='Path to raw LLM output')
+    ep.add_argument('--output', required=True, help='Path for output JSON')
+
+    # assemble
+    asm = sub.add_parser('assemble', help='Convert parsed JSON into OWL 2 QL Turtle')
+    asm.add_argument('--input', required=True, help='Path to parsed JSON')
+    asm.add_argument('--output', required=True, help='Path for output Turtle')
+    asm.add_argument('--source', default='', help='Source document name for provenance')
+    asm.add_argument('--namespace', required=True, help='Ontology namespace IRI (required)')
+    asm.add_argument('--demote-instances', action='store_true',
+                     help='Reclassify leaf proper-noun classes to NamedIndividual')
+
+    # validate
+    val = sub.add_parser('validate', help='Validate Turtle file')
+    val.add_argument('--input', required=True, help='Path to Turtle file')
+    val.add_argument('--json', action='store_true', help='JSON output')
+    val.add_argument('--robot', default=None,
+                     help='ROBOT invocation: "docker:IMAGE" or path to local binary. '
+                          'Adds OWL 2 QL profile check + HermiT consistency check.')
+
+    # align-apply
+    aa = sub.add_parser('align-apply', help='Apply alignment actions to Turtle files')
+    aa.add_argument('--alignment', required=True, help='Path to alignment report JSON')
+    aa.add_argument('--input', nargs='+', required=True, help='Input Turtle files')
+    aa.add_argument('--output', required=True, help='Path for aligned output Turtle')
+    aa.add_argument('--json', action='store_true', help='JSON output')
+
+    # discover
+    disc = sub.add_parser('discover', help='Discover and deduplicate documents')
+    disc.add_argument('--source-dirs', nargs='+', required=True, help='Directories to search')
+    disc.add_argument('--glob', default='**/*.md', help='File glob pattern (default: **/*.md)')
+    disc.add_argument('--min-size', type=int, default=1024, help='Minimum file size in bytes (default: 1024)')
+    disc.add_argument('--exclude', default=None, help='Comma-separated exclude patterns (default: .git,node_modules,...)')
+    disc.add_argument('--output', required=True, help='Path for output manifest JSON')
+    disc.add_argument('--json', action='store_true', help='JSON stats output')
+
+    # unify
+    uni = sub.add_parser('unify', help='Merge multiple Turtle files into unified ontology')
+    uni.add_argument('--input', nargs='+', required=True, help='Input Turtle files')
+    uni.add_argument('--alignment', default=None, help='Path to alignment report JSON')
+    uni.add_argument('--output', required=True, help='Path for unified output Turtle')
+    uni.add_argument('--namespace', required=True, help='Ontology namespace IRI (required)')
+    uni.add_argument('--json', action='store_true', help='JSON stats output')
+    uni.add_argument('--demote-instances', action='store_true',
+                     help='Reclassify leaf proper-noun classes to NamedIndividual')
+    uni.add_argument('--max-files', type=int, default=1000,
+                     help='Maximum input files before OOM backstop aborts (default: 1000)')
+
+    args = parser.parse_args()
+
+    if not args.command:
+        parser.print_help()
+        sys.exit(2)
+
+    handlers = {
+        'extract-parse': cmd_extract_parse,
+        'assemble': cmd_assemble,
+        'validate': cmd_validate,
+        'align-apply': cmd_align_apply,
+        'discover': cmd_discover,
+        'unify': cmd_unify,
+    }
+
+    sys.exit(handlers[args.command](args))
+
+
+if __name__ == '__main__':
+    main()

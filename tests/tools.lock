@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "_comment": [
+    "Pinned local lint/security tools (R14, T10). Install with tests/install_tools.py,",
+    "which verifies sha256 before using a download. Refresh only through a reviewed PR",
+    "(CODEOWNERS covers this file). wheel sha256 = PyPI's published digest;",
+    "actionlint sha256 = the upstream release's checksums.txt."
+  ],
+  "tools": {
+    "actionlint": {
+      "version": "1.7.12",
+      "kind": "tarball",
+      "member": "actionlint",
+      "artifacts": {
+        "linux-x86_64": {
+          "url": "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz",
+          "sha256": "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+        },
+        "linux-arm64": {
+          "url": "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_arm64.tar.gz",
+          "sha256": "325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6"
+        },
+        "darwin-x86_64": {
+          "url": "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_darwin_amd64.tar.gz",
+          "sha256": "5b44c3bc2255115c9b69e30efc0fecdf498fdb63c5d58e17084fd5f16324c644"
+        },
+        "darwin-arm64": {
+          "url": "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_darwin_arm64.tar.gz",
+          "sha256": "aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f"
+        }
+      }
+    },
+    "zizmor": {
+      "version": "1.31.1",
+      "kind": "wheel",
+      "member": "zizmor-1.31.1.data/scripts/zizmor",
+      "artifacts": {
+        "linux-x86_64": {
+          "url": "https://files.pythonhosted.org/packages/7c/f7/ee2c8eedc7bf07f443a41aa12f828c7846fd17bab184c22403afd0cbb137/zizmor-1.31.1-py3-none-manylinux_2_28_x86_64.whl",
+          "sha256": "58e878eb2dbd2c6183c105e1ac28c14f7dd1eca44a783f1fe2a69647d012c410"
+        },
+        "linux-arm64": {
+          "url": "https://files.pythonhosted.org/packages/17/a9/a2e0721c169d116074f07cddf98a939886d422acd393537efd99a331475b/zizmor-1.31.1-py3-none-manylinux_2_24_aarch64.whl",
+          "sha256": "d9b36840c560a8abe39d9ef3d077239aabf6d572c5c2b629c970592a617dbf6f"
+        },
+        "darwin-x86_64": {
+          "url": "https://files.pythonhosted.org/packages/57/05/a5274bb38456ab8b73a0b0a906d4029fc720b2041847649458e8938c3a47/zizmor-1.31.1-py3-none-macosx_10_12_x86_64.whl",
+          "sha256": "9696d3c10919a3a2eb086c102f1bc10717f53ef3700a0d6c55a709c274995476"
+        },
+        "darwin-arm64": {
+          "url": "https://files.pythonhosted.org/packages/d8/8f/aeb02ac2a769e9b35991633ea04a43481616b2895c82cc5cac58aeeafd0d/zizmor-1.31.1-py3-none-macosx_11_0_arm64.whl",
+          "sha256": "4a70ee3c2721122aff04d5bbad5e448d15384f45de2ecb3c9493fe9dac2bc95f"
+        }
+      }
+    },
+    "ruff": {
+      "version": "0.17.3",
+      "kind": "wheel",
+      "member": "ruff-0.17.3.data/scripts/ruff",
+      "artifacts": {
+        "linux-x86_64": {
+          "url": "https://files.pythonhosted.org/packages/f0/20/fecedea2209f574ab92033b344e01a7f0c2dc76c6d6d19a14c9f8141173f/ruff-0.17.3-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+          "sha256": "7fa4b0f931cdbcb8a52044f370a3eb429fb42eb88807b0e800fcaa98dd42b24e"
+        },
+        "linux-arm64": {
+          "url": "https://files.pythonhosted.org/packages/3d/66/283e39734f66c8a5ebaa93c22eb7b7515779a0b1d5a5c0ad20e05c0edb41/ruff-0.17.3-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
+          "sha256": "ab5fa7ed5ce18554ea69d850ad162cbaa0c85fc47c08d83a569f806681c9a6ad"
+        },
+        "darwin-x86_64": {
+          "url": "https://files.pythonhosted.org/packages/72/26/4b2edf31cfebe9605d8f6ed8f1d6f376d3a53d4c9a123e62661c64c440f0/ruff-0.17.3-py3-none-macosx_10_12_x86_64.whl",
+          "sha256": "e407b4a6852853a9a2cdce96963e94ad9775578bb44e7561a0f2829f3cc04b11"
+        },
+        "darwin-arm64": {
+          "url": "https://files.pythonhosted.org/packages/a2/7e/537aba4b7f54397a374d2f6a6fc93e9c8015e18553f31a4a7b7dbced48b5/ruff-0.17.3-py3-none-macosx_11_0_arm64.whl",
+          "sha256": "b75cc113b3aca388933d8296b667b1ac401a80317ea3074c9b0a66541199da29"
+        }
+      }
+    }
+  }
+}

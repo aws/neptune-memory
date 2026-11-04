@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: UV_PROJECT_ENVIRONMENT prefix
+name: uv-project-environment-prefix
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          UV_PROJECT_ENVIRONMENT=/tmp/venv uv sync --frozen

@@ -1,0 +1,19 @@
+# Synthetic planted-bad fixture: violates exactly one policy (codebuild-runner).
+name: bad-codebuild-runner
+on:
+  merge_group:
+permissions: {}
+defaults:
+  run:
+    shell: bash --noprofile --norc -eo pipefail -c "umask 022 && . {0}"
+jobs:
+  job:
+    runs-on: codebuild-example-${{ github.run_id }}-${{ github.run_attempt }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567
+        with:
+          persist-credentials: false
+      - name: Build
+        run: echo build

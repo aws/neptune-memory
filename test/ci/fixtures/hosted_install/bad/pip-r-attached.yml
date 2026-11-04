@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: hashed pip install -rFILE
+name: pip-r-attached
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python -m pip install --require-hashes --no-deps --only-binary :all: -rother.txt

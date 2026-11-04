@@ -1,0 +1,9 @@
+# Synthetic actions.lock for the policy fixtures: owner/repo[/path]@<40-hex-sha>.
+actions/checkout@0123456789abcdef0123456789abcdef01234567
+actions/setup-python@0123456789abcdef0123456789abcdef01234567
+actions/upload-artifact@0123456789abcdef0123456789abcdef01234567
+actions/cache@0123456789abcdef0123456789abcdef01234567
+aws-actions/configure-aws-credentials@0123456789abcdef0123456789abcdef01234567
+example-org/parameter-store-action@0123456789abcdef0123456789abcdef01234567
+example-org/workflows/.github/workflows/reusable.yml@0123456789abcdef0123456789abcdef01234567
+actions/github-script@0123456789abcdef0123456789abcdef01234567

@@ -1,0 +1,11 @@
+# wave-6 1c re-review round 4 (R4-3): no permissions: anywhere, so the
+# token gets the repository or organization default, which may be write
+name: p
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          echo hi

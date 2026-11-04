@@ -1,0 +1,9 @@
+# T144 hosted-install fixture: uv export --frozen after cd exports sub/uv.lock
+name: uv-export-frozen-after-cd
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          cd sub && uv export --frozen --no-emit-project -o ../tests/hosted-dev.lock

@@ -1,0 +1,135 @@
+#!/bin/bash
+# tmux-tag-windows: Migration — set @nm_id on all existing windows.
+#
+# Matches live windows to workspace.json entries by label (window name).
+# For each match, sets the @nm_id tmux window option.
+# Auto-generates and persists an id for workspace.json entries that lack one.
+#
+# Safe to run repeatedly — already-tagged windows are skipped.
+# Called by install to fill in @nm_id on existing fleets.
+#
+# Usage: tmux-tag-windows [--dry-run]
+set -euo pipefail
+
+SESSION="${TMUX_BELL_SESSION:-work}"
+WORKSPACE="${NEPTUNE_MEMORY_WORKSPACE:-$HOME/.neptune-memory/workspace.json}"
+LOCKFILE="${WORKSPACE}.lock"
+DRY_RUN=0
+
+case "${1:-}" in
+  -h|--help)
+    echo "Usage: tmux-tag-windows [--dry-run]"
+    echo ""
+    echo "Migration: set @nm_id on all existing windows."
+    echo "Matches live windows to workspace.json entries by label."
+    echo "Auto-generates id for entries that lack one."
+    exit 0 ;;
+  --dry-run) DRY_RUN=1 ;;
+  "") ;;
+  *) echo "Unknown option: $1" >&2; exit 1 ;;
+esac
+
+if [ ! -f "$WORKSPACE" ]; then
+  echo "Error: $WORKSPACE not found" >&2
+  exit 1
+fi
+
+tagged=0 skipped=0 unmatched=0 generated=0
+inc() { eval "$1=\$(( ${!1} + 1 ))"; }
+
+# --- Auto-generate missing ids in workspace.json (under lock) ---
+# Atomic write pattern: flock (bounded) → tmp → validate → mv.
+# Every failure path warns and skips generation; nothing here may abort the
+# tagging below (install relies on it) or leave a temp file behind.
+_count_missing() {  # prints a number, or nothing if workspace.json is unreadable
+  local n
+  n=$(jq '[.windows[] | select(.id == null or .id == "")] | length' "$WORKSPACE" 2>/dev/null) || return 0
+  [[ "$n" =~ ^[0-9]+$ ]] && echo "$n"
+  return 0
+}
+_generate_ids() {
+  local n max tmp old new
+  n=$(_count_missing); [ "${n:-0}" -gt 0 ] || return 0
+  # Dry run never writes, so it never takes (or waits on) the lock.
+  if [ "$DRY_RUN" = "1" ]; then
+    echo "  WOULD generate id for $n entries"
+    return 0
+  fi
+  exec 8>"$LOCKFILE" || { echo "  WARN: cannot open $LOCKFILE — skipped id generation" >&2; return 0; }
+  # Bounded wait: a lifecycle script holding the lock must not hang install.
+  if ! flock -w 2 8; then
+    echo "  WARN: could not acquire $LOCKFILE within 2s — skipped id generation" >&2
+    return 0
+  fi
+  # Re-check under the lock: another writer may have changed the file.
+  n=$(_count_missing); [ "${n:-0}" -gt 0 ] || return 0
+  # Highest existing W{N}. On failure skip — defaulting to 0 would mint
+  # W1.. ids that collide with existing ones.
+  max=$(jq -r '[.windows[].id // "" | select(test("^W[0-9]+$")) | ltrimstr("W") | tonumber] | max // 0' \
+        "$WORKSPACE" 2>/dev/null) || max=""
+  if ! [[ "$max" =~ ^[0-9]+$ ]]; then
+    echo "  ERROR: could not read existing ids from $WORKSPACE — skipped id generation" >&2
+    return 0
+  fi
+  tmp=$(mktemp "${WORKSPACE}.XXXXXX") || { echo "  ERROR: mktemp failed — skipped id generation" >&2; return 0; }
+  if ! jq --argjson start "$max" '
+      reduce range(.windows | length) as $i (
+        {ws: ., next: ($start + 1)};
+        if (.ws.windows[$i].id == null or .ws.windows[$i].id == "") then
+          .ws.windows[$i].id = "W\(.next)" | .next += 1
+        else . end
+      ) | .ws' "$WORKSPACE" > "$tmp"; then
+    rm -f "$tmp"
+    echo "  ERROR: id generation failed — skipped" >&2
+    return 0
+  fi
+  # Validate: same window count, and nothing left without an id.
+  old=$(jq '.windows | length' "$WORKSPACE" 2>/dev/null) || old=old
+  new=$(jq '.windows | length' "$tmp" 2>/dev/null) || new=new
+  if [ "$old" != "$new" ] || [ "$(jq '[.windows[] | select(.id == null or .id == "")] | length' "$tmp" 2>/dev/null)" != "0" ]; then
+    rm -f "$tmp"
+    echo "  ERROR: validation failed after id generation — skipped" >&2
+    return 0
+  fi
+  chmod --reference="$WORKSPACE" "$tmp" 2>/dev/null || true  # mktemp is 0600
+  mv "$tmp" "$WORKSPACE"
+  generated=$n
+  echo "  Generated id for $generated entries"
+}
+_generate_ids
+{ flock -u 8; } 2>/dev/null || true
+
+# Build label→id map from workspace.json (re-read after possible generation)
+declare -A LABEL_TO_ID
+while IFS=$'\t' read -r id label; do
+  [ -n "$id" ] && [ -n "$label" ] && LABEL_TO_ID["$label"]="$id"
+done < <(jq -r '.windows[] | [.id, .label] | @tsv' "$WORKSPACE" 2>/dev/null)
+
+# Walk all live windows
+while read -r idx name; do
+  # Check if already tagged
+  existing=$(tmux show-option -wqv -t "$SESSION:$idx" @nm_id 2>/dev/null || true)
+  if [ -n "$existing" ]; then
+    inc skipped
+    continue
+  fi
+
+  # Look up by label
+  ws_id="${LABEL_TO_ID[$name]:-}"
+  if [ -z "$ws_id" ]; then
+    echo "  SKIP $idx:$name — no workspace.json match"
+    inc unmatched
+    continue
+  fi
+
+  if [ "$DRY_RUN" = "1" ]; then
+    echo "  WOULD TAG $idx:$name → @nm_id=$ws_id"
+  else
+    tmux set-option -w -t "$SESSION:$idx" @nm_id "$ws_id"
+    echo "  TAG $idx:$name → @nm_id=$ws_id"
+  fi
+  inc tagged
+done < <(tmux list-windows -t "$SESSION" -F '#{window_index} #{window_name}')
+
+echo ""
+echo "Done: tagged=$tagged, skipped=$skipped (already tagged), generated=$generated, unmatched=$unmatched"

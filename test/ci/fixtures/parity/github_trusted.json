@@ -1,0 +1,39 @@
+{
+  "schema": "nm-harness-parity-report/1",
+  "side": "github",
+  "lane": "trusted",
+  "mode": "full",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "run": "fixture-github-trusted-full",
+  "files": [
+    {
+      "path": "test/test_kc.py",
+      "harness": "kirocrew",
+      "case_ids": [
+        "test/test_kc.py::test_k3"
+      ]
+    },
+    {
+      "path": "bin/tmux/test-x.sh",
+      "harness": "tmux",
+      "case_ids": [
+        "bin/tmux/test-x.sh::check_t2"
+      ]
+    },
+    {
+      "path": "test/test_kcli.py",
+      "harness": "kiro-cli",
+      "case_ids": [
+        "test/test_kcli.py::test_c1",
+        "test/test_kcli.py::test_c2"
+      ]
+    },
+    {
+      "path": "test/test_claude.py",
+      "harness": "claude-code",
+      "case_ids": [
+        "test/test_claude.py::test_cc1"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: an install in a for loop body
+name: for-do
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          for p in requests; do pip install $p; done

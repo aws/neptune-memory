@@ -1,0 +1,72 @@
+{
+  "schema": "nm-harness-parity-report/1",
+  "side": "tier3",
+  "lane": "fargate",
+  "mode": "full",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "run": "fixture-tier3-fargate-full",
+  "files": [
+    {
+      "path": "test/test_kc.py",
+      "harness": "kirocrew",
+      "case_ids": [
+        "test/test_kc.py::test_k1",
+        "test/test_kc.py::test_k2",
+        "test/test_kc.py::test_k3"
+      ]
+    },
+    {
+      "path": "bin/tmux/test-x.sh",
+      "harness": "tmux",
+      "case_ids": [
+        "bin/tmux/test-x.sh::check_t1",
+        "bin/tmux/test-x.sh::check_t2"
+      ]
+    },
+    {
+      "path": "test/test_kcli.py",
+      "harness": "kiro-cli",
+      "case_ids": [
+        "test/test_kcli.py::test_c1",
+        "test/test_kcli.py::test_c2"
+      ]
+    },
+    {
+      "path": "test/test_claude.py",
+      "harness": "claude-code",
+      "case_ids": [
+        "test/test_claude.py::test_cc1"
+      ]
+    },
+    {
+      "path": "test/test_plain.py",
+      "harness": "none",
+      "case_ids": [
+        "test/test_plain.py::test_p1",
+        "test/test_plain.py::test_p2"
+      ]
+    },
+    {
+      "path": "integrations/kirocrew/test/test_split.py",
+      "harness": "kirocrew",
+      "case_ids": [
+        "integrations/kirocrew/test/test_split.py::test_s1",
+        "integrations/kirocrew/test/test_split.py::test_s2_internal"
+      ]
+    },
+    {
+      "path": "test/test_parked.py",
+      "harness": "kiro-cli",
+      "case_ids": [
+        "test/test_parked.py::test_z1"
+      ]
+    },
+    {
+      "path": "test/test_internal.py",
+      "harness": "none",
+      "case_ids": [
+        "test/test_internal.py::test_i1"
+      ]
+    }
+  ]
+}

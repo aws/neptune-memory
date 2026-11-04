@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: env -iC DIR (C in an option cluster) moves a frozen uv run
+name: env-chdir-cluster-uv-run
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          env -iC sub /usr/bin/uv run --frozen pytest

@@ -1,0 +1,10 @@
+# T139 hosted-install fixture: a workflow with steps but no install; the scan
+# still reports its steps, so a pass is not vacuous.
+name: no-install
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hello
+      - run: curl -fsS https://example.com/status -o status.json

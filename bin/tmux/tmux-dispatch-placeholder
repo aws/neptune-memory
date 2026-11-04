@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# tmux-dispatch-placeholder — placeholder pane while agent executes a task
+#
+# Displays in the agent's window slot while the real agent pane is in the
+# staging session. Mirrors agent output via a regular file (not FIFO) and
+# forwards ESC as task cancellation.
+#
+# Usage: tmux-dispatch-placeholder --agent-pane PANE_ID --task TASK_ID --fifo PATH
+#
+# The caller (tmux-dispatch-task) sets up pipe-pane before launching this.
+# This script:
+#   1. Displays a header with task ID and instructions
+#   2. Tails the mirror file for live output
+#   3. Reads keystrokes: ESC → cancel task + forward to agent
+#   4. Exits when the mirror process dies (agent returned)
+#
+# Exit codes:
+#   0  — normal exit (agent completed or was swapped back)
+#   1  — error
+
+AGENT_PANE=""
+TASK_ID=""
+MIRROR_FIFO=""
+SUBMITTER=""
+
+# Locate the NeptuneMemory checkout for TaskUpdate
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+usage() {
+  echo "Usage: tmux-dispatch-placeholder --agent-pane PANE_ID --task TASK_ID --fifo PATH"
+  exit 0
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --agent-pane) [ $# -ge 2 ] || { echo "Error: --agent-pane requires a value" >&2; exit 1; }; AGENT_PANE="$2"; shift 2 ;;
+    --task)       [ $# -ge 2 ] || { echo "Error: --task requires a value" >&2; exit 1; }; TASK_ID="$2"; shift 2 ;;
+    --fifo)       [ $# -ge 2 ] || { echo "Error: --fifo requires a value" >&2; exit 1; }; MIRROR_FIFO="$2"; shift 2 ;;
+    --submitter)  [ $# -ge 2 ] || { echo "Error: --submitter requires a value" >&2; exit 1; }; SUBMITTER="$2"; shift 2 ;;
+    -h|--help)    usage ;;
+    *) echo "Error: unknown option: $1" >&2; exit 1 ;;
+  esac
+done
+
+[ -z "$AGENT_PANE" ] && { echo "Error: --agent-pane required" >&2; exit 1; }
+[ -z "$TASK_ID" ] && { echo "Error: --task required" >&2; exit 1; }
+[ -z "$MIRROR_FIFO" ] && { echo "Error: --fifo required" >&2; exit 1; }
+
+# --- Validate inputs ---
+if ! echo "$TASK_ID" | grep -qE '^T-[0-9a-f]{8}$'; then
+  echo "Error: invalid task ID: $TASK_ID" >&2
+  exit 1
+fi
+
+if ! echo "$AGENT_PANE" | grep -qE '^(%[0-9]+|[a-zA-Z0-9_-]+:[0-9]+(\.[0-9]+)?)$'; then
+  echo "Error: invalid pane ID: $AGENT_PANE" >&2
+  exit 1
+fi
+
+case "$MIRROR_FIFO" in
+  /tmp/tmux-dispatch-mirror-*/pipe.fifo) ;;
+  *) echo "Error: unexpected FIFO path: $MIRROR_FIFO" >&2; exit 1 ;;
+esac
+
+# --- Cleanup ---
+TAIL_PID=""
+_OLD_STTY=""
+cleanup() {
+  # Restore terminal settings before exit
+  [ -n "$_OLD_STTY" ] && stty "$_OLD_STTY" 2>/dev/null || true
+  [ -n "$TAIL_PID" ] && kill "$TAIL_PID" 2>/dev/null || true
+  [ -n "$MIRROR_FIFO" ] && rm -f "$MIRROR_FIFO"
+  local fifo_dir
+  fifo_dir=$(dirname "$MIRROR_FIFO" 2>/dev/null || true)
+  case "$fifo_dir" in
+    /tmp/tmux-dispatch-mirror-*) rm -rf "$fifo_dir" ;;
+  esac
+}
+trap cleanup EXIT
+# Disable terminal signal generation so read sees raw Ctrl-C/Ctrl-Z bytes
+# instead of the kernel converting them to SIGINT/SIGTSTP (IF-1).
+if [ -t 0 ]; then
+  _OLD_STTY=$(stty -g 2>/dev/null) || true
+  stty -isig 2>/dev/null || true
+fi
+# Trap SIGINT (Ctrl-C) — ignore in placeholder. ESC is the cancel mechanism.
+trap '' INT
+
+# --- System header (for human, not the agent) ---
+echo "[dispatch] Task ${TASK_ID} | dispatched by ${SUBMITTER:-unknown} | ESC to cancel"
+echo ""
+
+# --- Mirror agent output ---
+if [ -e "$MIRROR_FIFO" ]; then
+  tail -f "$MIRROR_FIFO" </dev/null &
+  TAIL_PID=$!
+else
+  echo "(Mirror not available — agent output not visible)"
+  TAIL_PID=""
+fi
+
+# --- Cancel task helper ---
+CANCEL_SENT=false
+cancel_task() {
+  if $CANCEL_SENT; then
+    echo "(cancel already sent — ignoring)"
+    return
+  fi
+  CANCEL_SENT=true
+  # Forward ESC to agent immediately
+  tmux send-keys -t "$AGENT_PANE" Escape 2>/dev/null || true
+  echo ""
+  echo ">>> Cancelling task ${TASK_ID}..."
+  # Mark the task blocked (recoverable — human can resubmit).
+  # ESC is a UX action, not TaskCancel: pressing Escape means
+  # "stop now", so it interrupts the agent preemptively and blocks the task.
+  # Cancel (TaskCancel) is cooperative and ends in superseded. Modeled as
+  # Interrupt(t) in features/tlaplus/StagingPool_v1.tla. Not failed: failed
+  # means infrastructure broke.
+  if python3 -c "
+import os, sys
+sys.path.insert(0, os.environ.get('NEPTUNE_PROJECT_ROOT', '$PROJECT_ROOT'))
+from neptune_memory.server import TaskUpdate
+TaskUpdate(task_id='$TASK_ID', status='blocked', outcome='cancelled by human (ESC)')
+" 2>/dev/null; then
+    echo ">>> Task $TASK_ID cancelled (blocked — resubmit to retry)"
+  else
+    echo ">>> TaskUpdate failed — worker-loop will time out"
+  fi
+}
+
+# --- Forward control keys ---
+# Read one byte at a time. ESC (0x1b) is ambiguous: bare ESC = cancel,
+# but arrow/function keys also start with ESC. Use an inter-byte timeout:
+# after reading ESC, wait briefly for a follow-up byte. If none arrives,
+# it's a bare ESC (user intent = cancel).
+INTERBYTE_TIMEOUT=0.05
+
+while true; do
+  if ! read -rsn1 -t 1 key 2>/dev/null; then
+    # Timeout or EOF — check termination conditions
+    if [ -n "$TAIL_PID" ] && ! kill -0 "$TAIL_PID" 2>/dev/null; then
+      echo ""
+      echo "(Agent session ended)"
+      break
+    fi
+    # Check agent pane liveness — tail -f on a regular file never exits
+    # on its own, so we must detect pane destruction independently.
+    # Use #{pane_id} and verify non-empty output — tmux display-message
+    # returns rc=0 with empty output for nonexistent panes.
+    # Note: fold into `if` so set -e doesn't abort on non-zero rc.
+    if ! _PANE_CHECK=$(tmux display-message -t "$AGENT_PANE" -p '#{pane_id}' 2>/dev/null) \
+       || [ -z "$_PANE_CHECK" ]; then
+      echo ""
+      echo "(Staging session ended)"
+      [ -n "$TAIL_PID" ] && kill "$TAIL_PID" 2>/dev/null || true
+      break
+    fi
+    continue
+  fi
+
+  case "$key" in
+    $'\e')
+      # Inter-byte timeout to distinguish bare ESC from escape sequences
+      if read -rsn1 -t "$INTERBYTE_TIMEOUT" next 2>/dev/null; then
+        # Follow-up byte — escape sequence (arrow key, etc.), swallow it
+        while read -rsn1 -t "$INTERBYTE_TIMEOUT" _ 2>/dev/null; do :; done
+      else
+        # Bare ESC — cancel the task
+        cancel_task
+      fi
+      ;;
+    *)
+      # Swallow all other keystrokes
+      ;;
+  esac
+done

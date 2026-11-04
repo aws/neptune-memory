@@ -1,0 +1,22 @@
+{
+  "about": "Glob semantics of RESERVED_PATHS, shared by every matcher that reads it. '*' stays within one path segment, '**' spans any number of segments, and a glob with no wildcard matches only that exact path. The internal generator's test and the hosted reserved-paths script both run these cases.",
+  "cases": [
+    {"glob": "ci/**", "path": "ci/foo.yml", "match": true},
+    {"glob": "ci/**", "path": "ci/a/b/c.py", "match": true},
+    {"glob": "ci/**", "path": "ci", "match": false},
+    {"glob": "ci/**", "path": "cix/foo.yml", "match": false},
+    {"glob": "ci/**", "path": "src/ci/foo.yml", "match": false},
+    {"glob": "Config", "path": "Config", "match": true},
+    {"glob": "Config", "path": "Config.bak", "match": false},
+    {"glob": "Config", "path": "sub/Config", "match": false},
+    {"glob": "bin/test-tool", "path": "bin/test-tool", "match": true},
+    {"glob": "bin/test-tool", "path": "bin/test-tool/x", "match": false},
+    {"glob": "bin/test-tool", "path": "bin/other", "match": false},
+    {"glob": "test/test_x_*.py", "path": "test/test_x_a.py", "match": true},
+    {"glob": "test/test_x_*.py", "path": "test/sub/test_x_a.py", "match": false},
+    {"glob": "test/test_x_*.py", "path": "test/test_x_a/b.py", "match": false},
+    {"glob": "a/**/z.md", "path": "a/z.md", "match": true},
+    {"glob": "a/**/z.md", "path": "a/b/c/z.md", "match": true},
+    {"glob": "a/**/z.md", "path": "a/b/c/y.md", "match": false}
+  ]
+}

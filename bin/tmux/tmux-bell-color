@@ -1,0 +1,87 @@
+#!/bin/bash
+# tmux-bell-color: Compute and apply heat color for a window.
+# Sets both background (unfocused) and current (focused) styles.
+# High-heat bands use yellow text for contrast; low-heat use black.
+#
+# Usage: tmux-bell-color <window_index> [state_key]
+#   state_key defaults to @nm_id if set, else window_index
+
+SESSION="${TMUX_BELL_SESSION:-work}"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/tmux-bell"
+idx="$1"
+state_key="${2:-}"
+
+[ -z "$idx" ] && exit 0
+[[ "$idx" =~ ^[0-9]+$ ]] || exit 1
+# Resolve state_key: explicit arg > @nm_id > idx
+if [ -z "$state_key" ]; then
+  state_key=$(tmux show-option -wqv -t "$SESSION:$idx" @nm_id 2>/dev/null || true)
+  state_key="${state_key:-$idx}"
+fi
+# CWE-22: validate regardless of source (caller-supplied or resolved)
+[[ "$state_key" =~ ^[A-Za-z0-9_.-]+$ ]] || state_key="$idx"
+state="$STATE_DIR/win-$state_key"
+# Migration-gap fallback: if nm_id-keyed file doesn't exist, try legacy idx-keyed
+if [ ! -f "$state" ] && [ "$state_key" != "$idx" ] && [ -f "$STATE_DIR/win-$idx" ]; then
+  state="$STATE_DIR/win-$idx"
+fi
+[ ! -f "$state" ] && exit 0
+
+# Guard: dispatch or human-active owns color — do not touch.
+# Intentionally no flock — this is a read-only check and stale reads are
+# harmless (worst case: one tick of wrong color, corrected next tick).
+_dispatch=$(tmux show-option -wqv -t "$SESSION:$idx" @dispatch 2>/dev/null)
+_agent_state=$(tmux show-option -wqv -t "$SESSION:$idx" @agent_state 2>/dev/null)
+[ -n "$_dispatch" ] && exit 0
+[ -n "$_agent_state" ] && exit 0
+
+bell_epoch=0 acked=0 active_mins=0
+while IFS="=" read -r _k _v; do
+  case "$_k" in bell_epoch) bell_epoch="$_v";; acked) acked="$_v";; active_mins) active_mins="$_v";; esac
+done < "$state"
+[ -z "$bell_epoch" ] && exit 0
+
+if [ "${acked:-0}" = "1" ]; then
+  tmux set-option -u -t "$SESSION:$idx" window-status-style 2>/dev/null
+  tmux set-option -u -t "$SESSION:$idx" window-status-current-format 2>/dev/null
+  exit 0
+fi
+
+mins=${active_mins:-0}
+[[ "$mins" =~ ^[0-9]+$ ]] || mins=0
+
+# Band definitions: min_minutes bg_color fg_color (first match wins, checked top-down)
+# Override via $STATE_DIR/color-bands or bell.color_bands_file in workspace.json
+BANDS_FILE="${STATE_DIR}/color-bands"
+if [ ! -f "$BANDS_FILE" ]; then
+  # Default bands (doubled for 30+ window workspaces)
+  BANDS_FILE=""
+  BANDS="960 196 colour226
+480 202 colour226
+240 208 black
+90 214 black
+30 220 black
+0 226 black"
+else
+  BANDS=$(cat "$BANDS_FILE")
+fi
+
+bg=226; fg=black
+while read -r threshold color text_color; do
+  [ -z "$threshold" ] && continue
+  [[ "$threshold" == \#* ]] && continue
+  [[ "$threshold" =~ ^[0-9]+$ ]] || continue
+  [[ "$color" =~ ^(colour)?[0-9]+$|^(black|white|default|red|green|yellow|blue|magenta|cyan)$ ]] || continue
+  [[ "$text_color" =~ ^(colour)?[0-9]+$|^(black|white|default|red|green|yellow|blue|magenta|cyan)$ ]] || continue
+  if [ "$mins" -ge "$threshold" ]; then
+    bg="$color"; fg="$text_color"
+    break
+  fi
+done <<< "$BANDS"
+
+# Normalize colors: bare numbers need 'colour' prefix for tmux
+[[ "$bg" =~ ^[0-9]+$ ]] && bg="colour$bg"
+[[ "$fg" =~ ^[0-9]+$ ]] && fg="colour$fg"
+
+tmux set-option -t "$SESSION:$idx" window-status-style "fg=$fg,bg=$bg" 2>/dev/null
+tmux set-option -t "$SESSION:$idx" window-status-current-format "#[fg=#282a36,bg=$bg]  #[fg=#282a36,bg=#f8f8f2,bold] #I:#W #[fg=#282a36,bg=$bg]  " 2>/dev/null

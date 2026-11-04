@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: uv run --with=pkg
+name: uv-run-with-equals
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv run --frozen --with=requests pytest

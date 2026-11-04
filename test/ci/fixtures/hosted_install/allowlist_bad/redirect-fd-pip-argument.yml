@@ -1,0 +1,11 @@
+# R5-2: the reviewer's repro; bash installs the PyPI name 7331
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          python -P -m pip install --no-deps --no-build-isolation -e . 7331 >/dev/null

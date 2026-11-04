@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+"""NeptuneMemory MCP Server — thin launcher.
+
+All server logic lives in neptune_memory/server.py.
+"""
+import sys
+if sys.version_info < (3, 10):
+    sys.exit("NeptuneMemory requires Python 3.10+")
+import os
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from neptune_memory.server import mcp, _startup_credential_check, _startup_session_check
+
+if __name__ == "__main__":
+    try:
+        _startup_credential_check()
+        _startup_session_check()
+    except RuntimeError as e:
+        print(str(e), file=sys.stderr)
+        sys.exit(1)
+    # Compress the audit and episode files that dead writers left, on a
+    # thread: a large backlog does not hold up the MCP handshake. It prints
+    # what goes wrong to stderr.
+    try:
+        from neptune_memory.audit import start_recovery
+        start_recovery()
+    except Exception as e:
+        print(f"[NeptuneMemory audit] the clean-up of old audit and episode files did "
+              f"not start: {type(e).__name__}: {e}", file=sys.stderr)
+    mcp.run(transport="stdio")

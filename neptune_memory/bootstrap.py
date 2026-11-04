@@ -1,0 +1,207 @@
+"""Graph bootstrap for NeptuneMemory.
+
+Shared by bin/setup (deploy) and tests (preamble).
+All functions take a query callable: q(cypher, params=None) -> list[dict].
+"""
+
+from neptune_memory.vocab import (MEMORY, RDFS, SKOS, MEMORY_GRAPH_VERSION,
+                   MEMORY_GRAPH_VERSION_ID as GRAPH_VERSION_ID,
+                   MEMORY_EMBEDDING_MODEL, DEFAULT_EMBEDDING_MODEL,
+                   SKOS_CONCEPT, SKOS_CONCEPT_SCHEME, RDFS_LABEL, SKOS_IN_SCHEME,
+                   SKOS_PREF_LABEL, SKOS_NARROWER,
+                   RDFS_SUB_CLASS_OF,
+                   MEMORY_SCOPE_TYPE, MEMORY_WORKSPACE, MEMORY_FEATURE,
+                   MEMORY_COMPONENT, MEMORY_FOCUS, MEMORY_INITIATIVE,
+                   MEMORY_EPIC, MEMORY_SPRINT, MEMORY_MILESTONE,
+                   MEMORY_PROJECT, MEMORY_TASK, MEMORY_BUG,
+                   MEMORY_TOOL_ACTION, MEMORY_RESOURCE,
+                   MEMORY_SOURCE_REGISTRATION,
+                   MEMORY_ROOM, ORG_ORGANIZATION,
+                   FACET_DOMAIN, FACET_LIFECYCLE)
+
+STATUSES = [
+    "open", "resolved", "superseded",
+    "exploring", "adopted", "rejected",
+    "active", "upheld", "revised", "deprecated",
+    "backlog", "ready", "blocked", "done",
+    "failed",
+]
+
+SCOPE_SUBTYPES = [
+    MEMORY_PROJECT, MEMORY_WORKSPACE, MEMORY_FEATURE, MEMORY_COMPONENT,
+    MEMORY_FOCUS, MEMORY_INITIATIVE, MEMORY_EPIC, MEMORY_SPRINT,
+    MEMORY_MILESTONE,
+]
+
+
+# -- Bootstrap ----------------------------------------------------------------
+
+def bootstrap(q, embedding_model=None):
+    """Idempotent bootstrap: GraphVersion + StatusScheme + ScopeHierarchy.
+
+    Args:
+        q: callable(cypher, params=None) -> list[dict]
+        embedding_model: Bedrock model ID for embeddings. Only used when
+            creating a fresh graph. Ignored if GraphVersion already exists.
+            Defaults to NEPTUNE_MEMORY_EMBEDDING_MODEL env var or Titan V2.
+
+    Returns:
+        dict with keys: graph_version, status_count, embedding_model
+
+    Raises:
+        RuntimeError: if graph has a different GraphVersion (needs migration)
+    """
+    import os
+    model = embedding_model or os.environ.get(
+        "NEPTUNE_MEMORY_EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)
+
+    # GraphVersion
+    all_gv = q(f"MATCH (gv:`{MEMORY_GRAPH_VERSION}`) RETURN gv.id AS id, gv.status AS status, "
+               f"gv.`{MEMORY_EMBEDDING_MODEL}` AS emb_model")
+    ids = {r["id"] for r in all_gv}
+    if GRAPH_VERSION_ID in ids:
+        # Stamp embedding model on existing GraphVersion if missing
+        gv = next(r for r in all_gv if r["id"] == GRAPH_VERSION_ID)
+        if not gv.get("emb_model"):
+            q(f"MATCH (gv:`{MEMORY_GRAPH_VERSION}` {{id: $id}}) "
+              f"SET gv.`{MEMORY_EMBEDDING_MODEL}` = $m",
+              {"id": GRAPH_VERSION_ID, "m": model})
+        model = gv.get("emb_model") or model
+    elif not all_gv:
+        q(f"CREATE (gv:`{MEMORY_GRAPH_VERSION}` {{id: $id, status: 'active', "
+          f"`{MEMORY_EMBEDDING_MODEL}`: $m}})",
+          {"id": GRAPH_VERSION_ID, "m": model})
+    else:
+        raise RuntimeError(
+            f"Graph has version(s) {ids} but this server requires {GRAPH_VERSION_ID}. "
+            f"The graph needs migration — see bin/migrations/README.md")
+
+    # StatusScheme
+    scheme_id = f"{MEMORY}StatusScheme"
+    q(f"MERGE (s:`{SKOS_CONCEPT_SCHEME}` {{id: $id}}) SET s.`{RDFS_LABEL}` = 'StatusScheme'",
+      {"id": scheme_id})
+
+    # Status concepts + inScheme edges
+    for s in STATUSES:
+        sid = f"{MEMORY}status-{s}"
+        q(f"MERGE (c:`{SKOS_CONCEPT}` {{id: $id}}) "
+          f"SET c.`{RDFS_LABEL}` = $lbl, c.`{SKOS_PREF_LABEL}` = $lbl",
+          {"id": sid, "lbl": s})
+        q(f"MATCH (c {{id: $cid}}), (s {{id: $sid}}) MERGE (c)-[:`{SKOS_IN_SCHEME}`]->(s)",
+          {"cid": sid, "sid": scheme_id})
+
+    # Scope hierarchy: memory:Scope root + rdfs:subClassOf edges
+    q(f"MERGE (n {{id: $id}})", {"id": MEMORY_SCOPE_TYPE})
+    for sub in SCOPE_SUBTYPES:
+        q(f"MERGE (n {{id: $id}})", {"id": sub})
+        q(f"MATCH (sub {{id: $sub}}), (root {{id: $root}}) "
+          f"MERGE (sub)-[:`{RDFS_SUB_CLASS_OF}`]->(root)",
+          {"sub": sub, "root": MEMORY_SCOPE_TYPE})
+
+    # Task hierarchy: memory:Bug rdfs:subClassOf memory:Task
+    q(f"MERGE (c {{id: $c}}) MERGE (p {{id: $p}}) "
+      f"MERGE (c)-[:`{RDFS_SUB_CLASS_OF}`]->(p)",
+      {"c": MEMORY_BUG, "p": MEMORY_TASK})
+
+    # Resource hierarchy: memory:ToolAction rdfs:subClassOf memory:Resource
+    q(f"MERGE (c {{id: $c}}) MERGE (p {{id: $p}}) "
+      f"MERGE (c)-[:`{RDFS_SUB_CLASS_OF}`]->(p)",
+      {"c": MEMORY_TOOL_ACTION, "p": MEMORY_RESOURCE})
+
+    # Source registry: memory:SourceRegistration rdfs:subClassOf memory:Resource
+    q(f"MERGE (c {{id: $c}}) MERGE (p {{id: $p}}) "
+      f"MERGE (c)-[:`{RDFS_SUB_CLASS_OF}`]->(p)",
+      {"c": MEMORY_SOURCE_REGISTRATION, "p": MEMORY_RESOURCE})
+
+    # Room hierarchy: memory:Room rdfs:subClassOf org:Organization
+    q(f"MERGE (c {{id: $c}}) MERGE (p {{id: $p}}) "
+      f"MERGE (c)-[:`{RDFS_SUB_CLASS_OF}`]->(p)",
+      {"c": MEMORY_ROOM, "p": ORG_ORGANIZATION})
+
+    # Steering feedback SKOS hierarchy (MCA Epoch 1, §2)
+    # Parent concept in lifecycle facet + 4 signal children + cross-scope-dependency in domain facet
+    for facet_id, facet_label in [(FACET_LIFECYCLE, "lifecycle"), (FACET_DOMAIN, "domain")]:
+        q(f"MERGE (s:`{SKOS_CONCEPT_SCHEME}` {{id: $id}}) SET s.`{RDFS_LABEL}` = $lbl",
+          {"id": facet_id, "lbl": facet_label})
+
+    _STEERING_TAGS = {
+        "steering-feedback": {"facet": FACET_LIFECYCLE, "children": [
+            "steering-aha", "steering-known", "steering-noise", "steering-wrong"]},
+        "cross-scope-dependency": {"facet": FACET_DOMAIN, "children": []},
+    }
+    def _concept_id_for(label):
+        """Vocabulary-namespace concept ID — merge-safe across graphs.
+        Uses memory: namespace like status concepts (memory:status-open)."""
+        return f"{MEMORY}{label}"
+    for label, info in _STEERING_TAGS.items():
+        cid = _concept_id_for(label)
+        q(f"MERGE (c:`{SKOS_CONCEPT}` {{id: $cid}}) "
+          f"SET c.`{SKOS_PREF_LABEL}` = $lbl, c.`{RDFS_LABEL}` = $lbl",
+          {"lbl": label, "cid": cid})
+        q(f"MATCH (c {{id: $cid}}), (s {{id: $sid}}) "
+          f"MERGE (c)-[:`{SKOS_IN_SCHEME}`]->(s)",
+          {"cid": cid, "sid": info["facet"]})
+        for child in info["children"]:
+            child_cid = _concept_id_for(child)
+            q(f"MERGE (c:`{SKOS_CONCEPT}` {{id: $cid}}) "
+              f"SET c.`{SKOS_PREF_LABEL}` = $lbl, c.`{RDFS_LABEL}` = $lbl",
+              {"lbl": child, "cid": child_cid})
+            q(f"MATCH (c {{id: $cid}}), (s {{id: $sid}}) "
+              f"MERGE (c)-[:`{SKOS_IN_SCHEME}`]->(s)",
+              {"cid": child_cid, "sid": info["facet"]})
+            q(f"MATCH (p {{id: $pid}}), (c {{id: $cid}}) "
+              f"MERGE (p)-[:`{SKOS_NARROWER}`]->(c)",
+              {"pid": cid, "cid": child_cid})
+
+    return {"graph_version": GRAPH_VERSION_ID, "status_count": len(STATUSES),
+            "embedding_model": model}
+
+
+# -- Verify -------------------------------------------------------------------
+
+def verify(q):
+    """Verify bootstrap state. Returns dict of checks, raises on failure."""
+    # GraphVersion
+    gv = q(f"MATCH (gv:`{MEMORY_GRAPH_VERSION}` {{id: $id}}) RETURN gv.status AS s",
+           {"id": GRAPH_VERSION_ID})
+    if not gv or gv[0]["s"] not in ("active", "expand"):
+        raise RuntimeError(f"GraphVersion check failed: {gv}")
+
+    # StatusScheme
+    scheme_id = f"{MEMORY}StatusScheme"
+    schemes = q(f"MATCH (s:`{SKOS_CONCEPT_SCHEME}` {{id: $id}}) RETURN s.id AS id", {"id": scheme_id})
+    if not schemes:
+        raise RuntimeError("StatusScheme not found")
+
+    # Status concepts
+    concepts = q(f"MATCH (c)-[:`{SKOS_IN_SCHEME}`]->(s {{id: $id}}) "
+                 f"RETURN c.`{RDFS_LABEL}` AS label, c.`{SKOS_PREF_LABEL}` AS prefLabel",
+                 {"id": scheme_id})
+    if len(concepts) < len(STATUSES):
+        raise RuntimeError(f"Expected at least {len(STATUSES)} status concepts, got {len(concepts)}")
+    missing_pref = [r["label"] for r in concepts if not r.get("prefLabel")]
+    if missing_pref:
+        raise RuntimeError(f"Status concepts missing skos:prefLabel: {missing_pref}")
+
+    # Scope hierarchy
+    scope_edges = q(
+        f"MATCH (sub)-[:`{RDFS_SUB_CLASS_OF}`]->(root {{id: $rid}}) RETURN sub.id AS id",
+        {"rid": MEMORY_SCOPE_TYPE})
+    if len(scope_edges) < len(SCOPE_SUBTYPES):
+        raise RuntimeError(f"Expected {len(SCOPE_SUBTYPES)} scope subclass edges, got {len(scope_edges)}")
+
+    # Steering feedback concepts
+    steering_parent_id = f"{MEMORY}steering-feedback"
+    steering_check = q(
+        f"MATCH (p {{id: $pid}})-[:`{SKOS_NARROWER}`]->(c) "
+        f"RETURN c.`{SKOS_PREF_LABEL}` AS label",
+        {"pid": steering_parent_id})
+    steering_labels = {r["label"] for r in steering_check}
+    expected_labels = {"steering-aha", "steering-known", "steering-noise", "steering-wrong"}
+    if not expected_labels.issubset(steering_labels):
+        raise RuntimeError(
+            f"Steering SKOS concepts incomplete: have {steering_labels}, "
+            f"need {expected_labels}")
+
+    return {"graph_version": GRAPH_VERSION_ID, "status_count": len(concepts),
+            "labels": sorted(r["label"] for r in concepts)}

@@ -1,0 +1,179 @@
+#!/bin/bash
+# tmux-agent-start: Launch agent in existing tmux window using stored resume-id.
+#
+# Reads resume-id and directory from workspace.json, builds the kiro command
+# from the .commands.kiro template, and pastes it into the pane.
+#
+# Usage:
+#   tmux-agent-start LABEL [--timeout SECS]
+set -euo pipefail
+
+SESSION="${TMUX_BELL_SESSION:-work}"
+WORKSPACE="${NEPTUNE_MEMORY_WORKSPACE:-$HOME/.neptune-memory/workspace.json}"
+LOCKFILE="${WORKSPACE}.lock"
+
+# --- Parse args ---
+LABEL="" TIMEOUT=60
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help)
+      echo "Usage: tmux-agent-start LABEL [--timeout SECS]"
+      echo ""
+      echo "Launch agent using resume-id from workspace.json."
+      echo "Window must already exist at a shell prompt."
+      exit 0
+      ;;
+    --timeout) [ $# -ge 2 ] || { echo "Error: --timeout requires a value" >&2; exit 1; }
+      [[ "$2" =~ ^[0-9]+$ ]] || { echo "Error: --timeout must be a number" >&2; exit 1; }
+      TIMEOUT="$2"; shift 2 ;;
+    *) [ -z "$LABEL" ] && LABEL="$1" || { echo "Error: unexpected argument '$1'" >&2; exit 1; }; shift ;;
+  esac
+done
+
+[ -z "$LABEL" ] && { echo "Usage: tmux-agent-start LABEL" >&2; exit 1; }
+[ -f "$WORKSPACE" ] || { echo "Error: $WORKSPACE not found" >&2; exit 1; }
+
+# --- Resolve label to tmux index ---
+tmux list-windows -t "$SESSION" -F '#{window_name}' | grep -qxF "$LABEL" \
+  || { echo "Error: no window named '$LABEL'" >&2; exit 1; }
+
+TARGET="$SESSION:=$LABEL.0"
+
+# --- Check staging dispatch (would start kiro in placeholder window = chaos) ---
+source "$(dirname "${BASH_SOURCE[0]}")/lib-staging-check.sh"
+if _is_in_staging "$LABEL"; then
+  echo "Error: '$LABEL' is in staging dispatch (task $STAGING_TASK) — cannot start." >&2
+  echo "  The window is a placeholder. Wait for the task to complete." >&2
+  exit 1
+fi
+
+# --- Check if agent is already running (skip if so) ---
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -x "$SCRIPT_DIR/pane-has-agent" ] && "$SCRIPT_DIR/pane-has-agent" "$(tmux list-panes -t "$TARGET" -F '#{pane_id}' 2>/dev/null)" >/dev/null 2>&1; then
+  echo "Agent '$LABEL' is already running. Skipping start."
+  exit 0
+fi
+
+# --- Verify pane shows shell prompt (not mid-startup) ---
+PANE_LAST=$(tmux capture-pane -t "$TARGET" -p -S -3 2>/dev/null || true)
+if ! printf '%s\n' "$PANE_LAST" | grep -qE '❯|\$\s*$|dev-dsk.*%'; then
+  echo "Error: pane for '$LABEL' is not at a shell prompt." >&2
+  echo "  Last 3 lines:" >&2
+  printf '%s\n' "$PANE_LAST" | tail -3 >&2
+  exit 1
+fi
+
+# --- Read workspace.json under shared lock ---
+exec 9>"$LOCKFILE"
+flock -s 9
+
+ENTRY=$(jq -r --arg l "$LABEL" '.windows[] | select(.label == $l)' "$WORKSPACE" 2>/dev/null)
+CMD_TEMPLATE=$(jq -r '.commands.kiro // empty' "$WORKSPACE" 2>/dev/null)
+
+flock -u 9
+
+[ -z "$ENTRY" ] && { echo "Error: no workspace.json entry for '$LABEL'" >&2; exit 1; }
+[ -z "$CMD_TEMPLATE" ] && { echo "Error: no .commands.kiro template in workspace.json" >&2; exit 1; }
+
+RESUME_ID=$(echo "$ENTRY" | jq -r '.resume_id // empty')
+DIR=$(echo "$ENTRY" | jq -r '.directory // .dir // empty')
+AGENT=$(echo "$ENTRY" | jq -r '.agent // "NeptuneMemory"')
+MODEL=$(echo "$ENTRY" | jq -r '.model // empty')
+
+# Expand ~ in DIR
+DIR="${DIR/#\~/$HOME}"
+
+# --- Validate agent and model names ---
+source "$(dirname "${BASH_SOURCE[0]}")/lib-launch-command.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/lib-pane-idle.sh"
+valid_agent_name "$AGENT" || { echo "Error: agent name '$AGENT' is not valid (letters, digits, _ . -; no '/' or '..')" >&2; exit 1; }
+# Workspace trust (features/v3-workspace-trust.md 6.2): refuse before any side effect.
+if [ -n "$DIR" ] && [ -d "$DIR" ]; then
+  check_launch_trust "$DIR" "$LABEL" || { echo "Error: '$LABEL' not started (workspace trust)" >&2; exit 1; }
+fi
+[[ "$AGENT" == *..* ]] && { echo "Error: agent name must not contain '..'" >&2; exit 1; }
+if [ -n "$MODEL" ]; then
+  [[ "$MODEL" =~ ^[a-zA-Z0-9/_.-]+$ ]] || { echo "Error: model name contains invalid characters: $MODEL" >&2; exit 1; }
+fi
+
+# --- Build command (USI Layer 2a: shared builder) ---
+ensure_entry_session_id "$WORKSPACE" "$LOCKFILE" "$LABEL"
+
+CMD=$(build_launch_command "$CMD_TEMPLATE" "$AGENT" "$RESUME_ID" "$MODEL") || {
+  echo "Error: launch command not built for '$LABEL'" >&2; exit 1; }
+
+# --- cd to agent directory ---
+if [ -n "$DIR" ]; then
+  if [ ! -d "$DIR" ]; then
+    echo "Error: directory '$DIR' does not exist for '$LABEL'" >&2
+    exit 1
+  fi
+  tmux send-keys -t "$TARGET" "cd $(printf '%q' "$DIR")" Enter
+  sleep 0.3
+  # Trust is granted to realpath(DIR): kiro must start there (design 6.3).
+  # Compare with the same realpath nm-run-state hashes (its _realpath_dir).
+  _WANT_CWD=$(python3 -c 'import os,sys;r=os.path.realpath(sys.argv[1]);print(r.rstrip("/") or "/")' "$DIR") || {
+    echo "Error: cannot resolve '$DIR' for '$LABEL'; not starting" >&2; exit 1; }
+  _PANE_CWD=""
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    _PANE_CWD=$(tmux display-message -p -t "$TARGET" '#{pane_current_path}' 2>/dev/null || true)
+    [ -n "$_PANE_CWD" ] && [ "$(realpath -- "$_PANE_CWD" 2>/dev/null)" = "$_WANT_CWD" ] && break
+    sleep 0.2
+  done
+  # An unknown cwd (empty: display-message failed) is an error, not a pass.
+  if [ -z "$_PANE_CWD" ] || [ "$(realpath -- "$_PANE_CWD" 2>/dev/null)" != "$_WANT_CWD" ]; then
+    echo "Error: pane for '$LABEL' is in '${_PANE_CWD:-<unknown>}', not '$_WANT_CWD'; not starting" >&2
+    exit 1
+  fi
+fi
+
+# --- USI Layer 1 + Rooms identity: rewrite the run dir's session-id
+#     (required: no file, no launch) and agent-iri (warns) ---
+if [ -z "$DIR" ]; then
+  echo "Error: '$LABEL' has no directory in workspace.json; cannot write its session file, not starting" >&2
+  exit 1
+fi
+write_launch_state "$DIR" "$WORKSPACE" "$LABEL" || exit 1
+
+# --- Paste command + Enter ---
+# Clear the pane first so no stale frame (an old kiro prompt or dialog)
+# matches the checks below (design 6.4).
+clear_pane_for_launch "$TARGET"
+printf '%s' "$CMD" | tmux load-buffer -
+tmux paste-buffer -t "$TARGET"
+tmux send-keys -t "$TARGET" Enter
+_HOME_ANSWERED_AT=""
+if [ "${LAUNCH_TRUST_HOME:-0}" = "1" ]; then
+  answer_home_trust_dialog "$TARGET" || {
+    echo "Error: '$LABEL' launched in \$HOME but the kiro-cli trust dialog was not answered (workspace trust)" >&2
+    exit 7; }
+  _HOME_ANSWERED_AT=$SECONDS
+fi
+
+# --- Wait for TUI to appear ---
+sleep 5  # initial delay: prevent stale scrollback match
+STARTED=0
+for i in $(seq 1 $((TIMEOUT * 2))); do
+  sleep 0.5
+  PANE_CHECK=$(tmux capture-pane -t "$TARGET" -p -S -5 2>/dev/null || true)
+  # Full visible screen (the title can scroll out of the last 5 lines).
+  if pane_at_trust_dialog "$TARGET"; then
+    # After a home answer, tolerate a not-yet-redrawn dialog for 10 s.
+    if [ -n "$_HOME_ANSWERED_AT" ] && [ $((SECONDS - _HOME_ANSWERED_AT)) -le 10 ]; then
+      continue
+    fi
+    echo "Error: kiro-cli is asking to trust $DIR for '$LABEL' although a trust record was written; the trust record format may have changed" >&2
+    exit 7
+  fi
+  if printf '%s\n' "$PANE_CHECK" | grep -qE '◔|Context:|Kiro is working|ask a question|Type to steer'; then
+    STARTED=1
+    break
+  fi
+done
+
+if [ "$STARTED" = "1" ]; then
+  echo "Started $LABEL${RESUME_ID:+ (resume_id=$RESUME_ID)}"
+else
+  echo "Warning: TUI not detected after ${TIMEOUT}s for '$LABEL'" >&2
+  exit 1
+fi

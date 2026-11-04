@@ -1,0 +1,21 @@
+# .license-hashes: the LICENSE parameter and the sha256 of LICENSE and NOTICE
+# as approved by the IP review.
+#
+# Format: one "key value" per line; "#" starts a comment.
+#   spdx      the LICENSE parameter: SPDX id of LICENSE. Default Apache-2.0.
+#             app.json "license" holds <<OWNER-TEXT-REQUIRED:license>> until
+#             "evidence" is recorded, then must equal it.
+#   LICENSE   sha256 of LICENSE, or "pending" until the IP review closes
+#   NOTICE    sha256 of NOTICE, or "pending" until the IP review closes
+#   evidence  a line naming the IP review or OSPO with an https link to its
+#             record, or "pending". Required once a hash is recorded.
+#
+# "pending" is allowed in the tree. It refuses an export or push to a public
+# repository and any release tag; a private target may take it. A PR that
+# changes this file needs a code-owner approval and an IP-review or OSPO link
+# in its description (test/ci/test_governance_files.py).
+
+spdx Apache-2.0
+LICENSE pending
+NOTICE pending
+evidence pending

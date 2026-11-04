@@ -1,0 +1,11 @@
+# T144 fix-forward 2 hosted-install fixture: a bare UV_PROJECT assignment in the same run block
+name: uv-project-assignment
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          UV_PROJECT=sub
+          export UV_PROJECT
+          uv sync --frozen

@@ -1,0 +1,7 @@
+# T139 hosted-install fixture: a workflow whose only install is in a local
+# reusable workflow.
+name: calls-reusable
+on: push
+jobs:
+  call:
+    uses: ./.github/workflows/reusable.yml

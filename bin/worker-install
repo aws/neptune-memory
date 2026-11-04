@@ -1,0 +1,414 @@
+#!/usr/bin/env bash
+# bin/worker-install — Install supervisor cron and verify setup
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_DIR="$(dirname "$SCRIPT_DIR")"
+SUPERVISOR="$SCRIPT_DIR/worker-supervisor"
+
+# Required env
+: "${NEPTUNE_GRAPH_ID:?Set NEPTUNE_GRAPH_ID}"
+
+# macOS: cron is discouraged (it needs Full Disk Access and does not run for a
+# logged-out user's session); a LaunchAgent with StartInterval is the native
+# "every minute" keepalive. Decide the mechanism ONCE, up front, so nothing
+# cron-specific (the crontab precheck below, `crontab -l` in status) gates or
+# leaks into the launchd path.
+USE_LAUNCHD=0
+if [ "$(uname -s)" = "Darwin" ] && [ "${NEPTUNE_MEMORY_NO_LAUNCHD:-}" != "1" ] && command -v launchctl >/dev/null 2>&1; then
+  USE_LAUNCHD=1
+fi
+
+# crontab and flock are independent packages (cronie/vixie vs util-linux), so
+# neither implies the other: the repo's own python:3.12-slim CI image has flock
+# but no crontab, while macOS has crontab but no flock. Check for the one we
+# actually need, and fail with a usable message instead of a bare
+# "command not found" from the middle of a pipeline.
+if [ "$USE_LAUNCHD" = 0 ] && ! command -v crontab >/dev/null 2>&1; then
+  echo "✗ crontab not found — cannot install the supervisor keepalive." >&2
+  echo "  Install cron (e.g. 'yum install cronie' / 'apt-get install cron'), or" >&2
+  echo "  start the supervisor directly:" >&2
+  echo "    python3 $SUPERVISOR   (settings come from ~/.neptune-memory/config.yaml)" >&2
+  echo "  bin/setup already starts one on each run." >&2
+  exit 1
+fi
+
+# Use the venv python if it exists — that's where `pip install .` puts deps
+# like strands-agents. Bare `python3` may not have them installed. Both
+# keepalives (cron line, launchd plist) run this interpreter.
+VENV_PYTHON="$REPO_DIR/.venv/bin/python"
+if [ -x "$VENV_PYTHON" ]; then
+  PYTHON_CMD="$VENV_PYTHON"
+else
+  PYTHON_CMD="python3"
+fi
+
+# The environment the keepalive carries into the supervisor — ONE list for both
+# mechanisms, so a macOS supervisor starts with the same overrides as a Linux
+# one. (PATH is handled separately: it is always propagated so workers can find
+# kiro-cli and other tools.)
+KEEPALIVE_ENV_VARS="NEPTUNE_GRAPH_ID NEPTUNE_ANALYTICS_ENDPOINT_URL NEPTUNE_TMUX_SESSION NEPTUNE_MEMORY_AGENT_NAME NEPTUNE_MEMORY_AWS_PROFILE NEPTUNE_MEMORY_S3_BUCKET AWS_PROFILE AWS_DEFAULT_REGION"
+export KEEPALIVE_ENV_VARS
+
+# Build cron line from that list. cron runs the line through /bin/sh, so each
+# value is single-quoted (embedded ' becomes '\''): an unquoted value with a
+# space split into extra assignments — NEPTUNE_GRAPH_ID once arrived as
+# 'g-... NEPTUNE_MEMORY_AWS_PROFILE=neptune-memory ' (F7).
+#
+# cron itself turns an unescaped % into a newline (and ends the command there),
+# so every % is then escaped as \% — cron strips the backslash. A newline
+# cannot be carried on a one-line crontab entry at all: refuse it.
+_sh_quote() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" | sed 's/%/\\%/g'
+}
+_NL="$(printf '\n_')"; _NL="${_NL%_}"
+_reject_newline() {
+  case "$2" in
+    *"$_NL"*)
+      echo "✗ $1 contains a newline — cannot be written to a crontab line." >&2
+      echo "  Remove the newline from \$$1 and re-run." >&2
+      exit 1 ;;
+  esac
+}
+_reject_newline PATH "$PATH"
+ENVS="PATH=$(_sh_quote "$PATH")"
+for _v in $KEEPALIVE_ENV_VARS; do
+  eval "_val=\${$_v:-}"
+  [ -n "$_val" ] && _reject_newline "$_v" "$_val"
+  [ -n "$_val" ] && ENVS="$ENVS $_v=$(_sh_quote "$_val")"
+done
+unset _v _val
+
+# Neither keepalive (cron line, macOS LaunchAgent) carries supervisor settings. worker-supervisor reads
+# max_workers, worker_agent, worker_options and worker_command from
+# ~/.neptune-memory/config.yaml as argparse defaults, and any flag on the
+# command line overrides config.yaml (cab7dc0b, contract C4). Baking flags in
+# here silently shadowed config.yaml on every supervisor the cron started
+# (workers lost --agent-engine v2). config.yaml is the one place
+# to change these; bin/setup only ever adds missing keys to it.
+# The command paths come from the checkout location: quote them like the env
+# values (a space would split the command, a % would end the cron line).
+_reject_newline PYTHON_CMD "$PYTHON_CMD"
+_reject_newline SUPERVISOR "$SUPERVISOR"
+CRON_CMD="$ENVS $(_sh_quote "$PYTHON_CMD") $(_sh_quote "$SUPERVISOR") --ensure-running"
+CRON_LINE="* * * * * $CRON_CMD"
+CRON_MARKER="# neptune-memory-supervisor"
+
+echo "=== Neptune Memory Worker Supervisor Setup ==="
+echo "  Repo:        $REPO_DIR"
+echo "  Graph:       $NEPTUNE_GRAPH_ID"
+echo "  Settings:    ~/.neptune-memory/config.yaml (supervisor section)"
+echo ""
+
+# The crontab is shared global state and other tools manage lines in it (e.g. the
+# credential-refresh job another tool installs). Installing our line is a
+# read-modify-write of the whole file, so it needs two protections:
+#   1. A lock, so two concurrent managers cannot clobber each other.
+#   2. A real read, so a transient `crontab -l` failure is never mistaken for
+#      "no crontab" — the old `2>/dev/null || true` would have installed a
+#      crontab containing ONLY our line, silently deleting every other entry.
+LOCK_DIR="${XDG_RUNTIME_DIR:-/tmp}/neptune-memory"
+mkdir -p "$LOCK_DIR"
+LOCK_FILE="$LOCK_DIR/crontab.lock"
+
+# One lock for both keepalive mechanisms, taken on fd 9 so it lives exactly
+# as long as this script (the kernel drops it on exit, however we exit — no
+# EXIT trap, no stale-lock reclaim, nothing for a dead holder to leave behind).
+#
+# flock(1) is util-linux only (absent on macOS); flock(2) is POSIX and python3
+# is already a hard dependency here, so where the CLI is missing a python child
+# takes the SAME lock on the inherited fd 9. A lock acquired through a shared
+# open file description belongs to the description, not the process that
+# called flock(), so it stays held by this shell after the child exits —
+# verified on Linux and it is how flock(1) itself works. Busy lock = another
+# manager is writing RIGHT NOW: refuse and let the caller retry, since
+# proceeding would be worse than having no lock at all.
+#
+# (History: an mkdir/rename directory lock lived here through several AutoSDE
+# rounds — pid-less dir, TOCTOU on reclaim, give-back nesting into a fresh
+# dir. Each fix exposed the next hole because a lock that must be RECLAIMED is
+# a lock that can be reclaimed wrongly. A kernel lock has no reclaim.)
+acquire_lock() {
+  exec 9>"$LOCK_FILE"
+  if command -v flock >/dev/null 2>&1; then
+    flock -w 10 9 && return 0
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 - <<'PYLOCK' && return 0
+import fcntl, sys, time
+deadline = time.monotonic() + 10
+while True:
+    try:
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sys.exit(0)
+    except OSError:
+        if time.monotonic() >= deadline:
+            sys.exit(1)
+        time.sleep(0.2)
+PYLOCK
+  else
+    echo "✗ Neither flock nor python3 is available — cannot take the keepalive lock." >&2
+    exit 1
+  fi
+  echo "✗ Another process is modifying the supervisor keepalive (lock held on $LOCK_FILE)." >&2
+  echo "  Refusing to write — retry in a moment." >&2
+  exit 1
+}
+
+# Read the current crontab into $CURRENT_CRONTAB. Distinguishes "user has no
+# crontab" (fine, empty) from any other failure (abort — do not write).
+#
+# LC_ALL=C is required, not cosmetic: the "no crontab for <user>" message is
+# translated under a non-English locale, so without it the grep below misses on
+# a localized system and every fresh install aborts instead of starting from an
+# empty crontab. It pins only the diagnostic text; crontab content is unaffected.
+read_crontab() {
+  local out err rc
+  err="$(mktemp "${TMPDIR:-/tmp}/nm-crontab-err.XXXXXX")"
+  set +e
+  out="$(LC_ALL=C crontab -l 2>"$err")"
+  rc=$?
+  set -e
+  if [ $rc -ne 0 ]; then
+    if grep -qi "no crontab" "$err"; then
+      out=""                      # no crontab yet — nothing to preserve
+    else
+      echo "✗ Refusing to modify the crontab: 'crontab -l' failed (exit $rc):" >&2
+      sed 's/^/    /' "$err" >&2
+      rm -f "$err"
+      exit 1
+    fi
+  fi
+  rm -f "$err"
+  CURRENT_CRONTAB="$out"
+}
+
+# Backups live under the user's data dir, not $LOCK_DIR: $XDG_RUNTIME_DIR is
+# tmpfs and is wiped at logout, and its /tmp fallback would be world-readable
+# (a crontab contains PATH, NEPTUNE_GRAPH_ID, the AWS profile, and a
+# third party's credential-refresh line). Names carry pid + nanoseconds because
+# 1-second granularity let an install immediately followed by an uninstall
+# overwrite the only copy of the original.
+BACKUP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/neptune-memory/crontab-backups"
+
+write_crontab() {
+  local new="$1" backup
+  mkdir -p "$BACKUP_DIR"
+  chmod 700 "$BACKUP_DIR" 2>/dev/null || true
+  backup="$BACKUP_DIR/crontab.$(date -u +%Y%m%dT%H%M%S)-$$-$RANDOM"
+  if ! (umask 077 && printf '%s\n' "$CURRENT_CRONTAB" >"$backup"); then
+    echo "✗ Could not write a crontab backup to $backup — refusing to modify" >&2
+    echo "  the crontab without a recovery copy." >&2
+    exit 1
+  fi
+  if ! printf '%s\n' "$new" | crontab -; then
+    echo "✗ crontab install failed. Previous crontab saved at $backup" >&2
+    exit 1
+  fi
+  echo "  (previous crontab backed up to $backup)"
+}
+
+# Supervisor process state — mechanism-independent, printed by both `status`
+# paths. Read from the SAME places the supervisor writes: its liveness is the
+# flock on <dispatch-root>/supervisor.lock (there is no pid file), and active
+# workers are the dispatch queue's pids/ entries (runstate.json was retired —
+# CHANGELOG "replaced by dispatch queue PID files"; a status that read it
+# would silently never show a count). The dispatch root comes from the same
+# module the supervisor uses, so NEPTUNE_GRAPH_ID / endpoint scoping matches.
+print_supervisor_status() {
+  python3 - "$REPO_DIR" <<'PYSTATUS'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+try:
+    from neptune_memory.dispatch import _dispatch_root
+    root = _dispatch_root()
+except Exception as e:  # missing module, or NEPTUNE_GRAPH_ID unset
+    print(f"Supervisor: unknown ({e})")
+    sys.exit(0)
+lock = root / "supervisor.lock"
+holder = ""
+if lock.exists():
+    # fuser is not universal (absent on macOS); try it, else fall back to a
+    # non-blocking flock probe: if WE can take the lock, nobody holds it.
+    import shutil, subprocess
+    if shutil.which("fuser"):
+        r = subprocess.run(["fuser", str(lock)], capture_output=True, text=True)
+        out = (r.stdout or "").strip()
+        holder = out.split()[0] if r.returncode == 0 and out else ""
+    else:
+        import fcntl
+        with open(lock, "a") as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fh, fcntl.LOCK_UN)
+            except OSError:
+                holder = "held"
+if holder:
+    what = "lock held" if holder == "held" else f"pid {holder}"
+    print(f"Supervisor: running ({what}, {lock})")
+else:
+    print("Supervisor: not running")
+print()
+pids = root / "pids"
+n = len([e for e in os.listdir(pids) if not e.startswith(".")]) if pids.is_dir() else 0
+pending = root / "pending"
+pn = len(os.listdir(pending)) if pending.is_dir() else 0
+print(f"Active workers: {n}")
+print(f"Pending tasks: {pn}")
+PYSTATUS
+}
+
+# NEPTUNE_WORKER_MAX predates config.yaml. It no longer reaches the supervisor
+# (neither keepalive carries flags), but it still sizes the live-dispatch
+# staging pool (dispatch.py STAGING_POOL_SIZE, tmux-dispatch-task). Say so when
+# it disagrees with config.yaml, so the two limits do not drift apart silently.
+# Best-effort: never blocks install. Called by both install paths.
+warn_worker_max_drift() {
+  [ -n "${NEPTUNE_WORKER_MAX:-}" ] || return 0
+  local cfg_max
+  cfg_max="$(PYTHONPATH="$REPO_DIR" "$PYTHON_CMD" -c \
+    'from neptune_memory.config import get_supervisor_config as g; print(g()["max_workers"])' \
+    2>/dev/null || true)"
+  if [ "$cfg_max" != "$NEPTUNE_WORKER_MAX" ]; then
+    echo "⚠ NEPTUNE_WORKER_MAX=$NEPTUNE_WORKER_MAX only sizes the live-dispatch staging pool;" >&2
+    echo "  the supervisor uses supervisor.max_workers from ~/.neptune-memory/config.yaml (${cfg_max:-unreadable})." >&2
+    echo "  Set supervisor.max_workers there, and unset NEPTUNE_WORKER_MAX or set NEPTUNE_STAGING_POOL_SIZE." >&2
+  fi
+  return 0
+}
+
+# macOS keepalive: a LaunchAgent with StartInterval (see USE_LAUNCHD above).
+# Same command, same one-agent semantics as the crontab marker line.
+AGENT_LABEL="com.amazon.neptune-memory.worker-supervisor"
+AGENT_PLIST="$HOME/Library/LaunchAgents/$AGENT_LABEL.plist"
+AGENT_LOG_DIR="$HOME/Library/Logs/neptune-memory"
+if [ "$USE_LAUNCHD" = 1 ]; then
+  AGENT_TARGET="gui/$(id -u)/$AGENT_LABEL"
+  case "${1:-install}" in
+    install)
+      # launchd does not invoke a shell and does not PATH-resolve arg0 — it
+      # requires an absolute executable path, so a bare "python3" makes the job
+      # fail to spawn (same bare-name failure class fixed elsewhere in this CR).
+      # Resolve to an absolute interpreter, the same python3 the cron path runs.
+      # `|| true`: under set -e a failed command substitution in a plain
+      # assignment aborts the script, which would make the friendly message
+      # below unreachable. Resolved BEFORE the lock, which
+      # on macOS is itself taken through python.
+      # The venv python where one exists (strands-agents lives there — the same
+      # rule the cron line applies), else PATH python3; launchd needs an absolute arg0.
+      if [ -x "$VENV_PYTHON" ]; then
+        PYTHON_BIN="$VENV_PYTHON"
+      else
+        PYTHON_BIN="$(command -v python3 || true)"
+      fi
+      if [ -z "$PYTHON_BIN" ]; then
+        echo "✗ python3 not found on PATH — cannot render the LaunchAgent" >&2
+        exit 1
+      fi
+      warn_worker_max_drift
+      acquire_lock
+      mkdir -p "$(dirname "$AGENT_PLIST")" "$AGENT_LOG_DIR"
+      # A failed replacement must never strand a formerly-healthy keepalive
+      # (the same reconcile-recovery gap bin/setup closes
+      # for the daemon agent). Keep the prior plist so it can be put back.
+      PRIOR_PLIST=""
+      if [ -f "$AGENT_PLIST" ]; then
+        PRIOR_PLIST="$(mktemp "${TMPDIR:-/tmp}/nm-worker-plist.XXXXXX")"
+        cp "$AGENT_PLIST" "$PRIOR_PLIST"
+      fi
+      python3 - "$AGENT_PLIST" "$AGENT_LABEL" "$SUPERVISOR" "$AGENT_LOG_DIR/worker-supervisor.log" "$PYTHON_BIN" <<'PY'
+import os, plistlib, sys
+path, label, supervisor, log, python_bin = sys.argv[1:]
+# The SAME variable list the cron line carries (KEEPALIVE_ENV_VARS, exported
+# above) — one source of truth, so the two mechanisms cannot drift apart.
+env = {k: os.environ[k] for k in os.environ["KEEPALIVE_ENV_VARS"].split() if os.environ.get(k)}
+env["PATH"] = os.environ.get("PATH", "/usr/bin:/bin")
+doc = {"Label": label,
+       # No setting flags: a flag overrides config.yaml (contract C4), so the
+       # supervisor launchd starts must read them from config.yaml, same as
+       # the cron line.
+       "ProgramArguments": [python_bin, supervisor, "--ensure-running"],
+       "StartInterval": 60, "RunAtLoad": True, "ProcessType": "Background",
+       "StandardErrorPath": log, "EnvironmentVariables": env}
+with open(path, "wb") as fh:
+    plistlib.dump(doc, fh, sort_keys=True)
+os.chmod(path, 0o600)
+PY
+      launchctl bootout "$AGENT_TARGET" >/dev/null 2>&1 || true
+      if launchctl bootstrap "gui/$(id -u)" "$AGENT_PLIST"; then
+        [ -n "$PRIOR_PLIST" ] && rm -f "$PRIOR_PLIST"
+        echo "✓ LaunchAgent installed (runs every minute, --ensure-running)"
+        echo "  Verify: launchctl print $AGENT_TARGET"
+      else
+        echo "✗ launchctl bootstrap failed for the new plist — see $AGENT_LOG_DIR/" >&2
+        if [ -n "$PRIOR_PLIST" ]; then
+          # Put the previously-working definition back so the keepalive is not
+          # left with nothing loaded — and say what actually happened.
+          cp "$PRIOR_PLIST" "$AGENT_PLIST"; chmod 600 "$AGENT_PLIST"; rm -f "$PRIOR_PLIST"
+          if launchctl bootstrap "gui/$(id -u)" "$AGENT_PLIST"; then
+            echo "  restored and re-bootstrapped the prior LaunchAgent definition" >&2
+          else
+            echo "  could not re-bootstrap the prior definition either — nothing is loaded;" >&2
+            echo "  manual intervention needed: launchctl bootstrap gui/$(id -u) $AGENT_PLIST" >&2
+          fi
+        else
+          echo "  (no prior LaunchAgent to restore — nothing is loaded)" >&2
+        fi
+        exit 1
+      fi
+      exit 0
+      ;;
+    uninstall)
+      acquire_lock
+      launchctl bootout "$AGENT_TARGET" >/dev/null 2>&1 || true
+      rm -f "$AGENT_PLIST"
+      echo "✓ LaunchAgent removed"
+      exit 0
+      ;;
+    status)
+      echo "LaunchAgent:"
+      if launchctl print "$AGENT_TARGET" >/dev/null 2>&1; then
+        echo "  loaded ($AGENT_PLIST)"
+      else
+        echo "  (not installed)"
+      fi
+      echo ""
+      print_supervisor_status
+      # Deliberately no fall-through into the cron `status`: `crontab -l` is the
+      # Full Disk Access prompt the LaunchAgent exists to avoid.
+      exit 0
+      ;;
+    *)
+      echo "Usage: $0 {install|uninstall|status}"
+      exit 1
+      ;;
+  esac
+fi
+
+case "${1:-install}" in
+  install)
+    warn_worker_max_drift
+    acquire_lock
+    read_crontab
+    # Drop any prior entry of ours, then append the current one.
+    KEPT="$(printf '%s\n' "$CURRENT_CRONTAB" | grep -v "$CRON_MARKER" || true)"
+    write_crontab "$(printf '%s\n%s\n' "$KEPT" "$CRON_LINE $CRON_MARKER" | sed '/^$/d')"
+    echo "✓ Cron installed (runs every minute, --ensure-running)"
+    echo "  Verify: crontab -l | grep neptune"
+    ;;
+  uninstall)
+    acquire_lock
+    read_crontab
+    write_crontab "$(printf '%s\n' "$CURRENT_CRONTAB" | grep -v "$CRON_MARKER" || true)"
+    echo "✓ Cron removed"
+    ;;
+  status)
+    echo "Cron entry:"
+    crontab -l 2>/dev/null | grep "$CRON_MARKER" || echo "  (not installed)"
+    echo ""
+    print_supervisor_status
+    ;;
+  *)
+    echo "Usage: $0 {install|uninstall|status}"
+    exit 1
+    ;;
+esac

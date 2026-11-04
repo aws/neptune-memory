@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: env -C moves the hashed pip -r install
+name: env-chdir-pip-r
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          env -C sub python -P -m pip install --require-hashes --no-deps --only-binary :all: -r tests/hosted-dev.lock

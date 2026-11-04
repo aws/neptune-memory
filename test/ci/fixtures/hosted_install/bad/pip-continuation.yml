@@ -1,0 +1,10 @@
+# T139 hosted-install fixture: an unhashed pip install split over continuation lines
+name: pip-continuation
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          pip install \
+              requests

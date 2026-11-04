@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: pip in find -exec
+name: find-exec-pip
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          find . -name x -exec pip install requests \;

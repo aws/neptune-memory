@@ -1,0 +1,3923 @@
+# @steered SNARE-1 2026-09-23
+"""NeptuneMemory graph infrastructure — Neptune client, JSON-LD core,
+content safety, S3 tiering, embeddings, provenance.
+
+Shared by server.py (MCP tools) and hooks. No MCP dependency.
+
+Environment:
+    NEPTUNE_ANALYTICS_ENDPOINT_URL  e.g. http://localhost:9100
+    NEPTUNE_GRAPH_ID                e.g. g-example010
+    NEPTUNE_MEMORY_S3_BUCKET        Override bucket (default: neptune-memory-{graph-id})
+    NEPTUNE_MEMORY_AWS_PROFILE      Named AWS profile for credential isolation
+    AWS_DEFAULT_REGION              e.g. us-east-1
+
+Credentials come from the boto3 default chain. The edition's credential
+provider (neptune_memory.plugins.EditionContext: credential_hint,
+refresh_credentials) supplies the fix hint for credential errors and any
+in-process refresh; the public build uses the chain alone.
+"""
+
+import contextvars as _contextvars, json, os, random as _random, re as _re, threading, uuid, time
+from datetime import datetime, timezone
+from typing import Optional
+from neptune_memory.vocab import *  # noqa: F403 — namespace constants
+
+# ---------------------------------------------------------------------------
+# Per-tool-call timing accumulator (thread-local, drained by _telemetry)
+# ---------------------------------------------------------------------------
+# FastMCP dispatches each tool call on a thread-pool thread. We accumulate
+# sub-durations (Neptune, Bedrock, S3, episode-index) and Bedrock token
+# counts in a threading.local(). The _telemetry decorator in server.py
+# calls _drain_timing() after each tool call to harvest + reset.
+_timing = threading.local()
+
+def _reset_timing():
+    """Save current accumulators to a stack and reset for a new tool call.
+
+    Nested tool calls (e.g., ProcedureRun → ScopeCreate) push the outer
+    call's accumulators onto a stack.  _drain_timing() pops and restores
+    the outer accumulators so the outer call's own sub-durations survive.
+    """
+    stack = getattr(_timing, "_stack", None)
+    if stack is None:
+        _timing._stack = []
+        stack = _timing._stack
+    # Save current values (may be 0 for top-level call)
+    saved = {}
+    for key in ("neptune_ms", "neptune_count", "bedrock_ms",
+                "bedrock_input_tokens", "bedrock_output_tokens",
+                "s3_ms", "index_ms"):
+        saved[key] = getattr(_timing, key, 0) or 0
+    stack.append(saved)
+    # Reset for the new (possibly nested) tool call
+    _timing.neptune_ms = 0
+    _timing.neptune_count = 0
+    _timing.bedrock_ms = 0
+    _timing.bedrock_input_tokens = 0
+    _timing.bedrock_output_tokens = 0
+    _timing.s3_ms = 0
+    _timing.index_ms = 0
+
+def _drain_timing() -> dict:
+    """Harvest accumulated sub-durations, reset, and restore outer frame."""
+    result = {}
+    for key in ("neptune_ms", "neptune_count", "bedrock_ms",
+                "bedrock_input_tokens", "bedrock_output_tokens",
+                "s3_ms", "index_ms"):
+        val = getattr(_timing, key, 0) or 0
+        if val:
+            result[key] = val
+    # Restore outer frame from stack (if any)
+    stack = getattr(_timing, "_stack", None)
+    if stack:
+        saved = stack.pop()
+        for key, val in saved.items():
+            setattr(_timing, key, val)
+    else:
+        # Top-level — just zero out
+        _timing.neptune_ms = 0
+        _timing.neptune_count = 0
+        _timing.bedrock_ms = 0
+        _timing.bedrock_input_tokens = 0
+        _timing.bedrock_output_tokens = 0
+        _timing.s3_ms = 0
+        _timing.index_ms = 0
+    return result
+
+import contextlib as _contextlib
+
+
+@_contextlib.contextmanager
+def _timed_s3():
+    """Accumulate elapsed wall time of an S3 call into ``_timing.s3_ms`` (F4).
+
+    Wrap the client call AND any streamed ``Body.read()`` so the
+    measured time covers the full transfer.  Exceptions from the body
+    propagate unchanged; the accounting itself never raises.
+    """
+    t0 = time.monotonic()
+    try:
+        yield
+    finally:
+        try:
+            _timing.s3_ms = (getattr(_timing, "s3_ms", 0) or 0) + \
+                int(round((time.monotonic() - t0) * 1000))
+        except Exception:
+            pass
+
+
+SERVER_VERSION = "2026.03.28T2259Z"
+
+
+class GraphError(Exception):
+    """Raised by graph write operations on validation or execution failure."""
+
+# GraphVersion — schema evolution tracking
+GV_ACTIVE   = "active"
+GV_EXPAND   = "expand"
+GV_CONTRACT = "contract"
+GV_EOL      = "eol"
+
+REQUIRED_GRAPH_VERSION = MEMORY_GRAPH_VERSION_ID  # from vocab.py (B8)
+
+# ---------------------------------------------------------------------------
+# Configuration constants
+# ---------------------------------------------------------------------------
+S3_THRESHOLD = 4096          # bytes — content above this tiers to S3
+from neptune_memory.vocab import EMBED_INPUT_MAX_CHARS  # noqa: E402  (one bound)
+S3V_EMBED_LENGTH = EMBED_INPUT_MAX_CHARS  # S3Vectors embedding input
+DEFAULT_SEARCH_LIMIT = 100   # default limit for GraphSearch when not specified
+
+#: F1: a single wall-clock budget for the startup credential check. A
+#: credential_process profile resolves credentials lazily, and the command
+#: it runs can take minutes (the internal edition's helper waits up to 150 s
+#: for a lock and its token tool) before the STS probe even runs. The server
+#: must not block that
+#: long before serving, so the whole probe runs under this one budget: on
+#: timeout we log and serve (the per-call path still surfaces a real auth
+#: failure). Override with NEPTUNE_STARTUP_CRED_BUDGET_SECS; 0 disables the
+#: bound.
+STARTUP_CREDENTIAL_BUDGET = 45.0
+
+# ---------------------------------------------------------------------------
+# SKOS facet and status lookups (constants from vocab.py)
+# ---------------------------------------------------------------------------
+
+_STATUS_MAP = {
+    "open": STATUS_OPEN, "resolved": STATUS_RESOLVED, "superseded": STATUS_SUPERSEDED,
+    "exploring": STATUS_EXPLORING, "adopted": STATUS_ADOPTED, "rejected": STATUS_REJECTED,
+    "active": STATUS_ACTIVE, "upheld": STATUS_UPHELD, "revised": STATUS_REVISED,
+    "deprecated": STATUS_DEPRECATED,
+    "backlog": STATUS_BACKLOG, "ready": STATUS_READY,
+    "blocked": STATUS_BLOCKED, "done": STATUS_DONE,
+    "failed": STATUS_FAILED,
+}
+
+ISSUE_STATES    = {STATUS_OPEN, STATUS_RESOLVED, STATUS_SUPERSEDED}
+POSITION_STATES = {STATUS_EXPLORING, STATUS_ADOPTED, STATUS_REJECTED}
+TASK_STATES     = {STATUS_BACKLOG, STATUS_READY, STATUS_ACTIVE, STATUS_BLOCKED, STATUS_DONE, STATUS_SUPERSEDED,
+                   STATUS_FAILED}
+# Per-entity status domains for the versioned-entity tools. The engine's
+# status edge is a controlled vocabulary (CN-022); without these a caller
+# could write a Task/Position status Concept onto a Constraint/Decision.
+# Mirror each tool's documented status set.
+CONSTRAINT_STATES = {STATUS_ACTIVE, STATUS_DEPRECATED}
+DECISION_STATES   = {STATUS_ACTIVE, STATUS_UPHELD, STATUS_REVISED, STATUS_SUPERSEDED}
+PROCEDURE_STATES  = {STATUS_ACTIVE, STATUS_DEPRECATED}
+RESOURCE_STATES   = {STATUS_ACTIVE, STATUS_DEPRECATED}
+
+# ---------------------------------------------------------------------------
+# JSON-LD context — included in every API response
+# ---------------------------------------------------------------------------
+_JSONLD_CONTEXT = {
+    "id":          "@id",
+    "type":        "@type",
+    "memory":      MEMORY,
+    "ibis":        IBIS,
+    "skos":        SKOS,
+    "prov":        PROV,
+    "oa":          OA,
+    "dcterms":     DCTERMS,
+    "iana":        IANA,
+    "rdfs":        RDFS,
+    "xsd":         XSD,
+    "schema":      SCHEMA,
+    "org":         ORG,
+    "as":          AS,
+    # Dublin Core
+    "description": DCTERMS_DESC,
+    "label":       RDFS_LABEL,
+    "title":       DCTERMS_TITLE,
+    "abstract":    DCTERMS_ABSTRACT,
+    "created":     {"@id": DCTERMS_CREATED, "@type": "xsd:dateTime"},
+    "modified":    {"@id": DCTERMS_MODIFIED, "@type": "xsd:dateTime"},
+    "source":      {"@id": DCTERMS_SOURCE, "@type": "@id"},
+    "format":      DCTERMS_FORMAT,
+    "creator":     DCTERMS_CREATOR,
+    # Schema.org / Web Annotation
+    "rating":      {"@id": SCHEMA_RATING, "@type": "xsd:integer"},
+    "bestRating":  {"@id": SCHEMA_BEST_RATING, "@type": "xsd:integer"},
+    "comment":     OA_BODY_VALUE,
+    # SKOS
+    "prefLabel":   SKOS_PREF_LABEL,
+    "altLabel":    SKOS_ALT_LABEL,
+    # Provenance
+    # agent_id and humanId removed — post-migration, these are edges not properties (CN-009)
+    # assigned_to removed — TaskCreate/TaskUpdate use explicit _store_edge calls
+    # Memory domain
+    "claim":       MEMORY_CLAIM,
+    "warrant":     MEMORY_WARRANT,
+    "qualifier":   MEMORY_QUALIFIER,
+    "rebuttal":    MEMORY_REBUTTAL,
+    "question":    MEMORY_QUESTION,
+    "answer":      MEMORY_ANSWER,
+    "outcome":     MEMORY_OUTCOME,
+    "priority":    MEMORY_PRIORITY,
+    "name":        SCHEMA_NAME,
+    "login":       MEMORY_LOGIN,
+    "agentResponse": MEMORY_AGENT_RESP,
+    "agentResponseUri": {"@id": MEMORY_AGENT_RESP_URI, "@type": "@id"},
+    "executable":  MEMORY_EXECUTABLE,
+    "verifiable":  MEMORY_VERIFIABLE,
+    "body":        MEMORY_BODY,
+    # "scope" in responses (ResourceGet, FocusCreate, ...) is the containing
+    # scope IRI, i.e. the dcterms:isPartOf edge — NOT the removed memory:scope
+    # literal property.
+    "scope":       {"@id": DCTERMS_IS_PART_OF, "@type": "@id"},
+    "uri":         {"@id": MEMORY_URI, "@type": "@id"},
+    "tools_used":  MEMORY_TOOLS_USED,
+    "files_modified": MEMORY_FILES_MOD,
+    "session_id":  MEMORY_SESSION_ID,
+    "seq":         MEMORY_SEQ,
+    "approvedBy":  MEMORY_APPROVED_BY,
+    "validFrom":   {"@id": MEMORY_VALID_FROM, "@type": "xsd:dateTime"},
+    "validUntil":  {"@id": MEMORY_VALID_UNTIL, "@type": "xsd:dateTime"},
+    "relevance":   MEMORY_RELEVANCE,
+    "storage":     MEMORY_STORAGE,
+    "stance":      {"@id": MEMORY_STANCE, "@type": "@id"},
+    "context":     MEMORY_CONTEXT,
+    "verification_method": MEMORY_VERIF_METH,
+    # Engine-internal: creating writer's interaction id on v/1
+    "writerNonce": MEMORY_WRITER_NONCE,
+    # ── Edge types (@type: @id marks values as entity references) ───────
+    "ibis:responds-to":    {"@id": IBIS_RESPONDS_TO,    "@type": "@id"},
+    "ibis:supports":    {"@id": IBIS_SUPPORTS,    "@type": "@id"},
+    "ibis:opposes":     {"@id": IBIS_OPPOSES,     "@type": "@id"},
+    "ibis:specializes": {"@id": IBIS_SPECIALIZES, "@type": "@id"},
+    "prov:wasGeneratedBy":  {"@id": PROV_GENERATED_BY,  "@type": "@id"},
+    "prov:wasInfluencedBy": {"@id": PROV_INFLUENCED_BY, "@type": "@id"},
+    "prov:wasDerivedFrom":  {"@id": PROV_DERIVED_FROM,  "@type": "@id"},
+    "prov:used":            {"@id": PROV_USED,          "@type": "@id"},
+    "memory:grounds":       {"@id": MEMORY_GROUNDS,     "@type": "@id"},
+    "dcterms:isPartOf":     {"@id": DCTERMS_IS_PART_OF, "@type": "@id"},
+    "dcterms:requires":     {"@id": DCTERMS_REQUIRES,   "@type": "@id"},
+    # Short alias — TaskList brief mode returns "requires" key; both entries
+    # needed: prefixed form carries @type coercion via prefix, bare form
+    # provides compact output key per JSON-LD §4.2.2 (shortest term wins).
+    "requires":             {"@id": DCTERMS_REQUIRES,   "@type": "@id"},
+    "memory:implements":    {"@id": MEMORY_IMPLEMENTS,   "@type": "@id"},
+    "dcterms:subject":      {"@id": DCTERMS_SUBJECT,    "@type": "@id"},
+    "oa:hasTarget":         {"@id": OA_HAS_TARGET,      "@type": "@id"},
+    "iana:latest-version":  {"@id": IANA_LATEST_VER,    "@type": "@id"},
+    "iana:predecessor-version": {"@id": IANA_PRED_VER,  "@type": "@id"},
+    "iana:version-history": {"@id": IANA_VER_HISTORY,   "@type": "@id"},
+    "skos:narrower":        {"@id": SKOS_NARROWER,      "@type": "@id"},
+    "skos:inScheme":        {"@id": SKOS_IN_SCHEME,     "@type": "@id"},
+    "memory:precededBy":    {"@id": MEMORY_PRECEDED_BY,  "@type": "@id"},
+    "memory:chainHead":     {"@id": MEMORY_CHAIN_HEAD,   "@type": "@id"},
+    "memory:rationaleIn":   {"@id": MEMORY_RATIONALE_IN, "@type": "@id"},
+    "memory:overrides":     {"@id": MEMORY_OVERRIDES,    "@type": "@id"},
+    "memory:backs":         {"@id": MEMORY_BACKS,        "@type": "@id"},
+    "memory:status":        {"@id": MEMORY_STATUS,       "@type": "@id"},
+    "prov:wasAttributedTo": {"@id": PROV_ATTRIBUTED_TO,  "@type": "@id"},
+    "prov:actedOnBehalfOf": {"@id": PROV_ACTED_ON_BEHALF, "@type": "@id"},
+    "org:hasMember":        {"@id": ORG_HAS_MEMBER,      "@type": "@id"},
+    "org:subOrganizationOf": {"@id": ORG_SUB_ORG_OF,     "@type": "@id"},
+    "as:audience":          {"@id": AS_AUDIENCE,         "@type": "@id"},
+    "memory:assigned_to":   {"@id": MEMORY_ASSIGNED_TO,  "@type": "@id"},
+    "memory:dispatchedBy":  {"@id": MEMORY_DISPATCHED_BY, "@type": "@id"},
+    "memory:contextScope":  {"@id": MEMORY_CONTEXT_SCOPE, "@type": "@id"},
+    # ── Response-only keys (not stored as properties) ───────────────────
+    "interaction":  {"@id": MEMORY_INTERACTION_REF, "@type": "@id"},
+    "version_id":   {"@id": MEMORY_VERSION_ID,  "@type": "@id"},
+    "prev_version_id": {"@id": MEMORY_PREV_VERSION_ID, "@type": "@id"},
+    "current_version": {"@id": MEMORY_CURRENT_VERSION, "@type": "xsd:integer"},
+    "scaffold_issue":    {"@id": MEMORY_SCAFFOLD_ISSUE,    "@type": "@id"},
+    "scaffold_position": {"@id": MEMORY_SCAFFOLD_POSITION, "@type": "@id"},
+    "scaffold_argument": {"@id": MEMORY_SCAFFOLD_ARGUMENT, "@type": "@id"},
+    "scaffold_evidence": {"@id": MEMORY_SCAFFOLD_EVIDENCE, "@type": "@id"},
+    # ── Async worker properties ──────────────────────────────────────────
+    "claimed_at":       {"@id": MEMORY_CLAIMED_AT, "@type": "xsd:dateTime"},
+    "dispatch_gen":     {"@id": MEMORY_DISPATCH_GEN, "@type": "xsd:integer"},
+    "claimed_gen":      {"@id": MEMORY_CLAIMED_GEN, "@type": "xsd:integer"},
+    # ── CX Relevance counter properties (kept in sync with the IA schema) ──────────────
+    "injectionCount":   {"@id": MEMORY_INJECTION_COUNT, "@type": "xsd:integer"},
+    "lastInjectedAt":   {"@id": MEMORY_LAST_INJECTED_AT, "@type": "xsd:dateTime"},
+    "enforcementCount": {"@id": MEMORY_ENFORCEMENT_COUNT, "@type": "xsd:integer"},
+    "lastEnforcedAt":   {"@id": MEMORY_LAST_ENFORCED_AT, "@type": "xsd:dateTime"},
+    "executionCount":   {"@id": MEMORY_EXECUTION_COUNT, "@type": "xsd:integer"},
+    "fetchCount":       {"@id": MEMORY_FETCH_COUNT, "@type": "xsd:integer"},
+}
+
+# Keys with @type:@id that are NOT edges — exclude from edge detection in _store_jsonld.
+# Response-only: returned in responses but never in input docs.
+# URI properties: stored as string properties despite being IRIs (not edges to other nodes).
+_NON_EDGE_REF_KEYS = frozenset({
+    "interaction", "version_id", "prev_version_id",  # response-only
+    "scaffold_issue", "scaffold_position", "scaffold_argument", "scaffold_evidence",  # response-only
+    "source",                                         # URI property (dcterms:source)
+    "stance",                                         # URI property (memory:stance)
+    "uri",                                            # URI property (memory:uri)
+    "agentResponseUri",                               # URI property (memory:agentResponseUri)
+})
+
+# Expanded-IRI counterpart: catches prefixed forms like "dcterms:source" in CreateEntity
+_NON_EDGE_REF_IRIS = frozenset({
+    DCTERMS_SOURCE, MEMORY_STANCE, MEMORY_URI, MEMORY_AGENT_RESP_URI,
+    MEMORY_INTERACTION_REF, MEMORY_VERSION_ID, MEMORY_PREV_VERSION_ID,
+    MEMORY_SCAFFOLD_ISSUE, MEMORY_SCAFFOLD_POSITION, MEMORY_SCAFFOLD_ARGUMENT, MEMORY_SCAFFOLD_EVIDENCE,
+})
+
+def _jsonld(data: dict, echo: bool, extra_context: dict | None = None) -> str:
+    """Wrap a response dict with JSON-LD @context and serialize."""
+    _attach_echo(data, not echo)
+    if not data:
+        return json.dumps({})
+    used = _used_context_keys(data)
+    ctx = {"@base": f"{_graph_endpoint()}/"}
+    if extra_context:
+        ctx.update(extra_context)
+    if used:
+        ctx.update({k: _JSONLD_CONTEXT[k] for k in used})
+    return json.dumps({"@context": ctx, **data})
+
+
+def _used_context_keys(data: dict, _keys: set | None = None) -> set:
+    """Collect @context keys referenced by data (recursive).
+
+    Scans both dict keys and string values.  String values are checked
+    for ``prefix:localname`` patterns (e.g. ``"ibis:Issue"`` in a type
+    field) so the prefix gets included in @context.
+    """
+    if _keys is None:
+        _keys = set()
+    for k, v in data.items():
+        if k.startswith("@"):
+            continue
+        if k in _JSONLD_CONTEXT:
+            _keys.add(k)
+            mapped = _JSONLD_CONTEXT[k]
+            if isinstance(mapped, dict):
+                for val in mapped.values():
+                    if isinstance(val, str) and ":" in val and not val.startswith("http"):
+                        pfx = val.split(":")[0]
+                        if pfx in _JSONLD_CONTEXT:
+                            _keys.add(pfx)
+        _scan_values(v, _keys)
+    return _keys
+
+
+def _scan_values(v, _keys: set):
+    """Scan a value for prefixed IRIs and recurse into containers."""
+    if isinstance(v, str):
+        if ":" in v and not v.startswith(("http", "/", "{", "@")):
+            pfx = v.split(":")[0]
+            if pfx in _JSONLD_CONTEXT:
+                _keys.add(pfx)
+    elif isinstance(v, dict):
+        _used_context_keys(v, _keys)
+    elif isinstance(v, list):
+        for item in v:
+            if isinstance(item, dict):
+                _used_context_keys(item, _keys)
+            elif isinstance(item, str):
+                _scan_values(item, _keys)
+    return _keys
+
+# ---------------------------------------------------------------------------
+# Canonical display-name COALESCE for node summaries
+# ---------------------------------------------------------------------------
+# Used by GraphSearch and CBD.  Order: title > claim > question >
+# description > label > name > abstract.  Domain-specific content
+# (claim, question) before generic fallbacks (description, label).
+_DISPLAY_NAME_COLS = (
+    f"`{DCTERMS_TITLE}`", f"`{MEMORY_CLAIM}`", f"`{MEMORY_QUESTION}`",
+    f"`{DCTERMS_DESC}`", f"`{RDFS_LABEL}`", f"`{SCHEMA_NAME}`",
+    f"`{DCTERMS_ABSTRACT}`",
+)
+
+# Episodes invert the generic order.  An episode stores the human prompt in
+# dcterms:description and the substance of the turn in memory:agentResponse,
+# so the generic order labels every episode with the prompt that produced it
+# rather than with what happened.  Episodes carry no title/claim/question, so
+# those columns are omitted here.
+#
+# dcterms:abstract deliberately does NOT lead.  On an episode the abstract is
+# derived from `human_input or agent_response` (neptune-memory-capture), so on
+# a prompted turn it summarises the PROMPT, not the answer; ranking it first
+# would re-label the episode with the prompt in different words.  It stays as
+# a fallback because on a promptless turn that same expression falls through
+# to the response, and because EpisodeCreate callers may set it directly.
+# memory:agentResponse is the only column guaranteed to describe the turn:
+# capture rejects an empty assistant_response outright.
+_EPISODE_DISPLAY_COLS = (
+    f"`{MEMORY_AGENT_RESP}`", f"`{DCTERMS_ABSTRACT}`", f"`{DCTERMS_DESC}`",
+)
+
+def _display_name_col(var: str, col: str) -> str:
+    """One display-name candidate: NULL unless it holds a non-empty string.
+
+    A promptless episode stores dcterms:description as "" rather than leaving
+    it absent, and COALESCE treats "" as a value, so without this the name
+    resolves to the empty string instead of falling through to the next
+    candidate.  Applies to every label: an empty string is never a better
+    display name than the candidate behind it.
+    """
+    expr = f"{var}.{col}"
+    return f"CASE WHEN {expr} <> '' THEN {expr} END"
+
+def _display_name_coalesce(var: str = "n") -> str:
+    """COALESCE expression for picking a display name from a node variable.
+
+    Episodes use _EPISODE_DISPLAY_COLS; every other label keeps the generic
+    _DISPLAY_NAME_COLS order.  Selection is per-label rather than a
+    reordering of the shared list so that no other label moves: the generic
+    order is preserved verbatim, so a non-episode display name can only
+    change if a leading column holds an empty string.  Note that Issue and
+    Position resolve on description, NOT on claim or question -- they carry
+    neither -- so reordering the shared list would have moved them.
+
+    This picks WHICH property to display and returns it in full.  How much of
+    it to show is each call site's own budget (GraphSearch max_text_length,
+    web UI _trunc, CBD _CBD_EPISODE_EDGE_NAME_MAX); a length cap here would
+    encode knowledge of the current callers and truncate silently for any
+    caller whose own budget is larger.
+    """
+    def _coalesce(cols):
+        return "COALESCE({})".format(
+            ", ".join(_display_name_col(var, c) for c in cols))
+    return (f"CASE WHEN '{MEMORY_EPISODE}' IN labels({var}) "
+            f"THEN {_coalesce(_EPISODE_DISPLAY_COLS)} "
+            f"ELSE {_coalesce(_DISPLAY_NAME_COLS)} END")
+
+
+# ---------------------------------------------------------------------------
+# Concise Bounded Description (CBD)
+# ---------------------------------------------------------------------------
+
+# Display budget for the name of an EPISODE edge neighbour in a CBD.  An
+# episode's display name is its agentResponse (a whole turn, ~1.2K chars on
+# average and up to the 4K inline limit), and CBD has no max_text_length of
+# its own, so without this every episode edge would carry the full response.
+# Applied in Python at the call site, not in _display_name_coalesce, so the
+# resolver stays a pure "which property" choice.
+_CBD_EPISODE_EDGE_NAME_MAX = 300
+
+# Reverse map: full IRI → short key from _JSONLD_CONTEXT.  Built lazily.
+_COMPACT_PROPS: dict[str, str] = {}   # full IRI → short key
+_COMPACT_NS: list[tuple[str, str]] = []  # (namespace IRI, prefix) longest-first
+
+# Input/alias terms that share an IRI with a canonical term. Never used for
+# compaction, so IRI -> term does not depend on context ordering
+# ("scope" and "dcterms:isPartOf" both map to isPartOf).
+_COMPACT_ALIAS_TERMS = frozenset({"scope"})
+
+
+def _build_compact_maps():
+    if _COMPACT_PROPS:
+        return
+    ns = []
+    for k, v in _JSONLD_CONTEXT.items():
+        if isinstance(v, str) and (v.endswith("#") or v.endswith("/")):
+            ns.append((v, k))
+    ns.sort(key=lambda x: -len(x[0]))
+    _COMPACT_NS.extend(ns)
+    for k, v in _JSONLD_CONTEXT.items():
+        if k in _COMPACT_ALIAS_TERMS:
+            continue
+        iri = v["@id"] if isinstance(v, dict) else v
+        if isinstance(iri, str) and iri.startswith("http") \
+                and not iri.endswith("#") and not iri.endswith("/"):
+            _COMPACT_PROPS[iri] = k
+
+
+def _compact_iri(iri: str) -> str:
+    """Compact a full IRI to a short name via _JSONLD_CONTEXT.
+
+    Exact property match first, then prefix:localName, then passthrough.
+    """
+    _build_compact_maps()
+    short = _COMPACT_PROPS.get(iri)
+    if short:
+        return short
+    for ns, pfx in _COMPACT_NS:
+        if iri.startswith(ns):
+            return f"{pfx}:{iri[len(ns):]}"
+    return iri
+
+
+# Edge types excluded from CBD — infrastructure or already captured as status/tags
+_CBD_SKIP_EDGES = frozenset({
+    PROV_GENERATED_BY, PROV_INFLUENCED_BY, PROV_ATTRIBUTED_TO, PROV_ACTED_ON_BEHALF,
+    MEMORY_STATUS, DCTERMS_SUBJECT,
+    SKOS_IN_SCHEME, RDFS_SUB_CLASS_OF,
+})
+
+
+def _describe(node_id: str, edge_limit: int = 5) -> dict | None:
+    """Concise Bounded Description of a single node.  Delegates to _describe_batch."""
+    return _describe_batch([node_id], edge_limit).get(node_id)
+
+
+def _describe_batch(node_ids: list[str], edge_limit: int = 5) -> dict[str, dict]:
+    """Concise Bounded Description of multiple nodes in 3 queries.
+
+    Returns {node_id: description} for each found node.  Each description:
+      - All properties (keys compacted via _JSONLD_CONTEXT)
+      - type: compacted label(s)
+      - status: short label (via memory:status edge)
+      - tags: list of tag prefLabels (via dcterms:subject)
+      - edges: {compacted_type: [targets], "^compacted_type": [sources]}
+               Capped at edge_limit per type.  ^ = inbound.
+               Excluded: see _CBD_SKIP_EDGES.
+    """
+    if not node_ids:
+        return {}
+    node_ids = [_resolve_id(nid) for nid in node_ids]
+    skip = list(_CBD_SKIP_EDGES)
+
+    # Q1: Properties + labels + status + tags
+    rows = _query_read(
+        "MATCH (n) WHERE n.id IN $ids "
+        f"OPTIONAL MATCH (n)-[:`{MEMORY_STATUS}`]->(st) "
+        f"OPTIONAL MATCH (n)-[:`{DCTERMS_SUBJECT}`]->(tag:`{SKOS_CONCEPT}`) "
+        "RETURN n.id AS nid, properties(n) AS props, labels(n) AS labels, "
+        f"st.`{RDFS_LABEL}` AS status, collect(DISTINCT tag.`{SKOS_PREF_LABEL}`) AS tags",
+        {"ids": node_ids})
+
+    results: dict[str, dict] = {}
+    for row in rows:
+        if not row["props"]:
+            continue
+        r = {}
+        for k, v in row["props"].items():
+            if k == "id":
+                r["id"] = v
+            elif not k.startswith("~"):
+                r[_compact_iri(k)] = v
+        r["type"] = [_compact_iri(l) for l in row["labels"]] if row["labels"] else []
+        if row["status"]:
+            r["status"] = row["status"]
+        tags = [t for t in (row["tags"] or []) if t]
+        if tags:
+            r["tags"] = tags
+        results[row["nid"]] = r
+
+    if not results:
+        return results
+
+    def _add_edges(query_rows, inbound=False):
+        id_key = "sid" if inbound else "tid"
+        type_key = "stypes" if inbound else "ttypes"
+        for e in query_rows:
+            r = results.get(e["nid"])
+            if not r:
+                continue
+            edges = r.setdefault("edges", {})
+            key = _compact_iri(e["edge"])
+            if inbound:
+                key = f"^{key}"
+            bucket = edges.setdefault(key, [])
+            if len(bucket) < edge_limit:
+                types = e[type_key] or []
+                entry = {"id": e[id_key],
+                         "type": [_compact_iri(l) for l in types]}
+                name = e["name"]
+                if name:
+                    # CBD owns its own display budget for episode edge names:
+                    # an episode resolves on agentResponse, a whole turn, and
+                    # CBD puts the name straight into its output.  Other labels
+                    # stay uncapped, as they always have been here.
+                    if MEMORY_EPISODE in types and isinstance(name, str):
+                        name = name[:_CBD_EPISODE_EDGE_NAME_MAX]
+                    entry["name"] = name
+                bucket.append(entry)
+
+    # Q2/Q3: Edge queries use _display_name_coalesce for consistent name picking
+    _add_edges(_query_read(
+        "MATCH (n)-[r]->(x) WHERE n.id IN $ids AND NOT type(r) IN $skip "
+        f"RETURN n.id AS nid, type(r) AS edge, x.id AS tid, "
+        f"{_display_name_coalesce('x')} AS name, labels(x) AS ttypes",
+        {"ids": node_ids, "skip": skip}))
+
+    _add_edges(_query_read(
+        "MATCH (x)-[r]->(n) WHERE n.id IN $ids AND NOT type(r) IN $skip "
+        f"RETURN n.id AS nid, type(r) AS edge, x.id AS sid, "
+        f"{_display_name_coalesce('x')} AS name, labels(x) AS stypes",
+        {"ids": node_ids, "skip": skip}), inbound=True)
+
+    return results
+
+
+# Graph ops echo — agents see what queries were executed
+# ContextVar ensures each request gets its own list (thread-safe under uvicorn).
+_echo_ops_var: _contextvars.ContextVar[list[str] | None] = _contextvars.ContextVar('_echo_ops', default=None)
+
+def _get_echo_ops() -> list[str]:
+    """Return the echo list for the current context, creating if needed."""
+    ops = _echo_ops_var.get(None)
+    if ops is None:
+        ops = []
+        _echo_ops_var.set(ops)
+    return ops
+
+# Legacy alias — server.py imports this name; now returns per-request list.
+class _EchoOpsProxy:
+    """List-like proxy that delegates to the ContextVar."""
+    def append(self, v):   _get_echo_ops().append(v)
+    def clear(self):       _get_echo_ops().clear()
+    def __iter__(self):    return iter(_get_echo_ops())
+    def __len__(self):     return len(_get_echo_ops())
+    def __bool__(self):    return bool(_get_echo_ops())
+
+_echo_ops = _EchoOpsProxy()
+
+def _attach_echo(data: dict, suppress: bool = False):
+    """Drain accumulated echo into a response dict."""
+    ops = list(_get_echo_ops())
+    _get_echo_ops().clear()
+    if ops and not suppress:
+        data["echo"] = ops
+
+# ---------------------------------------------------------------------------
+# Neptune Analytics client
+# ---------------------------------------------------------------------------
+
+import logging as _logging
+_log = _logging.getLogger(__name__)
+
+def _in_credential_sandbox() -> bool:
+    """Detect an agent credential sandbox.
+
+    The sandbox hides ~/.aws and points AWS_SHARED_CREDENTIALS_FILE at a
+    per-session file under ~/.sbox-session/<uuid>/ that a broker outside the
+    process fills. The edition's credential provider (refresh_credentials,
+    credential_hint) decides what can be done about it; the public build only
+    uses the detection to read the session file's default profile and to
+    serve instead of exiting when that file is still empty at startup.
+    """
+    return _is_sandbox_creds_path(os.environ.get("AWS_SHARED_CREDENTIALS_FILE", ""))
+
+
+def _is_sandbox_creds_path(path: str) -> bool:
+    """A `.sbox-session` directory component — not a substring, which also
+    matched `.sbox-sessionX/` or `notes.sbox-session.bak`. Inlined in
+    bin/strands-worker (test_sandbox_detection_matches_graph keeps them equal).
+    """
+    from pathlib import PurePosixPath
+    return bool(path) and ".sbox-session" in PurePosixPath(os.path.expanduser(path)).parts[:-1]
+
+
+# Task description passed to the edition's refresh_credentials. Names the
+# actions NeptuneMemory needs, so a provider that asks a broker for scoped
+# credentials can scope them honestly.
+_VEND_TASK = ("NeptuneMemory graph access: neptune-graph read and write, "
+              "bedrock:InvokeModel for embeddings, and s3 for content tiering")
+
+
+def _sandbox_creds_present() -> bool:
+    """True if the sandbox session credentials file already holds credentials.
+
+    Lets warm-vend skip a refresh when the agent (or a prior refresh) already
+    populated the session file. That file lives under ~/.sbox-session/
+    — outside ~/.aws — so it stays readable inside the sandbox.
+    """
+    path = os.environ.get("AWS_SHARED_CREDENTIALS_FILE", "")
+    if not path:
+        return False
+    try:
+        with open(os.path.expanduser(path)) as fh:
+            return "aws_access_key_id" in fh.read()
+    except OSError:
+        return False
+
+
+def _edition():
+    """This process's EditionContext (neptune_memory.plugins.edition_context).
+
+    The internal edition fails closed here: without exactly one companion
+    the first credential call raises EditionLoadError instead of falling back
+    to the public defaults.
+    """
+    from neptune_memory import plugins
+
+    return plugins.edition_context()
+
+
+def _vend_sandbox_credentials(task_description: str = _VEND_TASK) -> bool:
+    """Ask the edition's credential provider for fresh credentials.
+
+    Best-effort and never raises (``refresh_credentials`` contract). The
+    public build returns False without any call: boto3's default chain
+    resolves credentials on its own. Callers invoke it inside a credential
+    sandbox only; on False they fall back to the credential hint.
+
+    A broken edition (EditionLoadError: the internal edition without its
+    companion) or a companion that raises returns False and logs: the
+    callers run in credential error paths, whose own error must win. The
+    startup check (plugins.startup_check) is what refuses to serve.
+    """
+    try:
+        return bool(_edition().refresh_credentials(task_description))
+    except Exception as exc:  # noqa: BLE001 - never raises (contract)
+        _log.error("Credential refresh unavailable: %s: %s",
+                   type(exc).__name__, exc)
+        return False
+
+
+def _get_profile() -> Optional[str]:
+    """Return AWS profile name for boto3 Sessions. All Session creation MUST use this."""
+    profile = os.environ.get("NEPTUNE_MEMORY_AWS_PROFILE") or None
+    if profile and _in_credential_sandbox():
+        # The sandbox creds broker writes vended credentials to [default] in
+        # the session credentials file; a pinned profile name would miss them.
+        _log.info(
+            "Credential sandbox detected — ignoring NEPTUNE_MEMORY_AWS_PROFILE"
+            "='%s' (sandbox vends credentials to the default profile).", profile)
+        return None
+    if profile and os.environ.get("AWS_ACCESS_KEY_ID"):
+        _log.warning(
+            "AWS_ACCESS_KEY_ID is set and will bypass profile '%s'. "
+            "Unset it or remove NEPTUNE_MEMORY_AWS_PROFILE.", profile)
+    return profile
+
+def _is_credential_error(e: Exception) -> bool:
+    """True for errors fixed by refreshing credentials (retry after invalidate).
+
+    Covers expired/denied tokens and complete credential absence — the latter
+    is the normal first-call state inside the credential sandbox, where the
+    session credentials file stays empty until credentials are vended into
+    it. NoCredentialsError is not a botocore ClientError, so callers must
+    catch broad Exception for this classifier to see it.
+    """
+    s = str(e)
+    return ("ExpiredToken" in s or "AccessDenied" in s
+            or "NoCredentials" in type(e).__name__
+            or "Unable to locate credentials" in s
+            or _is_credential_process_failure(e))
+
+
+def _is_credential_process_failure(e: Exception) -> bool:
+    """True when a profile's ``credential_process`` could not answer.
+
+    botocore raises CredentialRetrievalError carrying the command's stderr
+    (an expired login of the tool the command wraps, say). A retry after
+    that login is renewed succeeds at once: resolving credentials runs the
+    command again.
+
+    This holds even when the command's message says AccessDenied (the role
+    cannot be assumed). That is a failure to obtain credentials, not the
+    missing IAM permission on a call that _is_credential_retry_exhausted
+    excludes a bare AccessDenied for, and the hint shows the command's
+    message, which names the fix.
+    """
+    return ("CredentialRetrievalError" in type(e).__name__
+            or "Error when retrieving credentials from custom-process" in str(e))
+
+
+def _is_credential_retry_exhausted(e: Exception) -> bool:
+    """True when *e* is the terminal error of the credential refresh/retry
+    path (refresh + one retry already attempted) or a raw expired/missing
+    credential error. Callers that must not fail a committed write use this
+    to surface the refresh hint instead of a generic warning.
+
+    A bare AccessDenied is NOT included: it usually means a missing IAM
+    permission, which no credential refresh can fix (round-3 review)."""
+    s = str(e)
+    if s.startswith("Credential retry failed"):
+        # A wrapped credential_process failure (the command could not obtain
+        # credentials, even when its message says AccessDenied) is a
+        # credential error, not a missing IAM permission — classify it the
+        # same as the unwrapped CredentialRetrievalError form, so the
+        # credential hint is surfaced instead of the generic warning.
+        if _is_credential_process_failure(e) or "custom-process" in s:
+            return True
+        return "AccessDenied" not in s or "ExpiredToken" in s
+    return ("ExpiredToken" in s or "NoCredentials" in type(e).__name__
+            or "Unable to locate credentials" in s
+            or _is_credential_process_failure(e))
+
+
+def _is_conflict(e: Exception) -> bool:
+    """True if *e* is a Neptune Analytics ConflictException (MVCC rollback).
+
+    Neptune raises this when two transactions touch the same graph region
+    concurrently.  The losing transaction is **guaranteed rolled back** —
+    its writes did not persist — so the caller can safely retry the same
+    query provided the query is self-contained (idempotent or guarded by
+    a precondition MATCH).
+    """
+    if hasattr(e, 'response'):
+        code = e.response.get('Error', {}).get('Code', '')
+        if code == 'ConflictException':
+            return True
+    err_str = str(e)
+    return (type(e).__name__ == 'ConflictException'
+            or 'CONCURRENT_MODIFICATION' in err_str
+            or 'Operation failed due to conflicting concurrent operations' in err_str)
+
+
+class ConflictRetryExhausted(GraphError):
+    """All retry attempts failed due to ConflictException."""
+    pass
+
+
+def _validate_credentials():
+    """Startup validation: verify credentials work. Hard failure if expired.
+
+    Inside the credential sandbox this never hard-fails: empty credentials at
+    server spawn are the NORMAL state there (they are vended into the session
+    file mid-session), so exiting would make the tools permanently
+    unavailable. We log the credential hint and serve; per-call errors carry
+    the same hint.
+    """
+    import boto3
+    profile = _get_profile()
+    graph_id = os.environ.get("NEPTUNE_GRAPH_ID")
+    if not graph_id or graph_id == "local":
+        return
+    # Check file permissions
+    cred_file = os.path.expanduser("~/.aws/credentials")
+    if os.path.exists(cred_file):
+        mode = oct(os.stat(cred_file).st_mode & 0o777)
+        if mode != "0o600":
+            _log.warning("~/.aws/credentials has permissions %s (should be 600)", mode)
+    region = os.environ.get("AWS_DEFAULT_REGION", "us-east-1")
+
+    def _probe_identity():
+        # Session and client are created HERE, inside the budget. botocore
+        # resolves credentials eagerly in Session.create_client, so for a
+        # credential_process profile the command runs while the STS client is
+        # being created; a budget that starts after session.client("sts")
+        # bounds only the STS round trip. (AL2 run of rev 10: with a
+        # credential_process that never answered, startup took 60.7 s under
+        # the 45 s budget.)
+        session = boto3.Session(profile_name=profile, region_name=region)
+        session.client("sts").get_caller_identity()
+
+    try:
+        # F1: bound the whole probe with one wall-clock budget. The probe is
+        # what drives a credential_process profile's lazy resolve, which can
+        # otherwise block for minutes. Run it in a worker thread and give up
+        # after the budget: on timeout we log and serve rather than hanging
+        # startup. A still-running credential_process child is bounded by its
+        # own timeouts, so nothing leaks unbounded.
+        try:
+            budget = float(os.environ.get("NEPTUNE_STARTUP_CRED_BUDGET_SECS",
+                                          STARTUP_CREDENTIAL_BUDGET))
+        except (TypeError, ValueError):
+            budget = STARTUP_CREDENTIAL_BUDGET
+        if budget <= 0:
+            _probe_identity()
+        else:
+            _probe: dict = {}
+
+            def _run_probe():
+                try:
+                    _probe_identity()
+                    _probe["ok"] = True
+                except BaseException as exc:  # noqa: BLE001 — re-raised below
+                    _probe["err"] = exc
+
+            t = threading.Thread(target=_run_probe, name="startup-cred-probe",
+                                 daemon=True)
+            t.start()
+            t.join(budget)
+            if t.is_alive():
+                _log.warning(
+                    "Credential check did not finish within %.0fs — serving "
+                    "anyway; the first real call will surface any auth error.",
+                    budget)
+                return
+            if "err" in _probe:
+                raise _probe["err"]
+    except (OSError, Exception) as e:
+        err_str = str(e)
+        if any(k in type(e).__name__ for k in ("Connection", "Timeout", "DNS", "Endpoint")):
+            raise RuntimeError(
+                f"Network error during credential check: {_sanitize_error(err_str)}\n"
+                f"Verify network connectivity and endpoint configuration.") from e
+        if _in_credential_sandbox():
+            _log.warning(
+                "Credential check failed at startup (%s) — serving anyway: "
+                "%s", type(e).__name__, _credential_hint())
+            return
+        raise RuntimeError(
+            f"Credential validation failed: {_sanitize_error(err_str)}\nRun:\n  {_credential_hint()}") from e
+
+def _credential_hint() -> str:
+    """Return a human-readable credential refresh command.
+
+    The edition's credential provider writes it (EditionContext.
+    credential_hint) for the profile this process uses. The public build
+    names ``aws sts get-caller-identity``, which prints the boto3 chain's own
+    error for that profile.
+    """
+    try:
+        return _edition().credential_hint(_get_profile())
+    except Exception as exc:  # noqa: BLE001 - shown inside error handlers
+        # Called while building another error's text: a broken edition
+        # (EditionLoadError) must not replace that error. Fail closed with a
+        # hint that names the real problem.
+        _log.error("Credential hint unavailable: %s: %s",
+                   type(exc).__name__, exc)
+        return (f"fix this install's edition first ({type(exc).__name__}: "
+                f"{exc}), then retry")
+
+def _sanitize_error(msg: str) -> str:
+    """Strip AWS access key IDs, ARNs, and Neptune endpoint URLs from error messages."""
+    msg = _re.sub(r'(ASIA|AKIA|AIDA|AROA)[A-Z0-9]{12,}', '[REDACTED_KEY]', msg)
+    msg = _re.sub(r'arn:aws[a-z-]*:[^:\s]*:[\w-]*:\d{12}:[^\s,\'"]+', '[REDACTED_ARN]', msg)
+    msg = _re.sub(r'https?://g-[a-z0-9]+\.[a-z0-9-]+\.neptune-graph\.amazonaws\.com', '[REDACTED_ENDPOINT]', msg)
+    return msg
+
+_client = None
+_graph_id = None
+_endpoint = None
+
+def _invalidate_clients():
+    """Reset cached boto3 clients so next call picks up fresh credentials.
+
+    Does NOT clear _graph_id or _endpoint — these are infrastructure metadata
+    (env var and get_graph() result) that don't change on credential refresh.
+    """
+    global _client, _s3, _s3v_client, _bedrock
+    _client = _s3 = _s3v_client = _bedrock = None
+
+def _refresh_credentials_for_retry():
+    """Drop cached clients and, inside the sandbox, self-vend before a retry.
+
+    The operation-level credential-retry paths call this instead of a bare
+    _invalidate_clients() so an expired sandbox credential is re-vended in
+    process — the mid-session analogue of warm-vend, so a ~1h token expiry
+    never surfaces to the agent. Outside the sandbox it is exactly
+    _invalidate_clients(); in the public build the refresh is a no-op.
+    """
+    _invalidate_clients()
+    if _in_credential_sandbox():
+        _vend_sandbox_credentials()
+
+# ── Endpoint discovery cache (cross-process) ─────────────────────────
+# A process that runs one query and exits pays the whole warm-up. Measured
+# against a real graph, cold: boto3 import + client build + get_graph =
+# 475ms, first query (absorbs connection setup) = 279ms, steady state =
+# 78ms. The MCP server amortises that over a session. The per-turn CLIs
+# (neptune-memory-context, neptune-memory-capture) never do — they are a
+# fresh process every turn, so they pay ~845ms to run a 78ms query.
+#
+# get_graph is ~294ms of that and is the only part cacheable across
+# processes: boto3 import, client construction and connection setup are
+# irreducible per process.
+#
+# CN-033 IS PRESERVED. The endpoint is still DISCOVERED from get_graph and
+# never reconstructed from graph id and region. What is stored is the value
+# the SDK returned. Because the pattern is a service implementation detail
+# that may change, the entry is TTL-bounded and dropped on any client
+# rebuild, so a stale endpoint self-heals instead of persisting. The value
+# is an infrastructure secret (see _sanitize_error), so the file is 0600 in
+# a 0700 directory, the filename is a digest rather than the graph id, and
+# nothing here is logged.
+
+_STATE_DIR_ENV = "NM_STATE_DIR"
+_ENDPOINT_TTL_ENV = "NM_ENDPOINT_CACHE_TTL_S"
+_ENDPOINT_TTL_DEFAULT = 86400  # 24h
+_ENDPOINT_PRUNE_GRACE = 2  # delete only past this multiple of the TTL
+
+
+def _state_dir():
+    """0700 dir for cross-process caches, or None when unusable.
+
+    Never raises: a cache is an optimisation, so a read-only or absent HOME
+    must degrade to the uncached path rather than fail a query.
+
+    The base must be ABSOLUTE. ``os.path.expanduser("~")`` returns the literal
+    "~" when HOME is unset and the uid has no passwd entry — a container run
+    with an unmapped uid — which would make the base relative and have mkdir
+    create a directory actually named "~" in the current working directory. The
+    per-turn CLIs run from inside the user's project, so that litters the repo
+    instead of degrading as this docstring promises. The same guard rejects a
+    relative NM_STATE_DIR, where the cache would otherwise follow the caller's
+    cwd and silently miss.
+    """
+    from pathlib import Path
+    try:
+        base = os.environ.get(_STATE_DIR_ENV) or os.path.join(
+            os.path.expanduser("~"), ".neptune-memory")
+        if not os.path.isabs(base):
+            return None
+        p = Path(base)
+        p.mkdir(parents=True, exist_ok=True)
+        os.chmod(str(p), 0o700)
+        return p
+    except OSError:
+        return None
+
+
+def _endpoint_cache_path():
+    """Path for this graph's cached endpoint, or None when uncacheable.
+
+    Keyed on graph id, region AND profile. The graph id alone would almost
+    always be enough — Neptune Analytics ids are random, so two accounts
+    holding the same one is not a realistic collision. Region and profile are
+    in the key because including them is free and makes the entry's identity
+    match the identity of the client it was discovered through, rather than
+    resting on that assumption. Hashed so the filename does not carry the
+    graph id.
+    """
+    d = _state_dir()
+    if d is None:
+        return None
+    import hashlib
+    gid = _graph_id or os.environ.get("NEPTUNE_GRAPH_ID", "")
+    if not gid:
+        return None
+    raw = "\x1f".join((gid,
+                       os.environ.get("AWS_DEFAULT_REGION", "us-east-1"),
+                       _get_profile() or ""))
+    return d / f"endpoint-{hashlib.sha256(raw.encode()).hexdigest()[:16]}.json"
+
+
+def _endpoint_ttl() -> int:
+    """Configured endpoint TTL in seconds, falling back on a bad value."""
+    try:
+        return int(os.environ.get(_ENDPOINT_TTL_ENV) or _ENDPOINT_TTL_DEFAULT)
+    except ValueError:
+        return _ENDPOINT_TTL_DEFAULT
+
+
+def _prune_endpoint_cache(keep=None) -> None:
+    """Delete endpoint entries long past their TTL. Best-effort, never raises.
+
+    The cache has no natural eviction: every distinct (graph, region, profile)
+    triple leaves an entry, so a caller cycling through ephemeral graphs — CI
+    creating one per run — would accumulate one file per graph forever. Expired
+    entries are already ignored on read, so this reclaims rather than corrects.
+    It exists because CN-033 treats the endpoint as an infrastructure secret,
+    and retaining expired copies of one without any bound on count is weaker
+    than deleting them.
+
+    Deletes past _ENDPOINT_PRUNE_GRACE * TTL rather than at TTL: raising
+    NM_ENDPOINT_CACHE_TTL_S should be able to bring a recently-expired entry
+    back into use, which a prune at exactly TTL would have already destroyed.
+
+    Runs from the write path, where the directory is already being touched and
+    which fires at most once per TTL per graph. Only this cache's own filenames
+    are considered, so a future cache sharing the directory is untouched.
+
+    Aged ``*.tmp`` files are reclaimed too. The temp name is unique per writer
+    (see _cached_endpoint_write), which is what makes concurrent writes safe but
+    also means a writer killed between create and rename leaves a stray behind
+    rather than having the next write truncate it. Pruned on age like everything
+    else, so a temp belonging to a write in flight is never taken.
+
+    @param keep Path that must survive regardless of age (the entry just written)
+    """
+    d = _state_dir()
+    if d is None:
+        return
+    cutoff = time.time() - (_endpoint_ttl() * _ENDPOINT_PRUNE_GRACE)
+    try:
+        entries = list(d.glob("endpoint-*.json")) + list(d.glob("endpoint-*.tmp"))
+    except OSError:
+        return
+    for p in entries:
+        if keep is not None and p == keep:
+            continue
+        try:
+            ts = float(json.loads(p.read_text(encoding="utf-8")).get("ts", 0))
+        except (OSError, ValueError, TypeError, AttributeError):
+            # Unreadable or malformed: it can never be used, so it is exactly
+            # what this pass is for. Age it out by mtime instead of trusting it.
+            try:
+                ts = p.stat().st_mtime
+            except OSError:
+                continue
+        if ts < cutoff:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+
+def _cached_endpoint_read() -> str:
+    """Return a fresh cached endpoint, or "" to force re-discovery."""
+    path = _endpoint_cache_path()
+    if path is None:
+        return ""
+    ttl = _endpoint_ttl()
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        ep = doc.get("endpoint")
+        fresh = (time.time() - float(doc.get("ts", 0))) < ttl
+    except (OSError, ValueError, TypeError, AttributeError):
+        return ""
+    # Validate shape as well as age: a truncated or hand-edited file must not
+    # be handed to the query path as an endpoint.
+    if isinstance(ep, str) and ep.startswith("https://") and fresh:
+        return ep
+    return ""
+
+
+def _cached_endpoint_write(endpoint: str) -> None:
+    """Persist a freshly discovered endpoint. Best-effort, never raises.
+
+    The temp file is UNIQUE per call. A name derived from the target — even one
+    suffixed with the pid — is shared by every writer of the same entry, and
+    both the per-turn CLIs (context at prompt, capture at Stop) resolve the same
+    (graph, region, profile) key, so two of them running at once would open one
+    inode with O_CREAT|O_TRUNC, interleave their writes, and each promote the
+    result. os.replace is atomic, but only over a source nobody else is writing.
+    A pid suffix is not enough either: the MCP server is one long-lived process
+    and a threaded caller shares it — the same reasoning nmcore.write_json
+    records for the gateway.
+    """
+    path = _endpoint_cache_path()
+    if path is None or not endpoint:
+        return
+    import tempfile
+    tmp = None
+    try:
+        # mkstemp: O_CREAT|O_EXCL and 0600, so it can neither collide with
+        # another writer nor follow a planted symlink.
+        fd, tmp = tempfile.mkstemp(dir=str(path.parent),
+                                   prefix=path.name + ".", suffix=".tmp")
+        with os.fdopen(fd, "w") as fh:
+            json.dump({"endpoint": endpoint, "ts": time.time()}, fh)
+        os.replace(tmp, str(path))  # atomic: a torn file is never read
+    except OSError:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        return
+    _prune_endpoint_cache(keep=path)
+
+
+def _cached_endpoint_drop() -> None:
+    """Forget the cached endpoint so the next call re-discovers it."""
+    path = _endpoint_cache_path()
+    if path is None:
+        return
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def _get_client(_vend_retry: bool = True):
+    global _client, _graph_id, _endpoint
+    if _client is None:
+        import boto3
+        from botocore.config import Config
+        # Warm the sandbox credentials before the first AWS call so the graph
+        # client resolves on its own instead of failing and waiting for the
+        # agent to vend. No-op outside the sandbox or when creds are already
+        # present; best-effort (a failed vend falls through to the on-miss
+        # retry below and then the hint).
+        if _vend_retry and _in_credential_sandbox() and not _sandbox_creds_present():
+            _vend_sandbox_credentials()
+        ckw = {}
+        ep = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL")
+        if ep:
+            ckw["endpoint_url"] = ep
+        _client = boto3.Session(
+            profile_name=_get_profile(),
+            region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1")
+        ).client("neptune-graph",
+                 config=Config(
+                     user_agent_extra="neptune-memory/1.0",
+                     retries={"total_max_attempts": 1, "mode": "standard"},
+                     read_timeout=None,
+                 ), **ckw)
+        if not _graph_id:
+            _graph_id = os.environ.get("NEPTUNE_GRAPH_ID")
+        if not _graph_id:
+            raise RuntimeError("NEPTUNE_GRAPH_ID environment variable is required")
+        if not _endpoint:
+            if ep:
+                # Local-container override (CN-033). Correct for localhost,
+                # where there is no host prefix. NOT usable for a managed
+                # graph: ExecuteQuery declares hostPrefix "{graphIdentifier}."
+                # so botocore prepends the id, and a qualified endpoint passed
+                # here comes back doubled.
+                _endpoint = ep.rstrip("/")
+            else:
+                _endpoint = _cached_endpoint_read()
+            if not _endpoint:
+                try:
+                    _endpoint = "https://" + _client.get_graph(graphIdentifier=_graph_id)["endpoint"]
+                    _cached_endpoint_write(_endpoint)
+                except Exception as e:
+                    # Never cache a client whose endpoint wasn't resolved —
+                    # otherwise the next call short-circuits on the cached
+                    # client and _endpoint stays None permanently. Drop the
+                    # persisted entry on the same path: if discovery is
+                    # failing, a stale cached value must not keep a broken
+                    # graph looking healthy on the next process.
+                    _client = None
+                    _cached_endpoint_drop()
+                    if _is_credential_error(e):
+                        # Present-but-rejected creds (e.g. expired): warm-vend
+                        # was skipped because the file was non-empty. Refresh
+                        # once and retry before handing the agent a hint. The
+                        # _vend_retry=False guard bounds this to a single retry.
+                        if (_vend_retry and _in_credential_sandbox()
+                                and _vend_sandbox_credentials()):
+                            return _get_client(_vend_retry=False)
+                        # After credentials are vended into the session file,
+                        # the next call must re-read it.
+                        raise RuntimeError(
+                            f"Credential error while resolving graph endpoint: "
+                            f"{_sanitize_error(str(e))}\nRun:\n  {_credential_hint()}") from e
+                    raise
+    return _client, _graph_id
+
+def _graph_endpoint() -> str:
+    """Return the graph endpoint base URL (CN-033: discovered from SDK, never reconstructed)."""
+    if _endpoint is None:
+        _get_client()
+    return _endpoint
+
+def _is_local_endpoint() -> bool:
+    """True if the configured endpoint is a local container (safe for destructive ops)."""
+    from urllib.parse import urlparse
+    ep = _endpoint or os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
+    if not ep:
+        return False
+    try:
+        hostname = urlparse(ep).hostname
+    except Exception:
+        return False
+    return hostname in ("localhost", "127.0.0.1", "::1")
+
+
+# ── Production safeguard ──────────────────────────────────────────────
+# Block bulk-destructive queries on non-local endpoints.
+# Heuristic: any statement containing DELETE or REMOVE that lacks a
+# property constraint ({id: ...} or {`~id`: ...}) binding the target
+# is unbounded and therefore dangerous.
+# All legitimate production deletes target specific nodes by ID.
+
+_RE_DESTRUCTIVE = _re.compile(r'\b(DELETE|REMOVE)\b', _re.IGNORECASE)
+_RE_SET_WIPE = _re.compile(r'\bSET\s+\w+\s*=\s*([{$])', _re.IGNORECASE)
+# ID constraint must appear inside (...) — a node/relationship pattern context.
+# This prevents bypass via RETURN {id: 1} or map literals in non-binding positions.
+_RE_ID_IN_PATTERN = _re.compile(r'\([^)]*[{,]\s*(?:id|`id`)\s*:[^)]*\)')
+_RE_TID_IN_PATTERN = _re.compile(r'\([^)]*[{,]\s*`~id`\s*:[^)]*\)')
+_RE_BACKTICK_CONTENT = _re.compile(r'`([^`]*)`')
+_RE_COMPOUND_WITH = _re.compile(r'\b(STARTS|ENDS)\s+WITH\b', _re.IGNORECASE)
+_RE_WITH_BOUNDARY = _re.compile(r'\bWITH\b', _re.IGNORECASE)
+# Detects new MATCH/OPTIONAL MATCH/MERGE/FOREACH in a WITH-segment — introduces unbound variables
+_RE_NEW_MATCH = _re.compile(r'\b(?:OPTIONAL\s+)?MATCH\b|\bMERGE\b|\bFOREACH\b|\bCALL\b|\bUNWIND\b', _re.IGNORECASE)
+# Variable tracking: extract variable names bound to ID-constrained patterns
+# Matches: (varname {id: ...}), (varname {`~id`: ...}), (varname {prop, id: ...})
+_RE_ID_BOUND_VAR = _re.compile(
+    r'\(\s*(\w+)\s*[^)]*[{,]\s*(?:id|`id`|`~id`)\s*:')
+# Node variable extraction: (\s*varname...) — captures variable name from node patterns
+_RE_NODE_VAR = _re.compile(r'\(\s*(\w+)')
+# Relationship variable extraction: [\s*varname...] — captures variable name from rel patterns
+_RE_REL_VAR = _re.compile(r'\[\s*(\w+)')
+# Variable-length relationship detection: any [..*..]  (catches [*], [r*], [:TYPE*1..5])
+_RE_VARLEN = _re.compile(r'\[[^\]]*\*')
+# REMOVE target extraction: REMOVE var.prop or REMOVE var:Label
+_RE_REMOVE_TARGET = _re.compile(r'\bREMOVE\s+(\w+)\s*[.:]', _re.IGNORECASE)
+# Extract DELETE/DETACH DELETE target variable(s) — comma-separated
+_RE_DELETE_TARGETS = _re.compile(
+    r'\b(?:DETACH\s+)?DELETE\s+([\w]+(?:\s*,\s*\w+)*)', _re.IGNORECASE)
+# Extract SET wipe target variable: SET varname = { or SET varname = $
+_RE_SET_WIPE_TARGET = _re.compile(
+    r'\bSET\s+(\w+)\s*=\s*[{$]', _re.IGNORECASE)
+# Tokenizer: matches strings, backtick-quoted identifiers, and comments.
+# Backtick-quoted identifiers are preserved (they contain property names like `~id`).
+# Strings and comments are replaced with empty string to prevent bypass.
+_RE_STRIP = _re.compile(
+    r"(?P<keep>`[^`]*`)"           # backtick-quoted identifier — KEEP
+    r"|'(?:[^'\\]|\\.)*'"          # single-quoted string — strip
+    r"|\"(?:[^\"\\]|\\.)*\""       # double-quoted string — strip
+    r"|/\*.*?\*/"                   # block comment — strip
+    r"|//[^\n]*",                   # line comment — strip
+    _re.DOTALL)
+
+
+def _strip_non_code(cypher: str) -> str:
+    """Remove string literals and comments, preserving backtick-quoted identifiers."""
+    return _RE_STRIP.sub(lambda m: m.group('keep') or '', cypher)
+
+
+def _neutralize_backticks(s: str) -> str:
+    """Replace backtick-quoted content with placeholder, except `~id` and `id`."""
+    return _RE_BACKTICK_CONTENT.sub(
+        lambda m: m.group(0) if m.group(1) in ('~id', 'id') else '``', s)
+
+
+def _segment_has_id(segment: str) -> bool:
+    """Check if a WITH-segment has an ID constraint in a node/rel pattern."""
+    n = _neutralize_backticks(segment)
+    return bool(_RE_ID_IN_PATTERN.search(n) or _RE_TID_IN_PATTERN.search(n))
+
+
+def _extract_id_bound_vars(segment: str) -> set:
+    """Extract variable names that are safely bounded in a segment.
+
+    A variable is "bounded" if it appears in a path expression that
+    contains at least one ID-constrained node. This includes:
+    - The ID-constrained node itself: (n {id: $x})
+    - Relationship vars in the same path: (n {id:$x})-[r]->()
+    - Adjacent node vars in the same path: (n {id:$x})-[r]->(m)
+
+    Exclusions (NOT bounded even if in same path):
+    - Variables reachable only via variable-length paths: -[*]->
+    - Variables in comma-separated independent patterns: (n {id:}), (m)
+
+    This is conservative: we only consider variables bounded if they
+    are in the SAME continuous path pattern as an ID-constrained node
+    with fixed-length connections.
+    """
+    n = _neutralize_backticks(segment)
+    bound = set()
+    # Strategy: find each path pattern containing {id:} or {`~id`:}
+    # and extract ALL variable names from it (excluding var-length).
+    #
+    # Step 1: Find direct ID-bound vars
+    direct = {m.group(1).lower() for m in _RE_ID_BOUND_VAR.finditer(n)}
+    bound |= direct
+    # Step 2: Split into individual MATCH/MERGE sub-clauses
+    pattern_parts = _re.split(r'\b(?:OPTIONAL\s+)?MATCH\b|\bMERGE\b', n, flags=_re.IGNORECASE)
+    for part in pattern_parts:
+        # Split on commas that separate independent patterns.
+        # A comma between )...( without -[]- is an independent pattern separator.
+        # Simple heuristic: split on ), and check each sub-path independently.
+        sub_paths = _re.split(r'\)\s*,\s*\(', part)
+        for i, sp in enumerate(sub_paths):
+            # Restore parens eaten by split (except first/last)
+            if i > 0:
+                sp = '(' + sp
+            if i < len(sub_paths) - 1:
+                sp = sp + ')'
+            # Check if this sub-path contains any already-bounded variable.
+            # Use the full `bound` set (not just `direct`) so that vars
+            # established as bounded in earlier MATCH clauses propagate to
+            # later clauses in the same segment (e.g., TaskCancel cascade).
+            sp_node_vars = {m.group(1).lower() for m in _RE_NODE_VAR.finditer(sp)}
+            if not (sp_node_vars & bound):
+                continue  # no bounded node in this sub-path
+            # This sub-path has a bounded node.
+            # Check for variable-length relationships — if present,
+            # only the already-bounded vars are safe, NOT the far-end node.
+            if _RE_VARLEN.search(sp):
+                # Only keep vars already in bound set
+                bound |= sp_node_vars & bound
+            else:
+                # Fixed-length path — all vars are bounded
+                bound |= sp_node_vars
+                bound |= {m.group(1).lower() for m in _RE_REL_VAR.finditer(sp)}
+    return bound
+
+
+def _extract_destructive_targets(segment: str) -> set | None:
+    """Extract variable names targeted by DELETE/REMOVE/SET-wipe in a segment.
+
+    Returns:
+        set of target variable names (may be empty if ops don't target vars,
+            e.g., REMOVE on a property of a known var: REMOVE n.prop → {'n'})
+        None if destructive ops are present but targets cannot be determined
+            (fail-closed: caller must block)
+    """
+    targets = set()
+    has_destructive = bool(_RE_DESTRUCTIVE.search(segment) or _RE_SET_WIPE.search(segment))
+    for m in _RE_DELETE_TARGETS.finditer(segment):
+        for var in m.group(1).split(','):
+            var = var.strip()
+            if var:
+                targets.add(var.lower())
+    for m in _RE_SET_WIPE_TARGET.finditer(segment):
+        targets.add(m.group(1).lower())
+    # REMOVE targets: REMOVE var.prop or REMOVE var:Label
+    for m in _RE_REMOVE_TARGET.finditer(segment):
+        targets.add(m.group(1).lower())
+    # Fail-closed: if segment has destructive ops but we found no targets,
+    # return None to signal "cannot determine safety"
+    if has_destructive and not targets:
+        return None
+    return targets
+
+
+def _check_destructive(cypher: str) -> None:
+    """Raise GraphError if cypher is a bulk-destructive operation on a prod graph.
+
+    Safe to call unconditionally — no-ops on local endpoints or non-destructive queries.
+
+    Validation strategy:
+    1. Strip strings and comments (preserve backtick identifiers)
+    2. Split on semicolons (statement boundaries)
+    3. Split each statement on WITH (variable-scope boundaries)
+    4. For each WITH-segment containing DELETE/REMOVE/SET-wipe, require
+       an ID constraint inside a node pattern (...{id:}...) in that segment
+       OR in any prior segment PROVIDED the current segment does not
+       introduce a new MATCH/OPTIONAL MATCH (which creates unbound variables
+       that the prior ID does not constrain).
+    5. Backtick content (except `~id`) is neutralized before ID check
+    """
+    if _is_local_endpoint():
+        return
+    # Strip string literals and comments to prevent bypass
+    stripped = _strip_non_code(cypher)
+    # Split on semicolons (statement boundaries)
+    for stmt in stripped.split(';'):
+        stmt = stmt.strip()
+        if not stmt:
+            continue
+        # Split on WITH (variable-scope boundaries)
+        # First neutralize STARTS WITH / ENDS WITH (compound operators, not scope boundaries)
+        stmt_clean = _RE_COMPOUND_WITH.sub(r'\1_WITH', stmt)
+        segments = _RE_WITH_BOUNDARY.split(stmt_clean)
+        # Track whether any segment has an ID constraint — WITH propagates
+        # variable identity, so an ID-bound MATCH in an earlier segment
+        # means variables carried through WITH are still identity-constrained,
+        # BUT ONLY IF the current segment doesn't introduce new unbound
+        # patterns via MATCH/OPTIONAL MATCH.
+        id_seen = False
+        id_bound_vars = set()  # variable names known to be ID-constrained
+        for seg in segments:
+            seg_neutralized = _neutralize_backticks(seg)
+            has_id = _segment_has_id(seg)
+            match_count = len(_RE_NEW_MATCH.findall(seg_neutralized))
+            # Collect ID-bound variable names from this segment
+            seg_id_vars = _extract_id_bound_vars(seg)
+            id_bound_vars |= seg_id_vars
+            # Propagation logic: id_seen carries forward ONLY from segments
+            # where ALL patterns are ID-constrained. A segment with {id:} and
+            # exactly 1 MATCH/MERGE is the ID-binding pattern itself — safe
+            # to propagate. A segment with {id:} but 2+ MATCH keywords has
+            # additional patterns (OPTIONAL MATCH, comma-MATCH) that may
+            # introduce unbound variables — safe for its own ops but not
+            # safe to propagate.
+            if has_id and match_count <= 1:
+                id_seen = True  # pure ID-binding segment — safe to propagate
+            elif match_count > 0 and not has_id:
+                id_seen = False  # new unbound patterns invalidate prior IDs
+            elif has_id and match_count > 1:
+                id_seen = False  # mixed: has ID but also extra patterns
+            # (segments with no MATCH and no ID leave id_seen unchanged)
+            if not _RE_DESTRUCTIVE.search(seg_neutralized) and not _RE_SET_WIPE.search(seg_neutralized):
+                continue
+            # Segment has DELETE, REMOVE, or SET wipe — check safety
+            if has_id:
+                continue  # has its own ID constraint — safe for same-segment ops
+            # No local ID. Check if prior segment had ID AND this segment
+            # does not introduce new unbound variables via MATCH.
+            if id_seen and match_count == 0:
+                # Heuristic says safe (propagated from earlier ID-bound segment).
+                # Apply variable tracking as additional check: verify that
+                # the destructive targets are actually in the ID-bound set.
+                targets = _extract_destructive_targets(seg)
+                if targets is None:
+                    raise GraphError(
+                        "BLOCKED: Cannot determine destructive operation targets. "
+                        "Only local endpoints (localhost/127.0.0.1/[::1]) permit bulk operations."
+                    )
+                if targets and not targets <= id_bound_vars:
+                    raise GraphError(
+                        "BLOCKED: DELETE/SET target variable not ID-constrained. "
+                        f"Targets {targets - id_bound_vars} not in ID-bound set "
+                        f"{id_bound_vars}. "
+                        "Only local endpoints (localhost/127.0.0.1/[::1]) permit bulk operations."
+                    )
+                continue  # all targets verified ID-bound
+            raise GraphError(
+                "BLOCKED: Unbounded DELETE/REMOVE/SET forbidden on production graphs. "
+                "All destructive operations must constrain target nodes by identity "
+                "({id: $param} or {`~id`: $param}). "
+                "Only local endpoints (localhost/127.0.0.1/[::1]) permit bulk operations."
+            )
+
+
+# ---------------------------------------------------------------------------
+# ConflictException retry — opt-in per-query retry for MVCC conflicts
+# ---------------------------------------------------------------------------
+_CONFLICT_MAX_RETRIES = 3       # up to 3 retries (4 total attempts)
+_CONFLICT_BASE_DELAY  = 0.100   # 100 ms base; backoff: base * 2^attempt + jitter
+
+def _raw_query(cypher: str, params: Optional[dict] = None) -> list[dict]:
+    """Execute query without ETag check (for internal use)."""
+    _check_destructive(cypher)
+    _echo_ops.append(_re.sub(r'\[[-\d.,e+ ]{100,}\]', '[...]', cypher))
+    client, graph_id = _get_client()
+    kw = {"graphIdentifier": graph_id, "queryString": cypher, "language": "OPEN_CYPHER",
+          "planCache": "DISABLED"}  # FIXME: remove when NA query plan cache bug is fixed (#46)
+    if params: kw["parameters"] = params
+    _t0 = time.time()
+    try:
+        try:
+            result = json.loads(client.execute_query(**kw)["payload"].read()).get("results", [])
+            return result
+        except client.exceptions.AccessDeniedException:
+            pass  # fall through to retry
+        except Exception as e:
+            if _is_credential_error(e):
+                pass  # fall through to retry
+            else:
+                raise
+        _refresh_credentials_for_retry()
+        client, graph_id = _get_client()
+        kw["graphIdentifier"] = graph_id
+        try:
+            result = json.loads(client.execute_query(**kw)["payload"].read()).get("results", [])
+        except Exception as e:
+            raise RuntimeError(
+                f"Credential retry failed: {_sanitize_error(str(e))}\nRun:\n  {_credential_hint()}") from e
+        return result
+    finally:
+        _elapsed = int((time.time() - _t0) * 1000)
+        try:
+            _timing.neptune_ms = (getattr(_timing, 'neptune_ms', 0) or 0) + _elapsed
+            _timing.neptune_count = (getattr(_timing, 'neptune_count', 0) or 0) + 1
+        except Exception:
+            pass
+
+def _query(cypher: str, params: Optional[dict] = None, *,
+           retry_on_conflict: bool = False) -> list[dict]:
+    """Execute query with ETag compatibility check.
+
+    retry_on_conflict: If True, retry on Neptune ConflictException with
+    exponential backoff (up to 3 retries).  Only enable when the query is:
+      (a) idempotent (MERGE-based), OR
+      (b) a single atomic transaction with a precondition MATCH that
+          will fail cleanly if a prior attempt already committed.
+    Do NOT enable for blind CREATEs in multi-statement sequences where
+    the caller has non-rollback side effects between queries.
+
+    Callers should use _query_read() or _query_write() instead of
+    calling _query() directly.  This function is the shared engine.
+    """
+    _check_graph_versions()
+    if not retry_on_conflict:
+        return _raw_query(cypher, params)
+    last_exc: Exception | None = None
+    for attempt in range(_CONFLICT_MAX_RETRIES + 1):
+        try:
+            return _raw_query(cypher, params)
+        except Exception as e:
+            if not _is_conflict(e):
+                raise
+            last_exc = e
+            if attempt < _CONFLICT_MAX_RETRIES:
+                delay = _CONFLICT_BASE_DELAY * (2 ** attempt) + _random.uniform(0, _CONFLICT_BASE_DELAY)
+                _log.warning("ConflictException (attempt %d/%d), retrying in %.3fs",
+                             attempt + 1, _CONFLICT_MAX_RETRIES + 1, delay)
+                time.sleep(delay)
+    raise ConflictRetryExhausted(
+        f"ConflictException after {_CONFLICT_MAX_RETRIES} retries: "
+        f"{_sanitize_error(str(last_exc))}")
+
+
+def _query_read(cypher: str, params: Optional[dict] = None) -> list[dict]:
+    """Execute a read-only query with automatic conflict retry.
+
+    Reads are idempotent — always safe to retry on ConflictException.
+    Use for all MATCH/RETURN queries with no side effects.
+    """
+    return _query(cypher, params, retry_on_conflict=True)
+
+
+def _is_vlp_planner_crash(e: Exception) -> bool:
+    """True if *e* is the P8 VERTEX_LOOKUP planner bug.
+
+    The P8 query planner nondeterministically selects VERTEX_LOOKUP for
+    VLP expansion when CSS statistics are stale (high churn rate).  The
+    iterator doesn't support this access method and the server returns:
+
+        InternalServerException: Operation terminated (internal error)
+
+    This is a transient planner mis-selection, not a data error — the
+    next attempt will likely use a different plan.  Filed as a P8 engine
+    bug; this detection exists solely to enable targeted retry and MUST
+    be removed when the engine fix ships.
+    """
+    if hasattr(e, 'response'):
+        code = e.response.get('Error', {}).get('Code', '')
+        if code != 'InternalServerException':
+            return False
+        msg = e.response.get('Error', {}).get('Message', '')
+        return 'Operation terminated' in msg
+    return (type(e).__name__ == 'InternalServerException'
+            and 'Operation terminated' in str(e))
+
+
+def _vlp_query_read(cypher: str, params: Optional[dict] = None) -> list[dict]:
+    """Execute a VLP (variable-length path) read query with targeted retry.
+
+    Retries on BOTH ConflictException (MVCC contention, via _query_read)
+    AND the P8 VERTEX_LOOKUP planner bug (InternalServerException with
+    "Operation terminated").  Up to 4 attempts with exponential backoff
+    (2s, 4s, 8s — total span ~14s) to outlast the CSS recompute window,
+    which can exceed 5s on local containers under test load.
+
+    WORKAROUND — must be removed when P8 fixes the VERTEX_LOOKUP planner
+    bug.  Only use at VLP call sites, never for general reads.
+    """
+    last_exc = None
+    for attempt in range(4):
+        try:
+            return _query_read(cypher, params)
+        except Exception as e:
+            if _is_vlp_planner_crash(e):
+                import logging
+                logging.getLogger(__name__).warning(
+                    "VLP planner crash, attempt %d/4: %s",
+                    attempt + 1, _sanitize_error(str(e)))
+                last_exc = e
+                if attempt < 3:  # don't sleep after last attempt
+                    import time
+                    time.sleep(2 * (2 ** attempt))  # exponential: 2s, 4s, 8s
+                continue
+            raise
+    raise last_exc  # type: ignore[misc]
+
+
+def _query_write(cypher: str, params: Optional[dict] = None, *,
+                 retry_on_conflict: bool = False) -> list[dict]:
+    """Execute a write query (CREATE/MERGE/SET/DELETE).
+
+    Default: no retry (blind CREATEs are not idempotent).
+    Pass retry_on_conflict=True for idempotent writes (MERGE-based)
+    or CAS-guarded patterns where a failed MATCH prevents duplicates.
+    """
+    return _query(cypher, params, retry_on_conflict=retry_on_conflict)
+
+
+# ---------------------------------------------------------------------------
+# Task-type closure — VLP for rdfs:subClassOf hierarchy
+# ---------------------------------------------------------------------------
+_task_type_labels: list | None = None
+
+def _get_task_type_labels() -> list[str]:
+    """VLP: all types that are Task or rdfs:subClassOf* Task."""
+    global _task_type_labels
+    if _task_type_labels is None:
+        # Use WITH DISTINCT ... collect() instead of collect(DISTINCT) —
+        # Neptune best practice: avoids VERTEX_LOOKUP planner crash
+        query = (
+            f"MATCH (sub)-[:`{RDFS_SUB_CLASS_OF}`*0..]->(root {{id: $root}}) "
+            f"WITH DISTINCT sub.id AS sid "
+            f"RETURN collect(sid) AS labels"
+        )
+        try:
+            rows = _vlp_query_read(query, {"root": MEMORY_TASK})
+        except RuntimeError as exc:
+            # Fallback only for un-bootstrapped graph; re-raise schema mismatch/credentials
+            if "no schema version" not in str(exc).lower():
+                raise
+            rows = _raw_query(query, {"root": MEMORY_TASK})
+        _task_type_labels = rows[0]["labels"] if rows and rows[0].get("labels") else [MEMORY_TASK]
+    return _task_type_labels
+
+def _task_label_match(var: str = "t") -> str:
+    """Cypher WHERE fragment: label check via backtick-quoted OR.
+
+    Returns e.g. ``(t:`<MEMORY>Task` OR t:`<MEMORY>Bug`)`` (full vocabulary
+    IRIs, never prefixed short names) for use in WHERE clauses. Neptune
+    Analytics supports node:`IRI` as boolean.
+    """
+    labels = _get_task_type_labels()
+    if len(labels) == 1:
+        return f"{var}:`{labels[0]}`"
+    return "(" + " OR ".join(f"{var}:`{lbl}`" for lbl in labels) + ")"
+
+# ---------------------------------------------------------------------------
+# CypherBatch — atomic multi-statement accumulator
+# ---------------------------------------------------------------------------
+
+def _validate_embedding(emb: list) -> None:
+    """Raise if embedding contains non-numeric values (defense-in-depth)."""
+    if not all(isinstance(x, (int, float)) for x in emb):
+        raise GraphError("Invalid embedding vector: non-numeric values")
+
+
+def _validate_iri_for_cypher(iri: str) -> None:
+    """Raise if IRI contains characters that could break Cypher backtick quoting."""
+    if '`' in iri or '\n' in iri or '\r' in iri or '\x00' in iri:
+        raise GraphError(f"Invalid IRI for Cypher interpolation: {iri!r}")
+
+
+class CypherBatch:
+    """Accumulate Cypher statements, execute as one atomic transaction.
+
+    Each add() call appends a (cypher, params) fragment.  Parameters are
+    auto-namespaced ($x → $x_0, $x_1, ...) to avoid collisions across
+    fragments.  build() joins fragments with WITH 1 AS _ and returns
+    (combined_cypher, combined_params).  execute() sends one request.
+    """
+
+    def __init__(self):
+        self._stmts: list[str] = []
+        self._params: dict = {}
+        self._seq = 0
+        self._last_is_with = False  # embed_deferred sets True; add() resets
+
+    def add(self, cypher: str, params: dict | None = None) -> "CypherBatch":
+        _check_destructive(cypher)
+        self._last_is_with = False  # non-embed statement resets the flag
+        if params:
+            ns = self._seq
+            self._seq += 1
+            stmt = cypher
+            new = {}
+            # Sort longest-first to prevent substring collision ($s vs $src)
+            for k in sorted(params, key=len, reverse=True):
+                nk = f"{k}_{ns}"
+                stmt = _re.sub(rf'\${_re.escape(k)}(?![a-zA-Z0-9_])', f'${nk}', stmt)
+                new[nk] = params[k]
+            self._stmts.append(stmt)
+            self._params.update(new)
+        else:
+            self._stmts.append(cypher)
+        return self
+
+    def embed(self, node_id: str, text: str) -> "CypherBatch":
+        """Embed text and append vector upsert as last batch statement.
+
+        WARNING: The YIELD/RETURN in this statement means it MUST be the
+        last statement in the batch. Use embed_deferred() for mid-batch embeds.
+        """
+        emb = _embed(text)
+        _validate_embedding(emb)
+        emb_str = "[" + ",".join(str(x) for x in emb) + "]"
+        self.add(
+            f"MATCH (n {{id: $nid}}) WITH n "
+            f"CALL neptune.algo.vectors.upsert(n, {emb_str}) YIELD success RETURN success",
+            {"nid": node_id})
+        return self
+
+    def embed_deferred(self, node_id: str, text: str) -> "CypherBatch":
+        """Embed text as a mid-batch statement (no RETURN — safe to chain).
+
+        Ends with WITH (not RETURN) so subsequent statements can follow.
+        build() appends a terminal RETURN if this is the last statement.
+        """
+        emb = _embed(text)
+        _validate_embedding(emb)
+        emb_str = "[" + ",".join(str(x) for x in emb) + "]"
+        self.add(
+            f"MATCH (n {{id: $nid}}) WITH n "
+            f"CALL neptune.algo.vectors.upsert(n, {emb_str}) YIELD success "
+            f"WITH success AS _embed_ok",
+            {"nid": node_id})
+        self._last_is_with = True
+        return self
+
+    def build(self) -> tuple[str, dict]:
+        """Return (combined_cypher, combined_params) without executing."""
+        if not self._stmts:
+            return ("", {})
+        joined = "\nWITH 1 AS _\n".join(self._stmts)
+        # Neptune requires the query to end with RETURN or an update clause.
+        # embed_deferred ends with WITH for chaining — if it's the last
+        # statement, append a terminal RETURN so Neptune accepts the query.
+        if self._last_is_with:
+            joined += "\nRETURN 1 AS _batch_ok"
+        return (joined, dict(self._params))
+
+    def execute(self, *, retry_on_conflict: bool = False) -> list[dict]:
+        """Execute all accumulated statements as one atomic request.
+
+        retry_on_conflict: If True, retry the entire batch on Neptune
+        ConflictException.  Safe because the batch is atomic — either
+        all statements committed or none did (MVCC rollback guarantee).
+        """
+        cypher, params = self.build()
+        if not cypher:
+            return []
+        return _query(cypher, params if params else None,
+                      retry_on_conflict=retry_on_conflict)
+
+    def __len__(self):
+        return len(self._stmts)
+
+# ---------------------------------------------------------------------------
+# Identity helpers
+# ---------------------------------------------------------------------------
+
+def _now():
+    dt = datetime.now(timezone.utc)
+    return dt.strftime('%Y-%m-%dT%H:%M:%S.') + dt.strftime('%f')[:3] + 'Z'
+def _id(prefix): return f"{prefix}{uuid.uuid4().hex[:8]}"
+
+def _iri(type_prefix, local_name):
+    """Build a full IRI using graph endpoint as @base per ARCHITECTURE.md."""
+    return f"{_graph_endpoint()}/{type_prefix}/{local_name}"
+
+# Resolve IDs: accept localName (I-00008000), prefix:name, or full IRI
+_LOCAL_PREFIX_MAP = {
+    "I-": "issue", "P-": "position", "A-": "argument", "EV-": "evidence",
+    "E-": "episode", "D-": "decision", "PR-": "procedure", "R-": "resource",
+    "AN-": "annotation", "CT-": "concept", "CN-": "constraint",
+    "S-": "scope", "T-": "task", "s-": "session", "int-": "interaction",
+    "U-": "actor", "AG-": "actor", "ORG-": "actor",
+    # CreateEntity mints ids under entity/X-{hex8} when the document supplies
+    # no @id — without this row those nodes are only addressable by full IRI
+    # (ScopeAddMember(entity="X-...") failed on live SourceRegistration nodes).
+    "X-": "entity",
+}
+
+def _resolve_id(id_str):
+    """Resolve any entity reference to a full IRI.
+
+    Accepted forms (using a Task as example):
+        T-00008011                          bare local name
+        task/T-00008011                     path form (type + local name)
+        https://{endpoint}/task/T-00008011  full IRI
+        memory:Task                         prefix:name (vocabulary term)
+    """
+    if not id_str:
+        return id_str
+    if id_str.startswith("https://") or id_str.startswith("urn:") or id_str.startswith("http://"):
+        return id_str
+    if ":" in id_str and not any(id_str.startswith(p) for p in _LOCAL_PREFIX_MAP):
+        prefix, local = id_str.split(":", 1)
+        base = _JSONLD_CONTEXT.get(prefix)
+        if base and isinstance(base, str):
+            return f"{base}{local}"
+    for prefix, type_path in _LOCAL_PREFIX_MAP.items():
+        if id_str.startswith(f"{type_path}/{prefix}"):
+            return _iri(type_path, id_str[len(type_path) + 1:])
+    for prefix, type_path in _LOCAL_PREFIX_MAP.items():
+        if id_str.startswith(prefix):
+            return _iri(type_path, id_str)
+    raise GraphError(
+        f"Cannot resolve ID '{id_str}'. Expected: bare ID (e.g. T-xxx), "
+        f"path form (e.g. task/T-xxx), full IRI, or prefix:name. "
+        f"Valid prefixes: {', '.join(sorted(_LOCAL_PREFIX_MAP.keys()))}")
+
+# Entity ID generators — return full IRIs (subjects), not bare local names
+def _issue_id():      return _iri("issue",      _id("I-"))
+def _position_id():   return _iri("position",   _id("P-"))
+def _argument_id():   return _iri("argument",   _id("A-"))
+def _evidence_id():   return _iri("evidence",   _id("EV-"))
+def _episode_id():    return _iri("episode",    _id("E-"))
+def _decision_id():   return _iri("decision",   _id("D-"))
+def _procedure_id():  return _iri("procedure",  _id("PR-"))
+def _resource_id():   return _iri("resource",   _id("R-"))
+def _annotation_id(): return _iri("annotation", _id("AN-"))
+def _concept_id():    return _iri("concept",    _id("CT-"))
+def _deterministic_concept_id(norm_label: str, scheme_iri: str) -> str:
+    """Deterministic concept ID from (label, scheme) — MERGE-safe.
+
+    Two callers with the same normalized label and scheme produce the
+    same ID, eliminating the TOCTOU window in TagCreate.  Uses SHA-256
+    truncated to 16 hex chars (64 bits) — birthday-bound collision at
+    ~4 billion concepts, far beyond expected scale.
+    """
+    import hashlib
+    h = hashlib.sha256(f"{norm_label}\0{scheme_iri}".encode()).hexdigest()[:16]
+    return _iri("concept", f"CT-{h}")
+def _constraint_id(): return _iri("constraint", _id("CN-"))
+def _scope_id():      return _iri("scope",      _id("S-"))
+def _task_id():       return _iri("task",       _id("T-"))
+def _person_id():     return _iri("actor",      _id("U-"))
+def _agent_node_id(): return _iri("actor",      _id("AG-"))
+def _org_id():        return _iri("actor",      _id("ORG-"))
+
+# ---------------------------------------------------------------------------
+# GraphVersion ETag check (cached)
+# ---------------------------------------------------------------------------
+
+_gv_cache = None
+_gv_cache_ts = 0.0
+_GV_TTL = 60  # seconds
+_embedding_model_cached = None
+
+def _check_graph_versions():
+    """Check that graph has a compatible schema version. Cached with TTL.
+
+    Also revalidates agent and person node caches on TTL expiry — if
+    either node was deleted (e.g., via GraphQuery), the cache is reset
+    so _ensure_agent_node / _ensure_person_node will recreate on next call.
+    """
+    global _gv_cache, _gv_cache_ts, _agent_node_id_cached, _person_node_id_cached, _session_id_cached
+    global _embedding_model_cached
+    t = time.time()
+    if _gv_cache is not None and (t - _gv_cache_ts) < _GV_TTL:
+        return
+    rows = _raw_query(
+        f"MATCH (gv:`{MEMORY_GRAPH_VERSION}`) "
+        f"WHERE gv.status IN [$gv_active, $gv_expand] "
+        f"RETURN gv.id AS id, gv.`{MEMORY_EMBEDDING_MODEL}` AS emb_model, gv.status AS status",
+        {"gv_active": GV_ACTIVE, "gv_expand": GV_EXPAND})
+    versions = {r["id"] for r in rows}
+    # Revalidate agent node cache (before caching versions — if validation
+    # fails and caller catches, we don't want a stale cache)
+    if _agent_node_id_cached:
+        a_rows = _raw_query(f"MATCH (a {{id: $id}}) RETURN a.id AS id",
+                            {"id": _agent_node_id_cached})
+        if not a_rows:
+            _agent_node_id_cached = None
+            # Preserve "" warn-once sentinel — only reset real Person IRI
+            if _person_node_id_cached and _person_node_id_cached != "":
+                _person_node_id_cached = None
+            _session_id_cached = _SESSION_UNRESOLVED
+    if _person_node_id_cached:
+        p_rows = _raw_query(f"MATCH (p {{id: $id}}) RETURN p.id AS id",
+                            {"id": _person_node_id_cached})
+        if not p_rows:
+            _person_node_id_cached = None
+    if not versions:
+        raise RuntimeError(
+            f"Graph has no schema version. This server requires: {REQUIRED_GRAPH_VERSION}.\n"
+            f"Run bin/setup to bootstrap the graph before starting the server:\n"
+            f"  NEPTUNE_GRAPH_ID=$NEPTUNE_GRAPH_ID python3 bin/setup")
+    if REQUIRED_GRAPH_VERSION not in versions:
+        raise RuntimeError(
+            f"Graph schema mismatch. Graph has: {versions}. "
+            f"This server requires: {REQUIRED_GRAPH_VERSION} (server {SERVER_VERSION}).\n"
+            f"The graph needs migration. See bin/migrations/README.md for instructions:\n"
+            f"  python3 bin/migrations/001_v1_to_v2.py migrate --dry-run --source-url <endpoint>\n"
+            f"  python3 bin/migrations/001_v1_to_v2.py migrate --i-have-a-backup")
+    if len(versions) > 1:
+        # Allow expand/contract: exactly 2 versions where the non-required has expand status
+        has_expand = any(r["status"] == GV_EXPAND for r in rows if r["id"] != REQUIRED_GRAPH_VERSION)
+        if not (len(versions) == 2 and REQUIRED_GRAPH_VERSION in versions and has_expand):
+            raise RuntimeError(
+                f"Multiple active graph versions: {versions}. "
+                f"This server requires exactly {REQUIRED_GRAPH_VERSION}.\n"
+                f"Resolve to a single version before restarting.")
+    # Cache only after all validation passes (prevents cache poisoning if
+    # caller catches RuntimeError — next call would skip checks)
+    _gv_cache = versions
+    _gv_cache_ts = t
+    # Cache embedding model from GraphVersion node
+    for r in rows:
+        if r["id"] == REQUIRED_GRAPH_VERSION and r.get("emb_model"):
+            _embedding_model_cached = r["emb_model"]
+            break
+
+# ---------------------------------------------------------------------------
+# RDF type and predicate IRIs
+# ---------------------------------------------------------------------------
+_TYPE_ID_GEN = None
+def _get_type_id_gen():
+    global _TYPE_ID_GEN
+    if _TYPE_ID_GEN is None:
+        def _version_reject():
+            raise GraphError("Version nodes are created by the versioned *Update tools, not CreateEntity")
+        _TYPE_ID_GEN = {
+            IBIS_ISSUE: _issue_id, IBIS_POSITION: _position_id, IBIS_ARGUMENT: _argument_id,
+            MEMORY_EVIDENCE: _evidence_id, MEMORY_EPISODE: _episode_id, MEMORY_DECISION: _decision_id,
+            MEMORY_PROCEDURE: _procedure_id, MEMORY_RESOURCE: _resource_id, MEMORY_CONSTRAINT: _constraint_id,
+            MEMORY_TASK: _task_id,
+            MEMORY_PROC_VER: _version_reject, MEMORY_RESOURCE_VER: _version_reject,
+            MEMORY_CONSTRAINT_VER: _version_reject, MEMORY_DECISION_VER: _version_reject,
+            MEMORY_WORKSPACE: _scope_id, MEMORY_PROJECT: _scope_id,
+            MEMORY_FEATURE: _scope_id, MEMORY_COMPONENT: _scope_id,
+            MEMORY_FOCUS: _scope_id,
+            MEMORY_INITIATIVE: _scope_id, MEMORY_EPIC: _scope_id,
+            MEMORY_SPRINT: _scope_id, MEMORY_MILESTONE: _scope_id,
+            PROV_PERSON: _person_id, PROV_SOFTWARE_AGENT: _agent_node_id,
+            ORG_ORGANIZATION: _org_id,
+            MEMORY_ROOM: _org_id,
+        }
+    return _TYPE_ID_GEN
+
+# ---------------------------------------------------------------------------
+# JSON-LD core — open-world entity storage
+# ---------------------------------------------------------------------------
+
+def _expand_term(term, ctx=None):
+    """Expand a term using a JSON-LD context."""
+    if not term:
+        return term
+    if term.startswith("http") or term.startswith("urn:"):
+        return term
+    ctx = ctx or _JSONLD_CONTEXT
+    if term in ctx:
+        v = ctx[term]
+        if isinstance(v, str) and not v.startswith("@"):
+            return v
+        if isinstance(v, dict) and "@id" in v:
+            return v["@id"]
+    if ":" in term:
+        prefix, local = term.split(":", 1)
+        base = ctx.get(prefix)
+        if base and isinstance(base, str):
+            return f"{base}{local}"
+    return term
+
+def _is_ref_prop(key: str, ctx: dict) -> bool:
+    """Return True if the context declares this key as @type: @id (a reference/edge)."""
+    entry = ctx.get(key)
+    if isinstance(entry, dict) and entry.get("@type") == "@id":
+        return True
+    for v in ctx.values():
+        if isinstance(v, dict) and v.get("@type") == "@id" and v.get("@id") == key:
+            return True
+    return False
+
+
+def _validate_edge(source_id: str, edge_iri: str, target_id: str) -> list[str]:
+    """Validate an edge against EDGE_SCHEMA by checking source/target node types.
+
+    Internal to _store_edge. Returns list of error strings (empty = valid).
+    Existence checks are UNCONDITIONAL — even (None, None) edges verify nodes exist.
+    """
+    import neptune_memory.ia_schema as S
+    if edge_iri not in S.KNOWN_EDGES:
+        return [f"Unknown edge type: {edge_iri}"]
+    domain, range_ = S.EDGE_SCHEMA[edge_iri]
+    errors = []
+    # Source existence (unconditional)
+    src_rows = _query_read("MATCH (n {id: $id}) RETURN labels(n) AS labels", {"id": source_id})
+    if not src_rows:
+        return [f"Source node not found: {source_id}"]
+    # Target existence (unconditional)
+    tgt_rows = _query_read("MATCH (n {id: $id}) RETURN labels(n) AS labels", {"id": target_id})
+    if not tgt_rows:
+        return [f"Target node not found: {target_id}"]
+    # Domain check (when constrained)
+    if domain is not None:
+        src_labels = set(src_rows[0]["labels"])
+        if not src_labels & domain:
+            errors.append(f"Source {source_id} has labels {src_labels}, edge {edge_iri} requires {domain}")
+    # Range check (when constrained)
+    if range_ is not None:
+        tgt_labels = set(tgt_rows[0]["labels"])
+        if not tgt_labels & range_:
+            errors.append(f"Target {target_id} has labels {tgt_labels}, edge {edge_iri} requires {range_}")
+    return errors
+
+
+def _store_edge(source_id: str, edge_iri: str, target_id: str, *,
+                validate: bool = True, merge: bool = True,
+                edge_props: dict | None = None) -> None:
+    """Create or merge an edge between two existing nodes.
+
+    Args:
+        source_id: Full IRI of source node
+        edge_iri: Full IRI of edge type (from vocab.py)
+        target_id: Full IRI of target node
+        validate: Check node existence + domain/range against EDGE_SCHEMA
+        merge: If True, MERGE (idempotent). If False, CREATE.
+        edge_props: Optional properties to set on edge via ON CREATE SET
+
+    Raises:
+        GraphError: validation failure or node not found
+    """
+    if validate:
+        import neptune_memory.ia_schema as S
+        if edge_iri not in S.KNOWN_EDGES:
+            raise GraphError(f"Unknown edge type: {edge_iri}")
+        domain, range_ = S.EDGE_SCHEMA[edge_iri]
+        # Atomic: check existence + labels + create edge in one query
+        rows = _query_read(
+            "MATCH (a {id: $src}), (b {id: $tgt}) "
+            "RETURN labels(a) AS src_labels, labels(b) AS tgt_labels",
+            {"src": source_id, "tgt": target_id})
+        if not rows:
+            # Determine which node is missing
+            src_rows = _query_read("MATCH (n {id: $id}) RETURN n.id", {"id": source_id})
+            if not src_rows:
+                raise GraphError(f"Source node not found: {source_id}")
+            raise GraphError(f"Target node not found: {target_id}")
+        src_labels = set(rows[0]["src_labels"])
+        tgt_labels = set(rows[0]["tgt_labels"])
+        if domain is not None and not src_labels & domain:
+            raise GraphError(f"Source {source_id} has labels {src_labels}, edge {edge_iri} requires {domain}")
+        if range_ is not None and not tgt_labels & range_:
+            raise GraphError(f"Target {target_id} has labels {tgt_labels}, edge {edge_iri} requires {range_}")
+    verb = "MERGE" if merge else "CREATE"
+    if edge_props:
+        if not merge:
+            raise GraphError("edge_props requires merge=True (ON CREATE SET is invalid with CREATE)")
+        params = {"src": source_id, "tgt": target_id}
+        clauses = []
+        for i, (k, v) in enumerate(edge_props.items()):
+            pname = f"ep{i}"
+            clauses.append(f"r.`{k}` = datetime(${pname})")
+            params[pname] = v
+        prop_clauses = ", ".join(clauses)
+        _query_write(f"MATCH (a {{id: $src}}), (b {{id: $tgt}}) "
+               f"{verb} (a)-[r:`{edge_iri}`]->(b) ON CREATE SET {prop_clauses}",
+               params, retry_on_conflict=merge)
+    else:
+        _query_write(f"MATCH (a {{id: $src}}), (b {{id: $tgt}}) "
+               f"{verb} (a)-[r:`{edge_iri}`]->(b)",
+               {"src": source_id, "tgt": target_id},
+               retry_on_conflict=merge)
+
+
+def _remove_edge(source_id: str, edge_iri: str, target_id: str) -> None:
+    """Remove an edge between two nodes. Idempotent — no-op if edge absent.
+
+    No domain/range validation — always allow cleanup of bad data.
+
+    Raises:
+        GraphError: only on Neptune execution failure
+    """
+    import neptune_memory.ia_schema as S
+    if edge_iri not in S.KNOWN_EDGES:
+        raise GraphError(f"Unknown edge type: {edge_iri}")
+    _query_write(f"MATCH (a {{id: $src}})-[r:`{edge_iri}`]->(b {{id: $tgt}}) DELETE r",
+           {"src": source_id, "tgt": target_id},
+           retry_on_conflict=True)
+
+
+# Fixed error code for a memory:Room missing schema:name or dcterms:description
+# (rooms-design §3.3).  Returned verbatim as {"error": ROOM_NAME_DESC_REQUIRED}.
+ROOM_NAME_DESC_REQUIRED = "room_name_and_description_required"
+
+
+def _validate_jsonld_doc(doc: dict, ctx: dict) -> list[str]:
+    """Closed-world validation. Returns list of error strings (empty = valid).
+
+    Checks:
+    1. Properties are allowed on the declared types.
+    2. Edge types are known in EDGE_SCHEMA.
+    3. Every reference target exists in the graph and its labels satisfy
+       EDGE_SCHEMA domain/range constraints (§3.3, §3.6 item 2).
+    """
+    import neptune_memory.ia_schema as S
+    errors = []
+    # "type" is an alias for "@type" per @context, so the or-chain is correct:
+    # prefer @type, fall back to type.  An empty-string @type is falsy and
+    # falls through, but that's fine — the alias carries the same semantics,
+    # and empty strings are rejected downstream regardless.  (B7: false positive,
+    # confirmed by IA expert review 2026-04-05.)
+    types_raw = doc.get("@type") or doc.get("type") or []
+    if isinstance(types_raw, str):
+        types_raw = [types_raw]
+    type_iris = [_expand_term(t, ctx) for t in types_raw]
+
+    # Property validation: if the primary type has a known property set,
+    # enforce it. Unknown types are open-world — no property constraints.
+    allowed = set()
+    has_constraints = False
+    for t in type_iris:
+        props = S.allowed_properties(t)
+        if props is not None:
+            allowed |= props
+            has_constraints = True
+    if not has_constraints:
+        return errors  # open-world type — no property validation
+
+    user_ctx = doc.get("@context", {})
+    user_ctx_keys = set(user_ctx.keys())
+
+    def _from_user_ctx(key):
+        if key in user_ctx_keys:
+            return True
+        if ":" in key:
+            prefix = key.split(":", 1)[0]
+            if prefix in user_ctx_keys:
+                return True
+        return False
+
+    # Collect forward and reverse reference edges for target validation.
+    # Each entry: (expanded_edge_iri, target_id, is_reverse).
+    ref_edges: list[tuple[str, str, bool]] = []
+
+    skip = {"@type", "@id", "@context", "@reverse", "status", "type"} | _NON_EDGE_REF_KEYS
+    for key in doc:
+        if key in skip or _from_user_ctx(key):
+            continue
+        if key == "id":
+            continue
+        expanded = _expand_term(key, ctx)
+        # A URI-valued property written in prefixed form ("dcterms:source")
+        # expands to an IRI that _is_ref_prop reports as a REFERENCE, because
+        # the context's compact term ("source") declares @type:@id pointing at
+        # it. Both exclusion sets exist for exactly this, and the storage path
+        # (_store_jsonld) consults BOTH — but this validator consulted only the
+        # compact-key set, so the identical property stored fine as "source"
+        # and was rejected as "Unknown edge: dcterms:source" in the prefixed
+        # spelling the IA documents. A SourceRegistration cannot be written in
+        # one CreateEntity call without this, though ia_schema allows the
+        # property on the type (f-BUG-1). Falling through to the `allowed`
+        # check below is deliberate: on a type that does NOT permit the
+        # property, this still errors — as a disallowed property, which is
+        # what it is, rather than as an unknown edge, which it never was.
+        if expanded in _NON_EDGE_REF_IRIS:
+            if expanded not in allowed:
+                errors.append(f"Property '{key}' ({expanded}) not allowed on {[t.rsplit('#',1)[-1] for t in type_iris]}")
+        elif _is_ref_prop(key, ctx) or _is_ref_prop(expanded, ctx):
+            if expanded not in S.KNOWN_EDGES:
+                errors.append(f"Unknown edge: {key} ({expanded})")
+            else:
+                # Collect targets for existence + domain/range check
+                targets = doc[key] if isinstance(doc[key], list) else [doc[key]]
+                for t in targets:
+                    ref_edges.append((expanded, _resolve_id(t), False))
+        elif expanded not in allowed:
+            errors.append(f"Property '{key}' ({expanded}) not allowed on {[t.rsplit('#',1)[-1] for t in type_iris]}")
+
+    for key in doc.get("@reverse", {}):
+        if _from_user_ctx(key):
+            continue
+        expanded = _expand_term(key, ctx)
+        if expanded not in S.KNOWN_EDGES:
+            errors.append(f"Unknown reverse edge: {key} ({expanded})")
+        else:
+            rv = doc["@reverse"][key]
+            targets = rv if isinstance(rv, list) else [rv]
+            for t in targets:
+                ref_edges.append((expanded, _resolve_id(t), True))
+
+    # If we already have errors (unknown edges, bad properties), return early.
+    if errors:
+        return errors
+
+    # Validate reference targets: existence + EDGE_SCHEMA domain/range.
+    # Batch-fetch all targets in one query to minimize round-trips.
+    if ref_edges:
+        source_labels = set(type_iris)
+        target_ids = list({tid for _, tid, _ in ref_edges})
+        if target_ids:
+            rows = _query_read(
+                "UNWIND $ids AS tid "
+                "OPTIONAL MATCH (n {id: tid}) "
+                "RETURN tid, labels(n) AS labels",
+                {"ids": target_ids})
+            target_labels_map: dict[str, set | None] = {}
+            for row in rows:
+                if row["labels"] is None:
+                    target_labels_map[row["tid"]] = None  # node not found
+                else:
+                    target_labels_map[row["tid"]] = set(row["labels"])
+
+            for edge_iri, target_id, is_reverse in ref_edges:
+                tgt_labels = target_labels_map.get(target_id)
+                if tgt_labels is None:
+                    errors.append(f"Reference target not found: {target_id}")
+                    continue
+                domain, range_ = S.EDGE_SCHEMA[edge_iri]
+                if is_reverse:
+                    # Reverse edge: target is the SOURCE of the edge, doc node is the TARGET.
+                    # Check target has labels matching domain.
+                    if domain is not None and not tgt_labels & domain:
+                        errors.append(
+                            f"Reverse edge source {target_id} has labels "
+                            f"{tgt_labels}, edge {edge_iri} requires domain {domain}")
+                    # Doc node (being created) is the target — check range against source_labels.
+                    if range_ is not None and not source_labels & range_:
+                        errors.append(
+                            f"This entity's types {source_labels} do not satisfy "
+                            f"range {range_} for reverse edge {edge_iri}")
+                else:
+                    # Forward edge: doc node is the SOURCE, target is the TARGET.
+                    # Check source (doc) labels satisfy domain.
+                    if domain is not None and not source_labels & domain:
+                        errors.append(
+                            f"This entity's types {source_labels} do not satisfy "
+                            f"domain {domain} for edge {edge_iri}")
+                    # Check target labels satisfy range.
+                    if range_ is not None and not tgt_labels & range_:
+                        errors.append(
+                            f"Target {target_id} has labels {tgt_labels}, "
+                            f"edge {edge_iri} requires range {range_}")
+
+    # ── Room-specific validation (before any write, no orphan) ──
+    if MEMORY_ROOM in type_iris:
+        # Room creation requires both schema:name and dcterms:description.
+        # Accept every valid key form: short ("name"), prefixed ("schema:name"),
+        # and full IRI (SCHEMA_NAME).  Expand via _JSONLD_CONTEXT the same way
+        # _store_jsonld does, so both validation and storage agree on what's valid.
+        def _resolve_room_field(doc: dict, *keys: str) -> str | None:
+            for k in keys:
+                v = doc.get(k)
+                if v and isinstance(v, str) and v.strip():
+                    return v
+            return None
+
+        room_name = _resolve_room_field(doc, "name", "schema:name", SCHEMA_NAME)
+        room_desc = _resolve_room_field(doc, "description", "dcterms:description", DCTERMS_DESC)
+        if not room_name or not room_desc:
+            errors.append(ROOM_NAME_DESC_REQUIRED)
+
+    return errors
+
+
+def _store_jsonld(doc: dict, validate: bool, embed: bool = True) -> dict:
+    """Store a JSON-LD document as a graph node with edges."""
+    ctx = {**_JSONLD_CONTEXT, **doc.get("@context", {})}
+    if "@base" not in ctx:
+        ctx["@base"] = f"{_graph_endpoint()}/"
+
+    if validate:
+        errs = _validate_jsonld_doc(doc, ctx)
+        if ROOM_NAME_DESC_REQUIRED in errs:
+            # Fixed contract code (rooms-design §3.3), not wrapped in a message.
+            raise GraphError(ROOM_NAME_DESC_REQUIRED)
+        if errs:
+            raise GraphError(f"Validation failed: {'; '.join(errs)}")
+
+    raw_type = doc.get("@type") or doc.get("type")
+    if not raw_type:
+        raise GraphError("JSON-LD document must include @type")
+    if isinstance(raw_type, list):
+        type_iris = [_expand_term(t, ctx) for t in raw_type]
+    else:
+        type_iris = [_expand_term(raw_type, ctx)]
+    label = type_iris[0]  # primary type — used for ID generation
+
+    raw_id = doc.get("@id") or doc.get("id")
+    explicit_id = bool(raw_id)
+    if raw_id:
+        node_id = _resolve_id(raw_id)
+    else:
+        gen = _get_type_id_gen().get(label)
+        node_id = gen() if gen else _iri("entity", _id("X-"))
+
+    # Reject duplicate @id — only when caller provided explicit ID
+    # (auto-generated UUIDs have no collision risk)
+    if explicit_id:
+        dup = _raw_query(f"MATCH (n {{id: $id}}) RETURN n.id AS id LIMIT 1", {"id": node_id})
+        if dup:
+            raise GraphError(f"Entity already exists: {node_id}")
+
+    tool_hint = raw_type if isinstance(raw_type, str) else label.rsplit("#", 1)[-1]
+
+    # ── Room structural check (before any write, no orphan) ──
+    # When validate=False, _validate_jsonld_doc was skipped, but room
+    # creation still requires name + description for the genesis head.
+    # Check here BEFORE creating the Interaction node so a failure
+    # doesn't leave an orphaned Interaction.
+    if not validate and MEMORY_ROOM in type_iris:
+        room_name = None
+        room_desc = None
+        for name_key in ("name", "schema:name", SCHEMA_NAME):
+            v = doc.get(name_key)
+            if v and isinstance(v, str) and v.strip():
+                room_name = v
+                break
+        for desc_key in ("description", "dcterms:description", DCTERMS_DESC):
+            v = doc.get(desc_key)
+            if v and isinstance(v, str) and v.strip():
+                room_desc = v
+                break
+        if not room_name or not room_desc:
+            raise GraphError(ROOM_NAME_DESC_REQUIRED)
+
+    # Session MERGE + id/seq allocation only. The Interaction itself is
+    # created INSIDE the guarded batch below, gated on the entity CREATE,
+    # so a failed create leaves no orphan Interaction (W25).
+    _iprep = _prepare_interaction(f"store:{tool_hint}")
+    iid = _iprep["iid"] if _iprep is not None else None
+
+    props = {"id": node_id}
+    edges = []
+    reverse_edges = []
+    embed_parts = []
+
+    for k, v in doc.items():
+        # "id" MUST be skipped here — it is already resolved to a full IRI
+        # above (raw_id → _resolve_id → node_id → props["id"]).  If "id"
+        # falls through, _expand_term("id", ctx) returns "id" (not "@id"),
+        # so props["id"] gets overwritten with the raw local name, destroying
+        # the node's identity.  (B6)
+        if k in ("@context", "@type", "@id", "type", "id"):
+            continue
+
+        if k == "@reverse":
+            if not isinstance(v, dict):
+                raise ValueError("@reverse must be a dict mapping edge types to target IDs")
+            for rk, rv in v.items():
+                expanded_rk = _expand_term(rk, ctx)
+                targets = rv if isinstance(rv, list) else [rv]
+                for t in targets:
+                    reverse_edges.append((expanded_rk, _resolve_id(t)))
+            continue
+
+        expanded_key = _expand_term(k, ctx)
+
+        if k not in _NON_EDGE_REF_KEYS and expanded_key not in _NON_EDGE_REF_IRIS and (_is_ref_prop(k, ctx) or _is_ref_prop(expanded_key, ctx)):
+            targets = v if isinstance(v, list) else [v]
+            for t in targets:
+                edges.append((expanded_key, _resolve_id(t)))
+            continue
+
+        if isinstance(v, str):
+            expanded_v = _expand_term(v, ctx)
+            if expanded_v != v and (":" in expanded_v or expanded_v.startswith("http")):
+                props[expanded_key] = expanded_v
+            else:
+                props[expanded_key] = v
+            if isinstance(v, str) and len(v) > 3:
+                embed_parts.append(v)
+        else:
+            props[expanded_key] = v
+
+    # Guarded first phase: MATCH all reference targets AND CREATE the node
+    # in the same statement. If any target is missing, the MATCH yields
+    # zero rows and the CREATE never executes — nothing is written (§3.3, §3.5).
+    # This is a general fix for every CreateEntity caller.
+    ts = _now()
+    batch = CypherBatch()
+    for t in type_iris:
+        _validate_iri_for_cypher(t)
+    label_clause = "".join(f":`{t}`" for t in type_iris)
+
+    # Collect all unique reference target IDs (forward + reverse edges)
+    all_ref_targets: dict[str, str] = {}  # target_id → param_name
+    for _, target_id in edges:
+        if target_id not in all_ref_targets:
+            all_ref_targets[target_id] = f"ref{len(all_ref_targets)}"
+    for _, source_id in reverse_edges:
+        if source_id not in all_ref_targets:
+            all_ref_targets[source_id] = f"ref{len(all_ref_targets)}"
+
+    if all_ref_targets:
+        # Build MATCH clause for all reference targets + CREATE in one statement.
+        # Each target gets its own MATCH variable (tref0, tref1, …) so that
+        # ALL must exist for the CREATE to fire.
+        match_parts = []
+        create_params = {"nid": node_id, "props": props, "ts": ts}
+        for tid, pname in all_ref_targets.items():
+            var = f"t{pname}"
+            match_parts.append(f"({var} {{id: ${pname}}})")
+            create_params[pname] = tid
+        match_clause = "MATCH " + ", ".join(match_parts)
+        batch.add(
+            f"{match_clause} "
+            f"CREATE (n{label_clause} {{id: $nid}}) "
+            f"SET n += $props, n.`{DCTERMS_CREATED}` = datetime($ts)",
+            create_params)
+    else:
+        # No reference targets — plain CREATE (existing behavior)
+        batch.add(
+            f"CREATE (n{label_clause} {{id: $nid}}) "
+            f"SET n += $props, n.`{DCTERMS_CREATED}` = datetime($ts)",
+            {"nid": node_id, "props": props, "ts": ts})
+    # Interaction + isPartOf/wasAttributedTo + wasGeneratedBy, gated on the
+    # node: if the guarded first phase wrote nothing, MATCH(g) is empty and
+    # no Interaction is created.
+    if _iprep is not None:  # non-agent process: no Interaction
+        batch.add(*_interaction_create_stmt(_iprep, gate_id=node_id))
+    for edge_type, target_id in edges:
+        _validate_iri_for_cypher(edge_type)
+        batch.add(
+            f"MATCH (a {{id: $src}}), (b {{id: $dst}}) CREATE (a)-[:`{edge_type}`]->(b)",
+            {"src": node_id, "dst": target_id})
+    for edge_type, source_id in reverse_edges:
+        _validate_iri_for_cypher(edge_type)
+        batch.add(
+            f"MATCH (a {{id: $src}}), (b {{id: $dst}}) CREATE (a)-[:`{edge_type}`]->(b)",
+            {"src": source_id, "dst": node_id})
+    # ── Room genesis head: when creating a memory:Room, the
+    # same CypherBatch creates an opening Episode and the room's chainHead
+    # edge, so no post ever appends to an empty chain.  The opening episode
+    # is the structural chain terminus (no outgoing precededBy).
+    opening_episode_id = None
+    if MEMORY_ROOM in type_iris:
+        room_name = props.get(SCHEMA_NAME)
+        room_desc = props.get(DCTERMS_DESC)
+        # Primary validation moved before _next_interaction (prevents orphan
+        # Interaction nodes).  This is a defensive fallback — props are
+        # expanded-key based so the check pattern differs slightly.
+        if not room_name or not isinstance(room_name, str) or not room_name.strip():
+            raise GraphError(ROOM_NAME_DESC_REQUIRED)
+        if not room_desc or not isinstance(room_desc, str) or not room_desc.strip():
+            raise GraphError(ROOM_NAME_DESC_REQUIRED)
+        opening_episode_id = _episode_id()
+        if room_desc.strip():
+            ep_text = f'Room "{room_name.strip()}" opened. Purpose: {room_desc.strip()}'
+        else:
+            ep_text = f'Room "{room_name.strip()}" opened.'
+        ep_ts = ts
+        # Create the opening Episode in the same batch
+        batch.add(
+            f"CREATE (ep:`{MEMORY_EPISODE}` {{id: $epid}}) "
+            f"SET ep.`{DCTERMS_DESC}` = $ep_text, "
+            f"    ep.`{DCTERMS_CREATED}` = datetime($ep_ts)",
+            {"epid": opening_episode_id, "ep_text": ep_text, "ep_ts": ep_ts})
+        # Link episode → room via as:audience, like posts (ARCHITECTURE.md:
+        # rooms are actors, not scopes; a post's audience is the Room).
+        batch.add(
+            f"MATCH (ep {{id: $epid}}), (r {{id: $rid}}) "
+            f"CREATE (ep)-[:`{AS_AUDIENCE}`]->(r)",
+            {"epid": opening_episode_id, "rid": node_id})
+        # Link episode → creating agent via prov:wasAttributedTo
+        agent_id = _ensure_agent_node()
+        batch.add(
+            f"MATCH (ep {{id: $epid}}), (ag {{id: $agid}}) "
+            f"CREATE (ep)-[:`{PROV_ATTRIBUTED_TO}`]->(ag)",
+            {"epid": opening_episode_id, "agid": agent_id})
+        # Create chainHead: room → opening episode
+        batch.add(
+            f"MATCH (r {{id: $rid}}), (ep {{id: $epid}}) "
+            f"CREATE (r)-[:`{MEMORY_CHAIN_HEAD}`]->(ep)",
+            {"rid": node_id, "epid": opening_episode_id})
+
+    if embed and embed_parts:
+        batch.embed(node_id, " ".join(embed_parts)[:S3V_EMBED_LENGTH])
+
+    batch.execute()
+
+    # ── Verify guarded CREATE actually created the node (§3.3 / T1) ───
+    # When the guarded first phase MATCHes reference targets and none match
+    # (e.g. a deleted member/room/agent), the MATCH yields zero rows and the
+    # CREATE is skipped.  batch.execute() succeeds (zero-row propagation is
+    # not an error in openCypher), but the node doesn't exist.  Detect this
+    # and raise GraphError so callers don't get a bogus success response.
+    if all_ref_targets:
+        check = _query_read(
+            "MATCH (n {id: $nid}) RETURN count(n) AS cnt",
+            {"nid": node_id})
+        if not check or check[0].get("cnt", 0) == 0:
+            raise GraphError(
+                f"reference_target_missing: {node_id} — one or more "
+                f"reference targets do not exist"
+            )
+
+    result = {"id": node_id, "type": label, "interaction": iid}
+    if opening_episode_id:
+        result["opening_episode"] = opening_episode_id
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Deferred batch API — accumulate into external CypherBatch without executing
+# ---------------------------------------------------------------------------
+
+def _store_jsonld_deferred(doc: dict, batch: CypherBatch, *,
+                           node_id: str, interaction_id: str,
+                           validate: bool = False,
+                           _embed_cache: list | None = None) -> dict:
+    """Append node creation to an external CypherBatch. Does NOT execute.
+
+    Caller is responsible for pre-generating node_id and interaction_id,
+    pre-validating targets, and calling batch.execute().
+
+    If _embed_cache is provided (pre-computed vector), it is used directly
+    without calling Bedrock. This avoids redundant API calls on retry.
+    """
+    ctx = {**_JSONLD_CONTEXT, **doc.get("@context", {})}
+    if "@base" not in ctx:
+        ctx["@base"] = f"{_graph_endpoint()}/"
+
+    if validate:
+        errs = _validate_jsonld_doc(doc, ctx)
+        if ROOM_NAME_DESC_REQUIRED in errs:
+            # Fixed contract code (rooms-design §3.3), not wrapped in a message.
+            raise GraphError(ROOM_NAME_DESC_REQUIRED)
+        if errs:
+            raise GraphError(f"Validation failed: {'; '.join(errs)}")
+
+    raw_type = doc.get("@type") or doc.get("type")
+    if not raw_type:
+        raise GraphError("JSON-LD document must include @type")
+    if isinstance(raw_type, list):
+        type_iris = [_expand_term(t, ctx) for t in raw_type]
+    else:
+        type_iris = [_expand_term(raw_type, ctx)]
+    label = type_iris[0]
+
+    props = {"id": node_id}
+    edges = []
+    reverse_edges = []
+    embed_parts = []
+
+    for k, v in doc.items():
+        if k in ("@context", "@type", "@id", "type", "id"):
+            continue
+        if k == "@reverse":
+            if not isinstance(v, dict):
+                raise ValueError("@reverse must be a dict")
+            for rk, rv in v.items():
+                expanded_rk = _expand_term(rk, ctx)
+                targets = rv if isinstance(rv, list) else [rv]
+                for t in targets:
+                    reverse_edges.append((expanded_rk, _resolve_id(t)))
+            continue
+
+        expanded_key = _expand_term(k, ctx)
+
+        if k not in _NON_EDGE_REF_KEYS and expanded_key not in _NON_EDGE_REF_IRIS and (_is_ref_prop(k, ctx) or _is_ref_prop(expanded_key, ctx)):
+            targets = v if isinstance(v, list) else [v]
+            for t in targets:
+                edges.append((expanded_key, _resolve_id(t)))
+            continue
+
+        if isinstance(v, str):
+            expanded_v = _expand_term(v, ctx)
+            if expanded_v != v and (":" in expanded_v or expanded_v.startswith("http")):
+                props[expanded_key] = expanded_v
+            else:
+                props[expanded_key] = v
+            if len(v) > 3:
+                embed_parts.append(v)
+        else:
+            props[expanded_key] = v
+
+    ts = _now()
+    for t in type_iris:
+        _validate_iri_for_cypher(t)
+    label_clause = "".join(f":`{t}`" for t in type_iris)
+    batch.add(
+        f"CREATE (n{label_clause} {{id: $nid}}) SET n += $props, n.`{DCTERMS_CREATED}` = datetime($ts)",
+        {"nid": node_id, "props": props, "ts": ts})
+    if interaction_id is not None:
+        batch.add(
+            f"MATCH (n {{id: $nid}}), (i {{id: $iid}}) CREATE (n)-[:`{PROV_GENERATED_BY}`]->(i)",
+            {"nid": node_id, "iid": interaction_id})
+    for edge_type, target_id in edges:
+        _validate_iri_for_cypher(edge_type)
+        batch.add(
+            f"MATCH (a {{id: $src}}), (b {{id: $dst}}) CREATE (a)-[:`{edge_type}`]->(b)",
+            {"src": node_id, "dst": target_id})
+    for edge_type, source_id in reverse_edges:
+        _validate_iri_for_cypher(edge_type)
+        batch.add(
+            f"MATCH (a {{id: $src}}), (b {{id: $dst}}) CREATE (a)-[:`{edge_type}`]->(b)",
+            {"src": source_id, "dst": node_id})
+    if _embed_cache is not None:
+        # Use pre-computed vector — no Bedrock call
+        _validate_embedding(_embed_cache)
+        emb_str = "[" + ",".join(str(x) for x in _embed_cache) + "]"
+        batch.add(
+            f"MATCH (n {{id: $nid}}) WITH n "
+            f"CALL neptune.algo.vectors.upsert(n, {emb_str}) YIELD success "
+            f"WITH success AS _embed_ok",
+            {"nid": node_id})
+        batch._last_is_with = True
+    elif embed_parts:
+        batch.embed_deferred(node_id, " ".join(embed_parts)[:S3V_EMBED_LENGTH])
+
+    return {"id": node_id, "type": label}
+
+
+def _store_edge_deferred(batch: CypherBatch, source_id: str,
+                         edge_iri: str, target_id: str) -> None:
+    """Append a MERGE edge to an external CypherBatch. No validation."""
+    _validate_iri_for_cypher(edge_iri)
+    batch.add(
+        f"MATCH (a {{id: $src}}), (b {{id: $tgt}}) MERGE (a)-[:`{edge_iri}`]->(b)",
+        {"src": source_id, "tgt": target_id})
+
+
+# ── Temporal chain helpers (precededBy + chainHead) ──────────────
+
+def chain_link_deferred(batch: CypherBatch, curr_id: str, prev_id: str,
+                        node_label: str) -> None:
+    """Append a precededBy edge (curr→prev) to a batch.
+
+    Both endpoints are label-constrained to prevent cross-type linkage. MERGE,
+    so a batch run again (retry_on_conflict, a re-staged turn) adds no second
+    edge. If prev doesn't exist, MATCH yields zero rows and the MERGE is
+    a no-op — and, because a zero-row statement leaves zero rows for every
+    later `WITH 1 AS _` phase (ARCHITECTURE.md "Zero-row propagation"),
+    every LATER statement in the batch is skipped too. Place it last or
+    pre-check prev.
+    """
+    batch.add(
+        f"MATCH (curr:`{node_label}` {{id: $curr}}), "
+        f"(prev:`{node_label}` {{id: $prev}}) "
+        f"MERGE (curr)-[:`{MEMORY_PRECEDED_BY}`]->(prev)",
+        {"curr": curr_id, "prev": prev_id})
+
+
+def chain_head_swap_deferred(batch: CypherBatch, owner_id: str,
+                             new_head_id: str, owner_label: str,
+                             target_label: str) -> None:
+    """Append a chainHead swap (delete old + create new) to a batch.
+
+    Atomically replaces the owner's chainHead edge to the target type.
+    MATCHes both owner and new head first — if the new head doesn't exist,
+    the entire statement produces zero rows (old chainHead preserved).
+    Uses OPTIONAL MATCH + DELETE + WITH DISTINCT + CREATE to avoid
+    cardinality explosion from multiple old edges.
+    """
+    batch.add(
+        f"MATCH (owner:`{owner_label}` {{id: $oid}}), "
+        f"(head:`{target_label}` {{id: $hid}}) "
+        f"OPTIONAL MATCH (owner)-[old:`{MEMORY_CHAIN_HEAD}`]->(:`{target_label}`) DELETE old "
+        f"WITH DISTINCT owner, head "
+        f"CREATE (owner)-[:`{MEMORY_CHAIN_HEAD}`]->(head)",
+        {"oid": owner_id, "hid": new_head_id})
+
+
+def chain_read_head(owner_id: str, owner_label: str,
+                    target_label: str) -> Optional[str]:
+    """Read the current chainHead target ID from the graph. Returns None if absent."""
+    rows = _query_read(
+        f"MATCH (owner:`{owner_label}` {{id: $oid}})-[:`{MEMORY_CHAIN_HEAD}`]->"
+        f"(h:`{target_label}`) RETURN h.id AS hid",
+        {"oid": owner_id})
+    return rows[0]["hid"] if rows else None
+
+
+def chain_append_episode(owner_id: str, episode_id: str,
+                         attempts: int = 3,
+                         owner_label: str = MEMORY_SESSION) -> Optional[str]:
+    """Append an Episode to a chain owner's chain; return the previous head.
+
+    The chain owner is identified by *owner_id* and matched with
+    *owner_label* (a full IRI, e.g. MEMORY_SESSION or MEMORY_ROOM).
+    Existing session callers pass the session id and leave owner_label
+    at the default; RoomPost passes a room id with
+    ``owner_label=MEMORY_ROOM``.
+
+    One CAS statement per attempt: it re-points the owner's chainHead from
+    the head read just before, to the new Episode, and links
+    (new)-[:precededBy]->(old). With no head yet it requires there still be
+    none. If another writer moved the head in between, the statement matches
+    zero rows and writes nothing; the head is re-read and the append retried
+    with exponential backoff (100 ms × 2^attempt plus jitter). Calling it
+    again for the Episode that is already the head is a no-op.
+
+    Both ids must be full IRIs and both nodes must exist. Raises GraphError
+    when every attempt lost the race or a node is missing.
+    """
+    owner = (f"(s:`{owner_label}` {{id: $sid}})")
+    ep = (f"(e:`{MEMORY_EPISODE}` {{id: $eid}})")
+    params = {"sid": owner_id, "eid": episode_id}
+    max_attempts = max(1, attempts)
+    for attempt in range(max_attempts):
+        # Backoff between attempts (not before the first)
+        if attempt > 0:
+            delay = 0.100 * (2 ** attempt) + _random.uniform(0, 0.100)
+            time.sleep(delay)
+        rows = _query_read(
+            f"MATCH {owner}-[:`{MEMORY_CHAIN_HEAD}`]->(h:`{MEMORY_EPISODE}`) "
+            f"RETURN h.id AS hid", params)
+        prev = rows[0]["hid"] if rows else None
+        if prev == episode_id:
+            return None  # already appended (a retried capture)
+        if prev:
+            # Both branches SET a property on the owner node so two
+            # concurrent appends write the same item and MVCC reports a
+            # write-write conflict (the no-head branch would otherwise only
+            # create disjoint edges and the chain could fork).
+            cypher = (
+                f"MATCH {owner}-[old:`{MEMORY_CHAIN_HEAD}`]->"
+                f"(p:`{MEMORY_EPISODE}` {{id: $prev}}), {ep} "
+                f"DELETE old "
+                f"CREATE (s)-[:`{MEMORY_CHAIN_HEAD}`]->(e) "
+                f"MERGE (e)-[:`{MEMORY_PRECEDED_BY}`]->(p) "
+                f"SET s.`{DCTERMS_MODIFIED}` = datetime($ts) "
+                f"RETURN count(*) AS n")
+            out = _query_write(cypher, {**params, "prev": prev, "ts": _now()},
+                         retry_on_conflict=True)
+        else:
+            cypher = (
+                f"MATCH {owner}, {ep} "
+                f"WHERE NOT (s)-[:`{MEMORY_CHAIN_HEAD}`]->(:`{MEMORY_EPISODE}`) "
+                f"CREATE (s)-[:`{MEMORY_CHAIN_HEAD}`]->(e) "
+                f"SET s.`{DCTERMS_MODIFIED}` = datetime($ts) "
+                f"RETURN count(*) AS n")
+            out = _query_write(cypher, {**params, "ts": _now()},
+                               retry_on_conflict=True)
+        if out and out[0].get("n"):
+            return prev
+    raise GraphError(
+        f"episode chain append for {episode_id} did not apply after "
+        f"{max_attempts} attempts (head kept moving, or a node is missing)")
+
+
+def _set_status_deferred(batch: CypherBatch, entity_id: str,
+                         status_short: str) -> None:
+    """Append status edge creation to batch. New nodes only (no old edge to delete)."""
+    status_iri = _resolve_status(status_short)
+    lbl = status_short if status_short in _STATUS_MAP else status_iri.rsplit("#", 1)[-1]
+    batch.add(
+        f"MERGE (s:`{SKOS_CONCEPT}` {{id: $sid}}) "
+        f"ON CREATE SET s.`{RDFS_LABEL}` = $lbl, s.`{SKOS_PREF_LABEL}` = $lbl "
+        f"WITH s "
+        f"MATCH (n {{id: $nid}}) "
+        f"CREATE (n)-[:`{MEMORY_STATUS}`]->(s)",
+        {"sid": status_iri, "lbl": lbl, "nid": entity_id})
+
+
+def _new_interaction_id() -> str:
+    """Mint an Interaction id WITHOUT creating the node. The node is created
+    later, inside the write transaction that uses it (Atomic Interaction,
+    features/versioned-entity-engine.md), via _create_interaction_deferred."""
+    return _iri("interaction", _id("int-"))
+
+
+def _create_interaction_deferred(batch: CypherBatch, summary: str = "",
+                                 seq: int | None = None,
+                                 iid: str | None = None) -> str | None:
+    """Append Interaction + Session creation to batch. Returns pre-generated IID.
+
+    ``iid``: use this pre-minted id (from _new_interaction_id) instead of
+    generating one — lets a caller key S3 objects and nonces on the id
+    before the transaction that creates the node.
+
+    Returns None when _get_session_id() is None (non-agent process).
+    No Session or Interaction statements are added to the batch.
+
+    Precondition: _ensure_agent_node(), _ensure_person_node(), and
+    _get_session_id() must have been called before this function to
+    populate caches. Otherwise they will make live graph queries during
+    the build phase.
+
+    Args:
+        seq: If provided, use this sequence number. If None, auto-increment
+             the global counter (use None only when NOT inside a retry loop).
+    """
+    sid = _get_session_id()
+    if sid is None:
+        return None  # non-agent process: no session, no interaction
+    global _interaction_seq
+    if seq is None:
+        with _interaction_seq_lock:
+            _interaction_seq += 1
+            seq = _interaction_seq
+    aid = _ensure_agent_node()
+    pid = _ensure_person_node()
+    iid = iid or _iri("interaction", _id("int-"))
+    ts = _now()
+    batch.add(
+        f"MERGE (s:`{MEMORY_SESSION}` {{id: $sid}}) "
+        f"ON CREATE SET s.`{DCTERMS_CREATED}` = datetime($ts) "
+        f"WITH s MATCH (a {{id: $aid}}) MERGE (s)-[:`{PROV_ATTRIBUTED_TO}`]->(a)",
+        {"sid": sid, "aid": aid, "ts": ts})
+    # Session → Person (skip if no user identity; no Agent→Person — see _next_interaction comment)
+    if pid:
+        batch.add(
+            f"MATCH (s:`{MEMORY_SESSION}` {{id: $sid}}), (p {{id: $pid}}) "
+            f"MERGE (s)-[:`{PROV_ATTRIBUTED_TO}`]->(p)",
+            {"sid": sid, "pid": pid})
+    batch.add(
+        f"MATCH (s {{id: $sid}}), (a {{id: $aid}}) "
+        f"CREATE (n:`{MEMORY_INTERACTION}` {{id: $iid, `{MEMORY_SESSION_ID}`: $sid, "
+        f"  `{MEMORY_SEQ}`: $seq, `{DCTERMS_DESC}`: $summary, `{DCTERMS_CREATED}`: datetime($ts)}}) "
+        f"CREATE (n)-[:`{DCTERMS_IS_PART_OF}`]->(s) "
+        f"CREATE (n)-[:`{PROV_ATTRIBUTED_TO}`]->(a)",
+        {"sid": sid, "aid": aid, "iid": iid,
+         "seq": seq, "summary": summary, "ts": ts})
+    return iid
+
+
+def _create_task_deferred(batch: CypherBatch, *, node_id: str,
+                          interaction_id: str, title: str,
+                          description: str | None = None,
+                          scope_id: str | None = None,
+                          priority: str = 'medium',
+                          depends_on: list[str] | None = None,
+                          parent_task: str | None = None,
+                          assigned_to: str | None = None,
+                          implements: str | None = None,
+                          types: list[str] | None = None,
+                          _embed_cache: list | None = None) -> str:
+    """Append full task creation to batch. Returns node_id.
+
+    Note: embedding (via _store_jsonld_deferred) calls Bedrock for vector
+    generation unless _embed_cache is provided (pre-computed vector).
+    """
+    type_list = [MEMORY_TASK] + [_expand_term(t, _JSONLD_CONTEXT) for t in (types or [])]
+    doc = {"@type": type_list, "title": title, "priority": priority}
+    if description:
+        doc["description"] = description
+    if scope_id:
+        doc["dcterms:isPartOf"] = scope_id
+        doc["memory:scope_id"] = scope_id  # denormalized for direct read-back
+    if implements:
+        doc["memory:implements"] = implements
+
+    _store_jsonld_deferred(doc, batch, node_id=node_id,
+                           interaction_id=interaction_id,
+                           _embed_cache=_embed_cache)
+
+    if assigned_to:
+        _store_edge_deferred(batch, node_id, MEMORY_ASSIGNED_TO, _resolve_id(assigned_to))
+    for dep in (depends_on or []):
+        _store_edge_deferred(batch, node_id, DCTERMS_REQUIRES, _resolve_id(dep))
+    if parent_task:
+        _store_edge_deferred(batch, node_id, DCTERMS_IS_PART_OF, _resolve_id(parent_task))
+
+    _set_status_deferred(batch, node_id, "backlog")
+    return node_id
+
+
+def write_task_dag_atomic(tasks: list[dict], scope_id: str,
+                          max_retries: int = 3) -> tuple[str, int]:
+    """Create a task DAG atomically in one CypherBatch. Returns (root_id, count).
+
+    Pre-validates targets, pre-generates IDs, retries on collision.
+    """
+    from collections import defaultdict
+
+    if not tasks:
+        raise GraphError("write_task_dag_atomic: empty task list")
+
+    # Validate all depends_on/parent refs exist in the task list
+    all_refs = set(t['ref'] for t in tasks)
+    for t in tasks:
+        for dep in t.get('depends_on', []):
+            if dep not in all_refs:
+                raise GraphError(
+                    f"Task '{t['ref']}' depends on '{dep}' which is not in the task list")
+        if t.get('parent') and t['parent'] not in all_refs:
+            raise GraphError(
+                f"Task '{t['ref']}' has parent '{t['parent']}' which is not in the task list")
+
+    # Topological sort
+    in_degree = defaultdict(int)
+    adj = defaultdict(list)
+    for t in tasks:
+        if t['ref'] not in in_degree:
+            in_degree[t['ref']] = 0
+        for dep in t.get('depends_on', []):
+            in_degree[t['ref']] += 1
+            adj[dep].append(t['ref'])
+
+    queue = [r for r, d in in_degree.items() if d == 0]
+    order = []
+    while queue:
+        node = queue.pop(0)
+        order.append(node)
+        for neighbor in adj[node]:
+            in_degree[neighbor] -= 1
+            if in_degree[neighbor] == 0:
+                queue.append(neighbor)
+
+    if len(order) != len(tasks):
+        missing = set(t['ref'] for t in tasks) - set(order)
+        raise GraphError(f"Cycle detected in task DAG — unreachable refs: {sorted(missing)}")
+
+    task_map = {t['ref']: t for t in tasks}
+    scope_iri = _resolve_id(scope_id) if scope_id else None
+
+    # Pre-warm caches that require graph reads (after local validation)
+    _ensure_agent_node()
+    _ensure_person_node()
+    _get_session_id()
+
+    # Pre-validate: scope exists
+    if scope_iri:
+        rows = _query_read("MATCH (n {id: $id}) RETURN n.id AS id", {"id": scope_iri})
+        if not rows:
+            raise GraphError(f"Scope not found: {scope_iri}")
+
+    # Pre-allocate interaction seq (once, outside retry loop)
+    global _interaction_seq
+    with _interaction_seq_lock:
+        _interaction_seq += 1
+        interaction_seq = _interaction_seq
+
+    # Pre-compute embeddings (Bedrock calls) — avoid recomputing on retry
+    embed_cache = {}  # ref -> embedding vector (list[float])
+    for ref in order:
+        t = task_map[ref]
+        # Mirror _store_jsonld_deferred's embed logic: strings > 3 chars
+        parts = []
+        for v in [t['title'], t.get('priority', 'medium')]:
+            if v and len(v) > 3:
+                parts.append(v)
+        if t.get('description') and len(t['description']) > 3:
+            parts.append(t['description'])
+        if parts:
+            text = " ".join(parts)[:S3V_EMBED_LENGTH]
+            embed_cache[ref] = _embed(text)
+
+    def build():
+        task_ids = {ref: _task_id() for ref in order}
+        batch = CypherBatch()
+        iid = _create_interaction_deferred(batch, "write_task_dag_atomic",
+                                           seq=interaction_seq)
+
+        root_id = None
+        for ref in order:
+            t = task_map[ref]
+            deps = [task_ids[d] for d in t.get('depends_on', []) if d in task_ids]
+            parent_id = task_ids.get(t.get('parent'))
+            # Remove parent from deps (scheduling deadlock)
+            effective_deps = [d for d in deps if d != parent_id] if parent_id else deps
+
+            _create_task_deferred(
+                batch,
+                node_id=task_ids[ref],
+                interaction_id=iid,
+                title=t['title'],
+                description=t.get('description'),
+                scope_id=scope_iri,
+                priority=t.get('priority', 'medium'),
+                depends_on=effective_deps or None,
+                parent_task=parent_id,
+                _embed_cache=embed_cache.get(ref),
+            )
+            if root_id is None:
+                root_id = task_ids[ref]
+
+        # iid is None with no session (no Interaction written); it must not
+        # count in the post-commit check.
+        all_ids = list(task_ids.values()) + ([iid] if iid is not None else [])
+        return batch, all_ids, root_id
+
+    for attempt in range(max_retries):
+        batch, all_ids, root_id = build()
+        # Pre-commit collision check
+        existing = _query_read("UNWIND $ids AS i MATCH (n {id: i}) RETURN n.id AS id",
+                          {"ids": all_ids})
+        if existing:
+            continue
+        try:
+            batch.execute()
+        except Exception as e:
+            if _is_conflict(e) and attempt < max_retries - 1:
+                delay = _CONFLICT_BASE_DELAY * (2 ** attempt) + _random.uniform(0, _CONFLICT_BASE_DELAY)
+                _log.warning("write_task_dag_atomic: ConflictException on attempt %d, "
+                             "rebuilding in %.3fs", attempt + 1, delay)
+                time.sleep(delay)
+                continue  # rebuild batch with fresh IDs
+            if _is_conflict(e):
+                raise ConflictRetryExhausted(
+                    f"write_task_dag_atomic: ConflictException after "
+                    f"{max_retries} attempts: {_sanitize_error(str(e))}") from e
+            raise
+
+        # Post-commit verification: confirm all nodes were created
+        created = _query_read("UNWIND $ids AS i MATCH (n {id: i}) RETURN n.id AS id",
+                         {"ids": all_ids})
+        created_set = {r["id"] for r in created}
+        missing = [i for i in all_ids if i not in created_set]
+        if missing:
+            raise GraphError(
+                f"Post-commit verification failed: {len(missing)} nodes not found. "
+                f"Possible TOCTOU collision. Missing: {missing[:3]}")
+
+        return root_id, len(order)
+
+    raise GraphError("ID collision after max retries (write_task_dag_atomic)")
+
+
+# ---------------------------------------------------------------------------
+# Session management
+# ---------------------------------------------------------------------------
+
+def _link_session_to_task(session_id: str, task_id: str) -> bool:
+    """Link a worker session to the task it's executing. Returns True when the
+    edge exists afterwards. The task is matched first, so a missing Task/Bug
+    writes nothing (no orphan Session) and returns False. Raises on graph
+    errors; callers that must not launch an unlinked run check both (USI M2)."""
+    rows = _query_write(
+        f"MATCH (t {{id: $tid}}) WHERE (t:`{MEMORY_TASK}` OR t:`{MEMORY_BUG}`) "
+        f"MERGE (s:`{MEMORY_SESSION}` {{id: $sid}}) "
+        f"ON CREATE SET s.`{DCTERMS_CREATED}` = datetime($ts) "
+        f"MERGE (s)-[:`{DCTERMS_IS_PART_OF}`]->(t) "
+        f"RETURN count(t) AS n",
+        {"sid": session_id, "tid": task_id, "ts": _now()},
+        retry_on_conflict=True)
+    return bool(rows) and int((rows[0] or {}).get("n") or 0) > 0
+
+
+_SESSION_UNRESOLVED = object()  # sentinel: read_session_id not yet called
+_session_id_cached = _SESSION_UNRESOLVED  # type: ignore[assignment]
+_session_pinned: str | None = None  # short id pinned by a hook/capture caller
+
+
+def pin_session_id(sid: str | None) -> None:
+    """Use this session for the process instead of the cwd's state file.
+
+    For callers whose run directory is not the process cwd (the stop hook's
+    payload cwd, capture's payload session, a KiRoom-attached server). The
+    value comes from session_identity (the file) or a host's own key, never
+    from a session-id env var. The one host key read from env is
+    KiRoom's thread (neptune_memory.kiroom: an entry-only label, or the
+    room/thread pair scoped by the plugin's host marker), pending a recorded
+    amendment to the session-file rule. Resets the cache so the next _get_session_id
+    uses it."""
+    global _session_pinned, _session_id_cached
+    from neptune_memory import session_identity as _si
+    _session_pinned = _si.short_id(sid) if sid else None  # None clears the pin
+    _si.pin_session_id(sid)  # episodes (local storage) read the same pin
+    _session_id_cached = _SESSION_UNRESOLVED
+_agent_node_id_cached = None
+_person_node_id_cached = None
+_interaction_seq = 0
+_interaction_seq_lock = threading.Lock()
+
+
+def _current_login() -> str | None:
+    """Return the current user login from env, or None if unavailable.
+
+    Checks (in order): NEPTUNE_MEMORY_USER_LOGIN, NEPTUNE_MEMORY_USER, USER.
+    Returns None when no identity is available — callers must handle None
+    (skip person attribution rather than minting a shared 'unknown' Person).
+    """
+    return (os.environ.get("NEPTUNE_MEMORY_USER_LOGIN")
+            or os.environ.get("NEPTUNE_MEMORY_USER")
+            or os.environ.get("USER")
+            or None)
+
+def _get_session_id() -> str | None:
+    """Resolve session id: pinned (pin_session_id), else the state file, else None.
+
+    Returns the full IRI (``session/s-{hex}``) or None for non-agent processes.
+    Cached per process: only the first call reads the file.
+
+    Design (USI v10 Layer 4b): the MCP server validates session presence at
+    startup via ``require_session_id``; ``_get_session_id`` returns None for
+    non-agent callers (supervisor, worker-loop) so their graph writes carry
+    no session attribution. A session id is **never generated** here.
+    """
+    global _session_id_cached
+    if _session_id_cached is not _SESSION_UNRESOLVED:
+        return _session_id_cached  # type: ignore[return-value]
+    from neptune_memory.session_identity import read_session_id, to_iri
+    sid = _session_pinned or read_session_id()
+    if sid is not None:
+        _session_id_cached = _iri("session", sid)  # full IRI form
+        # Link session to task if running as a worker (NEPTUNE_TASK_ID env var)
+        _task_id_env = os.environ.get("NEPTUNE_TASK_ID")
+        if _task_id_env:
+            _tid = _resolve_id(_task_id_env)
+            try:
+                if not _link_session_to_task(_session_id_cached, _tid):
+                    _log.warning("session %s not linked: task %s not found",
+                                 _session_id_cached, _tid)
+            except Exception:
+                pass  # Non-fatal — don't block worker on linkage failure
+    else:
+        _session_id_cached = None
+    return _session_id_cached
+
+def _ensure_agent_node():
+    """Find-or-create SoftwareAgent for current agent. Cached after first call.
+
+    Uses MERGE to avoid duplicate nodes when multiple processes start
+    simultaneously with the same agent name.
+    """
+    global _agent_node_id_cached
+    if _agent_node_id_cached:
+        return _agent_node_id_cached
+    agent_name = os.environ.get("NEPTUNE_MEMORY_AGENT_NAME", "kiro-cli")
+    aid = _agent_node_id()
+    rows = _query_write(
+        f"MERGE (a:`{PROV_SOFTWARE_AGENT}` {{`{SCHEMA_NAME}`: $name}}) "
+        f"ON CREATE SET a.id = $id, a.`{DCTERMS_CREATED}` = datetime($ts) "
+        f"RETURN a.id AS id",
+        {"name": agent_name, "id": aid, "ts": _now()},
+        retry_on_conflict=True)
+    _agent_node_id_cached = rows[0]["id"]
+    return _agent_node_id_cached
+
+
+def _ensure_person_node() -> str | None:
+    """Find-or-create Person for the current user. Cached after first call.
+
+    Returns None when no user identity is available (no login env var set).
+    An absent Person is recoverable; a shared 'unknown' Person that
+    collects unrelated agents behind a single actedOnBehalfOf is not.
+
+    Cache values: None (unchecked), "" (no identity — sentinel, warn once),
+    or a Person IRI string.
+
+    Uses MERGE on memory:login to avoid duplicate Person nodes when
+    multiple processes run under the same login.  Parallels
+    _ensure_agent_node().
+    """
+    global _person_node_id_cached
+    if _person_node_id_cached is not None:
+        return _person_node_id_cached if _person_node_id_cached else None
+    login = _current_login()
+    if login is None:
+        _log.warning("No user identity available (NEPTUNE_MEMORY_USER_LOGIN, "
+                     "NEPTUNE_MEMORY_USER, USER all unset) — skipping Person attribution")
+        _person_node_id_cached = ""  # sentinel: warn once, skip on subsequent calls
+        return None
+    pid = _person_id()
+    rows = _query_write(
+        f"MERGE (p:`{PROV_PERSON}` {{`{MEMORY_LOGIN}`: $login}}) "
+        f"ON CREATE SET p.id = $id, p.`{SCHEMA_NAME}` = $login, "
+        f"p.`{DCTERMS_CREATED}` = datetime($ts) "
+        f"RETURN p.id AS id",
+        {"login": login, "id": pid, "ts": _now()},
+        retry_on_conflict=True)
+    _person_node_id_cached = rows[0]["id"]
+    return _person_node_id_cached
+
+def _ensure_session_node() -> str | None:
+    """MERGE the current Session node (no edges) and return its id.
+
+    For callers that reference the session from a document passed to
+    _store_jsonld: validation checks reference targets exist before
+    _prepare_interaction MERGEs the session.  Idempotent.
+    """
+    sid = _get_session_id()
+    if sid is None:
+        return None  # non-agent process: no session
+    _query_write(
+        f"MERGE (s:`{MEMORY_SESSION}` {{id: $sid}}) "
+        f"ON CREATE SET s.`{DCTERMS_CREATED}` = datetime($ts)",
+        {"sid": sid, "ts": _now()},
+        retry_on_conflict=True)
+    return sid
+
+
+def _prepare_interaction(summary: str = "") -> dict | None:
+    """Session/agent prep + Interaction id/seq allocation (no Interaction write).
+
+    MERGEs the Session node and its attribution edges (idempotent, safe to
+    commit even if the caller's later write fails), allocates the next seq
+    and a fresh Interaction id, and returns everything needed to build the
+    Interaction CREATE statement via _interaction_create_stmt().
+
+    MAINTENANCE NOTE: edges are created outside _store_edge due to the
+    recursion constraint (_store_jsonld → _next_interaction → _store_jsonld
+    would be infinite). Edge types created here and in
+    _interaction_create_stmt:
+      - prov:wasAttributedTo (Session→Agent, Session→Person, Interaction→Agent)
+      - dcterms:isPartOf (Interaction→Session)
+    Agent→Person actedOnBehalfOf is deliberately omitted — the agent node is
+    graph-wide (one per name), so on multi-user graphs it would accumulate
+    edges to every human. Session→Person is session-scoped and sufficient.
+    If _store_edge validation rules change, verify these edges still comply.
+    """
+    sid = _get_session_id()
+    if sid is None:
+        return None  # non-agent process: no session, no interaction
+    global _interaction_seq
+    with _interaction_seq_lock:
+        _interaction_seq += 1
+        seq = _interaction_seq
+    aid = _ensure_agent_node()
+    pid = _ensure_person_node()
+    iid = _iri("interaction", _id("int-"))
+    ts = _now()
+    # Session: MERGE + attribution edges to agent (and person if available).
+    if pid:
+        _query_write(
+            f"MERGE (s:`{MEMORY_SESSION}` {{id: $sid}}) "
+            f"ON CREATE SET s.`{DCTERMS_CREATED}` = datetime($ts) "
+            f"WITH s "
+            f"MATCH (a {{id: $aid}}), (p {{id: $pid}}) "
+            f"MERGE (s)-[:`{PROV_ATTRIBUTED_TO}`]->(a) "
+            f"MERGE (s)-[:`{PROV_ATTRIBUTED_TO}`]->(p)",
+            {"sid": sid, "aid": aid, "pid": pid, "ts": ts},
+            retry_on_conflict=True)
+    else:
+        _query_write(
+            f"MERGE (s:`{MEMORY_SESSION}` {{id: $sid}}) "
+            f"ON CREATE SET s.`{DCTERMS_CREATED}` = datetime($ts) "
+            f"WITH s "
+            f"MATCH (a {{id: $aid}}) "
+            f"MERGE (s)-[:`{PROV_ATTRIBUTED_TO}`]->(a)",
+            {"sid": sid, "aid": aid, "ts": ts},
+            retry_on_conflict=True)
+    return {"sid": sid, "aid": aid, "iid": iid, "seq": seq,
+            "summary": summary, "ts": ts}
+
+
+def _interaction_create_stmt(prep: dict, gate_id: str | None = None) -> tuple[str, dict]:
+    """Return (cypher, params) that CREATE the Interaction + its edges.
+
+    If gate_id is given, the statement first MATCHes the node with that id
+    and also creates (gate)-[prov:wasGeneratedBy]->(Interaction); a zero-row
+    MATCH (gate node absent, e.g. a guarded CREATE that wrote nothing)
+    writes no Interaction at all.
+    """
+    params = {"sid": prep["sid"], "aid": prep["aid"], "iid": prep["iid"],
+              "seq": prep["seq"], "summary": prep["summary"], "ts": prep["ts"]}
+    if gate_id is not None:
+        match = "MATCH (g {id: $gid}), (s {id: $sid}), (a {id: $aid}) "
+        params["gid"] = gate_id
+    else:
+        match = "MATCH (s {id: $sid}), (a {id: $aid}) "
+    cypher = (
+        f"{match}"
+        f"CREATE (n:`{MEMORY_INTERACTION}` {{id: $iid, `{MEMORY_SESSION_ID}`: $sid, "
+        f"  `{MEMORY_SEQ}`: $seq, `{DCTERMS_DESC}`: $summary, `{DCTERMS_CREATED}`: datetime($ts)}}) "
+        f"CREATE (n)-[:`{DCTERMS_IS_PART_OF}`]->(s) "
+        f"CREATE (n)-[:`{PROV_ATTRIBUTED_TO}`]->(a)")
+    if gate_id is not None:
+        cypher += f" CREATE (g)-[:`{PROV_GENERATED_BY}`]->(n)"
+    return cypher, params
+
+
+def _next_interaction(summary: str = "") -> str | None:
+    """Create an Interaction node for the current tool call, return its id.
+
+    Thin wrapper: _prepare_interaction (Session MERGE + id/seq) then the
+    Interaction CREATE as its own query. Callers that need the Interaction
+    to commit atomically with (and only with) their write use the two
+    halves directly — see _store_jsonld.
+    """
+    prep = _prepare_interaction(summary)
+    if prep is None:
+        return None  # non-agent process: no session, no interaction
+    cypher, params = _interaction_create_stmt(prep)
+    # retry_on_conflict=True is safe: on ConflictException the entire
+    # transaction is rolled back and the fresh interaction ID is unique.
+    _query_write(cypher, params, retry_on_conflict=True)
+    return prep["iid"]
+
+# ---------------------------------------------------------------------------
+# Embedding support (Bedrock Titan)
+# ---------------------------------------------------------------------------
+
+_bedrock = None
+
+def _get_bedrock():
+    global _bedrock
+    if _bedrock is None:
+        import boto3
+        from botocore.config import Config
+        _bedrock = boto3.Session(
+            profile_name=_get_profile(),
+            region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1")
+        ).client("bedrock-runtime",
+                 config=Config(read_timeout=5, connect_timeout=2))
+    return _bedrock
+
+def _embed(text: str) -> list[float]:
+    """Get embedding vector from the graph's configured model."""
+    model_id = _embedding_model_cached or DEFAULT_EMBEDDING_MODEL
+    kw = dict(modelId=model_id,
+              contentType="application/json", accept="application/json",
+              body=json.dumps({"inputText": text[:EMBED_INPUT_MAX_CHARS], "dimensions": 1024}))
+    bedrock = _get_bedrock()
+    _t0 = time.time()
+    try:
+        resp = bedrock.invoke_model(**kw)
+    except Exception as e:
+        if _is_credential_error(e):
+            _refresh_credentials_for_retry()
+            try:
+                resp = _get_bedrock().invoke_model(**kw)
+            except Exception as e2:
+                raise RuntimeError(
+                    f"Credential retry failed: {_sanitize_error(str(e2))}\nRun:\n  {_credential_hint()}") from e2
+        else:
+            raise
+    body = json.loads(resp["body"].read())
+    # CX Relevance: capture Bedrock token usage for telemetry (best-effort)
+    try:
+        _tl = getattr(_timing, 'bedrock_input_tokens', 0) or 0
+        _tl += body.get("inputTextTokenCount", 0)
+        _timing.bedrock_input_tokens = _tl
+        _timing.bedrock_ms = (getattr(_timing, 'bedrock_ms', 0) or 0) + int((time.time() - _t0) * 1000)
+    except Exception:
+        pass
+    return body["embedding"]
+
+def _embed_node(node_id: str, text: str):
+    """Embed text and upsert vector for a node."""
+    emb = _embed(text)
+    _validate_embedding(emb)
+    emb_str = "[" + ",".join(str(x) for x in emb) + "]"
+    _query_write(
+        f"MATCH (n {{id: $id}}) CALL neptune.algo.vectors.upsert(n, {emb_str}) YIELD success RETURN success",
+        {"id": node_id})
+
+
+def _embed_resource(node_id: str, text: str, s3_uri: str, summary: str):
+    """Single embedding call → graph vector + S3Vectors. Used by ResourceCreate."""
+    emb = _embed(text[:S3V_EMBED_LENGTH])
+    # Graph vector
+    emb_str = "[" + ",".join(str(x) for x in emb) + "]"
+    _query_write(
+        f"MATCH (n {{id: $id}}) CALL neptune.algo.vectors.upsert(n, {emb_str}) YIELD success RETURN success",
+        {"id": node_id})
+    # S3Vectors cold-tier
+    name = _s3v_bucket_name()
+    if name:
+        kw = dict(vectorBucketName=name, indexName="overflow",
+                  vectors=[{"key": node_id,
+                            "data": {"float32": emb},
+                            "metadata": {"field": "content", "s3_uri": s3_uri or "", "summary": summary or ""}}])
+        _s3v_put_vectors(**kw)
+
+
+def _s3v_put_vectors(**kw):
+    """put_vectors with the same credential refresh/retry path as _embed and
+    _query. Every S3Vectors put MUST go through here."""
+    try:
+        with _timed_s3():
+            _get_s3v().put_vectors(**kw)
+    except Exception as e:
+        if not _is_credential_error(e):
+            raise
+        _refresh_credentials_for_retry()
+        try:
+            with _timed_s3():
+                _get_s3v().put_vectors(**kw)
+        except Exception as e2:
+            raise RuntimeError(
+                f"Credential retry failed: {_sanitize_error(str(e2))}\nRun:\n  {_credential_hint()}") from e2
+
+# ---------------------------------------------------------------------------
+# Abstract generation (Bedrock) — replaces dumb truncation for S3-tiered content
+# ---------------------------------------------------------------------------
+
+_ABSTRACT_MAX = 200  # chars — target length for generated abstracts
+
+def _generate_abstract(content: str, content_type: str = "text/plain",
+                       max_length: int = _ABSTRACT_MAX) -> str:
+    """Generate a concise abstract via Bedrock, with truncation fallback.
+
+    max_length is the target character count. Bedrock is prompted to respect
+    it; output is capped at 2x max_length as a safety net against verbose
+    model responses.
+    """
+    if len(content) <= max_length:
+        return content
+    # Content-type-aware prompt
+    if content_type and content_type.startswith(("text/x-python", "text/x-sh",
+                                                  "application/javascript")):
+        task = "Summarize what this code does"
+    elif content_type in ("application/json", "application/yaml"):
+        task = "Summarize this configuration or data"
+    else:
+        task = "Summarize this content"
+    prompt = (f"{task} in at most {max_length} characters. "
+              f"Return ONLY the summary, no preamble.\n\n{content[:8000]}")
+    try:
+        kw = dict(modelId="amazon.nova-micro-v1:0",
+                  contentType="application/json", accept="application/json",
+                  body=json.dumps({"inferenceConfig": {"max_new_tokens": max_length // 4},
+                                   "messages": [{"role": "user",
+                                                  "content": [{"text": prompt}]}]}))
+        bedrock = _get_bedrock()
+        _t0 = time.time()
+        try:
+            resp = bedrock.invoke_model(**kw)
+        except Exception as e:
+            if _is_credential_error(e):
+                _refresh_credentials_for_retry()
+                try:
+                    resp = _get_bedrock().invoke_model(**kw)
+                except Exception as e2:
+                    raise RuntimeError(
+                        f"Credential retry failed: {_sanitize_error(str(e2))}\nRun:\n  {_credential_hint()}") from e2
+            else:
+                raise
+        result = json.loads(resp["body"].read())
+        # CX Relevance: capture Bedrock token usage for telemetry (best-effort)
+        try:
+            usage = result.get("usage", {})
+            _tl_in = getattr(_timing, 'bedrock_input_tokens', 0) or 0
+            _tl_out = getattr(_timing, 'bedrock_output_tokens', 0) or 0
+            _timing.bedrock_input_tokens = _tl_in + usage.get("inputTokens", 0)
+            _timing.bedrock_output_tokens = _tl_out + usage.get("outputTokens", 0)
+            _timing.bedrock_ms = (getattr(_timing, 'bedrock_ms', 0) or 0) + int((time.time() - _t0) * 1000)
+        except Exception:
+            pass
+        text = result["output"]["message"]["content"][0]["text"].strip()
+        # Cap at 2x target to prevent graph pollution from verbose output
+        return text[:max_length * 2]
+    except RuntimeError:
+        raise  # credential errors must propagate
+    except Exception:
+        # Fallback to truncation if Bedrock fails (non-credential errors only)
+        return content[:max_length].strip() + "..."
+
+# ---------------------------------------------------------------------------
+# Status helpers
+# ---------------------------------------------------------------------------
+
+def _validate_status(s):
+    """Check if status value is a near-match to known vocabulary. Returns warnings list."""
+    if not s or s in _STATUS_MAP or s.startswith("http"):
+        return []
+    lower = s.lower().replace("_", "-")
+    for known in _STATUS_MAP:
+        if lower == known:
+            return [f"Warning: '{s}' looks like '{known}' — did you mean '{known}'? Pass validate=False to override."]
+    return []
+
+def _resolve_status(s):
+    """Accept short name or vocab IRI -> return vocab IRI."""
+    if not s: return s
+    if s in _STATUS_MAP: return _STATUS_MAP[s]
+    if s.startswith("http"): return s
+    raise GraphError(f"Unknown status: '{s}'. Valid: {', '.join(sorted(_STATUS_MAP))}")
+
+def _set_status(entity_id, status_short):
+    """Create/update status edge from entity to SKOS Concept node.
+
+    Atomic: MERGE concept + DELETE old edge + CREATE new edge in one query.
+    retry_on_conflict=True is safe here because retry produces the same
+    end state (same status value).  Do NOT use _set_status in a sequence
+    where different status values are set — a spurious retry of the first
+    call after the second committed would overwrite the second value.
+    """
+    status_iri = _resolve_status(status_short)
+    lbl = status_short if status_short in _STATUS_MAP else status_iri.rsplit("#", 1)[-1]
+    _query_write(
+        f"MERGE (s:`{SKOS_CONCEPT}` {{id: $sid}}) "
+        f"ON CREATE SET s.`{RDFS_LABEL}` = $lbl, s.`{SKOS_PREF_LABEL}` = $lbl "
+        f"WITH s "
+        f"MATCH (n {{id: $nid}}) "
+        f"OPTIONAL MATCH (n)-[old:`{MEMORY_STATUS}`]->() DELETE old "
+        f"WITH DISTINCT n, s "
+        f"CREATE (n)-[:`{MEMORY_STATUS}`]->(s)",
+        {"sid": status_iri, "lbl": lbl, "nid": entity_id},
+        retry_on_conflict=True)
+
+# ---------------------------------------------------------------------------
+# Secrets redaction guard (detect-secrets)
+# ---------------------------------------------------------------------------
+
+_secrets_scanner = None
+
+def _get_secrets_scanner():
+    global _secrets_scanner
+    if _secrets_scanner is None:
+        try:
+            from detect_secrets.settings import default_settings
+            from detect_secrets.core.scan import scan_line
+            _secrets_scanner = scan_line
+        except ImportError:
+            _secrets_scanner = False
+    return _secrets_scanner
+
+# Kiro API keys (ksk_ + alphanumerics; issued keys are 32 after the prefix).
+# detect-secrets has no plugin for them, and Fargate CI shards run kiro-cli --
+# including --trust-all-tools workers -- with KIRO_API_KEY in their
+# environment, so an `env` dump in a tool response or episode must not carry
+# it into the graph. Applied even when detect-secrets is not installed.
+_KIRO_API_KEY_RE = _re.compile(r"ksk_[A-Za-z0-9]{8,}")
+
+
+#: detect-secrets detectors whose secret types _redact_secrets redacts.
+_KEPT_SECRET_DETECTORS = ("AWSKeyDetector", "PrivateKeyDetector", "BasicAuthDetector",
+                          "SlackDetector", "TwilioKeyDetector")
+_KEPT_SECRET_TYPES = ("AWS Access Key", "Private Key", "Basic Auth Credentials",
+                      "Slack Token", "Twilio API Key")
+
+
+def _redact_secrets(text: str) -> tuple[str, list[str]]:
+    """Scan text for secrets, redact them, return (clean_text, warnings)."""
+    if not text:
+        return text, []
+    warnings = []
+    text, n = _KIRO_API_KEY_RE.subn("[REDACTED:Kiro API Key]", text)
+    if n:
+        warnings.append(f"redacted {n} Kiro API Key")
+    scanner = _get_secrets_scanner()
+    if not scanner:
+        return text, warnings
+    from detect_secrets.settings import transient_settings
+    from detect_secrets.core.scan import scan_line
+    lines = text.split("\n")
+    clean = []
+    # Only the detectors of the kept types run: every other detector's hits
+    # were dropped anyway, and running all of them cost seconds per MB of tool
+    # output in the Stop hook (tooltrap_stage redacts every tool event).
+    with transient_settings({"plugins_used": [{"name": n} for n in _KEPT_SECRET_DETECTORS]}):
+        for i, line in enumerate(lines):
+            secrets = [s for s in scan_line(line) if s.type in _KEPT_SECRET_TYPES]
+            if secrets:
+                for s in secrets:
+                    warnings.append(f"Line {i+1}: redacted {s.type}")
+                    line = line.replace(s.secret_value, f"[REDACTED:{s.type}]")
+            clean.append(line)
+    return "\n".join(clean), warnings
+
+# ---------------------------------------------------------------------------
+# S3 tiering — large content to S3, summary inline
+# ---------------------------------------------------------------------------
+
+_s3 = None
+def _s3_client():
+    global _s3
+    if _s3 is None:
+        import boto3
+        _s3 = boto3.Session(profile_name=_get_profile(), region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1")).client("s3")
+    return _s3
+
+_s3v_client = None
+def _get_s3v():
+    global _s3v_client
+    if _s3v_client is None:
+        import boto3
+        _s3v_client = boto3.Session(
+            profile_name=_get_profile(),
+            region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1")
+        ).client("s3vectors")
+    return _s3v_client
+
+def _s3v_bucket_name():
+    gid = os.environ.get("NEPTUNE_GRAPH_ID", "")
+    return f"neptune-memory-{gid}" if gid else None
+
+def _s3v_ensure_index():
+    """Ensure S3 vector bucket and overflow index exist (idempotent)."""
+    name = _s3v_bucket_name()
+    if not name: return False
+    c = _get_s3v()
+    try:
+        c.create_vector_bucket(vectorBucketName=name)
+    except c.exceptions.ConflictException:
+        pass
+    try:
+        c.create_index(vectorBucketName=name, indexName="overflow",
+                        dataType="float32", dimension=1024, distanceMetric="cosine")
+    except c.exceptions.ConflictException:
+        pass
+    return True
+
+def _s3v_put(entity_id: str, text: str, metadata: dict):
+    """Embed text and store vector in S3Vectors overflow index."""
+    name = _s3v_bucket_name()
+    if not name: return
+    emb = _embed(text)
+    _s3v_put_vectors(
+        vectorBucketName=name, indexName="overflow",
+        vectors=[{"key": entity_id,
+                  "data": {"float32": emb},
+                  "metadata": {k: v for k, v in metadata.items() if v}}])
+
+def _s3v_search(query_text: str, top_k: int = 10) -> list[dict]:
+    """Search S3Vectors overflow index. Returns [{key, distance, metadata}]."""
+    name = _s3v_bucket_name()
+    if not name: return []
+    emb = _embed(query_text)
+    with _timed_s3():
+        resp = _get_s3v().query_vectors(
+            vectorBucketName=name, indexName="overflow",
+            topK=top_k, queryVector={"float32": emb},
+            returnMetadata=True, returnDistance=True)
+    return [{"id": v["key"], "distance": v.get("distance", 0),
+             "metadata": v.get("metadata", {})} for v in resp.get("vectors", [])]
+
+def _tier_to_s3(content: str, entity_id: str, field: str,
+                content_type: str = "text/plain") -> tuple[str, str]:
+    """If content > S3_THRESHOLD, write to S3 and return (abstract, s3_uri).
+
+    Generates a real abstract via Bedrock instead of dumb truncation.
+    Also stores embedding in S3Vectors for cold-tier search."""
+    if len(content) <= S3_THRESHOLD:
+        return content, ""
+    bucket = os.environ.get("NEPTUNE_MEMORY_S3_BUCKET")
+    if not bucket:
+        gid = os.environ.get("NEPTUNE_GRAPH_ID")
+        if gid:
+            bucket = f"neptune-memory-{gid}"
+        else:
+            raise RuntimeError("NEPTUNE_GRAPH_ID or NEPTUNE_MEMORY_S3_BUCKET required for content >4KB")
+    safe_id = entity_id.replace("/", "_").replace(":", "_")
+    key = f"overflow/{safe_id}_{field}.txt"
+    with _timed_s3():
+        _s3_client().put_object(Bucket=bucket, Key=key, Body=content.encode("utf-8"),
+                                ContentType=content_type)
+    abstract = _generate_abstract(content, content_type)
+    s3_uri = f"s3://{bucket}/{key}"
+    _s3v_put(entity_id, content[:S3V_EMBED_LENGTH], {"field": field, "s3_uri": s3_uri, "summary": abstract})
+    return abstract, s3_uri
+
+
+# ── Resource content helpers ────────────────────────────────────────────
+
+_FETCH_TOTAL_TIMEOUT = 120  # seconds — total wall-clock deadline for network fetches
+_FETCH_CHUNK_SIZE = 65536  # 64 KB read chunks
+_MAX_FETCH_BYTES = 512 * 1024 * 1024  # 512 MB — cap on https:// download into memory
+_MAX_CONTENT_BODY_BYTES = 10 * 1024 * 1024  # 10 MB — cap on inline content_body text
+_EMBED_PREFIX_BYTES = 4096  # bytes to read for vector embedding
+
+
+def _resource_s3_bucket() -> str:
+    """Resolve the S3 bucket for resource content."""
+    bucket = os.environ.get("NEPTUNE_MEMORY_S3_BUCKET")
+    if not bucket:
+        gid = os.environ.get("NEPTUNE_GRAPH_ID")
+        if gid:
+            bucket = f"neptune-memory-{gid}"
+        else:
+            raise RuntimeError("NEPTUNE_GRAPH_ID or NEPTUNE_MEMORY_S3_BUCKET required for content upload")
+    return bucket
+
+
+def _resource_s3_key(resource_id: str, filename: str = None,
+                     writer: str = None) -> str:
+    """Build the S3 key for a resource upload.
+
+    ``writer`` (the caller's interaction id) makes the key unique per
+    writer.  ResourceUpdate uploads BEFORE its version-swap CAS, and the
+    version id it targets (``R-x/v/N``) is the same for every racing
+    writer; without a writer component a CAS loser would overwrite the
+    winner's bytes after the winner committed (rev-9 review, must-fix 1).
+    """
+    safe_id = resource_id.replace("/", "_").replace(":", "_")
+    suffix = os.path.basename(filename or "content").replace("..", "_")[:128]
+    if writer:
+        w = writer.rsplit("/", 1)[-1].replace(":", "_").replace("..", "_")[:64]
+        return f"resources/{safe_id}/{w}/{suffix}"
+    return f"resources/{safe_id}/{suffix}"
+
+
+def _upload_resource_from_file(local_path: str, resource_id: str,
+                               content_type: str = "application/octet-stream",
+                               filename: str = None, writer: str = None) -> str:
+    """Upload a local file to S3 via streaming (no memory accumulation). Returns s3:// URI."""
+    bucket = _resource_s3_bucket()
+    key = _resource_s3_key(resource_id, filename, writer)
+    with _timed_s3():
+        _s3_client().upload_file(local_path, bucket, key,
+                                 ExtraArgs={"ContentType": content_type})
+    return f"s3://{bucket}/{key}"
+
+
+def _upload_resource_from_s3(source_bucket: str, source_key: str, resource_id: str,
+                             content_type: str = "application/octet-stream",
+                             filename: str = None, writer: str = None) -> str:
+    """Server-side S3 copy (zero memory). Returns s3:// URI."""
+    bucket = _resource_s3_bucket()
+    key = _resource_s3_key(resource_id, filename, writer)
+    with _timed_s3():
+        _s3_client().copy_object(
+            CopySource={"Bucket": source_bucket, "Key": source_key},
+            Bucket=bucket, Key=key,
+            ContentType=content_type, MetadataDirective="REPLACE")
+    return f"s3://{bucket}/{key}"
+
+
+def _upload_resource_to_s3(content: bytes, resource_id: str,
+                           content_type: str = "application/octet-stream",
+                           filename: str = None, writer: str = None) -> str:
+    """Upload in-memory content to S3. Returns s3:// URI."""
+    bucket = _resource_s3_bucket()
+    key = _resource_s3_key(resource_id, filename, writer)
+    with _timed_s3():
+        _s3_client().put_object(Bucket=bucket, Key=key, Body=content,
+                                ContentType=content_type)
+    return f"s3://{bucket}/{key}"
+
+
+def _fetch_content(uri: str) -> bytes:
+    """Fetch content from a file://, https://, or s3:// URI. Returns raw bytes.
+
+    Security: http:// rejected (use https://). Chunked 64 KB reads.
+    HTTPS: 30s socket timeout + 120s total-time deadline.
+    """
+    if uri.startswith("file://"):
+        import urllib.parse
+        path = os.path.realpath(urllib.parse.unquote(urllib.parse.urlparse(uri).path))
+        if not os.path.isfile(path):
+            raise ValueError("Not a regular file")
+        chunks = []
+        total = 0
+        with open(path, "rb") as f:
+            while True:
+                chunk = f.read(_FETCH_CHUNK_SIZE)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > _MAX_FETCH_BYTES:
+                    raise ValueError(f"Content exceeds {_MAX_FETCH_BYTES} byte limit")
+                chunks.append(chunk)
+        return b"".join(chunks)
+    elif uri.startswith("https://"):
+        import time, urllib.request, urllib.error
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                raise ValueError("Redirect not allowed")
+        opener = urllib.request.build_opener(_NoRedirect)
+        deadline = time.monotonic() + _FETCH_TOTAL_TIMEOUT
+        with opener.open(uri, timeout=30) as resp:
+            chunks = []
+            total = 0
+            while True:
+                if time.monotonic() > deadline:
+                    raise ValueError(f"Fetch exceeded {_FETCH_TOTAL_TIMEOUT}s total-time deadline")
+                chunk = resp.read(_FETCH_CHUNK_SIZE)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > _MAX_FETCH_BYTES:
+                    raise ValueError(f"Content exceeds {_MAX_FETCH_BYTES} byte limit")
+                chunks.append(chunk)
+        return b"".join(chunks)
+    elif uri.startswith("http://"):
+        raise ValueError("http:// not supported — use https://")
+    elif uri.startswith("s3://"):
+        parts = uri[5:].split("/", 1)
+        if len(parts) < 2 or not parts[1]:
+            raise ValueError("s3:// URI must include a key path")
+        bucket, key = parts[0], parts[1]
+        with _timed_s3():
+            resp = _s3_client().get_object(Bucket=bucket, Key=key)
+            try:
+                chunks = []
+                total = 0
+                while True:
+                    chunk = resp["Body"].read(_FETCH_CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > _MAX_FETCH_BYTES:
+                        raise ValueError(f"Content exceeds {_MAX_FETCH_BYTES} byte limit")
+                    chunks.append(chunk)
+            finally:
+                resp["Body"].close()
+        return b"".join(chunks)
+    else:
+        raise ValueError(f"Unsupported URI scheme (allowed: file://, https://, s3://): {uri}")
+
+
+def _read_prefix(uri: str, nbytes: int = _EMBED_PREFIX_BYTES) -> bytes:
+    """Read the first nbytes of a URI for embedding. Lightweight."""
+    if uri.startswith("file://"):
+        import urllib.parse
+        path = os.path.realpath(urllib.parse.unquote(urllib.parse.urlparse(uri).path))
+        with open(path, "rb") as f:
+            return f.read(nbytes)
+    elif uri.startswith("s3://"):
+        parts = uri[5:].split("/", 1)
+        bucket, key = parts[0], parts[1]
+        with _timed_s3():
+            resp = _s3_client().get_object(Bucket=bucket, Key=key, Range=f"bytes=0-{nbytes - 1}")
+            try:
+                return resp["Body"].read(nbytes)
+            finally:
+                resp["Body"].close()
+    return b""
+
+
+_MAX_PDF_BYTES = 10 * 1024 * 1024  # 10 MB cap for PDF extraction
+_PDF_EXTRACTION_MODEL = os.environ.get(
+    "NEPTUNE_MEMORY_PDF_MODEL", "anthropic.claude-sonnet-4-20250514"
+)
+
+
+def _extract_pdf_text(s3_uri: str, max_chars: int = S3V_EMBED_LENGTH) -> str:
+    """Extract text from a PDF in S3 for embedding via Bedrock.
+
+    Uses Claude to extract readable text from PDF bytes. No local PDF
+    parsing library — eliminates deserialization attack surface.
+
+    Security: bucket-validated (only reads from our S3 bucket), 10MB cap,
+    credential retry on expiry, logged failures.
+
+    Returns empty string on any failure (best-effort extraction).
+    """
+    import base64
+    import logging
+    log = logging.getLogger(__name__)
+
+    # Validate bucket belongs to us
+    expected_prefix = f"s3://{_resource_s3_bucket()}/"
+    if not s3_uri.startswith(expected_prefix):
+        return ""
+
+    parts = s3_uri[5:].split("/", 1)
+    bucket, key = parts[0], parts[1]
+    with _timed_s3():
+        s3_resp = _s3_client().get_object(Bucket=bucket, Key=key)
+        try:
+            pdf_bytes = s3_resp["Body"].read(_MAX_PDF_BYTES)
+        finally:
+            s3_resp["Body"].close()
+
+    if not pdf_bytes:
+        return ""
+
+    kw = dict(
+        modelId=_PDF_EXTRACTION_MODEL,
+        contentType="application/json",
+        accept="application/json",
+        body=json.dumps({
+            "anthropic_version": "bedrock-2023-05-31",
+            "max_tokens": 4096,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "document",
+                     "source": {"type": "base64",
+                                "media_type": "application/pdf",
+                                "data": base64.b64encode(pdf_bytes).decode()}},
+                    {"type": "text",
+                     "text": "Extract all readable text from this document. Return only the extracted text, no commentary."}
+                ]
+            }]
+        })
+    )
+
+    bedrock = _get_bedrock()
+    try:
+        br_resp = bedrock.invoke_model(**kw)
+    except Exception as e:
+        if _is_credential_error(e):
+            _refresh_credentials_for_retry()
+            try:
+                br_resp = _get_bedrock().invoke_model(**kw)
+            except Exception as e2:
+                log.warning("PDF extraction credential retry failed for %s: %s",
+                            key, type(e2).__name__)
+                return ""
+        else:
+            log.warning("PDF extraction failed for %s: %s", key, type(e).__name__)
+            return ""
+
+    try:
+        result = json.loads(br_resp["body"].read())
+    finally:
+        br_resp["body"].close()
+
+    content = result.get("content") or []
+    text = content[0].get("text", "") if content else ""
+
+    if not text or not text.strip():
+        return ""
+    return text.strip()[:max_chars]
+
+
+# ── Scope walk utilities (reused by steering.py and server.py) ────────
+
+_MAX_SCOPE_DEPTH = 10
+
+
+def _resolve_scope_ancestors(scope_id: str) -> set:
+    """Return set of scope IDs reachable by walking UP from scope_id.
+
+    Includes scope_id itself (0-hop). Uses skos:narrower in reverse
+    (parent→child edge traversed child→parent).
+    """
+    from neptune_memory.vocab import SKOS_NARROWER
+    resolved = _resolve_id(scope_id)
+    rows = _vlp_query_read(
+        f"MATCH (anc)-[:`{SKOS_NARROWER}`*0..{_MAX_SCOPE_DEPTH}]->(s {{id: $sid}}) "
+        f"RETURN DISTINCT anc.id AS sid",
+        {"sid": resolved})
+    return {r["sid"] for r in rows}

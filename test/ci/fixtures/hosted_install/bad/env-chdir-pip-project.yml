@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: env --chdir=DIR moves the project-only pip install
+name: env-chdir-pip-project
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          env --chdir=sub pip install --no-deps --no-build-isolation .

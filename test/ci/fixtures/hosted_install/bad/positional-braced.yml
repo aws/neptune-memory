@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: a command word from ${@}
+name: positional-braced
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          f() { "${@}"; }; f pip install requests

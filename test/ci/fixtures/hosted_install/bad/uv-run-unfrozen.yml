@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: uv run syncs the environment without --frozen/--locked
+name: uv-run-unfrozen
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv run pytest -q

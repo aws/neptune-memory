@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: pip behind flock FILE
+name: flock-pip
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          flock /tmp/lock pip install requests

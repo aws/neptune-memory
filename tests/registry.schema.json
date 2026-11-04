@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tests/registry.schema.json",
+  "title": "NeptuneMemory test registry",
+  "description": "Schema of tests/registry.toml: one entry per test file in the tree, plus a record of every registered file that was removed. Cross-entry rules (via targets, disposed files unscheduled) and the change rules against the base revision are checked by tests/registry_lib.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "baseline_run", "file"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "baseline_run": {
+      "description": "Run whose per-file executed counts set the min_executed floors.",
+      "type": "string",
+      "minLength": 1
+    },
+    "roots": {
+      "description": "Public test roots (R13): directories that hold test files directly. Every test file's own directory is a root of this registry or of the internal one (edition/test/registry.internal.toml). Roots are not recursive.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["paths"],
+      "properties": {
+        "paths": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/root"}},
+        "hosted": {
+          "description": "Roots the hosted test-roots workflow runs whole. Each is also listed in paths.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/root"}
+        }
+      }
+    },
+    "file": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/entry"}
+    },
+    "removed": {
+      "description": "Registered files that left the tree. A file registered in the base revision can only leave the registry with a record here that gives the reason.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/removed"}
+    }
+  },
+  "$defs": {
+    "root": {
+      "description": "Repo-relative directory, no trailing slash.",
+      "type": "string",
+      "pattern": "^[\\w.-]+(/[\\w.-]+)*$"
+    },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path", "lane", "harness", "kiro_auth", "supervisor", "needs_claude",
+        "needs_kirocrew", "needs_neptune", "min_executed", "baseline"
+      ],
+      "properties": {
+        "path": {
+          "description": "Repo-relative path of the test file.",
+          "type": "string",
+          "pattern": "^(([\\w.-]+/)*(test_[\\w]+|_batch[\\w]*_tests)\\.py|bin/tmux/test-[\\w-]+\\.sh)$"
+        },
+        "lane": {
+          "description": "H hosted; H? hosted once proven; H/T part hosted, part trusted; T trusted; I internal edition only; H/I hosted with internal cases split out.",
+          "enum": ["H", "H?", "H/T", "T", "I", "H/I"]
+        },
+        "shard": {
+          "description": "Id of the trusted-lane shard that runs the file (directly, or through its via file).",
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]*$"
+        },
+        "via": {
+          "description": "Registered test file that runs this one (a suite wrapper); the shard is the wrapper's.",
+          "type": "string"
+        },
+        "moved_from": {
+          "description": "Path this file had in the base revision. A moved file keeps that path's floor and baseline: it needs no removed record and is not a new registration.",
+          "type": "string",
+          "pattern": "^(([\\w.-]+/)*(test_[\\w]+|_batch[\\w]*_tests)\\.py|bin/tmux/test-[\\w-]+\\.sh)$"
+        },
+        "od": {
+          "description": "Internal registry only: the open owner decision that keeps this file internal under its default answer. The file may sit under a public root; answering the decision public moves the entry to tests/registry.toml.",
+          "enum": ["OD-7", "OD-8", "OD-9"]
+        },
+        "split_from": {
+          "description": "Cases this file received from another registered file since the baseline run. The donor's floor plus every case split out of it equals the donor's baseline floor, and this file's own floor covers the cases it received. Recorded on the receiving entry, so a donor never names where its cases went.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "cases"],
+            "properties": {
+              "path": {"type": "string"},
+              "cases": {"type": "integer", "minimum": 1}
+            }
+          }
+        },
+        "unscheduled": {
+          "description": "Why no lane runs this file yet. A file outside lane I with no shard must say so here. Public prose.",
+          "type": "string",
+          "minLength": 10
+        },
+        "harness": {"enum": ["none", "kirocrew", "tmux", "kiro-cli", "claude-code"]},
+        "kiro_auth": {"type": "boolean"},
+        "supervisor": {"type": "boolean"},
+        "needs_claude": {"type": "boolean"},
+        "needs_kirocrew": {"type": "boolean"},
+        "needs_neptune": {"type": "boolean"},
+        "engine_image": {
+          "description": "T-lane graph files only (lane T or H/T with needs_neptune; R18): the engine image the file runs against. The only value is the SSM parameter ENGINE_IMAGE_DIGEST, which pins the local P8 engine by sha256 digest; a tag can never be recorded (OD-10a, design 5.6 \"Graph engine\"). Checked by test/ci/test_engine_source.py.",
+          "const": "ENGINE_IMAGE_DIGEST"
+        },
+        "embedding_source": {
+          "description": "T-lane graph files only (R18): where the file's embeddings come from. patched: the file patches neptune_memory.graph._embed or neptune_memory.server._embed at module level, so no case reaches Bedrock; bedrock-titan-v2: some case may embed through Bedrock Titan V2 with the trusted lane's task role. Checked against the file by test/ci/test_engine_source.py.",
+          "enum": ["patched", "bedrock-titan-v2"]
+        },
+        "min_executed": {
+          "description": "Per-file floor of executed cases, set to the file's current count when it is registered. A drop below it fails unless a disposition records it; lowering the floor itself needs a new floor_reason.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "floor_reason": {
+          "description": "Why min_executed was lowered. Required, and must change, whenever the floor drops below the base revision's. Public prose.",
+          "type": "string",
+          "minLength": 10
+        },
+        "baseline": {
+          "description": "fargate: floor from the baseline run's executed count; static: from a local static count; new: file added after the baseline, floor from a local static count.",
+          "enum": ["fargate", "static", "new"]
+        },
+        "disposition": {"$ref": "#/$defs/disposition"},
+        "quarantine": {"$ref": "#/$defs/quarantine"}
+      }
+    },
+    "removed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "reason"],
+      "properties": {
+        "path": {"description": "Repo-relative path of the removed test file.", "type": "string", "minLength": 1},
+        "reason": {
+          "description": "Why the file left the registry (deleted, renamed to ..., merged into ...). Public prose.",
+          "type": "string",
+          "minLength": 10
+        }
+      }
+    },
+    "disposition": {
+      "description": "Recorded reason a file is allowed to execute fewer than min_executed cases. Reasons are public prose.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "reason"],
+      "properties": {
+        "kind": {"enum": ["superseded", "parked"]},
+        "reason": {"type": "string", "minLength": 10},
+        "superseded_by": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"type": "string"}
+        }
+      },
+      "if": {"properties": {"kind": {"const": "superseded"}}},
+      "then": {"required": ["superseded_by"]}
+    },
+    "date": {
+      "description": "Calendar date, YYYY-MM-DD (UTC).",
+      "type": "string",
+      "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
+    },
+    "quarantine": {
+      "description": "Cases of a flaky file the per-file count gate lets fail to execute, up to the expiry date (inclusive). Opened and renewed only by a CODEOWNER-approved PR; at most 14 days long; an expired record counts as a loss. Across the registry at most 1% of floor cases and 3 files are under an unexpired quarantine. Quarantined cases still run on the nightly. Reasons are public prose.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cases", "reason", "approved_by", "since", "expires"],
+      "properties": {
+        "cases": {
+          "description": "Test case names (the part after the file's ::) under quarantine.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"type": "string", "minLength": 1}
+        },
+        "reason": {"type": "string", "minLength": 10},
+        "approved_by": {
+          "description": "GitHub login of the CODEOWNER who approved the quarantine PR.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$"
+        },
+        "since": {"$ref": "#/$defs/date"},
+        "expires": {"$ref": "#/$defs/date"}
+      }
+    }
+  }
+}

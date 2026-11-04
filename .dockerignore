@@ -1,0 +1,46 @@
+# Docker build context exclusions (keep in step with ci/hydra/orchestrator.py _EXCLUDE_*)
+.git
+.venv
+__pycache__
+*.pyc
+*.pyo
+.pytest_cache
+.mypy_cache
+*.egg-info
+dist
+build
+venv
+node_modules
+cdk.out
+
+# Host CI state and kiro-cli binaries (binaries come from the kiro build context)
+.ci-kiro-cli
+.ci-kiro-cli-chat
+.ci-lock
+.ci-port
+.ci-container
+
+# Local dev artifacts
+.stash
+checkpoint-*.json
+tmux-scrape-*.txt
+tmux-snapshot-*.txt
+pane-scrape-*.txt
+BEFORE_*
+TMUX_HISTORY_*
+*.w2_0
+.tmux-buffer-*
+
+# Session snapshots
+04-jul-2026.json
+04-jul-2026a.json
+10-jul-2026b.json
+15-jul-2026.json
+2026-06-13.json
+27-jun-2026.json
+5-12-2026.json
+5-12-2026_LAST_SESSION_BEFORE_GRAPH_DELETED.json
+
+# Agent configs contain host-local paths; bin/setup --global-agents creates
+# correct ones at container runtime.
+.kiro/agents/

@@ -1,0 +1,1753 @@
+#!/usr/bin/env python3
+"""Single-shot async worker — execute a pre-claimed task, exit.
+
+Usage: bin/worker-loop --task T-xxx [--agent NeptuneMemory]
+
+Launched by bin/worker-supervisor after it claims a task. Each invocation:
+1. Anonymous runs only (named/live get none, design 3a): creates its run directory, once:
+   ~/.local/share/neptune-memory/runs/workers/<YYYY-MM-DD>/<HH>/<task>.<session-hex>/
+   (UTC bucket; named by the --session run session; dispatch.create_run_dir;
+   holds its .alive flock for life)
+2. Writes task file (confirms receipt)
+3. Spawns kiro-cli to execute the task
+4. On completion/crash: marks task blocked if not already terminal
+5. Exits. The run dir is never moved or removed, here or by the supervisor
+   (USI v10.2 3a, decision row 27). "Finished" is derived: .alive free and
+   outcome.json present; a crash is .alive free with no outcome.json.
+
+Workers have NO timeout. They run until the agent marks the task terminal
+or until cancelled via TaskCancel (SIGTERM from supervisor). Right-sized
+decomposition is the orchestrator's responsibility.
+
+On SIGTERM: kills child, marks task blocked with outcome.
+"""
+import argparse
+import dataclasses
+import enum
+import getpass
+import json
+import os
+import re
+import shlex
+import signal
+import stat
+import subprocess
+import subprocess as _sp
+import sys
+import time
+from pathlib import Path
+
+# Set agent name BEFORE importing server (controls provenance attribution)
+os.environ.setdefault("NEPTUNE_MEMORY_AGENT_NAME", "worker")
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# Refuse to start on a malformed graph id (F7): a cron line once delivered
+# NEPTUNE_GRAPH_ID='g-... NEPTUNE_MEMORY_AWS_PROFILE=neptune-memory ' and every
+# call the worker made failed. Checked before the server import so nothing
+# runs against the bad id.
+from neptune_memory.telemetry import GRAPH_ID_RE as _GRAPH_ID_RE, GRAPH_ID_RULE  # stdlib-only import
+_graph_id_env = os.environ.get("NEPTUNE_GRAPH_ID")
+# Empty is treated as unset, matching worker-supervisor. fullmatch, because
+# "$" in re.match admits a trailing "\n".
+if _graph_id_env and not _GRAPH_ID_RE.fullmatch(_graph_id_env):
+    sys.exit(f"[worker] refusing to start: invalid NEPTUNE_GRAPH_ID={_graph_id_env!r} "
+             f"(allowed: {GRAPH_ID_RULE})")
+
+from neptune_memory.server import TaskGet, TaskUpdate, GraphQuery
+from neptune_memory.graph import _query
+from neptune_memory.vocab import (PROV_ACTED_ON_BEHALF, PROV_GENERATED_BY,
+                                  PROV_ATTRIBUTED_TO, SCHEMA_NAME, MEMORY_TASK)
+
+# --- Resolve kiro-cli path at startup (before cwd changes) ---
+import shutil
+# Soft telemetry import — never blocks worker startup
+try:
+    from neptune_memory.telemetry import emit as _telemetry_emit_raw
+except ImportError:
+    _telemetry_emit_raw = None
+
+# Cache server version for telemetry records
+_SERVER_VERSION = "unknown"
+# USI r16 MUST 2: the blocked outcome when a launcher passes no --session.
+# A supervisor still running 2.41.18 never passes it (and launches worker-loop
+# from its own, now-updated checkout), so the outcome names the fix.
+MISSING_SESSION_OUTCOME = (
+    "Worker launched without a run session (--session): the claim's session "
+    "was not handed over; not run. supervisor predates USI 2.41.19: restart "
+    "the supervisor, then retry")
+try:
+    _pyp = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pyproject.toml")
+    try:
+        import tomllib as _tomllib
+    except ModuleNotFoundError:
+        import tomli as _tomllib
+    with open(_pyp, "rb") as _f:
+        _SERVER_VERSION = _tomllib.load(_f)["project"]["version"]
+except Exception:
+    try:
+        from importlib.metadata import version as _pkg_version
+        _SERVER_VERSION = _pkg_version("neptune-memory")
+    except Exception:
+        pass
+
+
+def _attempt(task_id: str, outcome: str, run_session_id=None) -> None:
+    """USI v10 3c: TaskAttempt for the named-dispatch arm. Never raises."""
+    try:
+        from neptune_memory.attempt_telemetry import emit_attempt
+        emit_attempt(task_id, "named", outcome, run_session_id,
+                     server_version=_SERVER_VERSION)
+    except Exception:
+        pass
+
+
+def _named_end_status(failed: bool, dispatch_result):
+    """(Status, ErrorCategory) for a named worker's WorkerEnd.
+
+    _dispatch_named_worker leaves via sys.exit, so main()'s own `failed`
+    stays False on a failed dispatch; the module-level dispatch result
+    ("blocked" | "failed") is what records it.
+    """
+    if failed or dispatch_result in ("blocked", "failed"):
+        return "error", "other"
+    return "success", None   # includes "busy": the agent was occupied
+
+
+def _telem(event: str, duration_ms: int = 0, status: str = "success",
+           error_type: str | None = None, **props):
+    """Emit worker telemetry. Never raises."""
+    if _telemetry_emit_raw is None:
+        return
+    try:
+        props["server_version"] = _SERVER_VERSION
+        _telemetry_emit_raw(event, duration_ms, status, error_type,
+                            component="worker", properties=props)
+    except Exception:
+        pass
+
+
+def _edition_bin_dirs() -> list:
+    """Install dirs the edition adds after PATH (EditionContext.host_tooling
+    ``bin_dirs``); [] in the public edition.
+
+    Only the binary lookup reads this, so a context that cannot be built
+    gives [] here: the worker's server import and startup check report the
+    edition error themselves, failing closed.
+    """
+    try:
+        from neptune_memory import plugins
+        return list(plugins.edition_context().host_tooling().get("bin_dirs", ()))
+    except Exception:  # noqa: BLE001 - see docstring
+        return []
+
+
+def _find_kiro_cli(bin_dirs=None) -> str:
+    """kiro-cli on PATH, else in the edition's ``bin_dirs``, else in
+    /usr/local/bin; the bare name when none has it (the launch then fails
+    with the OS's own not-found error)."""
+    found = shutil.which("kiro-cli")
+    if found:
+        return found
+    dirs = _edition_bin_dirs() if bin_dirs is None else list(bin_dirs)
+    # Fallback: check common locations
+    for d in [*dirs, "/usr/local/bin"]:
+        candidate = Path(os.path.expanduser(d)) / "kiro-cli"
+        if candidate.exists():
+            return str(candidate)
+    return "kiro-cli"
+
+
+_KIRO_CLI = _find_kiro_cli()
+
+# --- Strands anonymous worker ---
+_STRANDS_WORKER = Path(__file__).resolve().parent / "strands-worker"
+
+
+# Worker backends. "kiro" passes no --agent-engine,
+# so the installed kiro-cli decides: `kiro-cli chat --help` (2.27.1) says
+# "v2 (default)", but every unflagged worker launch audited from 2026-09-30
+# ran V3. "kiro-v2" / "kiro-v3" pin the engine explicitly.
+from neptune_memory.config import WORKER_BACKENDS  # noqa: E402 — the one list
+_KIRO_ENGINE_FLAG = {"kiro-v2": "v2", "kiro-v3": "v3"}
+
+
+def _worker_command_config() -> str:
+    """supervisor.worker_command from config.yaml, validated (default "kiro"
+    only when the key or file is absent).
+
+    Cached after first success — config.yaml is read once per worker-loop
+    invocation. A present-but-invalid config.yaml raises ConfigError (a
+    ValueError), which fails the task like an unknown backend does: it never
+    silently runs kiro (neptune_memory.config policy).
+    """
+    if not hasattr(_worker_command_config, "_cached"):
+        from neptune_memory.config import get_supervisor_config
+        _worker_command_config._cached = get_supervisor_config()["worker_command"]
+    return _worker_command_config._cached
+
+
+def _worker_backend() -> str:
+    """Resolve the backend: NM_WORKER_COMMAND env, else config.yaml.
+
+    An unknown value from EITHER source is refused rather than silently run
+    as kiro — a typo must not make a test or a deployment exercise the wrong
+    backend.
+    """
+    env_val = os.environ.get("NM_WORKER_COMMAND")
+    if env_val:
+        if env_val not in WORKER_BACKENDS:
+            raise ValueError(f"NM_WORKER_COMMAND={env_val!r} is not one of "
+                             f"{', '.join(WORKER_BACKENDS)}")
+        return env_val
+    cfg_val = _worker_command_config()
+    if cfg_val not in WORKER_BACKENDS:
+        raise ValueError(f"config.yaml supervisor.worker_command={cfg_val!r} is not one of "
+                         f"{', '.join(WORKER_BACKENDS)}")
+    return cfg_val
+
+
+def _effective_worker_cmd_override(warn: bool = False) -> str | None:
+    """NEPTUNE_WORKER_CMD, honored only against a local container endpoint
+    (integration testing) — never against a real graph."""
+    cmd_override = os.environ.get("NEPTUNE_WORKER_CMD")
+    if not cmd_override:
+        return None
+    from urllib.parse import urlparse
+    ep = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
+    host = urlparse(ep).hostname or ""
+    if host.lower() not in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}:
+        if warn:
+            print(f"[worker-loop] NEPTUNE_WORKER_CMD ignored (non-local endpoint: {host})",
+                  file=sys.stderr)
+        return None
+    return cmd_override
+
+
+def _build_worker_cmd(backend: str | None, task_id: str, prompt: str, agent: str,
+                      cli_options: str = "", override: str | None = None,
+                      model: str | None = None) -> list[str]:
+    """The child command for one anonymous task.
+
+    ``override`` is NEPTUNE_WORKER_CMD after the local-endpoint check; it
+    takes precedence and still receives the prompt as its last argument.
+
+    ``model`` is the task's memory:model (already validated by _task_model).
+    For kiro backends (kiro, kiro-v2, kiro-v3) it is passed as
+    ``--model <model>``, and any ``--model X`` / ``--model=X`` in
+    cli_options is dropped so the task model wins (kiro-cli rejects a
+    repeated --model). A bare ``--model`` consumes the next token only if
+    there is one and it is not a flag. Ignored for strands and override.
+    """
+    import shlex
+    if override:
+        return shlex.split(override) + [prompt]
+    if backend == "strands":
+        return [sys.executable, str(_STRANDS_WORKER), "--task", task_id, prompt]
+    cmd = [_KIRO_CLI, "chat", "--no-interactive", "--agent", agent]
+    opts = shlex.split(cli_options) if cli_options else []
+    if backend in _KIRO_ENGINE_FLAG:
+        cmd.extend(["--agent-engine", _KIRO_ENGINE_FLAG[backend]])
+        # The backend picks the engine; an --agent-engine already in
+        # worker_options would be passed twice, which kiro-cli rejects.
+        kept, skip = [], False
+        for o in opts:
+            if skip:
+                skip = False
+            elif o == "--agent-engine":
+                skip = True
+            elif not o.startswith("--agent-engine="):
+                kept.append(o)
+        opts = kept
+    if model:
+        kept, removed, i = [], False, 0
+        while i < len(opts):
+            if opts[i] == "--model":
+                removed = True
+                # Consume the value only if there is one: a following flag
+                # (e.g. "--model --trust-all-tools") must be kept.
+                has_value = i + 1 < len(opts) and not opts[i + 1].startswith("-")
+                i += 2 if has_value else 1
+                continue
+            if opts[i].startswith("--model="):
+                removed = True
+                i += 1
+                continue
+            kept.append(opts[i])
+            i += 1
+        if removed:
+            print(f"[worker] task model {model} overrides --model from worker options",
+                  file=sys.stderr)
+        opts = kept + ["--model", model]
+    cmd.extend(opts)
+    cmd.append(prompt)
+    return cmd
+
+# --- State ---
+_child_proc: "subprocess.Popen | None" = None
+_current_task: str | None = None
+_run_dir: Path | None = None
+_run_dir_fd: int | None = None  # .alive flock, held for the process lifetime
+_shutdown = False
+
+# Set by _dispatch_named_worker before sys.exit — main() finally reads this.
+_dispatch_result: str | None = None  # "busy" | "blocked" | "failed" | None (success)
+
+# How long a SIGTERMed child gets before SIGKILL (enforced by _wait_child).
+# A Strands worker cancels its turn (at most one stalled model read, 30 s),
+# runs the stop hook (15 s budget) and stops its MCP server; 5 s killed it
+# mid-hook and lost the episode. Must stay below the supervisor's
+# WORKER_TERM_GRACE_S, or the supervisor SIGKILLs worker-loop first and the
+# child (its own session) is orphaned.
+CHILD_TERM_GRACE_S = 60
+
+
+_term_deadline: float | None = None   # set by SIGTERM; SIGKILL after it
+
+
+def _worker_result(log_path: Path) -> dict | None:
+    """The backend's result line: the last JSON object in its output.log
+    with task_id and status (strands-worker prints one on every exit)."""
+    try:
+        with open(log_path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 65536))
+            tail = f.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    for line in reversed(tail.splitlines()):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and "task_id" in obj and "status" in obj:
+            return obj
+    return None
+
+
+def _start_redacting_pump(src, log_fd):
+    """Copy ``src`` (the child's stdout pipe) into ``log_fd`` through
+    neptune_memory.redact.LineRedactor, on a daemon thread."""
+    import threading
+    from neptune_memory.redact import LineRedactor
+
+    def pump():
+        red = LineRedactor()
+        out = log_fd.buffer if hasattr(log_fd, "buffer") else log_fd
+        try:
+            while True:
+                chunk = os.read(src.fileno(), 65536)
+                if not chunk:
+                    break
+                data = red.feed(chunk)
+                if data:
+                    out.write(data)
+                    out.flush()
+            out.write(red.flush())
+            out.flush()
+        except (OSError, ValueError):
+            pass
+        finally:
+            try:
+                src.close()
+            except OSError:
+                pass
+
+    t = threading.Thread(target=pump, name="output-redactor", daemon=True)
+    t.start()
+    return t
+
+
+class AgentConfigError(RuntimeError):
+    """The supervisor's install has no usable agent config for this worker."""
+
+
+# The install this worker-loop belongs to: <checkout>/bin/worker-loop.
+_INSTALL_DIR = Path(__file__).resolve().parent.parent
+
+
+def _stage_agent_config(agent: str, run_dir: Path, install_dir: Path | None = None,
+                        engine: str | None = None,
+                        mcp_env: dict | None = None) -> Path:
+    """Copy the install's agent config into the run dir.
+
+    Anonymous kiro workers run in a temp dir, so without this kiro-cli loads
+    the GLOBAL ~/.kiro/agents/<agent>.json, which is whatever install the last
+    bin/setup --global-agents pointed at (a stale partial copy broke every
+    worker from 09-30 to 10-06). A workspace-local config takes precedence
+    over the global one, so the worker always runs this install's MCP server
+    and hooks. Missing or unusable config raises AgentConfigError: the caller
+    fails the task loudly instead of letting kiro-cli run without our tools.
+
+    The copy is shaped for the engine: V2 silently skips a
+    workspace config that has a ``permissions`` block and loads the global
+    one instead, so the block is dropped for engine "v2". V3 needs it in a
+    fresh HOME, so other engines keep it.
+    """
+    install_dir = install_dir or _INSTALL_DIR
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", agent or ""):
+        raise AgentConfigError(f"invalid agent name {agent!r}")
+    src = install_dir / ".kiro" / "agents" / f"{agent}.json"
+    try:
+        cfg = json.loads(src.read_text())
+    except (OSError, ValueError) as e:
+        raise AgentConfigError(
+            f"agent config {src} unreadable ({e}); run bin/setup --target {install_dir}") from e
+    server = (cfg.get("mcpServers") or {}).get("neptune-memory") or {}
+    args = server.get("args") or []
+    if not args or not os.path.isfile(str(args[0])):
+        raise AgentConfigError(
+            f"agent config {src}: neptune-memory MCP server script {args[:1]} not found; "
+            f"run bin/setup --target {install_dir}")
+    if engine == "v2":
+        cfg.pop("permissions", None)
+    if mcp_env:
+        # The config env block is the only channel to the MCP server on V3 and
+        # overrides the inherited env on V2 (G3); this run's session and task.
+        server.setdefault("env", {}).update(mcp_env)
+    dst_dir = run_dir / ".kiro" / "agents"
+    dst_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    dst = dst_dir / f"{agent}.json"
+    dst.write_text(json.dumps(cfg, indent=2))
+    return dst
+
+
+
+
+def _signal_child(sig) -> None:
+    """Send ``sig`` to the child's process group (or the child)."""
+    if _child_proc and _child_proc.poll() is None:
+        try:
+            pgid = os.getpgid(_child_proc.pid)
+            if pgid == _child_proc.pid:
+                os.killpg(pgid, sig)
+            else:
+                os.kill(_child_proc.pid, sig)
+        except OSError:
+            pass
+
+
+def _wait_child() -> None:
+    """Wait for the child; after a SIGTERM, SIGKILL it once the grace ends.
+
+    The escalation lives here, not in the signal handler: the handler runs
+    on the main thread while it is blocked in Popen.wait(), which holds the
+    waitpid lock, so a wait() inside the handler can never reap the child —
+    it sat out the full grace and then "killed" an already-exited child.
+    """
+    killed_at = None
+    while True:
+        try:
+            _child_proc.wait(timeout=0.5)
+            return
+        except subprocess.TimeoutExpired:
+            now = time.monotonic()
+            if (killed_at is None and _term_deadline is not None
+                    and now >= _term_deadline):
+                _signal_child(signal.SIGKILL)
+                killed_at = now
+            elif killed_at is not None and now - killed_at > 5:
+                # Unkillable (D state): stop waiting so worker-loop can still
+                # record the outcome inside the supervisor's grace.
+                print("[worker] child did not die 5 s after SIGKILL", file=sys.stderr)
+                return
+
+
+def _handle_sigterm(sig, frame):
+    """Kill child, set shutdown flag. Loop detects and handles cleanup.
+
+    For live dispatch: poll loop sees _shutdown, sends ESC to agent, returns.
+    For headless: child is dead, wait() returns, finally block cleans up.
+    TaskUpdate is done by the finally block, not the handler — this avoids
+    the handler calling sys.exit(0) which prevented the ESC send.
+    """
+    global _shutdown, _term_deadline
+    _shutdown = True
+    if _term_deadline is None:
+        _term_deadline = time.monotonic() + CHILD_TERM_GRACE_S
+        _signal_child(signal.SIGTERM)
+
+
+# Signal handlers registered in main() after _current_task is set
+
+
+def _establish_provenance():
+    """Create worker agent node and delegation edge to local user.
+
+    Every worker a supervisor tick launches runs this at the same moment, on
+    the same Person and agent nodes. So every write is a MERGE retried on
+    Neptune's ConflictException: ActorCreate's read-then-CREATE and an
+    unretried edge MERGE crashed workers and left duplicate Person nodes.
+    """
+    from neptune_memory.graph import (_current_login, _ensure_agent_node,
+                                      _ensure_person_node)
+    if _current_login() is None:
+        # Same Person as before this used _ensure_person_node: getpass also
+        # falls back to the passwd entry when USER is unset (cron, containers).
+        os.environ["NEPTUNE_MEMORY_USER_LOGIN"] = getpass.getuser()
+    person_id = _ensure_person_node()
+    agent_id = _ensure_agent_node()
+    if not person_id:
+        return  # no user identity: no delegation edge (graph.py warns once)
+    _query(
+        f"MATCH (a {{id: $aid}}), (p {{id: $pid}}) "
+        f"MERGE (a)-[:`{PROV_ACTED_ON_BEHALF}`]->(p)",
+        {"aid": agent_id, "pid": person_id},
+        retry_on_conflict=True)
+
+
+# _is_task_terminal imported from neptune_memory.live_dispatch
+
+
+MAX_ATTEMPTS = 3
+
+_run_session_id: str | None = None  # anonymous run's session (set by execute_task)
+# A backend error the agent host itself labels retryable. The host prints the
+# classification it already made, so retryability is EVIDENCE on disk, not an
+# inference from an exit code — which is the only reason retrying here is safe.
+_TRANSIENT_CRASH_MARKERS = (
+    '"retryErrorType":"TRANSIENT"',
+    '"retryErrorType": "TRANSIENT"',
+)
+
+#: The host's error envelope, required on the SAME line as the marker above.
+#:
+#: output.log is the child's MERGED stdout+stderr, so the agent's own free-form
+#: output shares the stream with the host's verdict. A bare substring match
+#: anywhere in the tail therefore is not evidence: a task that merely QUOTES a
+#: backend error — an entirely ordinary thing for a worker reasoning about
+#: worker logs, including one investigating this very bug — and then exits
+#: nonzero for an unrelated deterministic reason would be retried three times,
+#: the exact "turn one wasted worker into three" outcome the narrowness is
+#: supposed to prevent (AutoSDE).
+#:
+#: The host wraps its classification in a JSON-RPC error envelope, e.g.
+#: "... (code -32000): {"errorType":"ClientNetworkError","retryErrorType":"TRANSIENT"}".
+#: Requiring the envelope on the same line, within the final lines where the
+#: host writes its verdict, is a much tighter bound. It is still a heuristic on
+#: a merged stream, not a separate channel; a host that emitted its verdict on
+#: its own fd would make this exact.
+_TRANSIENT_ENVELOPE = "(code -"
+
+#: How many trailing non-empty lines may carry the verdict. The host writes it
+#: last; anything earlier is the agent's output, not the host's.
+_TRANSIENT_TAIL_LINES = 5
+
+#: How much of the attempt's log tail to search for a marker. The host writes
+#: its classification as the last line, so the tail is where it is; reading
+#: more only costs memory on a long-running worker's multi-MB log.
+_TRANSIENT_TAIL_BYTES = 4000
+
+#: "This attempt's starting offset could not be determined." Used when stat()
+#: on the log fails, and it must fail CLOSED: with a real offset unknown, the
+#: only safe answer is that the host's verdict cannot be attributed to THIS
+#: attempt, because the log carries every earlier attempt's output too.
+_UNKNOWN_LOG_OFFSET = -1
+
+
+def _transient_verdict_in(tail: str) -> bool:
+    """True when the host's own retryable verdict is in this log tail.
+
+    A line qualifies only if it carries BOTH a retryability marker and the
+    host's error envelope, and only within the last _TRANSIENT_TAIL_LINES
+    non-empty lines. See _TRANSIENT_ENVELOPE for why a bare substring
+    anywhere in the tail is not evidence on a merged stdout+stderr stream.
+    """
+    lines = [ln for ln in tail.splitlines() if ln.strip()]
+    for ln in lines[-_TRANSIENT_TAIL_LINES:]:
+        if _TRANSIENT_ENVELOPE in ln and any(m in ln for m in _TRANSIENT_CRASH_MARKERS):
+            return True
+    return False
+
+
+def _crash_was_transient(log_path, since: int = 0) -> bool:
+    """Did the child die from an error its own host called retryable?
+
+    A nonzero exit was treated as permanent and terminally blocked the task
+    with zero retries. That is right for a deterministic failure and wrong for
+    a transient one: a dropped backend connection blocked a Phase 3 task after
+    15.7 minutes of real work, and because the DAG was a linear chain, one
+    blocked task halted every task behind it (f-BUG-3). The agent host had
+    already classified that error TRANSIENT in its own output.
+
+    ``since`` is the log offset this attempt began at, because the log is
+    appended across attempts and an earlier attempt's label must not decide
+    this one.
+
+    Deliberately narrow: only an explicit retryable label counts, and only
+    inside the host's own error envelope on one of the final lines. Matching
+    on "network" or "error" — or on the bare label anywhere in this merged
+    stdout+stderr stream — would retry deterministic failures three times and
+    turn one wasted worker into three.
+    """
+    try:
+        if not log_path or not log_path.exists():
+            return False
+        if since == _UNKNOWN_LOG_OFFSET:
+            # Fail closed: where this attempt's output starts is unknown, so
+            # any marker found could belong to an earlier attempt. Declining
+            # costs one retry that might have been legitimate; guessing
+            # retries a deterministic failure MAX_ATTEMPTS times.
+            return False
+        # Bounded tail, binary mode, matching _worker_result. Two reasons not
+        # to read-then-slice: the log of the 15.7-minute worker this helper
+        # exists for can be many MB, and `since` is a BYTE offset
+        # (log_path.stat().st_size), which is not a valid seek cookie for a
+        # text-mode stream. Decoding after the seek with "replace" absorbs a
+        # multi-byte character split at the offset.
+        with open(log_path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(since, size - _TRANSIENT_TAIL_BYTES))
+            tail = fh.read().decode("utf-8", "replace")
+    except OSError:
+        # Only an I/O failure means "cannot tell" — an unreadable or vanished
+        # log. Deliberately NOT `except Exception`: that swallowed a NameError
+        # in this very function into a silent `False`, i.e. into "the crash was
+        # permanent", which is the wrong answer and the hardest kind to notice.
+        return False
+    return _transient_verdict_in(tail)
+
+
+
+def _finalize_task(task_id: str, run_session: str | None) -> bool:
+    """Post-execution finalization: check status, expand frontier, log.
+
+    ``run_session`` is the session of the run that completed the task
+    (anonymous: the run session from --session; named: the agent's own
+    session). Frontier submits are recorded against it (design 3c "who the
+    hop is"); worker-loop never mints or uses a session of its own.
+
+    Returns True if the task failed/blocked (caller should exit 1).
+    Shared by live dispatch and headless execution paths.
+    """
+    failed = False
+    try:
+        info = json.loads(TaskGet(task_id=task_id, brief=True))
+        status = (info.get("task") or {}).get("status", "")
+        if status in ("blocked", "failed"):
+            failed = True
+        elif status == "done":
+            try:
+                from neptune_memory.server import _expand_frontier
+                from neptune_memory.graph import _resolve_id
+                from neptune_memory import session_identity as _si
+                _sub = (_resolve_id(_si.to_iri(run_session))
+                        if _si.valid_session_id(run_session) else None)
+                submitted = _expand_frontier(task_id, _sub)
+                if submitted:
+                    short_ids = [s.split("/")[-1] for s in submitted]
+                    print(f"[worker] frontier: submitted {len(submitted)} "
+                          f"dependents: {short_ids}")
+            except Exception as fe:
+                print(f"[worker] frontier expansion failed (non-fatal): {fe}",
+                      file=sys.stderr)
+        else:
+            # Non-terminal (active, backlog) after execution = agent didn't
+            # call TaskUpdate. Treat as failure — don't silently succeed.
+            print(f"[worker] WARNING: task still {status} after execution "
+                  f"— agent did not mark terminal", file=sys.stderr)
+            try:
+                TaskUpdate(task_id=task_id, status="blocked",
+                           outcome=f"Agent exited without completing task "
+                                   f"(status was '{status}')")
+            except Exception as ue:
+                print(f"[worker] WARNING: could not transition task to blocked: {ue}",
+                      file=sys.stderr)
+            failed = True
+        print(f"[worker] final status={status}: {task_id}")
+    except Exception as e:
+        print(f"[worker] finalization error: {e}", file=sys.stderr)
+        failed = True  # can't confirm terminal — treat as failure
+    return failed
+
+
+# Structured log for compliance monitoring. NEPTUNE_MEMORY_WORKER_METRICS
+# overrides the path so tests stay out of the production log (F8).
+_WORKER_METRICS_LOG = Path(os.environ.get(
+    "NEPTUNE_MEMORY_WORKER_METRICS",
+    str(Path.home() / ".local" / "share" / "neptune-memory" / "worker-metrics.jsonl")))
+
+
+def _log_metric(event: str, task_id: str, **kwargs):
+    """Append a structured JSON line to the shared metrics log. Atomic via O_APPEND."""
+    entry = {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "event": event,
+        "task_id": task_id.split("/")[-1] if "/" in task_id else task_id,
+        "pid": os.getpid(),
+        **kwargs,
+    }
+    line = json.dumps(entry, separators=(",", ":")) + "\n"
+    try:
+        fd = os.open(str(_WORKER_METRICS_LOG), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        os.write(fd, line.encode())
+        os.close(fd)
+    except OSError:
+        pass
+
+
+
+
+
+
+# Every retry runs after an attempt that may already have changed the world:
+# graph writes, commits, CR revisions, Slack/CR comments. None of the create
+# tools dedupe, so a retry that starts from scratch duplicates all of it - up
+# to MAX_ATTEMPTS times. A transient-crash retry (f-BUG-3) is the sharp case:
+# the attempt died mid-work, e.g. 15.7 minutes into a Phase 3 extraction.
+_RETRY_RESUME_BLOCK = (
+    "RESUME, DO NOT REDO — an earlier attempt may already have done part of "
+    "this task. Before creating or posting ANYTHING, look for what it left:\n"
+    "  - Graph: search this task's scope for entities it would create "
+    "(GraphSearch / ScopeGetIssues / TaskGet children); reuse or update them, "
+    "never create a second copy\n"
+    "  - Git: git status / git log in any repo the task names; do not "
+    "re-commit work that is already committed\n"
+    "  - Code reviews: if a CR already exists for this work, update it "
+    "(cr -r CR-ID), do not open a new one\n"
+    "  - Messages and comments (Slack, CR, ticket): check the thread for one "
+    "you already posted; do not post it again\n"
+    "Then do only the work that is missing.\n\n"
+)
+
+
+def _build_prompt(task_id: str, attempt: int, after_crash: bool = False) -> str:
+    """Build the agent prompt. Only passes task_id — agent reads details via TaskGet.
+
+    The worker reads its task via TaskGet(task_id, mode="work"): description,
+    scope-chain constraints and children, without the scope's decisions.
+    Inlining the description here would exceed ARG_MAX on large tasks (procedure bodies can be
+    25KB+, constraints add another 30KB+).
+
+    `after_crash` is True when the previous attempt died on a transient error
+    rather than exiting without a terminal status, so the prompt says so.
+    """
+    if attempt == 1:
+        return (
+            f"Execute task {task_id}.\n\n"
+            f"Read your task: TaskGet(task_id='{task_id}', mode='work')\n"
+            f"Follow the instructions in the task description.\n\n"
+            f"PRECONDITION CHECK — before starting work, verify:\n"
+            f"  - Any repos or workspaces referenced in the task exist at the specified paths\n"
+            f"  - Any tools the task requires are available\n"
+            f"  If a resource is missing, BLOCK immediately with the missing path/tool.\n"
+            f"  Do NOT substitute a different repo or create a stand-in.\n\n"
+            f"COMPLETION CONTRACT — you MUST call exactly ONE of these before exiting:\n"
+            f"  TaskUpdate(task_id='{task_id}', status='done', outcome='what you did')\n"
+            f"  TaskUpdate(task_id='{task_id}', status='blocked', outcome='why you cannot proceed')\n"
+            f"  TaskUpdate(task_id='{task_id}', status='failed', outcome='why this is impossible')\n\n"
+            f"If you do not call one of these, you will be restarted."
+        )
+    else:
+        why = (
+            "The previous attempt crashed partway through on a transient backend "
+            "error, so it may have stopped in the middle of a write. "
+            if after_crash else
+            "You were previously launched to execute this task but exited without "
+            "placing it in a terminal state. "
+        )
+        return (
+            f"RETRY (attempt {attempt}/{MAX_ATTEMPTS}) — task {task_id} is NOT complete.\n\n"
+            f"{why}The task is still active.\n\n"
+            f"Read your task: TaskGet(task_id='{task_id}', mode='work')\n\n"
+            f"{_RETRY_RESUME_BLOCK}"
+            f"PRECONDITION CHECK — before starting work, verify:\n"
+            f"  - Any repos or workspaces referenced in the task exist at the specified paths\n"
+            f"  - Any tools the task requires are available\n"
+            f"  If a resource is missing, BLOCK immediately with the missing path/tool.\n"
+            f"  Do NOT substitute a different repo or create a stand-in.\n\n"
+            f"You MUST do ONE of these NOW:\n"
+            f"  1. Complete the work, then: TaskUpdate(task_id='{task_id}', status='done', outcome='summary')\n"
+            f"  2. If you cannot proceed: TaskUpdate(task_id='{task_id}', status='blocked', outcome='reason')\n"
+            f"  3. If impossible: TaskUpdate(task_id='{task_id}', status='failed', outcome='reason')\n\n"
+            f"Pick one. Do it. No other option exists."
+        )
+
+
+# ---------------------------------------------------------------------------
+# Live agent dispatch (tmux paste + graph poll)
+
+# Live agent dispatch — extracted to neptune_memory/live_dispatch.py
+from neptune_memory.live_dispatch import (
+    _execute_live, _swap_back, _is_task_terminal,
+    StagingInfo, PaneStatus,
+)
+
+# Named worker support (v3 design)
+# ---------------------------------------------------------------------------
+import fcntl
+import socket as _socket
+
+# Mutable — set by main() when a named worker is detected
+_named_worker_label: str | None = None
+_named_worker_start_time: float = 0.0  # lifecycle telemetry for named workers
+_named_worker_entry: dict | None = None
+
+
+def _derive_agent_iri(label: str) -> str:
+    """Compute default agent IRI: urn:neptune-memory:{user}:{hostname}:{label}."""
+    user = getpass.getuser()
+    host = _socket.gethostname().lower()
+    return f"urn:neptune-memory:{user}:{host}:{label}"
+
+
+def _lookup_named_worker(assigned_iri: str) -> tuple:
+    """Find workspace.json entry matching an agent IRI.
+
+    Returns (label, entry) or (None, None).
+    Acquires shared flock for the read. Does NOT modify workspace.json.
+    """
+    ws_path = Path.home() / ".neptune-memory" / "workspace.json"
+    if not ws_path.exists():
+        return None, None
+    lock_path = Path(str(ws_path) + ".lock")
+    with open(lock_path, 'a') as lf:
+        fcntl.flock(lf, fcntl.LOCK_SH)
+        ws = json.loads(ws_path.read_text())
+    for entry in ws.get("windows", []):
+        entry_iri = entry.get("agent_iri") or _derive_agent_iri(entry.get("label", ""))
+        # Match both full IRI and short form (actor/AG-xxx).
+        # TaskGet returns full IRI; workspace.json stores short form.
+        # Suffix match requires actor/ prefix to prevent cross-graph collision.
+        if entry_iri == assigned_iri or \
+           (entry_iri.startswith("actor/") and assigned_iri.endswith("/" + entry_iri)) or \
+           (assigned_iri.startswith("actor/") and entry_iri.endswith("/" + assigned_iri)):
+            return entry.get("label"), entry
+    return None, None
+
+
+def _resolve_assignment(assigned_iri, assigned_name) -> tuple:
+    """Decide how a task is dispatched from its memory:assigned_to edge.
+
+    Returns (label, entry, unresolved):
+      - no assignee            -> (None, None, None): anonymous worker
+      - assignee resolves      -> (label, entry, None): named dispatch
+      - assignee does not      -> (None, None, outcome): block, spawn nothing
+
+    Matching is by IRI only. There is no name-based fallback: a schema:name
+    compared against agent_iri / the derived urn can never identify an
+    actor/AG-* assignee.
+    """
+    if not assigned_iri:
+        return None, None, None
+    label, entry = _lookup_named_worker(assigned_iri)
+    if label and entry:
+        return label, entry, None
+    who = f"{assigned_iri} ({assigned_name or 'no schema:name'})"
+    return None, None, (f"Assigned agent {who} not found in workspace.json - "
+                        f"no agent_iri match; not dispatched")
+
+
+def _require_update_ok(result, what: str) -> None:
+    """Raise if a TaskUpdate result reports an error.
+
+    TaskUpdate returns a JSON string; a rejected change comes back as
+    {"error": ...} instead of an exception. An unparseable result is
+    treated as a failure too.
+    """
+    try:
+        parsed = json.loads(result) if isinstance(result, str) else result
+    except (TypeError, ValueError):
+        raise RuntimeError(f"could not {what}: unparseable TaskUpdate result {result!r}")
+    if isinstance(parsed, dict) and parsed.get("error"):
+        detail = parsed.get("message") or parsed["error"]
+        raise RuntimeError(f"could not {what}: {detail}")
+
+
+def _validate_project_dir(directory: str) -> str:
+    """Validate and resolve a project directory from workspace.json.
+
+    Returns the resolved absolute path.
+    Raises ValueError on any safety check failure.
+    """
+    if not directory or not directory.strip():
+        raise ValueError("Project directory is empty or missing")
+    project_dir = os.path.realpath(os.path.expanduser(directory))
+    home = os.path.realpath(os.path.expanduser("~"))
+    if not os.path.isdir(project_dir):
+        raise ValueError(f"Project dir does not exist: {project_dir}")
+    if not (project_dir == home or project_dir.startswith(home + os.sep)):
+        raise ValueError(f"Project dir not under HOME: {project_dir}")
+    return project_dir
+
+
+def _task_model(task_data: dict) -> str | None:
+    """Return the task's memory:model, or None to use kiro-cli's default.
+
+    The value is graph data headed into argv, so re-validate it here even
+    though TaskCreate validates on write (tasks can be edited via raw Cypher).
+    """
+    model = (task_data or {}).get("memory:model")
+    if not model:
+        return None
+    if isinstance(model, list):
+        model = model[0] if model else None
+    if not isinstance(model, str) or not re.fullmatch(r"^[a-zA-Z0-9][a-zA-Z0-9/_.:-]{0,127}$", model):
+        print(f"[worker] WARNING: ignoring invalid task model {model!r}", file=sys.stderr)
+        return None
+    return model
+
+
+def _stop_hook_agent(agent: str, install_dir: Path | None = None) -> str:
+    """The agent state folder, <run>/neptune-memory-state/<this>/, that the
+    Stop of `agent` reads its prompt from. The worker passes the CLI no
+    NEPTUNE_MEMORY_AGENT (F5), so a Stop uses "default" unless its own hook
+    command sets one: bin/setup puts NEPTUNE_MEMORY_AGENT=<role> in front of
+    each hook command of a role. An unreadable config, or a value that is not
+    one path segment, gives "default", as session_identity.agent_segment
+    does. Both hook shapes are read: setup writes the map
+    {"stop": [{"command": …}]}, and kiro-cli or an agent manager may re-render it as the list
+    [{"trigger": "stop", "action": {"command": …}}] (bin/setup
+    _hooks_by_event)."""
+    from neptune_memory import session_identity as _si
+    install_dir = install_dir or _INSTALL_DIR
+    try:
+        cfg = json.loads((install_dir / ".kiro" / "agents" / f"{agent}.json").read_text())
+        hooks = cfg.get("hooks") or {}
+        if isinstance(hooks, list):
+            # As _hooks_by_event reads them: action.command, else command.
+            commands = [((h.get("action") if isinstance(h.get("action"), dict) else {})
+                         .get("command") or h.get("command")) for h in hooks
+                        if isinstance(h, dict) and h.get("trigger") == "stop"]
+        else:
+            commands = [h.get("command") for h in hooks.get("stop") or []]
+        for command in commands:
+            for word in shlex.split(command or ""):
+                name, eq, value = word.partition("=")
+                if not eq:
+                    break  # past the VAR=value words in front of the command
+                if name == "NEPTUNE_MEMORY_AGENT":
+                    return value if _si.valid_agent_segment(value) else "default"
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    return "default"
+
+
+def _save_worker_prompt(run_dir: Path, agent: str, prompt: str, task_id: str,
+                        install_dir: Path | None = None) -> Path:
+    """Save the prompt for the stop hook of the kiro-cli this worker runs, in
+    run_dir's state folder that agent's Stop reads (USI layout;
+    _stop_hook_agent names the agent folder). That kiro-cli names its session
+    itself (a headless run gets no --resume-id, see execute_task), so the
+    prompt goes in the folder-wide file (prompt_file.LEGACY_NAME) with the
+    task id: a Stop that has a session of its own takes that file only for
+    its task (NEPTUNE_TASK_ID, which the worker sets for kiro-cli; hooks/stop
+    _worker_prompt). Returns the folder. Raises OSError."""
+    from neptune_memory import prompt_file
+    from neptune_memory import session_identity as _si
+    hook_dir = _si.state_dir(run_dir) / _stop_hook_agent(agent, install_dir)
+    hook_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    prompt_file.save(str(hook_dir / prompt_file.LEGACY_NAME), {
+        "prompt": prompt, "task_id": task_id,
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+    return hook_dir
+
+
+def execute_task(task_id: str, agent: str, cli_options: str = "", task_data: dict = None,
+                 session_id: str | None = None):
+    """Spawn kiro-cli to execute the task. Retries up to MAX_ATTEMPTS if agent doesn't complete.
+
+    Workers run without a timeout — they execute until the agent marks the task
+    terminal (done/blocked/failed), or until cancelled via TaskCancel (SIGTERM).
+    The orchestrator's responsibility is right-sized decomposition; the system's
+    responsibility is dispatch, not enforcement of duration.
+    """
+    global _child_proc, _dispatch_result, _run_session_id
+
+    if task_data is None:
+        info = json.loads(TaskGet(task_id=task_id, mode="brief"))
+        task_data = info.get("task") or {}
+
+    # Named worker: compute log path + symlink once (before retry loop)
+    _nw_log_path = None
+    _nw_worker_cwd = None
+    if _named_worker_entry:
+        named_dir = _validate_project_dir(_named_worker_entry.get("directory", _named_worker_entry.get("dir", "")))
+        try:
+            log_dir = Path(named_dir) / ".worker-logs"
+            log_dir.mkdir(mode=0o700, exist_ok=True)
+            log_dir.chmod(0o700)  # mkdir mode ignored on existing dirs
+            task_short = task_id.split("/")[-1]
+            ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+            _nw_log_path = log_dir / f"{task_short}_{ts}.log"
+            symlink_path = Path(named_dir) / ".worker-output.log"
+            tmp_link = Path(named_dir) / f".worker-output.log.{os.getpid()}"
+            try:
+                tmp_link.unlink(missing_ok=True)
+                tmp_link.symlink_to(_nw_log_path)
+                tmp_link.rename(symlink_path)
+            except OSError:
+                try:
+                    tmp_link.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        except OSError as e:
+            # Log dir creation failed — fall back to unnamed log path
+            print(f"[worker] WARNING: .worker-logs setup failed: {e} — using run dir", file=sys.stderr)
+            _nw_log_path = None
+        _nw_worker_cwd = named_dir
+        # Purge old logs: 7-day TTL, keep at most 200
+        if _nw_log_path:
+            try:
+                entries = []
+                for f in log_dir.iterdir():
+                    try:
+                        if f.is_file():
+                            entries.append((f, f.stat().st_mtime))
+                    except OSError:
+                        continue
+                entries.sort(key=lambda e: e[1])
+                cutoff = time.time() - 7 * 86400
+                for i, (f, mtime) in enumerate(entries):
+                    if mtime < cutoff or i < len(entries) - 200:
+                        try:
+                            f.unlink()
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+
+    # Session identity (USI v10 design 3a/3c). The supervisor's Claim
+    # transaction mints the session and writes Session isPartOf Task in one
+    # Cypher request (TaskDAGProv_v2 SupClaimP, RunDiscoverable).
+    # worker-loop receives the minted id via --session and writes it to the
+    # run dir (never the env); it never mints (the supervisor carries
+    # data, never attributed). No --session: the task is BLOCKED, never a
+    # second mint — Claim already linked a session, and a second one would
+    # break one-session-per-run.
+    from neptune_memory import session_identity as _si
+    if _nw_worker_cwd:
+        _worker_session = None   # unreachable legacy headless-named path: never mint
+    else:
+        if not _si.valid_session_id(session_id):
+            print(f"[worker] no run session from the launcher (--session {session_id!r}); "
+                  f"not running {task_id}", file=sys.stderr)
+            TaskUpdate(task_id=task_id, status="blocked",
+                       outcome=MISSING_SESSION_OUTCOME)
+            _dispatch_result = "blocked"
+            return
+        _worker_session = _si.to_iri(session_id)
+        _run_session_id = _worker_session  # the run's session, for the frontier hop
+        try:
+            _si.write_session_file(_run_dir, _worker_session)
+        except ValueError as e:   # malformed id: a contract violation, permanent
+            print(f"[worker] invalid session for the run dir: {e}", file=sys.stderr)
+            TaskUpdate(task_id=task_id, status="failed",
+                       outcome=f"Worker session file unwritable: {e}")
+            _dispatch_result = "failed"
+            return
+        except OSError as e:      # unsafe path or I/O: retryable (AutoSDE r9)
+            print(f"[worker] cannot write session file: {e}", file=sys.stderr)
+            TaskUpdate(task_id=task_id, status="blocked",
+                       outcome=f"Worker session file unwritable: {e}")
+            _dispatch_result = "blocked"
+            return
+
+    _worker_start_time = time.time()
+    _telem("WorkerStart", task_id=task_id.split("/")[-1])
+    _worker_end_emitted = False
+
+    _prev_pump = None   # the last attempt's output pump (see the retry check)
+    # Whether the previous attempt died mid-work on a transient error (and
+    # so may have left partial writes behind), as opposed to exiting cleanly
+    # without a terminal status. Selects the retry prompt's wording.
+    _prev_attempt_crashed = False
+
+    # wrap the attempt loop in try/finally so WorkerEnd fires
+    # even if an unexpected exception escapes the loop body (PC#4 balance).
+    try:
+      for attempt in range(1, MAX_ATTEMPTS + 1):
+        if _shutdown:
+            print(f"[worker] shutdown requested — skipping attempt {attempt}",
+                  file=sys.stderr)
+            # emit balanced WorkerEnd on shutdown (WorkerStart already fired)
+            _telem("WorkerEnd", duration_ms=int((time.time() - _worker_start_time) * 1000),
+                   task_id=task_id.split("/")[-1], outcome="shutdown")
+            _worker_end_emitted = True
+            return
+        if _is_task_terminal(task_id):
+            # emit balanced WorkerEnd on early terminal detection
+            _telem("WorkerEnd", duration_ms=int((time.time() - _worker_start_time) * 1000),
+                   task_id=task_id.split("/")[-1], outcome="already_terminal")
+            _worker_end_emitted = True
+            return  # Already done/blocked/failed — nothing more to do
+
+        # A process from the previous attempt may still hold that attempt's
+        # output pipe (its pump is still attached to output.log). Starting
+        # another attempt would interleave two streams into one log: wait a
+        # while, then stop retrying instead.
+        if _prev_pump is not None and _prev_pump.is_alive():
+            _prev_pump.join(timeout=30)
+            if _prev_pump.is_alive():
+                print(f"[worker] previous attempt's output is still attached; not retrying: "
+                      f"{task_id}", file=sys.stderr)
+                try:
+                    TaskUpdate(task_id=task_id, status="blocked",
+                               outcome="A process from the previous attempt is still running "
+                                       "(it holds the output pipe); not retrying")
+                except Exception:
+                    pass
+                break
+        prompt = _build_prompt(task_id, attempt,
+                               after_crash=_prev_attempt_crashed)
+        _prev_attempt_crashed = False
+        _log_metric("attempt_start", task_id, attempt=attempt, agent=agent)
+
+        # Save the prompt where this agent's Stop reads it
+        _save_worker_prompt(_run_dir, agent, prompt, task_id)
+
+        # Allow command override for integration testing (local endpoint only).
+        # Security: NEPTUNE_WORKER_CMD is only honored against local containers
+        # to prevent arbitrary command execution in production.
+        cmd_override = _effective_worker_cmd_override(warn=True)
+        # Note: --resume-id is NOT passed for headless workers.
+        # kiro-cli --no-interactive silently ignores --resume-id.
+        # Every headless dispatch is a cold start. Session continuity for named
+        # workers requires the interactive staging path (live dispatch).
+
+        # Feature flag: worker_command — NM_WORKER_COMMAND env,
+        # else config.yaml supervisor.worker_command; default kiro (dark launch).
+        # The override bypasses backend selection entirely (resolved lazily).
+        backend = None if cmd_override else _worker_backend()
+        cmd = _build_worker_cmd(backend, task_id, prompt, agent,
+                                cli_options, override=cmd_override,
+                                model=_task_model(task_data))
+        if backend and backend.startswith("kiro") and not _nw_worker_cwd:
+            # Anonymous kiro worker: run this install's agent config, never
+            # the global one. Fail loudly if it is missing.
+            try:
+                _engine = None
+                for _i, _a in enumerate(cmd):
+                    if _a == "--agent-engine" and _i + 1 < len(cmd):
+                        _engine = cmd[_i + 1]
+                    elif _a.startswith("--agent-engine="):
+                        _engine = _a.split("=", 1)[1]
+                _staged = _stage_agent_config(
+                    agent, _run_dir, engine=_engine,
+                    mcp_env={"NEPTUNE_TASK_ID": task_id})  # no session
+                print(f"[worker] agent config: {_staged} (engine {_engine or 'kiro-cli default'})",
+                      file=sys.stderr)
+            except AgentConfigError as e:
+                print(f"[worker] {e}", file=sys.stderr)
+                TaskUpdate(task_id=task_id, status="failed",
+                           outcome=f"Worker agent config unusable: {e}")
+                _dispatch_result = "failed"
+                return
+
+        env = {**os.environ, "NEPTUNE_TASK_ID": task_id, "NEPTUNE_WORKER_MODE": "1"}
+        env.pop("NEPTUNE_MEMORY_AGENT", None)  # F5: never a session/path key here
+        if backend and backend.startswith("kiro"):
+            # Unconditional, not setdefault: an inherited name (e.g. a shell
+            # left from a strands session) must never stamp kiro's captures
+            # with another backend's identity (worker contract C7, CR r3p4).
+            # strands-worker sets its own name for its hooks and MCP server.
+            env["NEPTUNE_MEMORY_AGENT_NAME"] = "worker"
+        # USI 3a: one session per worker run (minted in the claim transaction);
+        # retries inside this run share it. It
+        # reaches the worker only through {run_dir}/neptune-memory-state/
+        # session-id, written above; the child env carries none.
+        # Keep TMUX vars so hooks CAN post, but NEPTUNE_WORKER_MODE + NEPTUNE_TASK_TITLE
+        # let the hook organize worker posts into a dedicated thread
+        env["NEPTUNE_TASK_TITLE"] = task_data.get("title", task_id.split("/")[-1])
+
+        # Propagate task scope(s) so hooks can discover scope without graph queries.
+        # Scope is resolved via the dcterms:isPartOf edge (the
+        # denormalized memory:scope_id property is no longer written).
+        # Multi-homed tasks may have multiple scope edges — propagate all.
+        _task_scopes = []
+        try:
+            from neptune_memory.graph import _query_read
+            from neptune_memory.vocab import DCTERMS_IS_PART_OF, MEMORY_SCOPE_ID
+            _rows = _query_read(
+                f"MATCH (t {{id: $tid}})-[:`{DCTERMS_IS_PART_OF}`]->(sc) "
+                f"WHERE sc.id CONTAINS '/scope/' "
+                f"RETURN sc.id AS scid",
+                {"tid": task_id})
+            _task_scopes = [r["scid"] for r in _rows if r.get("scid")]
+        except Exception as _scope_err:
+            print(f"[worker] WARNING: scope edge query failed for {task_id}: {_scope_err}", file=sys.stderr)
+        # Fallback: read legacy denormalized property for pre-upgrade tasks.
+        # task_data comes from TaskGet brief, which omits it, so read it here.
+        if not _task_scopes:
+            try:
+                _lrows = _query_read(
+                    "MATCH (t {id: $tid}) RETURN t.`" + MEMORY_SCOPE_ID + "` AS sid",
+                    {"tid": task_id})
+                _legacy = _lrows[0].get("sid") if _lrows else None
+            except Exception as _legacy_err:
+                _legacy = None
+                print(f"[worker] WARNING: legacy scope_id read failed for {task_id}: {_legacy_err}", file=sys.stderr)
+            if _legacy:
+                _task_scopes = [_legacy]
+        if _task_scopes:
+            # Use the first scope as NEPTUNE_MEMORY_SCOPE_ID — downstream
+            # consumers (capture, preflight) expect a single scope IRI.
+            # Multi-homed tasks log all scopes for diagnostics.
+            env["NEPTUNE_MEMORY_SCOPE_ID"] = _task_scopes[0]
+            if len(_task_scopes) > 1:
+                print(f"[worker] task {task_id} has {len(_task_scopes)} scopes: "
+                      f"{_task_scopes} — using first for env var", file=sys.stderr)
+        else:
+            print(f"[worker] WARNING: task {task_id} has no scope — "
+                  f"NEPTUNE_MEMORY_SCOPE_ID not set", file=sys.stderr)
+
+        # Capture stdout+stderr to output.log for observability
+        # worker_cwd follows named worker regardless of log-path fallback
+        if _nw_worker_cwd:
+            worker_cwd = _nw_worker_cwd
+        else:
+            worker_cwd = str(_run_dir)
+        log_path = _nw_log_path if _nw_log_path else _run_dir / "output.log"
+        log_mode = "w" if attempt == 1 else "a"
+        log_fd = open(log_path, log_mode)
+        if attempt > 1:
+            log_fd.write(f"\n\n{'='*60}\n[worker] RETRY attempt {attempt}/{MAX_ATTEMPTS}\n{'='*60}\n\n")
+        start_time = time.time()
+
+        # Every byte the backend (and its MCP server, which shares the
+        # stream) writes goes through the redactor before output.log, which
+        # outlives the run in crash dirs and CI log uploads.
+        log_fd.flush()
+        # Where THIS attempt's output begins. The log is appended across
+        # attempts, so a tail read would still see attempt 1's TRANSIENT
+        # label and could retry a later deterministic crash on the strength
+        # of an error that is no longer happening.
+        #
+        # A stat() failure must fail CLOSED, not open. Defaulting to 0 would
+        # hand _crash_was_transient the whole log, letting a PREVIOUS
+        # attempt's label decide this crash -- the exact contamination the
+        # offset exists to prevent. The tail bound does not save it: the
+        # trailing window is read regardless, so on a short second attempt
+        # the earlier marker falls inside it (AutoSDE). _UNKNOWN_LOG_OFFSET
+        # makes the classification decline instead of guessing.
+        try:
+            _attempt_log_offset = log_path.stat().st_size
+        except OSError:
+            _attempt_log_offset = _UNKNOWN_LOG_OFFSET
+        if _shutdown:   # SIGTERM while preparing the attempt: do not start it
+            log_fd.close()
+            _telem("WorkerEnd", duration_ms=int((time.time() - _worker_start_time) * 1000),
+                   task_id=task_id.split("/")[-1], outcome="shutdown")
+            _worker_end_emitted = True
+            break
+        _child_proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                       start_new_session=True,
+                                       cwd=worker_cwd, env=env)
+        _pump = _start_redacting_pump(_child_proc.stdout, log_fd)
+        # A SIGTERM between the check above and the assignment found no child
+        # to signal; deliver it now so the child still gets its graceful stop.
+        if _term_deadline is not None:
+            _signal_child(signal.SIGTERM)
+
+        try:
+            _wait_child()  # No timeout — workers run until done or TaskCancel (SIGTERM)
+            # An unkillable child (D state) is left unreaped: record -9 (it
+            # was SIGKILLed) rather than None in the crash check and outcome.
+            child_rc = _child_proc.returncode if _child_proc.returncode is not None else -9
+            if child_rc != 0 and not _is_task_terminal(task_id):
+                if _child_proc.returncode is None:
+                    outcome_msg = "Worker did not exit 5 s after SIGKILL (unkillable)"
+                elif _shutdown:
+                    outcome_msg = "Worker killed by supervisor (SIGTERM)"
+                else:
+                    outcome_msg = f"Worker process exited with code {_child_proc.returncode}"
+                _log_metric("attempt_crash", task_id, attempt=attempt,
+                            exit_code=child_rc, duration_s=round(time.time() - start_time, 1))
+                # A crash the host labelled TRANSIENT is not a verdict on the
+                # task. Retry it rather than blocking — but only on a real
+                # crash with attempts left: an unkillable child must not be
+                # respawned, and a supervisor SIGTERM is a graceful stop whose
+                # retry would fight the shutdown it is part of (f-BUG-3).
+                #
+                # Drain the pump first. _wait_child() returns when the child
+                # exits, but the classification we are about to read is the
+                # LAST line it wrote and may still be in the pipe — reading
+                # ahead of the pump would miss it and block a retryable task.
+                # The join in `finally` then returns immediately.
+                try:
+                    _pump.join(timeout=3)
+                except Exception:
+                    pass
+                _transient = (not _shutdown
+                              and _child_proc.returncode is not None
+                              and _crash_was_transient(log_path,
+                                                       _attempt_log_offset))
+                if _transient and attempt < MAX_ATTEMPTS:
+                    _log_metric("attempt_crash_transient", task_id,
+                                attempt=attempt, exit_code=child_rc)
+                    print(f"[worker] child exited {child_rc} on an error its "
+                          f"host labelled TRANSIENT — retrying "
+                          f"({attempt}/{MAX_ATTEMPTS}): {task_id}")
+                    # No WorkerEnd: the loop continues, and WorkerEnd fires
+                    # once at true termination.
+                    _prev_attempt_crashed = True
+                    continue
+                if _transient:
+                    # Exhausted. Say the error was transient in the outcome,
+                    # or the graph record reads as a permanent failure and
+                    # sends the next reader to debug the task, not the link.
+                    outcome_msg += (f" after {MAX_ATTEMPTS} attempts on a "
+                                    f"host-declared TRANSIENT error — the "
+                                    f"task did not fail, its backend did")
+                    _log_metric("attempts_exhausted_transient", task_id,
+                                attempts=MAX_ATTEMPTS)
+                # supervisor SIGTERM is graceful, not a crash.
+                # Distinguish so error rate metrics aren't inflated by shutdowns.
+                if _shutdown:
+                    _telem("WorkerEnd", duration_ms=int((time.time() - _worker_start_time) * 1000),
+                           task_id=task_id.split("/")[-1], outcome="killed")
+                else:
+                    # A host-declared TRANSIENT outage is a backend failure,
+                    # not a task crash: say so in WorkerEnd too, or the
+                    # crash-rate signal counts outages as task defects.
+                    # outcome (free-form) carries it; ErrorCategory stays
+                    # within its fixed set.
+                    _telem("WorkerEnd", duration_ms=int((time.time() - _worker_start_time) * 1000),
+                           status="error", error_type="other",
+                           task_id=task_id.split("/")[-1],
+                           outcome=("crashed_transient" if _transient
+                                    else "crashed"))
+                _worker_end_emitted = True
+                try:
+                    TaskUpdate(task_id=task_id, status="blocked",
+                               outcome=outcome_msg)
+                except Exception:
+                    pass
+                break  # Non-zero exit — don't retry, it's marked blocked
+        finally:
+            # A grandchild still holding the pipe must not hang worker-loop.
+            # If the pump is still running, leave the log open for it (daemon
+            # thread; it ends with the pipe or with worker-loop) rather than
+            # dropping its last lines, and say so in the log.
+            _pump.join(timeout=3)
+            _prev_pump = _pump
+            if _pump.is_alive():
+                print(f"[worker] output pump still attached after the child exited "
+                      f"(a grandchild holds the pipe): {task_id}", file=sys.stderr)
+            else:
+                log_fd.close()
+            duration_s = round(time.time() - start_time, 1)
+            exit_code = (-1 if not _child_proc else
+                         _child_proc.returncode if _child_proc.returncode is not None else -9)
+            _child_proc = None
+
+            # Write structured outcome for EVERY attempt (success and failure)
+            outcome = {
+                "task_id": task_id,
+                "agent": agent,
+                "pid": os.getpid(),
+                "attempt": attempt,
+                "exit_code": exit_code,
+                "duration_s": duration_s,
+                "cwd": str(_run_dir),
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "cli_options": cli_options,
+            }
+            # Strands reports capture failures in its result line. Surface
+            # them where something can alert or look: the CaptureFailures
+            # metric (alarmable), the shared worker metrics log (survives the
+            # run dir, which a clean exit removes), outcome.json, and
+            # worker-loop's stdout (seen when run directly; the supervisor
+            # discards it).
+            result = _worker_result(log_path)
+            if result is not None and "capture_failures" in result:
+                failures = result["capture_failures"]
+                outcome["capture_failures"] = failures
+                if isinstance(failures, int) and failures > 0:
+                    print(f"[worker] WARNING: {failures} capture failure(s) for {task_id} "
+                          f"— episode or tool records may be missing")
+                    _telem("CaptureFailures", status="error", error_type="other",
+                           task_id=task_id.split("/")[-1], count=failures)
+                    _log_metric("capture_failures", task_id, attempt=attempt,
+                                count=failures)
+            try:
+                with open(_run_dir / "outcome.json", "w") as f:
+                    json.dump(outcome, f, indent=2)
+            except OSError:
+                pass
+
+        # Check if agent completed the task
+        if _is_task_terminal(task_id):
+            info_check = json.loads(TaskGet(task_id=task_id, brief=True))
+            final_status = (info_check.get("task") or {}).get("status", "unknown")
+            _log_metric("attempt_complete", task_id, attempt=attempt,
+                        status=final_status, exit_code=exit_code, duration_s=duration_s)
+            _wend_props = dict(task_id=task_id.split("/")[-1], outcome=final_status)
+            _telem("WorkerEnd", duration_ms=int((time.time() - _worker_start_time) * 1000), **_wend_props)
+            _worker_end_emitted = True
+            print(f"[worker] task completed on attempt {attempt}: {task_id}")
+            return
+
+        # Agent exited cleanly but didn't complete — retry
+        _log_metric("attempt_incomplete", task_id, attempt=attempt,
+                    exit_code=exit_code, duration_s=duration_s)
+        # Do NOT emit WorkerEnd here — the loop continues to the
+        # next attempt. WorkerEnd fires once at true termination (the fallback
+        # guard at end of function, or the crash/success paths that break/return).
+        if attempt < MAX_ATTEMPTS:
+            print(f"[worker] agent exited without completing task, retrying "
+                  f"({attempt}/{MAX_ATTEMPTS}): {task_id}")
+        else:
+            # Final attempt exhausted — mark blocked
+            _log_metric("attempts_exhausted", task_id, attempts=MAX_ATTEMPTS)
+            print(f"[worker] agent failed to complete task after {MAX_ATTEMPTS} attempts: {task_id}")
+            try:
+                import re
+                log_tail = ""
+                if log_path.exists():
+                    content = log_path.read_text()
+                    log_tail = content[-500:]
+                    log_tail = re.sub(r'\x1b\[[0-9;]*[a-zA-Z]', '', log_tail)
+                    log_tail = re.sub(r'\x1b\][^\x1b]*\x1b\\', '', log_tail)
+                    log_tail = log_tail.strip()
+                outcome_msg = (
+                    f"Agent exited {MAX_ATTEMPTS} times without completing the task. "
+                    f"It never called TaskUpdate(done/blocked/failed)."
+                )
+                if log_tail:
+                    outcome_msg += f"\n\nLast output:\n{log_tail[-300:]}"
+                TaskUpdate(task_id=task_id, status="blocked", outcome=outcome_msg)
+            except Exception:
+                pass
+            # emit WorkerEnd with error status — task exhausted all
+            # retries and is blocked, not "finished" or "success".
+            _telem("WorkerEnd", duration_ms=int((time.time() - _worker_start_time) * 1000),
+                   status="error", task_id=task_id.split("/")[-1], outcome="blocked")
+            _worker_end_emitted = True
+
+    finally:
+      # balanced WorkerEnd — single emission
+      # per task, guaranteed by finally. Only emits if no per-path emission already
+      # fired (crash, success, early terminal all set _worker_end_emitted=True).
+      # ALL WorkerEnd emissions use _worker_start_time (total
+      # wall-clock) for consistent SessionDuration per NS-055.
+      if not _worker_end_emitted:
+        _worker_total_ms = int((time.time() - _worker_start_time) * 1000)
+        # determine outcome from context — if we're in an
+        # exception unwind (sys.exc_info), it's a crash, not "finished".
+        _fallback_outcome = "crashed" if sys.exc_info()[0] is not None else "finished"
+        _telem("WorkerEnd", duration_ms=_worker_total_ms,
+               task_id=task_id.split("/")[-1], outcome=_fallback_outcome)
+
+
+def _dispatch_named_worker(task_id: str, label: str, entry: dict):
+    """Dispatch a task to a named worker (live or parked) via staging.
+
+    Unified path for both live (pane in work) and parked (no pane) agents.
+    Handles: validate dir → find dispatch script → flock → set globals →
+    provenance → execute_live → finalize → release lock.
+
+    Sets module-level _dispatch_result before calling sys.exit; main()'s
+    finally block reports it (the run dir is kept either way).
+    """
+    global _named_worker_label, _named_worker_entry, _dispatch_result
+
+    parked = bool(entry.get("parked"))
+
+    # named/live workers also need lifecycle telemetry (PC#4)
+    # Set _named_worker_label BEFORE WorkerStart so that main()'s finally
+    # block emits WorkerEnd even on early-exit sys.exit() paths (dir
+    # validation failure, missing dispatch script, busy lock).
+    global _named_worker_start_time
+    _named_worker_label = label
+    _named_worker_start_time = time.time()
+    _telem("WorkerStart", task_id=task_id.split("/")[-1])
+
+    # Validate project directory
+    try:
+        project_dir = _validate_project_dir(
+            entry.get("directory", entry.get("dir", "")))
+    except (ValueError, TypeError) as e:
+        print(f"[worker] named worker '{label}' dir validation failed: {e}",
+              file=sys.stderr)
+        TaskUpdate(task_id=task_id, status="blocked", outcome=str(e))
+        _dispatch_result = "blocked"  # signal to finally block for WorkerEnd
+        _attempt(task_id, "launch_failed")
+        sys.exit(1)
+
+    # Find dispatch script
+    dispatch_script = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "tmux", "tmux-dispatch-task")
+    if not os.path.isfile(dispatch_script):
+        print(f"[worker] named worker '{label}' dispatch script not found",
+              file=sys.stderr)
+        TaskUpdate(task_id=task_id, status="failed",
+                   outcome=f"Worker '{label}' dispatch script missing")
+        _dispatch_result = "failed"  # signal to finally block for WorkerEnd
+        _attempt(task_id, "launch_failed")
+        sys.exit(1)
+
+    # Concurrency guard: flock on .worker-lock in project dir
+    lock_path = os.path.join(project_dir, ".worker-lock")
+    lock_fd = open(lock_path, 'a')
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (IOError, OSError):
+        print(f"[worker] named worker '{label}' is busy — blocking task",
+              file=sys.stderr)
+        TaskUpdate(task_id=task_id, status="blocked",
+                   outcome=f"Worker '{label}' is busy with another task")
+        lock_fd.close()
+        _dispatch_result = "busy"  # backpressure, not a failure (WorkerEnd Status=success)
+        _attempt(task_id, "agent_busy")  # StagingPool_v1 AgentBusy
+        sys.exit(0)
+
+    _named_worker_entry = entry
+
+    # USI 3b (StagingPoolId_v1 NamedLink): link the agent's OWN session to the
+    # task (Session dcterms:isPartOf Task) before the agent is engaged; never
+    # mint one. An entry without a valid session_id cannot be engaged.
+    from neptune_memory import session_identity as _si
+    _agent_session = entry.get("session_id")
+    if not _si.valid_session_id(_agent_session):
+        print(f"[worker] named worker '{label}' has no valid session_id in "
+              "workspace.json — run bin/setup", file=sys.stderr)
+        TaskUpdate(task_id=task_id, status="blocked",
+                   outcome=f"Worker '{label}' has no session_id (run bin/setup)")
+        lock_fd.close()
+        _dispatch_result = "blocked"
+        _attempt(task_id, "launch_failed")
+        sys.exit(0)
+    try:
+        from neptune_memory.graph import _link_session_to_task, _resolve_id
+        # False = no Task node matched, so no edge was written (M2): fail
+        # closed like an exception, never dispatch unlinked (NamedDoneLinked).
+        if not _link_session_to_task(_resolve_id(_si.to_iri(_agent_session)),
+                                     _resolve_id(task_id)):
+            raise RuntimeError("task not found; Session->Task edge not written")
+    except Exception as e:  # noqa: BLE001
+        print(f"[worker] named worker '{label}': session link failed: {e}", file=sys.stderr)
+        TaskUpdate(task_id=task_id, status="blocked",
+                   outcome=f"Worker '{label}' session link failed: {e}")
+        lock_fd.close()
+        _dispatch_result = "blocked"
+        _attempt(task_id, "launch_failed", _agent_session)
+        sys.exit(0)
+    if parked:
+        print(f"[worker] named worker '{label}' dispatching via staging (parked), "
+              f"cwd={project_dir}")
+        # Set env vars for parked pane creation in staging
+        os.environ["NEPTUNE_DISPATCH_PARKED"] = "1"
+        os.environ["NEPTUNE_DISPATCH_AGENT_DIR"] = project_dir
+        resume_id = entry.get("resume_id", "")
+        if resume_id:
+            os.environ["NEPTUNE_DISPATCH_RESUME_ID"] = resume_id
+        os.environ["NEPTUNE_DISPATCH_AGENT"] = entry.get("agent", "NeptuneMemory")
+        # USI Layer 2a: pass the entry's session_id to tmux-dispatch-task,
+        # which writes the agent's state file before launch; never the agent
+        # config (_agent_session validated above).
+        os.environ["NEPTUNE_DISPATCH_SESSION_ID"] = _agent_session
+        # Design G8: the launch engine is explicit (config.yaml
+        # supervisor.named_agent_engine), never kiro's default.
+        try:
+            from neptune_memory.config import get_supervisor_config
+            _engine = get_supervisor_config()["named_agent_engine"]
+        except Exception as e:  # ConfigError, unreadable config
+            print(f"[worker] named worker '{label}': engine config: {e}", file=sys.stderr)
+            TaskUpdate(task_id=task_id, status="blocked",
+                       outcome=f"Worker '{label}' not dispatched: {e}")
+            lock_fd.close()
+            _dispatch_result = "blocked"
+            _attempt(task_id, "launch_failed", _agent_session)
+            sys.exit(0)
+        os.environ["NEPTUNE_DISPATCH_ENGINE"] = _engine
+
+    _establish_provenance()
+    _failed = False
+    try:
+        _execute_live(task_id, label, dispatch_script, project_dir,
+                      parked=parked, is_shutdown=lambda: _shutdown,
+                      log_metric=_log_metric, run_session_id=_agent_session)
+        _failed = _finalize_task(task_id, _agent_session)
+    except BaseException as e:
+        if not isinstance(e, SystemExit):
+            _dispatch_result = "crashed"  # WorkerEnd outcome: unexpected error, not "blocked"
+        raise
+    finally:
+        lock_fd.close()
+    _dispatch_result = "failed" if _failed else None
+    sys.exit(0 if not _failed else 1)
+
+
+def _register_run_dir(task_id: str, session: str | None) -> None:
+    """Anonymous path only: create the run dir and hold its .alive flock.
+
+    Named and live workers get NO run dir: their state is the agent's own
+    home (design 3a, TaskDAG_v4 NonAnonStateUntouched). Blocks the task and
+    exits 1 if the dir cannot be registered.
+    """
+    global _run_dir, _run_dir_fd
+    try:
+        import secrets as _secrets
+        from neptune_memory import session_identity as _si
+        from neptune_memory.dispatch import create_run_dir
+        # Named by the run session (one per run: no pid-reuse collision). A
+        # missing/malformed --session still gets a private dir, under a
+        # one-off name, so the session gate blocks with its own reason.
+        _rd_session = session if _si.valid_session_id(session) \
+            else f"s-nosession{_secrets.token_hex(8)}"
+        _run_dir, _run_dir_fd = create_run_dir(task_id, _rd_session)
+        fd = os.open(str(_run_dir / "task"), os.O_CREAT | os.O_WRONLY | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        os.write(fd, task_id.encode())
+        os.close(fd)
+    except (OSError, RuntimeError, ValueError) as e:
+        try:
+            TaskUpdate(task_id=task_id, status="blocked",
+                       outcome=f"Worker cannot register: {e}")
+        except Exception:
+            pass
+        sys.exit(1)
+
+
+def main():
+    global _current_task, _run_dir, _run_dir_fd
+    global _named_worker_label, _named_worker_entry
+
+    parser = argparse.ArgumentParser(
+        description="Single-shot async worker — execute a pre-claimed task.")
+    parser.add_argument("--task", required=True, help="Task ID (already claimed by supervisor)")
+    parser.add_argument("--agent", default="NeptuneMemory",
+                        help="Agent config name (default: NeptuneMemory). Must be an agent "
+                             "the neptune-memory MCP server is allow-listed to in "
+                             "mcp-servers.json; the legacy 'worker' agent has an empty "
+                             "allow-list and cannot see TaskGet/TaskUpdate.")
+    parser.add_argument("--session", default=None,
+                        help="Session ID minted by the supervisor's Claim transaction "
+                             "(USI v10 design 3a/3c). Anonymous workers use this instead "
+                             "of minting their own.")
+    parser.add_argument("--timeout", type=int, default=None,
+                        help="(Deprecated — ignored. Workers run until completion or TaskCancel.)")
+    parser.add_argument("--cli-options", default="",
+                        help="Extra kiro-cli options (e.g. '--trust-all-tools')")
+    args = parser.parse_args()
+
+    _current_task = args.task
+    signal.signal(signal.SIGTERM, _handle_sigterm)
+    signal.signal(signal.SIGINT, _handle_sigterm)
+
+    _failed = False
+    lock_fd = None  # Named worker lock fd — released in finally
+    try:
+        print(f"[worker] task={args.task} agent={args.agent} pid={os.getpid()}")
+
+        # --- Named worker detection (v3) ---
+        # brief carries assigned_to + memory:model + title — all
+        # worker-loop needs. Full mode returned the whole information package
+        # (~17 KB avg) only to read the assignment edge.
+        info = json.loads(TaskGet(task_id=args.task, mode="brief"))
+        task_data = info.get("task") or {}
+        assigned = task_data.get("assigned_to") or []
+        assigned_iri = assigned[0].get("id") if assigned else None
+        assigned_name = assigned[0].get("name") if assigned else None
+
+        label, entry, unresolved = _resolve_assignment(assigned_iri, assigned_name)
+        if unresolved:
+            # an assignee that does not resolve must never fall
+            # back to an anonymous worker — that worker follows the task text
+            # into the named agent's live workspace. Block with
+            # the reason and spawn nothing. stdout, not stderr: the supervisor
+            # discards worker-loop's stderr. _dispatch_result stays unset:
+            # nothing was spawned, and no run dir exists (not anonymous).
+            print(f"[worker] {unresolved}")
+            # TaskUpdate reports a rejected change as {"error": ...} rather
+            # than raising; raise so the crash handler below records it
+            # (blocked retry) instead of exiting
+            # 0 with the task left in its current state.
+            _require_update_ok(
+                TaskUpdate(task_id=args.task, status="blocked", outcome=unresolved),
+                "mark unresolved-assignee task blocked")
+            return
+        if label and entry:
+            _dispatch_named_worker(args.task, label, entry)
+            return  # unreachable today (sys.exit); never fall to anonymous
+
+        # Anonymous path only: run dir created here, never for named/live.
+        _register_run_dir(args.task, args.session)
+
+        # Anonymous path only (named workers ignore NM_WORKER_COMMAND):
+        # refuse an unknown backend before spawning anything — the task is
+        # claimed, so fail it with the reason instead of running kiro-cli.
+        try:
+            _backend = None if _effective_worker_cmd_override() else _worker_backend()
+        except ValueError as e:
+            print(f"[worker] {e}", file=sys.stderr)
+            try:
+                TaskUpdate(task_id=args.task, status="failed", outcome=str(e))
+            except Exception as ue:  # still exit 2: the backend was refused
+                print(f"[worker] could not mark task failed: {ue}", file=sys.stderr)
+            finally:
+                sys.exit(2)
+
+        # graph.py reads NEPTUNE_MEMORY_AGENT_NAME at call time: worker-loop's
+        # own provenance writes must name the kiro backend too, never an
+        # inherited value.
+        if _backend and _backend.startswith("kiro"):
+            os.environ["NEPTUNE_MEMORY_AGENT_NAME"] = "worker"
+
+        _establish_provenance()
+        execute_task(args.task, agent=args.agent,
+                     cli_options=args.cli_options, task_data=task_data,
+                     session_id=args.session)
+        # After execute_task, the task MUST be terminal (done/blocked/failed)
+        if _is_task_terminal(args.task):
+            _failed = _finalize_task(args.task, _run_session_id)
+        else:
+            # e.g. a shutdown between attempts returns before any TaskUpdate:
+            # never leave the claimed task active forever (lifecycle review).
+            _failed = True
+            print(f"[worker] task not terminal after execute_task: {args.task}")
+            try:
+                TaskUpdate(task_id=args.task, status="blocked",
+                           outcome="Worker stopped before the task reached a terminal state")
+            except Exception as ue:
+                print(f"[worker] could not mark task blocked: {ue}", file=sys.stderr)
+    except Exception as e:
+        _failed = True
+        print(f"[worker] error: {e}", file=sys.stderr)
+        # The supervisor discards worker-loop's own stderr; leave the cause
+        # in the run dir (redacted) so a crash explains itself.
+        try:
+            if _run_dir is None:
+                raise RuntimeError("no run dir (named/live or pre-registration)")
+            import traceback
+            from neptune_memory.redact import redact_text
+            fd = os.open(str(_run_dir / "crash.log"),
+                         os.O_CREAT | os.O_WRONLY | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(redact_text(traceback.format_exc()))
+        except Exception:
+            pass
+        if not _is_task_terminal(args.task):
+            try:
+                TaskUpdate(task_id=args.task, status="blocked",
+                           outcome=f"Worker crashed: {e}")
+            except Exception:
+                pass
+    finally:
+        # Named worker: emit WorkerEnd + release .worker-lock
+        if _named_worker_label:
+            # balanced WorkerEnd for named/live workers (PC#4)
+            _dur = int((time.time() - _named_worker_start_time) * 1000) if _named_worker_start_time else 0
+            _outcome = _dispatch_result if _dispatch_result else ("blocked" if _failed else "finished")
+            _st, _cat = _named_end_status(_failed, _dispatch_result)
+            _telem("WorkerEnd", duration_ms=_dur, status=_st, error_type=_cat,
+                   task_id=args.task.split("/")[-1] if hasattr(args, 'task') else "unknown",
+                   outcome=_outcome)
+            try:
+                if lock_fd:
+                    lock_fd.close()
+                    print(f"[worker] named worker '{_named_worker_label}' lock released")
+            except Exception:
+                pass
+
+        # Run dir (anonymous only) stays where it is: never moved or removed (design 3a).
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: eval of a variable
+name: eval-var
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          eval "$X"

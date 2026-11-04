@@ -1,0 +1,14 @@
+# T139 hosted-install fixture: here-doc text and a multi-line string with no installer
+name: heredoc-and-multiline-string
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          cat <<'EOF' > notes.txt
+          don't panic
+          EOF
+          echo "first
+          second"
+          uv sync --frozen

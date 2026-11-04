@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: env -C moves a frozen uv sync to another directory
+name: env-chdir-short-uv-sync
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          env -C sub uv sync --frozen

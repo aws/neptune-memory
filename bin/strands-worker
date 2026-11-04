@@ -1,0 +1,943 @@
+#!/usr/bin/env python3
+"""NeptuneMemory Strands Worker — single-shot anonymous worker.
+
+Replaces kiro-cli --no-interactive for anonymous pool dispatch.
+Spawned by worker-loop as a subprocess; crash isolation preserved.
+
+Usage:
+    bin/strands-worker --task T-xxx "Execute the task per instructions."
+    bin/strands-worker --task T-xxx   # default prompt
+
+Environment (set by worker-loop):
+    NEPTUNE_GRAPH_ID              — required
+    NEPTUNE_TASK_ID               — triggers session→task linkage
+    NEPTUNE_WORKER_MODE           — hooks use it
+    NEPTUNE_MEMORY_SCOPE_ID       — task scope
+    NEPTUNE_MEMORY_EPISODE_STORAGE — default 'local'
+    NM_WORKER_MODEL               — Bedrock model (default: us.anthropic.claude-sonnet-4-6)
+    NM_WORKER_REGION              — Bedrock region (default: us-west-2)
+    NEPTUNE_MEMORY_AGENT_NAME     — PROV-O attribution (default: strands-anonymous-worker)
+
+Exit codes:
+    0  — agent completed (task may be done/blocked/failed; worker-loop checks)
+    1  — unrecoverable error (construction failure, MCPClient init failure)
+"""
+
+import argparse
+import json
+import logging
+import os
+import re
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s [strands-worker] %(message)s",
+)
+log = logging.getLogger("strands-worker")
+
+
+# ── SIGTERM handler ──────────────────
+# Python's default SIGTERM handler terminates at the OS level — no
+# finally block runs, no cleanup. During a turn, raising SystemExit is not
+# enough either: Agent.__call__ runs the turn in a ThreadPoolExecutor
+# (strands._async.run_async), and leaving its `with` block JOINS the turn
+# thread — the cancelled worker would keep calling the model and tools until
+# the turn ended. So mid-turn, SIGTERM cancels the agent (Strands checks the
+# signal on every streamed chunk and between tool calls) and the normal
+# path records the episode and exits 143. From the turn's start until its
+# stop hook has run, SIGTERM never raises: a SystemExit during the stop hook
+# kills the hook (subprocess.run kills its child on any exception) and loses
+# the episode. Before the turn it raises SystemExit so the finally blocks
+# clean up. worker-loop's SIGKILL is the escalation either way.
+
+_active_agent = None     # the Agent while agent(...) runs
+_in_turn = False         # from agent(...) until the stop hook has run
+_sigterm_seen = False
+
+
+def _handle_sigterm(signum, frame):
+    global _sigterm_seen
+    first = not _sigterm_seen
+    _sigterm_seen = True
+    if _in_turn:
+        agent = _active_agent
+        if first and agent is not None:
+            agent.cancel()
+        return
+    sys.exit(128 + signum)
+
+signal.signal(signal.SIGTERM, _handle_sigterm)
+
+# ── No instance-metadata credentials ────────
+# Fail-closed must not fall through to IMDS: on a dev desktop that is the
+# host's instance role. Set before any boto3 Session exists; the MCP server
+# and the capture hooks inherit it through their env allowlists. The ECS
+# task role (container credentials) does not use IMDS and is unaffected.
+os.environ["AWS_EC2_METADATA_DISABLED"] = "true"
+
+# ── task_id validation ──────────────────────────────
+# task_id is interpolated into the system prompt f-string. Validate
+# against the expected pattern to prevent prompt injection.
+_PORT = r'(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})'
+_TASK_ID_RE = re.compile(
+    r'^(?:https?://(?P<host>[A-Za-z0-9.\-]+)(?::' + _PORT + r')?/)?(?:task/)?(?P<short>T-[0-9a-f]{8})\Z',
+    re.ASCII,
+)
+
+
+def _task_short_id(task_id: str) -> str | None:
+    """T-xxxxxxxx for a valid task id of THIS graph, else None.
+
+    A full IRI must name this graph's endpoint: the local override host when
+    NEPTUNE_ANALYTICS_ENDPOINT_URL is set, otherwise
+    {NEPTUNE_GRAPH_ID}.<region>.neptune-graph.amazonaws.com, where <region>
+    is the region the MCP server's graph client uses (NEPTUNE_GRAPH_REGION,
+    else AWS_DEFAULT_REGION, else us-east-1 — graph.py's rule). Only the short
+    id reaches the prompts, so a foreign base never does.
+    """
+    m = _TASK_ID_RE.match(task_id)
+    if not m:
+        return None
+    host = m.group("host")
+    if host is not None:
+        from urllib.parse import urlparse
+        ep = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
+        if ep:
+            if host.lower() != (urlparse(ep).hostname or "").lower():
+                return None
+        else:
+            gid = os.environ.get("NEPTUNE_GRAPH_ID", "").lower()
+            # Validation, not construction (CN-033 is about building the
+            # endpoint): {graph id}.{region}.neptune-graph.amazonaws.com with
+            # exactly one region label, and that region must be this graph's
+            # when it is known (a same-id graph in another region is not ours).
+            m_host = re.fullmatch(r"([a-z0-9-]+)\.([a-z]{2}(?:-[a-z]+)+-\d)"
+                                  r"\.neptune-graph\.amazonaws\.com", host.lower())
+            if not (gid and m_host and m_host.group(1) == gid):
+                return None
+            # The region the MCP server's graph client will use: graph.py's
+            # rule (AWS_DEFAULT_REGION, default us-east-1) after
+            # _same_graph_and_code applies NEPTUNE_GRAPH_REGION.
+            region = (os.environ.get("NEPTUNE_GRAPH_REGION")
+                      or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1").lower()
+            if m_host.group(2) != region:
+                return None
+    return m.group("short")
+
+
+def _sanitize_error_msg(msg: str) -> str:
+    """Strip sensitive material from error messages before logging/returning.
+
+    Uses the same patterns as neptune_memory.graph._sanitize_error.
+    Inlined here to avoid importing graph.py (which needs boto3/graph connection).
+    Redaction BEFORE truncation — a clipped [REDACTED_*] marker is cosmetic;
+    a truncation that leaves half a secret is a leak.
+    """
+    msg = re.sub(r'(ASIA|AKIA|AIDA|AROA)[A-Z0-9]{12,}', '[REDACTED_KEY]', msg)
+    msg = re.sub(r'arn:aws[a-z-]*:[^:\s]*:[\w-]*:\d{12}:[^\s,\'"]+', '[REDACTED_ARN]', msg)
+    msg = re.sub(r'https?://g-[a-z0-9]+\.[a-z0-9-]+\.neptune-graph\.amazonaws\.com',
+                 '[REDACTED_ENDPOINT]', msg)
+    return msg[:500]
+
+
+# ── Graph credential source check ──────────────────
+
+def _check_credential_source(env: dict) -> str:
+    """Fail closed unless the MCP server env names a sanctioned credential source.
+
+    The MCP server must never resolve graph credentials through boto3's
+    default chain: on a dev host that is the developer's own (often Admin)
+    credentials, not the scoped NeptuneMemory role that kiro-cli workers
+    get via NEPTUNE_MEMORY_AWS_PROFILE. Accepted sources, checked in this
+    order:
+
+      sandbox    AWS_SHARED_CREDENTIALS_FILE under ~/.sbox-session/ (agent
+                 credential sandbox)
+      profile    NEPTUNE_MEMORY_AWS_PROFILE (env keys alongside are ignored)
+      explicit   AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY (CI)
+      container  AWS_CONTAINER_CREDENTIALS_* (ECS/Fargate task role)
+
+    Returns the source name. Raises RuntimeError otherwise, and when env
+    keys would silently win over the sandbox file or a container role.
+    """
+    # Same test as graph._in_credential_sandbox(), applied to the env dict
+    # the MCP server will get (graph's reads os.environ). Kept in step by
+    # test_sandbox_detection_matches_graph.
+    _p = env.get("AWS_SHARED_CREDENTIALS_FILE", "")
+    # A `.sbox-session` directory component, as graph._is_sandbox_creds_path.
+    from pathlib import PurePosixPath
+    sandbox = bool(_p) and ".sbox-session" in PurePosixPath(os.path.expanduser(_p)).parts[:-1]
+    profile = env.get("NEPTUNE_MEMORY_AWS_PROFILE", "")
+    container = bool(env.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")
+                     or env.get("AWS_CONTAINER_CREDENTIALS_FULL_URI"))
+
+    keys = bool(env.get("AWS_ACCESS_KEY_ID"))
+
+    # Resolution order, matching what the MCP server and the model client do:
+    #   sandbox  graph._get_profile() returns None in the sandbox, so sessions
+    #            use the default chain, where env keys would win over the
+    #            sandbox file: keys + sandbox is refused.
+    #   profile  sessions pass profile_name explicitly, and botocore then
+    #            ignores env keys (disable_env_vars), so keys + profile still
+    #            resolves to the profile; the caller strips the keys.
+    #   explicit env keys, no profile.
+    #   container ECS/Fargate task role; env keys would win over it, so
+    #            keys + container (no profile) is refused.
+    # A localhost graph endpoint (NEPTUNE_ANALYTICS_ENDPOINT_URL) is not a
+    # credential source: the MCP server still calls Bedrock and S3.
+    if sandbox:
+        if keys:
+            raise RuntimeError(
+                "Refusing to start MCP server: AWS_ACCESS_KEY_ID would bypass "
+                "the credential sandbox file. Unset the keys.")
+        return "sandbox"
+    if profile:
+        return "profile"
+    if keys:
+        if container:
+            raise RuntimeError(
+                "Refusing to start MCP server: AWS_ACCESS_KEY_ID would bypass "
+                "the container task role. Unset the keys or the role.")
+        # Key shape matters only when the keys ARE the source (a profile
+        # ignores and strips them, so a stale partial key must not block it).
+        if not env.get("AWS_SECRET_ACCESS_KEY"):
+            raise RuntimeError(
+                "Refusing to start MCP server: AWS_ACCESS_KEY_ID is set "
+                "without AWS_SECRET_ACCESS_KEY.")
+        if (env["AWS_ACCESS_KEY_ID"].startswith("ASIA")
+                and not env.get("AWS_SESSION_TOKEN")):
+            raise RuntimeError(
+                "Refusing to start MCP server: temporary AWS_ACCESS_KEY_ID "
+                "(ASIA...) requires AWS_SESSION_TOKEN.")
+        return "explicit"
+    if container:
+        return "container"
+    raise RuntimeError(
+        "Refusing to start MCP server: no scoped graph credentials. Set "
+        "NEPTUNE_MEMORY_AWS_PROFILE (the supervisor normally passes it), run "
+        "inside the agent credential sandbox, or provide container/explicit credentials. "
+        "The default AWS credential chain is not allowed for workers.")
+
+
+# ── MCP server subprocess configuration ─────────────────────────
+
+
+def _bedrock_session(region: str | None = None):
+    """boto3 Session for the worker's own Bedrock model calls.
+
+    Same rules as the MCP server: fail closed on the default
+    chain, use NEPTUNE_MEMORY_AWS_PROFILE when that is the source. In the
+    agent credential sandbox the broker writes to [default] in the session file, so no
+    profile name is pinned (matches graph._get_profile()).
+    """
+    import boto3
+    source = _check_credential_source(dict(os.environ))
+    # AWS_PROFILE / AWS_DEFAULT_PROFILE are kept out of the MCP server env;
+    # drop them here too so a bare Session() cannot pick a broader profile
+    # and the model and the MCP server resolve the same identity.
+    for var in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE"):
+        if os.environ.pop(var, None) is not None:
+            log.info("Ignoring %s for Bedrock; using %s credentials", var, source)
+    # Deliberately process-wide (CR r5p25/r6p7/r6p10): strands-worker is a
+    # one-task process, and every boto3 client in it (the Bedrock model,
+    # anything Strands creates) must resolve this one identity; a pinned
+    # copy would leave os.environ free to resolve another. Idempotent —
+    # a second call sees the pinned env and returns the same source.
+    _pin_to_source(os.environ, source)  # same identity as the MCP server and hooks
+    if source == "profile":
+        return boto3.Session(profile_name=os.environ["NEPTUNE_MEMORY_AWS_PROFILE"],
+                             region_name=region)
+    if source == "sandbox":
+        _ensure_sandbox_credentials(region)
+    return boto3.Session(region_name=region)
+
+
+def _ensure_sandbox_credentials(region: str | None) -> None:
+    """In the agent credential sandbox, self-vend before the first model call (fail closed).
+
+    A fresh sandbox session file is empty until the creds broker vends; the
+    MCP server warm-vends on its own (graph._vend_sandbox_credentials), but
+    the worker's model client runs first. Vend here with a task description
+    that covers both the model calls and the graph work, because both
+    processes read the same session file.
+    """
+    from neptune_memory.graph import (_sandbox_creds_present,
+                                      _vend_sandbox_credentials, _VEND_TASK)
+    if _sandbox_creds_present():
+        return
+    model_id = os.environ.get("NM_WORKER_MODEL", "us.anthropic.claude-sonnet-4-6")
+    task = (f"NeptuneMemory Strands worker: bedrock:InvokeModel and "
+            f"bedrock:InvokeModelWithResponseStream (Converse) on {model_id} in "
+            f"{region or 'the default region'}; plus {_VEND_TASK}")
+    if not _vend_sandbox_credentials(task):
+        raise RuntimeError(
+            "Refusing to start: the credential sandbox file is empty and "
+            "self-vend failed (needs AIM_CREDS_AGENT_URL, "
+            "NEPTUNE_MEMORY_AWS_ACCOUNT_ID and NEPTUNE_MEMORY_AWS_ROLE).")
+
+# SECURITY: Explicit env allowlist per DESIGN.md §3.1.
+# Only propagate variables the MCP server actually needs.
+_MCP_ENV_ALLOWLIST = (
+    "NEPTUNE_GRAPH_ID",
+    "NEPTUNE_GRAPH_REGION",
+    "NEPTUNE_TASK_ID",
+    "NEPTUNE_TASK_TITLE",             # hook thread organization
+    "NEPTUNE_WORKER_MODE",
+    "NEPTUNE_MEMORY_SCOPE_ID",
+    "NEPTUNE_MEMORY_EPISODE_STORAGE",
+    "NEPTUNE_ANALYTICS_ENDPOINT_URL",  # local container override
+    # Scoped graph credentials. graph._get_profile() reads
+    # this; without it boto3 falls back to the default chain (Admin on
+    # dev hosts). AWS_CONFIG_FILE / AWS_SHARED_CREDENTIALS_FILE carry a
+    # relocated config and the credential sandbox's ~/.sbox-session/ files.
+    "NEPTUNE_MEMORY_AWS_PROFILE",
+    "AWS_CONFIG_FILE",
+    "AWS_SHARED_CREDENTIALS_FILE",
+    # Credential sandbox self-vend: graph._vend_sandbox_credentials() calls the
+    # creds broker with these when the session creds file is empty.
+    "AIM_CREDS_AGENT_URL",
+    "NEPTUNE_MEMORY_AWS_ACCOUNT_ID",
+    "NEPTUNE_MEMORY_AWS_ROLE",
+    "NEPTUNE_MEMORY_AWS_PROVIDER",
+    "AWS_DEFAULT_REGION",
+    "AWS_REGION",
+    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",  # ECS task role
+    "AWS_CONTAINER_CREDENTIALS_FULL_URI",       # ECS task role (alt)
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN",         # ECS task role (alt)
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",    # EKS Pod Identity
+    "AWS_ACCESS_KEY_ID",              # explicit creds (dev/CI)
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "AWS_EC2_METADATA_DISABLED",   # always "true" (r1p18)
+    "AWS_EC2_METADATA_SERVICE_ENDPOINT",  # kept so a stub can prove zero IMDS calls
+)
+
+
+AGENT_NAME = "strands-anonymous-worker"
+
+
+def _scoped_env(allowlist) -> dict:
+    """os.environ filtered to ``allowlist``, with the credential rules applied.
+
+    One place for what the MCP server and the capture hooks may see: the
+    sanctioned credential source only (env keys dropped when a profile is
+    the source), never AWS_PROFILE/AWS_DEFAULT_PROFILE, and IMDS disabled.
+    """
+    env = {k: os.environ[k] for k in allowlist if k in os.environ}
+    _pin_to_source(env, _check_credential_source(env))
+    return env
+
+
+_CONTAINER_VARS = ("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+                   "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+                   "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+                   "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE")
+
+
+def _pin_to_source(env, source: str) -> None:
+    """Make ``env`` resolve ONLY the named source (in place).
+
+    botocore's chain would otherwise let a lower-priority provider answer:
+    a profile with no keys, or an empty credential sandbox file, falls through to
+    the container role; a "container" source is beaten by a [default] in
+    ~/.aws (CR security review). Explicit env keys are first in the chain,
+    so nothing below them can answer. IMDS is always off.
+
+    Idempotent: re-checking a pinned env yields the same source.
+    """
+    if source == "profile":
+        for var in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
+                    "AWS_SESSION_TOKEN") + _CONTAINER_VARS:
+            env.pop(var, None)
+    elif source == "sandbox":
+        # Keys alongside the sandbox are refused upstream; the container
+        # role is the fall-through when the session file is still empty.
+        for var in _CONTAINER_VARS:
+            env.pop(var, None)
+    elif source == "container":
+        env["AWS_SHARED_CREDENTIALS_FILE"] = os.devnull
+        env["AWS_CONFIG_FILE"] = os.devnull
+    env["AWS_EC2_METADATA_DISABLED"] = "true"
+
+
+def _same_graph_and_code(env: dict) -> None:
+    """Point a child at the same graph region and neptune_memory checkout as
+    the MCP server (hooks and server must write the same graph, CR review).
+
+    Graph region override for cross-region scenarios: set BOTH
+    AWS_REGION and AWS_DEFAULT_REGION — boto3 checks AWS_REGION first.
+    """
+    env["PYTHONPATH"] = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    graph_region = os.environ.get("NEPTUNE_GRAPH_REGION")
+    if graph_region:
+        env["AWS_DEFAULT_REGION"] = graph_region
+        env["AWS_REGION"] = graph_region
+
+
+_HOOK_ENV_EXCLUDE = frozenset({
+    "NEPTUNE_WORKER_CMD", "NM_WORKER_COMMAND", "NM_WORKER_MODEL",
+    "NM_CI_CONFIG_JSON",
+})
+_SECRET_NAME = re.compile(r"(SECRET|TOKEN|PASSWORD|CREDENTIAL|PRIVATE|_KEY$)")
+
+
+def _hook_env(session_id: str) -> dict:
+    """Env for the capture hooks: the MCP server's scoped env plus the
+    NeptuneMemory/worker variables the hooks read (CR r1p20). Never the raw
+    parent env, so hooks and the MCP server resolve one identity."""
+    # The hooks import neptune_memory, which reads ~40 NEPTUNE_*/NM_* config
+    # variables; a closed list would drift and silently break capture. The
+    # prefix is NeptuneMemory's own config namespace, not credentials (those
+    # are AWS_* and stay closed + pinned below), minus worker-launch knobs
+    # and anything secret-shaped (CR r5p22/r6p12).
+    extra = tuple(k for k in os.environ
+                  if k.startswith(("NEPTUNE_", "NM_"))
+                  and k not in _HOOK_ENV_EXCLUDE
+                  and not _SECRET_NAME.search(k))
+    allow = _MCP_ENV_ALLOWLIST + extra + ("USER", "LOGNAME", "TMUX", "TMUX_PANE")
+    try:
+        env = _scoped_env(allow)
+    except RuntimeError:
+        # No sanctioned source (only reachable in local-storage tests):
+        # give the hooks no AWS credentials at all.
+        # Every provider off, including credential files and the container
+        # role, or boto3's default chain could still answer (AutoSDE r6p27).
+        env = {k: os.environ[k] for k in allow if k in os.environ}
+        for var in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
+                    "AWS_SESSION_TOKEN") + _CONTAINER_VARS:
+            env.pop(var, None)
+        env["AWS_SHARED_CREDENTIALS_FILE"] = os.devnull
+        env["AWS_CONFIG_FILE"] = os.devnull
+        env["AWS_EC2_METADATA_DISABLED"] = "true"
+    _same_graph_and_code(env)  # same region and neptune_memory as the MCP server
+    # The session reaches the hooks only through {cwd}/neptune-memory-state/
+    # session-id (they run in cwd); never the env.
+    # Backend identity: ToolActions/Episodes this worker captures carry it as
+    # dcterms:creator (the worker contract asserts it).
+    env["NEPTUNE_MEMORY_AGENT_NAME"] = AGENT_NAME
+    env["NEPTUNE_MEMORY_HOOK_STRICT"] = "1"  # tooltrap: unparseable -> exit 1
+    return env
+
+
+def _build_mcp_server_params():
+    """Configure MCP server subprocess.
+
+    The MCP server (bin/mcp-server) uses FastMCP (mcp v1 API).
+    Both FastMCP and Strands' MCPClient work with mcp 1.27.x —
+    no separate venv needed. The server runs in the same Python.
+    """
+    from mcp import StdioServerParameters
+
+    nm_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    mcp_server = os.path.join(nm_root, "bin", "mcp-server")
+
+    # Agent name for PROV-O attribution.
+    # Set unconditionally — worker-loop's setdefault("worker") would
+    # pre-empt a get() with default.
+    agent_name = AGENT_NAME
+
+    env = _scoped_env(_MCP_ENV_ALLOWLIST)
+    env["NEPTUNE_MEMORY_AGENT_NAME"] = agent_name
+
+    # Graph region override for cross-region scenarios.
+    # Set BOTH AWS_REGION and AWS_DEFAULT_REGION — boto3 checks AWS_REGION
+    # first, which can defeat an AWS_DEFAULT_REGION-only override.
+    _same_graph_and_code(env)
+
+    # cwd = the run dir: the server reads its session from the state file
+    # there, never from env.
+    return StdioServerParameters(
+        command=sys.executable,
+        args=[mcp_server],
+        env=env,
+        cwd=os.getcwd(),
+    )
+
+
+# ── Model retries (transient Bedrock errors) ─────────────────────
+# Strands' default strategy retries only throttling. A 5xx, a model that is
+# not ready, a broken stream or a dropped connection ended the task blocked
+# on the first occurrence. These are retried with backoff; request errors
+# (validation, access, unknown model) are not. The backoff is capped at 16 s
+# so a cancel arriving mid-backoff still lands inside worker-loop's grace.
+_TRANSIENT_MODEL_CODES = frozenset(c.lower() for c in (
+    "ThrottlingException", "ServiceUnavailableException",
+    "InternalServerException", "ModelNotReadyException",
+    "ModelStreamErrorException", "ModelTimeoutException"))
+MODEL_RETRY_ATTEMPTS = 5
+
+
+def _is_transient_model_error(exc: BaseException) -> bool:
+    from botocore.exceptions import (ClientError, ConnectionClosedError,
+                                     EndpointConnectionError, ReadTimeoutError)
+    from strands.types.exceptions import ModelThrottledException
+    seen = set()
+    while exc is not None and id(exc) not in seen:   # walk the cause chain
+        seen.add(id(exc))
+        if isinstance(exc, ModelThrottledException):
+            return True
+        if isinstance(exc, (EndpointConnectionError, ConnectionClosedError,
+                            ReadTimeoutError)):
+            return True
+        if isinstance(exc, ClientError):
+            code = str(exc.response.get("Error", {}).get("Code", "")).lower()
+            if code in _TRANSIENT_MODEL_CODES:
+                return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def _transient_model_retry():
+    from strands import ModelRetryStrategy
+
+    class _TransientRetry(ModelRetryStrategy):
+        def is_retryable(self, exception: Exception) -> bool:
+            if _sigterm_seen:   # cancelling: never sleep and call again
+                return False
+            retry = _is_transient_model_error(exception)
+            if retry:
+                log.warning("transient model error (retried while attempts remain): %s",
+                            _sanitize_error_msg(str(exception))[:200])
+            return retry
+
+    return _TransientRetry(max_attempts=MODEL_RETRY_ATTEMPTS,
+                           initial_delay=2, max_delay=16)
+
+
+# ── Observability (DESIGN.md §3.5) ──────────────────────────────
+
+class StrandsWorkerLogHandler:
+    """Minimal callback handler for worker observability.
+
+    Strands invokes the handler as a callable with event kwargs.
+    Dispatches on current_tool_use to log tool events.
+    """
+
+    def __call__(self, **kwargs):
+        """Strands callback — dispatches on event kwargs."""
+        tool_use = kwargs.get("current_tool_use")
+        if tool_use and isinstance(tool_use, dict) and tool_use.get("name"):
+            log.info("[TOOL] %s called", tool_use["name"])
+
+
+# ── Capture: turns and tool calls ─
+#
+# kiro-cli runs the NeptuneMemory hooks around a turn (userPromptSubmit,
+# preToolUse/postToolUse -> tooltrap.py, stop). Strands runs no hooks, so
+# this bridge maps Strands' lifecycle events onto the same hook payloads and
+# runs the same hook scripts. Capture behavior (redaction, local JSONL,
+# graph Episodes, ToolActions, chains) therefore lives in one place, the
+# hooks; only *where* events come from and *how* the turn text is read
+# differ per runtime. That seam is this class.
+#
+# Payloads use the hooks' V2 form (lowercase event names, assistant_response
+# on stop), which is the form the hooks consume today.
+
+# Same budgets as kiro-cli's NeptuneMemory agent config (bin/setup): the
+# turn hooks get 15 s, tooltrap 5 s (it runs before and after every call).
+_HOOK_TIMEOUTS_S = {"userPromptSubmit": 15, "stop": 15, "tooltrap.py": 5}
+_HOOK_TIMEOUT_S = max(_HOOK_TIMEOUTS_S.values())
+# kiro-cli caps injected userPromptSubmit context at 20000 characters.
+_MAX_INJECTED_CHARS = 20000
+# tooltrap reads at most 2 MB of stdin; keep each payload field well below.
+_MAX_TOOL_FIELD_BYTES = 256 * 1024
+_MAX_TOOL_USE_ID = 256
+_SESSION_RE = re.compile(r"^session/s-[0-9a-f]{8}([0-9a-f]{4})?$")
+
+
+def _resolve_session_id(cwd: str) -> str:
+    """Session id per the unified-session-identity contract: the state file.
+
+    worker-loop (the launcher) mints it and writes
+    {cwd}/neptune-memory-state/session-id. strands-worker never creates one.
+    """
+    # The shared resolver (T-UNIT-05: no divergent copies): no symlinks,
+    # no FIFO (O_NONBLOCK), owner-only file and dir, strict id format.
+    from neptune_memory.session_identity import read_session_id, to_iri
+    short = read_session_id(cwd)
+    sid = to_iri(short) if short else ""
+    if not _SESSION_RE.match(sid):
+        raise RuntimeError(
+            "No session id: worker-loop must write "
+            "neptune-memory-state/session-id before starting strands-worker "
+            f"(got {sid!r}).")
+    return sid
+
+
+def _cap_field(value) -> object:
+    """Bound a tool payload field so tooltrap never drops the record (r1p22)."""
+    text = json.dumps(value, default=str)
+    if len(text.encode("utf-8")) <= _MAX_TOOL_FIELD_BYTES:
+        return value
+    head = text.encode("utf-8")[:_MAX_TOOL_FIELD_BYTES].decode("utf-8", "ignore")
+    return {"truncated": True, "original_bytes": len(text.encode("utf-8")), "head": head}
+
+
+def _tool_result_text(result) -> object:
+    """Strands ToolResult -> a JSON-serializable, size-bounded tool_response."""
+    if isinstance(result, dict):
+        out = {k: result.get(k) for k in ("toolUseId", "status", "content")
+               if k in result}
+    else:
+        out = {"content": str(result)}
+    return _cap_field(out)
+
+
+class CaptureBridge:
+    """Runs the NeptuneMemory hooks for a Strands agent.
+
+    Use: text = bridge.prompt_submit(prompt); Agent(hooks=[bridge], ...);
+    result = agent(text); bridge.stop(str(result)).
+    """
+
+    def __init__(self, hooks_dir: str, cwd: str, session_id: str):
+        self.hooks_dir = hooks_dir
+        self.cwd = cwd
+        self.session_id = session_id                 # session/s-xxxxxxxx
+        self.session_key = session_id.split("/")[-1]  # s-xxxxxxxx (tooltrap key)
+        self.env = _hook_env(session_id)
+        self.tool_calls = 0
+        self.failures = 0
+
+    # -- hook process plumbing ------------------------------------
+    def _run(self, script: str, payload: dict) -> str:
+        # Run through this interpreter: same venv as the worker, and the hook
+        # files need not carry an executable bit.
+        cmd = [sys.executable, os.path.join(self.hooks_dir, script)]
+        try:
+            # Own session: worker-loop's cancel SIGTERMs this worker's process
+            # group, and a hook caught in it (exit -15) dropped the record of
+            # the in-flight tool call. The hook still ends within its timeout.
+            proc = subprocess.run(
+                cmd, input=json.dumps(payload, default=str), text=True,
+                capture_output=True, cwd=self.cwd, env=self.env,
+                start_new_session=True,
+                timeout=_HOOK_TIMEOUTS_S.get(script, _HOOK_TIMEOUT_S))
+        except (OSError, subprocess.TimeoutExpired) as e:
+            self.failures += 1
+            log.warning("capture hook %s failed: %s", script,
+                        _sanitize_error_msg(str(e)))
+            return ""
+        if proc.returncode != 0:
+            self.failures += 1
+            log.warning("capture hook %s exited %d: %s", script, proc.returncode,
+                        _sanitize_error_msg(proc.stderr.strip()))
+            return ""  # like kiro: a failed hook's stdout never reaches context
+        elif proc.stderr.strip():
+            # Hooks print EMF telemetry and notices on stderr; keep at debug.
+            log.debug("capture hook %s: %s", script,
+                      _sanitize_error_msg(proc.stderr.strip()))
+        return proc.stdout
+
+    def _base(self, event: str) -> dict:
+        return {"hook_event_name": event, "cwd": self.cwd,
+                "session_id": self.session_key}
+
+    # -- turn ------------------------------------------------------
+    def prompt_submit(self, prompt: str) -> str:
+        """userPromptSubmit: saves the prompt for stop, returns injected context.
+
+        kiro-cli puts the hook's stdout into the agent's context; here it is
+        prepended to the prompt so steering reaches the model the same way.
+        """
+        out = self._run("userPromptSubmit", {**self._base("userPromptSubmit"),
+                                             "prompt": prompt})
+        ctx = out.strip()[:_MAX_INJECTED_CHARS]
+        return f"{ctx}\n\n{prompt}" if ctx else prompt
+
+    def stop(self, assistant_response: str) -> None:
+        """stop: writes the episode and stages this turn's tool calls."""
+        self._run("stop", {**self._base("stop"),
+                           "assistant_response": assistant_response})
+
+    # -- tool calls (Strands HookProvider) -------------------------
+    def register_hooks(self, registry, **kwargs) -> None:
+        from strands.hooks import AfterToolCallEvent, BeforeToolCallEvent
+        registry.add_callback(BeforeToolCallEvent, self._before_tool)
+        registry.add_callback(AfterToolCallEvent, self._after_tool)
+
+    def _tool_payload(self, event: str, tool_use: dict) -> dict:
+        return {**self._base(event),
+                "tool_name": tool_use.get("name", "unknown"),
+                "tool_input": _cap_field(tool_use.get("input", {})),
+                # Strands' own id: pairs pre/post under parallel calls.
+                "tool_use_id": str(tool_use.get("toolUseId", ""))[:_MAX_TOOL_USE_ID]}
+
+    # Strands calls these from its tool dispatcher: marshalling errors must be
+    # counted, never raised into the agent turn (capture never fails a task).
+    def _before_tool(self, event) -> None:
+        try:
+            payload = self._tool_payload("preToolUse", event.tool_use)
+        except Exception as e:
+            self.failures += 1
+            log.warning("capture preToolUse marshalling failed: %s", _sanitize_error_msg(str(e)))
+            return
+        self._run("tooltrap.py", payload)
+
+    def _after_tool(self, event) -> None:
+        self.tool_calls += 1
+        try:
+            payload = self._tool_payload("postToolUse", event.tool_use)
+            payload["tool_response"] = _tool_result_text(event.result)
+            if getattr(event, "exception", None) is not None:
+                payload["tool_error"] = _sanitize_error_msg(str(event.exception))
+        except Exception as e:
+            self.failures += 1
+            log.warning("capture postToolUse marshalling failed: %s", _sanitize_error_msg(str(e)))
+            return
+        self._run("tooltrap.py", payload)
+
+
+# ── Task execution ──────────────────────────────────────────────
+
+def execute_task(task_id: str, prompt: str) -> dict:
+    """Execute a task via Strands agent with NM MCP tools.
+
+    Returns dict with status, elapsed, stop_reason on success,
+    or status, error on failure.
+    """
+    global _active_agent, _in_turn
+    # Validate task_id before interpolating into system prompt
+    short_id = _task_short_id(task_id)
+    if not short_id:
+        log.error("Invalid task_id format: %s", repr(task_id)[:80])
+        return {
+            "task_id": task_id,
+            "status": "error",
+            "error": f"Invalid task_id format: {repr(task_id)[:80]}",
+            "phase": "validation",
+        }
+
+    # Edition first (design 5.4): the internal edition without its companion
+    # refuses to start before any model client or MCP server is built.
+    try:
+        from neptune_memory import plugins
+        plugins.startup_check()
+    # EditionLoadError, or a tree whose neptune_memory cannot be imported.
+    except Exception as exc:  # noqa: BLE001 - reported as a structured error
+        log.error("task=%s %s", task_id, exc)
+        return {"task_id": task_id, "status": "error", "error": str(exc),
+                "phase": "edition"}
+
+    model_id = os.environ.get("NM_WORKER_MODEL", "us.anthropic.claude-sonnet-4-6")
+    region = os.environ.get("NM_WORKER_REGION", "us-west-2")
+    graph_id = os.environ.get("NEPTUNE_GRAPH_ID", "")
+
+    start = time.time()
+    log.info("task=%s model=%s region=%s graph=%s", task_id, model_id, region, graph_id)
+
+    # All imports and constructors inside try/finally so every error path
+    # goes through _sanitize_error_msg.
+    nm_mcp = None
+    agent = None
+    capture = None
+    try:
+        from strands import Agent
+        from strands.models.bedrock import BedrockModel
+        from strands.tools.mcp import MCPClient
+        from mcp.client.stdio import stdio_client
+
+        nm_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        cwd = os.getcwd()
+        session_id = _resolve_session_id(cwd)
+        capture = CaptureBridge(os.path.join(nm_root, "hooks"), cwd, session_id)
+        log.info("task=%s session=%s", task_id, session_id)
+
+        # BedrockModel rejects region_name together with boto_session, so
+        # the region rides on the session.
+        from botocore.config import Config as _BotoConfig
+        model = BedrockModel(model_id=model_id,
+                             boto_session=_bedrock_session(region),
+                             # Bounded so a cancel lands inside worker-loop's
+                             # grace: a stalled stream fails after 30 s (and
+                             # is retried as transient) instead of botocore's
+                             # 60 s; one botocore retry for connection errors —
+                             # the model retry strategy is the main layer.
+                             boto_client_config=_BotoConfig(
+                                 connect_timeout=5, read_timeout=30,
+                                 retries={"mode": "standard", "max_attempts": 2}))
+        server_params = _build_mcp_server_params()
+        nm_mcp = MCPClient(lambda: stdio_client(server_params))
+
+        try:
+            agent = Agent(
+                model=model,
+                tools=[nm_mcp],
+                hooks=[capture],
+                system_prompt=(
+                    f"You are a NeptuneMemory worker agent executing task {short_id}.\n"
+                    f"Graph: {graph_id}\n"
+                    "Anonymous worker — no context preservation.\n\n"
+                    "Execute the task as instructed. Be thorough but concise."
+                ),
+                callback_handler=StrandsWorkerLogHandler(),
+                retry_strategy=_transient_model_retry(),
+            )
+        except Exception as e:
+            safe = _sanitize_error_msg(str(e))
+            log.error("Agent construction failed: %s", safe)
+            return {
+                "task_id": task_id,
+                "status": "error",
+                "error": safe,
+                "phase": "agent_construction",
+            }
+
+        response_text = ""
+        stopped = False
+
+        def _stop_turn():
+            # One turn = one episode, written even when the turn failed, so
+            # the tool calls it made are staged against it (kiro parity: the
+            # stop hook fires at the end of every turn).
+            global _in_turn
+            nonlocal stopped
+            if not stopped:
+                stopped = True
+                try:
+                    capture.stop(response_text or "[no response]")
+                finally:
+                    _in_turn = False
+
+        try:
+            turn_prompt = capture.prompt_submit(prompt)
+            _active_agent = agent
+            _in_turn = True
+            try:
+                result = agent(turn_prompt)
+            finally:
+                _active_agent = None
+            response_text = str(result)
+            elapsed = time.time() - start
+            log.info("task=%s completed in %.1fs stop_reason=%s",
+                     task_id, elapsed, result.stop_reason)
+            _stop_turn()  # before the result, so capture_failures counts stop
+            if _sigterm_seen or result.stop_reason == "cancelled":
+                return {
+                    "task_id": task_id,
+                    "status": "cancelled",
+                    "error": "terminated by SIGTERM",
+                    "elapsed": elapsed,
+                    "session_id": session_id,
+                    "tool_calls": capture.tool_calls,
+                    "capture_failures": capture.failures,
+                }
+            return {
+                "task_id": task_id,
+                "status": "success",
+                "elapsed": elapsed,
+                "stop_reason": result.stop_reason,
+                "session_id": session_id,
+                "tool_calls": capture.tool_calls,
+                "capture_failures": capture.failures,
+            }
+        except Exception as e:
+            elapsed = time.time() - start
+            safe = _sanitize_error_msg(str(e))
+            response_text = f"[worker error] {safe}"
+            _stop_turn()
+            if _sigterm_seen:
+                # A cancelled turn may raise instead of returning
+                # stop_reason="cancelled"; it is still a cancel (exit 143),
+                # not a crash.
+                log.info("task=%s cancelled after %.1fs (turn raised: %s)",
+                         task_id, elapsed, safe)
+                return {
+                    "task_id": task_id,
+                    "status": "cancelled",
+                    "error": "terminated by SIGTERM",
+                    "elapsed": elapsed,
+                    "session_id": session_id,
+                    "tool_calls": capture.tool_calls,
+                    "capture_failures": capture.failures,
+                }
+            log.error("task=%s failed after %.1fs: %s", task_id, elapsed, safe)
+            return {
+                "task_id": task_id,
+                "status": "error",
+                "error": safe,
+                "elapsed": elapsed,
+                "capture_failures": capture.failures,
+            }
+        finally:
+            # SIGTERM (SystemExit) and other BaseException paths. Never let a
+            # capture error replace the exception in flight (CR r5p16).
+            try:
+                _stop_turn()
+            except Exception as e:  # noqa: BLE001
+                log.warning("stop capture failed during unwind: %s",
+                            _sanitize_error_msg(str(e)))
+    except Exception as e:
+        # Catches BedrockModel() / MCPClient() / _build_mcp_server_params() failures
+        safe = _sanitize_error_msg(str(e))
+        log.error("task=%s setup failed: %s", task_id, safe)
+        return {
+            "task_id": task_id,
+            "status": "error",
+            "error": safe,
+            "phase": "setup",
+        }
+    finally:
+        # REQUIRED: terminate MCP server subprocess on ANY exit path.
+        if agent is not None:
+            try:
+                agent.cleanup()
+            except Exception as ce:
+                log.warning("agent.cleanup() raised: %s", _sanitize_error_msg(str(ce)))
+        elif nm_mcp is not None:
+            try:
+                nm_mcp.stop(None, None, None)
+            except Exception:
+                pass
+
+
+# ── CLI ─────────────────────────────────────────────────────────
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="NeptuneMemory Strands Worker — single-shot task execution")
+    parser.add_argument("--task", required=True,
+                        help="Task ID (T-xxx or full IRI)")
+    parser.add_argument("prompt", nargs="?", default=None,
+                        help="Prompt text (default: worker contract prompt)")
+    args = parser.parse_args()
+
+    task_id = args.task
+
+    # Validate early — before interpolating into prompt string (defense-in-depth)
+    short_id = _task_short_id(task_id)
+    if not short_id:
+        log.error("Invalid task_id format: %s", repr(task_id)[:80])
+        print(json.dumps({"task_id": task_id, "status": "error",
+                           "error": f"Invalid task_id: {repr(task_id)[:80]}"}))
+        sys.exit(1)
+
+    prompt = args.prompt or (
+        f"Execute task {short_id}. "
+        f"Read your task: TaskGet(task_id='{short_id}', mode='work'). "
+        f"Follow the instructions in the task description."
+    )
+
+    result = execute_task(task_id, prompt)
+
+    # Write result to stdout for worker-loop log capture
+    print(json.dumps(result))
+
+    # Exit 0 = completed (retry if non-terminal), 143 = cancelled by SIGTERM,
+    # 1 = unrecoverable
+    status = result.get("status")
+    sys.exit(0 if status == "success" else 143 if status == "cancelled" else 1)
+
+
+if __name__ == "__main__":
+    main()

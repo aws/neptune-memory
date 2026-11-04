@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: uv pip sync without hashes
+name: uv-pip-sync
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv pip sync requirements.txt
