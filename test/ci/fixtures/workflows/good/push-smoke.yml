@@ -1,0 +1,27 @@
+# Synthetic fixture: a push job with a digest-pinned container and service.
+name: good-push-smoke
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions: {}
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    container:
+      image: docker.io/library/python@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    services:
+      cache:
+        image: docker.io/library/redis@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    steps:
+      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567
+        with:
+          persist-credentials: false
+      - uses: docker://docker.io/library/alpine@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+      - shell: bash
+        run: |
+          umask 022
+          curl -fsSL https://github.com/example-org/example/archive/main.tar.gz -o /tmp/x.tgz
+          echo "ref ${{ github.sha }}"

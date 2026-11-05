@@ -1,0 +1,10 @@
+# T139 hosted-install fixture: uv sync --frozen installs exactly uv.lock with hashes
+name: uv-sync-frozen
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv sync --frozen --extra dev

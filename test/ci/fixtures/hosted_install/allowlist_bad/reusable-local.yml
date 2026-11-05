@@ -1,0 +1,7 @@
+# wave-6 1c re-review round 3 (allowlist): a local reusable workflow
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    uses: ./.github/workflows/r.yml

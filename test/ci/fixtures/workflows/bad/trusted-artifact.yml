@@ -1,0 +1,22 @@
+# Synthetic planted-bad fixture: violates exactly one policy (trusted-artifact).
+name: bad-trusted-artifact
+on:
+  merge_group:
+permissions: {}
+defaults:
+  run:
+    shell: bash --noprofile --norc -eo pipefail -c "umask 022 && . {0}"
+jobs:
+  job:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567
+        with:
+          persist-credentials: false
+      - run: echo log > out.txt
+      - uses: actions/upload-artifact@0123456789abcdef0123456789abcdef01234567
+        with:
+          name: logs
+          path: out.txt

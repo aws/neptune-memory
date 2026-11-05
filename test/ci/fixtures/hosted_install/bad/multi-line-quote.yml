@@ -1,0 +1,10 @@
+# T139 hosted-install fixture: a quote spanning lines hides an install
+name: multi-line-quote
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "start
+          "; pip install requests

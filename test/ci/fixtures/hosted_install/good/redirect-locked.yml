@@ -1,0 +1,10 @@
+# T139 hosted-install fixture: redirections around a frozen uv sync
+name: redirect-locked
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          2>&1 uv sync --frozen >/dev/null

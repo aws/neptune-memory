@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: uv run --with-requirements
+name: uv-run-with-requirements
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv run --frozen --with-requirements req.txt pytest

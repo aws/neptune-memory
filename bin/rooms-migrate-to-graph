@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""Copy this host's local room posts into the graph.
+
+Since 2.42.2 room posts live only in the graph. Run this once per host
+and user, with every agent stopped (cutover: rooms-design §3.7), to move
+the posts written earlier to local room files. Posts are stitched into
+each room's graph chain in posting-time order; re-running is safe.
+
+Usage:
+  rooms-migrate-to-graph                       dry run: print the plan
+  rooms-migrate-to-graph --apply               write the posts
+
+Needs the same environment as the MCP server (NEPTUNE_GRAPH_ID,
+credentials). Exit status: 0 when every post is migrated or planned, 1
+when any post was skipped (reasons are printed per post), 2 when
+NEPTUNE_GRAPH_ID is not set.
+"""
+import argparse
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        prog="rooms-migrate-to-graph",
+        description="Copy this host's local room posts into the graph.")
+    ap.add_argument("--apply", action="store_true",
+                    help="write the posts (default: dry run)")
+    args = ap.parse_args()
+    if not os.environ.get("NEPTUNE_GRAPH_ID"):
+        print("rooms-migrate-to-graph: NEPTUNE_GRAPH_ID not set", file=sys.stderr)
+        return 2
+    from neptune_memory.rooms_migrate import migrate
+    report = migrate(apply=args.apply)
+    rooms = report["rooms"].values()
+    print(f"rooms: {len(report['rooms'])}  "
+          f"posts found: {sum(r['found'] for r in rooms)}  "
+          f"written: {sum(r['written'] for r in rooms)}  "
+          f"inserted: {sum(r['inserted'] for r in rooms)}  "
+          f"errors: {report['errors']}"
+          + ("" if args.apply else "  (dry run)"))
+    return 1 if report["errors"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

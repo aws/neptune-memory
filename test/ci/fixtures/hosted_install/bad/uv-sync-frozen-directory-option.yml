@@ -1,0 +1,9 @@
+# T144 hosted-install fixture: uv --directory runs uv sync against another project
+name: uv-sync-frozen-directory-option
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv --directory sub sync --frozen

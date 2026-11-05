@@ -1,0 +1,10 @@
+# T139 hosted-install fixture: a frozen sync inside if ... then
+name: locked-in-if
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          if [ -n "$CI" ]; then uv sync --frozen; fi
+          for i in 1 2; do echo "$i"; done

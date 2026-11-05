@@ -1,0 +1,18 @@
+# T144 fix-forward 2 hosted-install fixture: unrelated variables (prefix, env
+# wrapper, step env) around a frozen uv sync at the root; env -C only moves
+# the command it wraps.
+name: env-unrelated-variables-uv-sync
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    env:
+      CI_MODE: strict
+    steps:
+      - env:
+          UV_FROZEN: "1"
+        run: |
+          FOO=1 uv sync --frozen
+          env -u HOME BAR=2 uv sync --frozen
+          env -C docs ls
+          uv sync --frozen

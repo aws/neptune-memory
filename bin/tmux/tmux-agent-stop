@@ -1,0 +1,195 @@
+#!/bin/bash
+# tmux-agent-stop: Gracefully quit agent, capture resume-id to workspace.json.
+#
+# Like tmux-window-park's /quit + resume-id capture, but does NOT remove
+# the window or set parked:true. The window stays at a shell prompt with
+# the resume-id stored in workspace.json for tmux-agent-start.
+#
+# Lock discipline: LOCK_EX held only for the JSON write (~50ms),
+# NOT during the /quit wait or resume-id capture (~10s).
+#
+# Usage:
+#   tmux-agent-stop LABEL
+set -euo pipefail
+
+SESSION="${TMUX_BELL_SESSION:-work}"
+WORKSPACE="${NEPTUNE_MEMORY_WORKSPACE:-$HOME/.neptune-memory/workspace.json}"
+LOCKFILE="${WORKSPACE}.lock"
+
+# --- Parse args ---
+LABEL=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help)
+      echo "Usage: tmux-agent-stop LABEL"
+      echo ""
+      echo "Gracefully quit agent. Captures resume-id to workspace.json."
+      echo "Window stays at shell prompt (not removed, not parked)."
+      exit 0
+      ;;
+    *) [ -z "$LABEL" ] && LABEL="$1" || { echo "Error: unexpected argument '$1'" >&2; exit 1; }; shift ;;
+  esac
+done
+
+[ -z "$LABEL" ] && { echo "Usage: tmux-agent-stop LABEL" >&2; exit 1; }
+[ -f "$WORKSPACE" ] || { echo "Error: $WORKSPACE not found" >&2; exit 1; }
+
+# --- Resolve label to tmux index ---
+tmux list-windows -t "$SESSION" -F '#{window_name}' | grep -qxF "$LABEL" \
+  || { echo "Error: no window named '$LABEL'" >&2; exit 1; }
+
+TARGET="$SESSION:=$LABEL.0"
+
+# --- Check .worker-lock (headless task may be running) ---
+CWD=$(tmux display-message -t "$TARGET" -p '#{pane_current_path}' 2>/dev/null || true)
+if [ -n "$CWD" ] && [ -f "$CWD/.worker-lock" ]; then
+  if ! flock -n "$CWD/.worker-lock" true 2>/dev/null; then
+    echo "Error: '$LABEL' has a headless task running (.worker-lock held). Skipping." >&2
+    exit 1
+  fi
+fi
+
+# --- Check staging dispatch (TLA+ precondition: agent_locked = NULL) ---
+source "$(dirname "${BASH_SOURCE[0]}")/lib-staging-check.sh"
+if _is_in_staging "$LABEL"; then
+  echo "Error: '$LABEL' is executing a live dispatch (task $STAGING_TASK)." >&2
+  echo "  Wait for the task to complete or cancel it first." >&2
+  exit 1
+fi
+
+# --- Verify agent is idle ---
+# The input line, not a screen grep (lib-pane-idle.sh); waits
+# briefly so the redraw after a turn ends is not read as busy.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-pane-idle.sh"
+if ! _pane_wait_idle "$TARGET"; then
+  echo "Error: agent '$LABEL' is busy. Wait for it to finish." >&2
+  exit 1
+fi
+
+# --- Signal trap: attempt resume-id capture on interrupt ---
+QUIT_SENT=0
+RESUME_ID=""
+exec 9>"$LOCKFILE"  # open fd for potential emergency write
+
+_emergency_capture() {
+  if [ "$QUIT_SENT" = "1" ] && [ -z "$RESUME_ID" ]; then
+    echo "Warning: /quit sent but resume-id not captured." >&2
+    RESUME_ID=$(tmux capture-pane -t "$TARGET" -p -S -200 2>/dev/null \
+      | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\x1b\][^\x07]*\x07//g' \
+      | grep -F 'Resume with: kiro-cli --resume-id' \
+      | grep -oP '(?<=--resume-id )[a-zA-Z0-9_.][a-zA-Z0-9_.-]*' \
+      | tail -1 || true)
+    if [ -n "$RESUME_ID" ]; then
+      echo "  Emergency capture: $RESUME_ID — writing to workspace.json" >&2
+      flock 9
+      python3 - "$WORKSPACE" "$LABEL" "$RESUME_ID" << 'PYEOF'
+import json, sys, os, tempfile
+ws_path, label, resume_id = sys.argv[1:4]
+with open(ws_path) as f:
+    ws = json.load(f)
+for w in ws["windows"]:
+    if w.get("label") == label:
+        w["resume_id"] = resume_id
+        break
+else:
+    print(f"Error: label '{label}' not found in workspace.json", file=sys.stderr)
+    sys.exit(1)
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(ws_path), suffix=".tmp")
+try:
+    with os.fdopen(fd, "w") as f:
+        json.dump(ws, f, indent=2)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.rename(tmp, ws_path)
+except Exception:
+    try: os.unlink(tmp)
+    except OSError: pass
+    raise
+PYEOF
+      flock -u 9
+      echo "  Written." >&2
+    else
+      echo "  FAILED — check: tmux capture-pane -t $TARGET -p -S -200 | grep resume-id" >&2
+    fi
+  fi
+  exit 130
+}
+trap _emergency_capture INT TERM
+
+# --- Send /quit (clear prompt text first in case user typed partial input) ---
+tmux send-keys -t "$TARGET" C-u
+sleep 0.1
+tmux send-keys -t "$TARGET" '/quit' Enter
+QUIT_SENT=1
+
+# --- Wait for kiro-cli to exit (up to 10s) ---
+for i in $(seq 1 20); do
+  sleep 0.5
+  PANE_CHECK=$(tmux capture-pane -t "$TARGET" -p -S -10 2>/dev/null || true)
+  if echo "$PANE_CHECK" | grep -qF 'Resume with: kiro-cli --resume-id'; then
+    RESUME_ID=$(echo "$PANE_CHECK" \
+      | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\x1b\][^\x07]*\x07//g' \
+      | grep -oP '(?<=--resume-id )[a-zA-Z0-9_.][a-zA-Z0-9_.-]*' \
+      | tail -1 || true)
+    break
+  fi
+  if echo "$PANE_CHECK" | grep -qE '❯|\$\s*$|dev-dsk.*%'; then
+    break
+  fi
+done
+
+# --- Validate resume-id ---
+if [ -z "${RESUME_ID:-}" ]; then
+  PANE_OUTPUT=$(tmux capture-pane -t "$TARGET" -p -S -200 2>/dev/null || true)
+  RESUME_ID=$(echo "$PANE_OUTPUT" \
+    | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\x1b\][^\x07]*\x07//g' \
+    | grep -F 'Resume with: kiro-cli --resume-id' \
+    | grep -oP '(?<=--resume-id )[a-zA-Z0-9_.][a-zA-Z0-9_.-]*' \
+    | tail -1 || true)
+fi
+
+if [ -z "$RESUME_ID" ]; then
+  echo "Error: could not capture resume-id for '$LABEL'." >&2
+  echo "  Window left at shell prompt for investigation." >&2
+  echo "  Check: tmux capture-pane -t $TARGET -p -S -200 | grep resume-id" >&2
+  exit 1
+fi
+
+# Clear trap — resume-id captured successfully
+trap - INT TERM
+
+# --- Write resume-id to workspace.json (brief LOCK_EX) ---
+flock 9
+python3 - "$WORKSPACE" "$LABEL" "$RESUME_ID" << 'PYEOF'
+import json, sys, os, tempfile
+
+ws_path, label, resume_id = sys.argv[1:4]
+
+with open(ws_path) as f:
+    ws = json.load(f)
+
+for w in ws["windows"]:
+    if w.get("label") == label:
+        w["resume_id"] = resume_id
+        break
+else:
+    print(f"Error: label '{label}' not found in workspace.json", file=sys.stderr)
+    sys.exit(1)
+
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(ws_path), suffix=".tmp")
+try:
+    with os.fdopen(fd, "w") as f:
+        json.dump(ws, f, indent=2)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.rename(tmp, ws_path)
+except Exception:
+    try: os.unlink(tmp)
+    except OSError: pass
+    raise
+PYEOF
+flock -u 9
+
+echo "Stopped $LABEL (resume_id=$RESUME_ID)"

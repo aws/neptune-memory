@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: uv run --frozen -m pip install
+name: uv-run-frozen-module-pip
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv run --frozen -m pip install requests

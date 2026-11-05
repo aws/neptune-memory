@@ -1,0 +1,13 @@
+# wave-6 1c re-review round 4 (R4-4): witness for the bytes rule. A raw
+# U+0085 (NEL): PyYAML breaks the line there and reads the rest as a
+# comment, bash runs it
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          echo x# ; pip install foo

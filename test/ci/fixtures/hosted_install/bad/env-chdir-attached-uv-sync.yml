@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: env -Csub moves a frozen uv sync
+name: env-chdir-attached-uv-sync
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          env -Csub uv sync --frozen

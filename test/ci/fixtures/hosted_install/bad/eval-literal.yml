@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: eval of a literal install
+name: eval-literal
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          eval "pip install requests"

@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: python -m pip passed to a "$@" wrapper
+name: positional-python-m-pip
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          retry() { "$@"; }; retry python -m pip install requests

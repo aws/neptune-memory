@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: pdm venv create
+name: pdm-venv-create
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          pdm venv create

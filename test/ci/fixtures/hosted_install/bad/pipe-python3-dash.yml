@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: code piped into python3 -
+name: pipe-python3-dash
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          cat s.py | python3 -

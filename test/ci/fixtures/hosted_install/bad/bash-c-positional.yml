@@ -1,0 +1,9 @@
+# T144 hosted-install fixture: bash -c runs "$@", filled from the words after the script
+name: bash-c-positional
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          bash -c '"$@"' _ pip install requests

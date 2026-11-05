@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: a make recipe the scan does not follow
+name: make-target
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          make deps

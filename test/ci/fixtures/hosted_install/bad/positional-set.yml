@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: positionals set with set -- and run as "$@"
+name: positional-set
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          set -- pip install requests; "$@"

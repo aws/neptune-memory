@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Report token usage from tracking log.
+
+Usage:
+    bin/token-report              # last hour
+    bin/token-report --today      # today
+    bin/token-report --cwd SUBSTR # filter by working directory
+    bin/token-report --window W   # filter by window name
+    bin/token-report --pane %4    # specific pane
+    bin/token-report --task T-id  # specific task
+    bin/token-report --json       # machine-readable
+"""
+import argparse, json, os, sys, time
+from collections import defaultdict
+from pathlib import Path
+
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "neptune-memory"
+LOG = STATE_DIR / "tokens.log"
+
+
+def parse_line(line):
+    """Parse TSV line, handling format evolution. Returns None on malformed input."""
+    try:
+        parts = line.strip().split("\t")
+        if len(parts) == 9:
+            ts, cwd, window, pane, session, task_id, cat, tool, tokens = parts
+        elif len(parts) == 8:
+            ts, cwd, window, pane, session, cat, tool, tokens = parts
+            task_id = "-"
+        elif len(parts) == 7:
+            ts, cwd, pane, session, cat, tool, tokens = parts
+            window, task_id = "-", "-"
+        else:
+            fields = line.strip().split(" ", 5)
+            if len(fields) < 6:
+                return None
+            ts, session, pane, cat, tool, tokens = fields
+            cwd, window, task_id = "?", "-", "-"
+        return {"ts": int(ts), "cwd": cwd, "window": window, "pane": pane,
+                "session": session, "task_id": task_id, "cat": cat, "tool": tool,
+                "tokens": int(tokens.lstrip("~"))}
+    except (ValueError, IndexError):
+        return None
+
+
+def parse_log(since, cwd_filter=None, pane_filter=None, window_filter=None, task_filter=None):
+    if not LOG.exists():
+        return []
+    entries = []
+    for line in open(LOG):
+        if line.startswith("#"):
+            continue
+        e = parse_line(line)
+        if not e or e["ts"] < since:
+            continue
+        if cwd_filter and cwd_filter not in e["cwd"]:
+            continue
+        if pane_filter and e["pane"] != pane_filter:
+            continue
+        if window_filter and window_filter not in e["window"]:
+            continue
+        if task_filter and task_filter not in e["task_id"]:
+            continue
+        entries.append(e)
+    return entries
+
+
+def summarize(entries):
+    by_key = defaultdict(lambda: {"tokens_by_cat": defaultdict(int),
+                                   "tools": defaultdict(int), "sessions": set(),
+                                   "tasks": set()})
+    for e in entries:
+        key = (e["window"], e["pane"], e["cwd"])
+        s = by_key[key]
+        s["tokens_by_cat"][e["cat"]] += e["tokens"]
+        s["sessions"].add(e["session"])
+        if e["task_id"] != "-":
+            s["tasks"].add(e["task_id"])
+        if e["cat"] == "tool":
+            s["tools"][e["tool"]] += e["tokens"]
+    return by_key
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--today", action="store_true")
+    parser.add_argument("--cwd")
+    parser.add_argument("--window")
+    parser.add_argument("--pane")
+    parser.add_argument("--task")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+
+    now = int(time.time())
+    if args.today:
+        import datetime
+        since = int(datetime.datetime.now().replace(
+            hour=0, minute=0, second=0, microsecond=0).timestamp())
+    else:
+        since = now - 3600
+
+    entries = parse_log(since, args.cwd, args.pane, args.window, args.task)
+    if not entries:
+        print("No data.", file=sys.stderr)
+        sys.exit(0)
+
+    by_key = summarize(entries)
+
+    if args.json:
+        out = {}
+        for (window, pane, cwd), v in by_key.items():
+            tbc = v["tokens_by_cat"]
+            out[f"{window}:{pane}"] = {
+                "cwd": cwd, "prompt": tbc.get("prompt", 0),
+                "tool": tbc.get("tool", 0), "response": tbc.get("response", 0),
+                "tools": dict(v["tools"]),
+                "sessions": len(v["sessions"]),
+                "tasks": sorted(v["tasks"]) if v["tasks"] else None}
+        print(json.dumps(out, indent=2))
+        return
+
+    total_all = 0
+    for (window, pane, cwd), s in sorted(by_key.items(),
+            key=lambda x: -sum(x[1]["tokens_by_cat"].values())):
+        tbc = s["tokens_by_cat"]
+        total = sum(tbc.values())
+        total_all += total
+        task_str = f"  tasks: {','.join(sorted(s['tasks']))}" if s["tasks"] else ""
+        print(f"  {window} [{pane}]  {cwd}  ({len(s['sessions'])} sessions){task_str}")
+        print(f"    ~tokens: prompt={tbc.get('prompt',0):,}  tool={tbc.get('tool',0):,}  "
+              f"response={tbc.get('response',0):,}  total={total:,}")
+        if s["tools"]:
+            top = sorted(s["tools"].items(), key=lambda x: -x[1])[:5]
+            print(f"    top: {', '.join(f'{t}={c:,}' for t,c in top)}")
+        print()
+
+    print(f"  Total: ~{total_all:,} est-tokens")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,22 @@
+# Synthetic planted-bad fixture: violates exactly one policy (image-not-digest).
+name: bad-image-not-digest--container
+on:
+  push:
+    branches: [main]
+permissions: {}
+defaults:
+  run:
+    shell: bash --noprofile --norc -eo pipefail -c "umask 022 && . {0}"
+jobs:
+  job:
+    runs-on: ubuntu-latest
+    container:
+      image: docker.io/library/python:3.11
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567
+        with:
+          persist-credentials: false
+      - name: Build
+        run: echo build

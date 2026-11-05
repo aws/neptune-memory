@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Start (or restart) the Neptune Analytics migration test container.
+#
+# Uses the same image and config as neptune-memory-local but on port 9877.
+# QPC is disabled to avoid the DictGC race condition.
+#
+# Usage:
+#   bin/start-migration-container
+#
+# After starting:
+#   NEPTUNE_GRAPH_ID=local NEPTUNE_ANALYTICS_ENDPOINT_URL=http://localhost:9877 \
+#     python3 bin/migrations/graph_snapshot.py import --clear -i data/prod-pre-migration.json
+
+set -euo pipefail
+
+CONTAINER=neptune-migration-test
+PORT=9877
+IMAGE=$(docker inspect neptune-memory-local --format '{{.Config.Image}}' 2>/dev/null)
+CONFIG=/tmp/p8-config-vector.json  # QPC disabled, vector search enabled
+
+if [ -z "$IMAGE" ]; then
+    echo "ERROR: neptune-memory-local container not found — need its image name" >&2
+    exit 1
+fi
+
+if [ ! -f "$CONFIG" ]; then
+    echo "ERROR: $CONFIG not found — copy from neptune-memory-local" >&2
+    exit 1
+fi
+
+# Stop and remove if exists
+docker rm -f "$CONTAINER" 2>/dev/null || true
+
+echo "Starting $CONTAINER on port $PORT..."
+docker run -d \
+    --name "$CONTAINER" \
+    -p "$PORT:8192" \
+    -e SERVER_SSL_ENABLED=false \
+    -v "$CONFIG:/opt/amazon/resources/p8-config.json:ro" \
+    "$IMAGE" \
+    /opt/amazon/bin/p8-launcher.sh -c /opt/amazon/resources/p8-config.json -m SERVER
+
+# Wait for healthy
+echo -n "Waiting for container..."
+for i in $(seq 1 30); do
+    if curl -s -m 1 "http://localhost:$PORT/status" >/dev/null 2>&1; then
+        echo " ready"
+        curl -s "http://localhost:$PORT/status" | python3 -m json.tool
+        exit 0
+    fi
+    echo -n "."
+    sleep 2
+done
+
+echo " TIMEOUT — container did not become healthy"
+docker logs --tail 20 "$CONTAINER"
+exit 1

@@ -1,0 +1,7 @@
+# Synthetic local composite action hiding a tag-pinned remote action.
+name: unpinned
+description: Synthetic composite action used by uses-not-pinned--composite.
+runs:
+  using: composite
+  steps:
+    - uses: example-org/some-action@v1

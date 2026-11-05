@@ -1,0 +1,263 @@
+#!/bin/bash
+# tmux-swap-back — return an agent pane from staging to work
+#
+# Single implementation of the pane-return logic used by:
+# - worker-loop _swap_back() (normal completion)
+# - worker-supervisor phase_reap_staging() (crash recovery)
+# - tmux-dispatch-task cleanup trap (dispatch failure rollback)
+#
+# Maps to TLA+ actions: SwapBack, SupReapStaging_Swap, SupCleanOrphanSlot
+#
+# Usage:
+#   tmux-swap-back --pane-id %NN --label LABEL --session work \
+#     --staging-session work-staging-0 [--slot N] [--mirror-fifo PATH]
+#
+# Exit codes:
+#   0  Pane returned to work (move-window or join-pane fallback)
+#   1  Pane gone (destroyed externally) — slot released, no pane movement
+#   2  Pane return failed — all methods exhausted
+#   3  Missing required arguments
+#
+# Effects:
+#   - Stops pipe-pane mirror on staging pane
+#   - Kills the placeholder pane in work:=LABEL (recorded in slot info, or
+#     running tmux-dispatch-placeholder); never a pane the user opened there
+#   - Moves pane back via move-window + rename (primary path)
+#   - Falls back to new-window + join-pane if move fails
+#   - Cleans up mirror FIFO/dir (if --mirror-fifo provided)
+#   - Releases staging slot lock (if --slot provided)
+#
+# all tmux targeting uses =LABEL or pane ID, never numeric index.
+
+set -uo pipefail
+
+# ── Parse arguments ──────────────────────────────────────────────────
+PANE_ID=""
+LABEL=""
+SESSION=""
+STAGING_SESSION=""
+SLOT=""
+SLOT_DIR=""
+MIRROR_FIFO=""
+PARKED=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --pane-id)       PANE_ID="$2"; shift 2 ;;
+    --label)         LABEL="$2"; shift 2 ;;
+    --session)       SESSION="$2"; shift 2 ;;
+    --staging-session) STAGING_SESSION="$2"; shift 2 ;;
+    --slot)          SLOT="$2"; shift 2 ;;
+    --slot-dir)      SLOT_DIR="$2"; shift 2 ;;
+    --mirror-fifo)   MIRROR_FIFO="$2"; shift 2 ;;
+    --parked)        PARKED=1; shift ;;
+    *) echo "Unknown arg: $1" >&2; exit 3 ;;
+  esac
+done
+
+if [ -z "$PANE_ID" ] || [ -z "$LABEL" ] || [ -z "$SESSION" ]; then
+  echo "Error: --pane-id, --label, --session required" >&2
+  exit 3
+fi
+
+# --- Input validation (defense-in-depth: callers are trusted, but rm -rf is not) ---
+# SLOT_DIR must be under the XDG dispatch directory if set.
+if [ -n "$SLOT_DIR" ]; then
+  # Reject path traversal components
+  case "$SLOT_DIR" in
+    *..*)
+      echo "Error: --slot-dir '$SLOT_DIR' contains '..' path traversal" >&2
+      exit 3
+      ;;
+  esac
+  case "$SLOT_DIR" in
+    */neptune-memory/dispatch/*/staging/slot-[0-9]*)
+      ;; # valid path pattern
+    *)
+      echo "Error: --slot-dir '$SLOT_DIR' does not match expected staging slot path" >&2
+      exit 3
+      ;;
+  esac
+fi
+# PANE_ID must look like a tmux pane (%NNN)
+case "$PANE_ID" in
+  %[0-9]*) ;; # valid
+  *) echo "Error: --pane-id '$PANE_ID' is not a valid tmux pane ID" >&2; exit 3 ;;
+esac
+# LABEL must not contain shell metacharacters
+case "$LABEL" in
+  *[/\\\$\`\"\']*)
+    echo "Error: --label contains unsafe characters" >&2; exit 3 ;;
+esac
+
+[ -z "$STAGING_SESSION" ] && STAGING_SESSION="${SESSION}-staging-0"
+
+# ── Placeholder panes: the only panes swap-back may kill in work:=LABEL ──
+# The user may have split the placeholder (or the window break-pane left
+# behind); those panes are theirs. A placeholder pane runs
+# tmux-dispatch-placeholder for THIS agent pane: its start command has the
+# script path followed by `--agent-pane $PANE_ID --task`. A pane the user
+# started with that script's name in it (an editor, a grep) does not.
+# When the slot info records the placeholder's pane id, that id must match
+# as well: tmux reuses pane ids after a server restart, so the id alone is
+# not trusted.
+PLACEHOLDER_PANE_ID=""
+if [ -n "$SLOT_DIR" ] && [ -f "$SLOT_DIR/info" ]; then
+  PLACEHOLDER_PANE_ID=$(sed -n 's/^PLACEHOLDER_PANE_ID=\(%[0-9][0-9]*\)$/\1/p' "$SLOT_DIR/info" | tail -1)
+fi
+_PH_RE="(^|[[:space:]])[^[:space:]]*/tmux-dispatch-placeholder --agent-pane ${PANE_ID} --task "
+_is_placeholder() {  # $1 pane id, $2 its start command
+  [[ "$2" =~ $_PH_RE ]] || return 1
+  [ -z "$PLACEHOLDER_PANE_ID" ] || [ "$1" = "$PLACEHOLDER_PANE_ID" ]
+}
+# Kill the placeholder panes of window $1 (default work:=LABEL), sparing
+# $2 (the agent pane) and every other pane. A window left with no pane closes.
+kill_placeholders() {
+  local tgt="${1:-${SESSION}:=${LABEL}}" keep="${2:-}" p cmd
+  while IFS=$'\t' read -r p cmd; do
+    [ -n "$p" ] && [ "$p" != "$keep" ] || continue
+    _is_placeholder "$p" "$cmd" && tmux kill-pane -t "$p" 2>/dev/null || true
+  done < <(tmux list-panes -t "$tgt" -F $'#{pane_id}\t#{pane_start_command}' 2>/dev/null)
+}
+
+# ── Step 1: Stop pipe-pane mirror ────────────────────────────────────
+tmux pipe-pane -t "$PANE_ID" 2>/dev/null || true
+
+# ── Step 2: Check pane alive ─────────────────────────────────────────
+# TLA+ precondition: pane_loc[a] = "staging" (SwapBack)
+#                 or pane_loc[a] = "none" (SupCleanOrphanSlot)
+PANE_GONE=0
+STG_WIN=""
+STG_WIN_ID=""
+STG_WIN_OUT=$(tmux display-message -t "$PANE_ID" -p '#{window_index}' 2>/dev/null) || PANE_GONE=1
+# Capture stable window_id for move-window fallback (no numeric indices)
+STG_WIN_ID=$(tmux display-message -t "$PANE_ID" -p '#{window_id}' 2>/dev/null) || true
+# tmux display-message can return rc=0 with empty output for nonexistent panes.
+# An empty window_index means the pane is gone even if rc was 0.
+if [ "$PANE_GONE" -eq 0 ] && [ -z "$STG_WIN_OUT" ]; then
+  PANE_GONE=1
+fi
+
+if [ "$PANE_GONE" -eq 1 ]; then
+  echo "[swap-back] pane $PANE_ID gone — releasing slot only" >&2
+  # Kill the placeholder: the agent pane is gone, so the placeholder (which
+  # mirrors agent output) is useless. Panes the user opened there stay.
+  kill_placeholders
+else
+  STG_WIN="$STG_WIN_OUT"
+fi
+
+# ── Step 3: Return pane to work ──────────────────────────────────────
+# TLA+ effect: pane_loc' = [pane_loc EXCEPT ![a] = "work"]
+#
+# Primary path: join-pane INTO the existing placeholder window.
+# The placeholder window already sits at work:=LABEL. We join the agent
+# pane into it, which replaces the placeholder pane in-place. The window
+# never moves — zero focus change for the human.
+#
+# Fallback: if placeholder window is gone, create a new window + join.
+# Last resort: move-window (may steal focus, but better than stranded).
+MOVED=0
+if [ "$PANE_GONE" -eq 0 ]; then
+  if [ "$PARKED" -eq 1 ]; then
+    # --- PARKED: ParkFromStaging — destroy pane, don't return to work ---
+    # Agent was parked before dispatch. There's no work window to return to.
+    # Kill the staging pane and the placeholder. TLA+: pane_loc → none.
+    tmux kill-pane -t "$PANE_ID" 2>/dev/null || true
+    kill_placeholders
+    MOVED=1  # Pane handled (destroyed, not moved)
+  else
+  # Primary: join agent pane into placeholder window (no focus steal)
+  if tmux join-pane -d -s "$PANE_ID" -t "${SESSION}:=${LABEL}" 2>/dev/null; then
+    # Kill the placeholder pane (now sharing the window with the agent).
+    # Any other pane in the window is the user's: it stays.
+    kill_placeholders "" "$PANE_ID"
+    MOVED=1
+  fi
+
+  # Fallback 1: placeholder gone — create new window + join
+  # Guard: verify pane still exists before creating a window for it.
+  # If the pane is gone, creating an empty window leaks one window per
+  # supervisor tick (the join-pane fails, the window stays, rc=2 → retry).
+  if [ "$MOVED" -eq 0 ]; then
+    _FB1_CHECK=$(tmux display-message -t "$PANE_ID" -p '#{pane_id}' 2>/dev/null)
+    if [ -z "$_FB1_CHECK" ]; then
+      echo "[swap-back] fallback 1: pane $PANE_ID gone — skipping window creation" >&2
+      PANE_GONE=1
+      # Kill the orphaned placeholder (agent pane is gone); user panes stay.
+      kill_placeholders
+    elif _NEW_PANE=$(tmux new-window -d -P -F '#{pane_id}' -t "${SESSION}:" -n "$LABEL" 2>/dev/null) \
+        && [ -n "$_NEW_PANE" ]; then
+      # Target the new window by its own pane: =LABEL is ambiguous if a user
+      # window by that name appeared meanwhile.
+      if tmux join-pane -d -s "$PANE_ID" -t "$_NEW_PANE" 2>/dev/null; then
+        # Kill the shell pane new-window started (ours, by id)
+        tmux kill-pane -t "$_NEW_PANE" 2>/dev/null || true
+        MOVED=1
+      else
+        # join-pane failed — destroy the empty window we created
+        tmux kill-pane -t "$_NEW_PANE" 2>/dev/null || true
+      fi
+    fi
+  fi
+
+  # Fallback 2: join failed — try move-window (may steal focus)
+  # Move first, THEN kill the old placeholder — if move fails, at least
+  # the placeholder still exists and the agent can be recovered manually.
+  if [ "$MOVED" -eq 0 ]; then
+    if [ -n "$STG_WIN_ID" ] && tmux move-window -s "$STG_WIN_ID" -t "${SESSION}:" 2>/dev/null; then
+      tmux rename-window -t "$PANE_ID" "$LABEL" 2>/dev/null || true
+      # Kill the placeholder panes left in other windows with the same
+      # label (move-window made a new window); user panes stay.
+      for _wid in $(tmux list-windows -t "${SESSION}" -F '#{window_id}:#{window_name}' 2>/dev/null | awk -F: -v lbl="$LABEL" '$2 == lbl {print $1}'); do
+        _has_pane=$(tmux list-panes -t "$_wid" -F '#{pane_id}' 2>/dev/null | grep -c "^${PANE_ID}$" || true)
+        if [ "${_has_pane:-0}" -eq 0 ]; then
+          kill_placeholders "$_wid"
+        fi
+      done
+      MOVED=1
+    fi
+  fi
+  fi  # end of parked/live split
+fi
+
+# ── Step 4: Clean up mirror FIFO ─────────────────────────────────────
+if [ -n "$MIRROR_FIFO" ] && [ -e "$MIRROR_FIFO" ]; then
+  rm -f "$MIRROR_FIFO" 2>/dev/null || true
+  MIRROR_DIR=$(dirname "$MIRROR_FIFO")
+  case "$MIRROR_DIR" in
+    *tmux-dispatch-mirror-*) rm -rf "$MIRROR_DIR" 2>/dev/null || true ;;
+  esac
+fi
+
+# ── Step 5: Release staging slot lock ────────────────────────────────
+# TLA+ effect: slot_owner' = [s \in Slots |-> IF slot_owner[s] = t THEN NULL ...]
+# Only release when pane was returned (MOVED=1) or already gone (PANE_GONE=1).
+# On failure (MOVED=0, PANE_GONE=0), leave the lock for supervisor retry.
+if { [ "$PANE_GONE" -eq 1 ] || [ "$MOVED" -eq 1 ]; } && [ -n "$SLOT_DIR" ]; then
+  if [ -d "$SLOT_DIR" ]; then
+    rm -rf "$SLOT_DIR"
+  else
+    echo "[swap-back] WARNING: slot dir '$SLOT_DIR' not found" >&2
+  fi
+fi
+
+# ── Report and exit ──────────────────────────────────────────────────
+if [ "$PANE_GONE" -eq 1 ]; then
+  echo "[swap-back] slot ${SLOT:-?} released (pane destroyed externally)" >&2
+  exit 1
+elif [ "$MOVED" -eq 1 ]; then
+  # Clear dispatch coloration — restore heat-map state from state file
+  tmux set-option -w -u -t "${SESSION}:=${LABEL}" @dispatch 2>/dev/null || true
+  tmux set-option -u -t "${SESSION}:=${LABEL}" window-status-style 2>/dev/null || true
+  tmux set-option -u -t "${SESSION}:=${LABEL}" window-status-current-format 2>/dev/null || true
+  # Restore: bell-color reads acked + active_mins and applies correct color
+  # (heat band if unacked, default if acked). No delay — immediate restore.
+  _RESTORED_IDX=$(tmux display-message -t "${SESSION}:=${LABEL}" -p '#{window_index}' 2>/dev/null || true)
+  [ -n "$_RESTORED_IDX" ] && "$(cd "$(dirname "$0")" && pwd -P)/tmux-bell-color" "$_RESTORED_IDX" 2>/dev/null || true
+  echo "[swap-back] '${LABEL}' returned to work (slot ${SLOT:-?})" >&2
+  exit 0
+else
+  echo "[swap-back] WARNING: could not return '${LABEL}' to work" >&2
+  exit 2
+fi

@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: the project form with an attached -rFILE
+name: pip-r-attached-project
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python -m pip install --no-deps --no-build-isolation -rother.txt .

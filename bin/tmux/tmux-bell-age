@@ -1,0 +1,203 @@
+#!/bin/bash
+# tmux-bell-age: Recompute heat colors for all belled windows.
+# Run via cron every 15 minutes.
+# Only advances the clock when tmux has had input in the last 5 minutes.
+umask 077
+PATH="$PATH:/usr/local/bin:/usr/bin:/bin"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+
+SESSION="${TMUX_BELL_SESSION:-work}"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/tmux-bell"
+[ -L "$STATE_DIR" ] && exit 1
+[ ! -d "$STATE_DIR" ] && exit 0
+# Reap temps that tmux-dispatch-task leaked if killed between mktemp and mv.
+find "$STATE_DIR" -maxdepth 1 -type f -name '.tmp.*' -mmin +10 -delete 2>/dev/null
+
+# --- Migration: rename win-{idx} → win-{nm_id}  ---
+# Runs every tick (idempotent). No one-time marker — handles parked windows
+# that resume after initial deployment.
+#
+# A writer that read @nm_id before it was set holds win-{idx}.lock; one that
+# read it after holds win-{nm_id}.lock. Migration therefore takes BOTH locks
+# (fixed order: idx, then nm_id — writers only ever hold one, so no deadlock)
+# and decides inside them. When both files exist, the newer one wins; an
+# unconditional "rm src" could discard the most recent write. TLA+
+# BellMigration_v2 (FixedMigration=TRUE) verifies this; the pre-fix variant
+# (BellMigration_v2_prefix.cfg) yields a LatestRetained counterexample.
+_migrate_pair() {  # $1=src $2=dst
+  flock -w 2 "$1.lock" flock -w 2 "$2.lock" bash -c '
+    s=$1 d=$2
+    [ -f "$s" ] || exit 0
+    [ -f "$d" ] || { mv -f "$s" "$d"; exit 0; }
+    # Both exist: keep the newer. stat %y has ns resolution (bash 4.2 -nt is
+    # whole seconds); equal stamps keep dst.
+    ts=$(stat -c %y "$s" 2>/dev/null) td=$(stat -c %y "$d" 2>/dev/null)
+    if [ -n "$ts" ] && [ -n "$td" ]; then newer=$([[ "$ts" > "$td" ]] && echo 1)
+    else newer=$([ "$s" -nt "$d" ] && echo 1); fi
+    if [ -n "$newer" ]; then mv -f "$s" "$d"; else rm -f "$s"; fi' _ "$1" "$2"
+}
+if tmux has-session -t "$SESSION" 2>/dev/null; then
+  while IFS=' ' read -r _idx _nid; do
+    [ -z "$_nid" ] && continue
+    [[ "$_nid" =~ ^[A-Za-z0-9_.-]+$ ]] || continue  # CWE-22: reject path traversal
+    [ "$_idx" = "$_nid" ] && continue  # nm_id same as idx — no rename needed
+    for _kind in win working; do
+      [ -f "$STATE_DIR/$_kind-$_idx" ] || continue
+      _migrate_pair "$STATE_DIR/$_kind-$_idx" "$STATE_DIR/$_kind-$_nid"
+    done
+  done < <(tmux list-windows -t "$SESSION" -F '#{window_index} #{@nm_id}' 2>/dev/null)
+fi
+
+# Prune stale win-* files for windows that no longer exist
+# With @nm_id keying, state_keys are nm_ids (e.g., W13) not indices
+declare -A NM_IDX=()   # nm_id → window_index, from one tmux snapshot per tick
+declare -A IDX_NM=()   # window_index → nm_id (canonical lock key for legacy files)
+if tmux has-session -t "$SESSION" 2>/dev/null; then
+  # One tmux snapshot per tick: NM_IDX for the heat loop, and live_keys
+  # (all nm_ids ∪ all indices) for prune. '|' separator: a blank @nm_id must
+  # stay a blank field (whitespace IFS would shift the index into it).
+  live_keys=""
+  while IFS='|' read -r _idx _nid; do
+    [[ "$_idx" =~ ^[0-9]+$ ]] || continue
+    if [ -n "$_nid" ] && [[ "$_nid" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+      NM_IDX["$_nid"]="$_idx"
+      IDX_NM["$_idx"]="$_nid"
+      live_keys+=" $_nid"
+    fi
+    live_keys+=" $_idx"
+  done < <(tmux list-windows -t "$SESSION" -F '#{window_index}|#{@nm_id}' 2>/dev/null)
+  # A window under dispatch sits in a staging session (break-pane takes its
+  # @nm_id along) until swap-back: keep its win-{nm_id}, which carries
+  # origin=dispatch.
+  # If that listing fails or returns nothing (it always includes the work
+  # session's windows), skip the prune this tick rather than risk it.
+  _all_ids=""
+  if [ -n "$live_keys" ]; then
+    _all_ids=$(tmux list-windows -a -F '#{session_name}|#{@nm_id}' 2>/dev/null) || _all_ids=""
+    if [ -z "$_all_ids" ]; then
+      live_keys=""
+    else
+      while IFS='|' read -r _ _nid; do
+        [[ "$_nid" =~ ^[A-Za-z0-9_.-]+$ ]] && live_keys+=" $_nid"
+      done <<< "$_all_ids"
+    fi
+  fi
+  # Guard: empty live_keys means tmux returned nothing (transient failure).
+  # Do NOT prune — would wipe all state files.
+  if [ -n "$live_keys" ]; then
+  for f in "$STATE_DIR"/win-*; do
+    [ -f "$f" ] || continue
+    key="${f##*win-}"
+    [[ "$key" == *.lock ]] && continue
+    [[ "$key" == *.tmp ]] && continue
+    [[ " $live_keys " == *" $key "* ]] || rm -f "$f"
+  done
+  fi
+fi
+
+# Check tmux client activity — last keypress epoch
+last_input=$(tmux list-clients -t "$SESSION" -F '#{client_activity}' 2>/dev/null | sort -rn | head -1)
+now=$(date +%s)
+
+[[ "$last_input" =~ ^[0-9]+$ ]] || exit 0
+if [ $((now - last_input)) -ge 300 ]; then
+  exit 0  # idle — don't advance any clocks
+fi
+
+# Active — increment active_mins for all belled windows
+WORKSPACE="${NEPTUNE_MEMORY_WORKSPACE:-$HOME/.neptune-memory/workspace.json}"
+INTERVAL=$(jq -r '.bell.age_interval_minutes // 15' "$WORKSPACE" 2>/dev/null || echo 15)
+[[ "$INTERVAL" =~ ^[0-9]+$ ]] || INTERVAL=15
+
+for f in "$STATE_DIR"/win-*; do
+  [ -f "$f" ] || continue
+  state_key="${f##*win-}"
+  # Skip lock files and tmp files
+  [[ "$state_key" == *.lock ]] && continue
+  [[ "$state_key" == *.tmp ]] && continue
+  # Stale windows already pruned above; skip if file was removed mid-loop
+  [ -f "$f" ] || continue
+  # Resolve window index from the per-tick snapshot (no tmux call per file).
+  idx="${NM_IDX[$state_key]:-}"
+  # Fallback: state_key might be a bare index (legacy or utility window)
+  if [ -z "$idx" ] && [[ "$state_key" =~ ^[0-9]+$ ]]; then
+    idx="$state_key"
+  fi
+  [ -z "$idx" ] && continue
+  # flock protects the full read-modify-write cycle
+  # Lock on the CANONICAL key, like the writers:
+  # a legacy win-{idx} that survived this tick's migration (e.g. the move timed
+  # out on a held lock) belongs to a tagged window whose writers lock
+  # win-{nm_id}.lock while writing the legacy file. Locking win-{idx}.lock here
+  # would let both read-modify-write it under different locks.
+  _lock_key="$state_key"
+  if [[ "$state_key" =~ ^[0-9]+$ ]] && [ -n "${IDX_NM[$state_key]:-}" ]; then
+    _lock_key="${IDX_NM[$state_key]}"
+  fi
+  _lock="$STATE_DIR/win-$_lock_key.lock"
+  (
+    flock -w 2 9 || exit 1
+    [ -f "$f" ] || exit 0  # re-check after lock acquired
+    bell_epoch=0 acked=0 active_mins=0 origin=human
+    while IFS="=" read -r _k _v; do
+      case "$_k" in bell_epoch) bell_epoch="$_v";; acked) acked="$_v";; active_mins) active_mins="$_v";; origin) origin="$_v";; esac
+    done < "$f"
+    [ "$origin" = "dispatch" ] || origin=human
+    [[ "$bell_epoch" =~ ^[0-9]+$ ]] || bell_epoch=0
+    [ "${acked:-0}" = "1" ] && exit 0
+    active_mins=${active_mins:-0}
+    [[ "$active_mins" =~ ^[0-9]+$ ]] || active_mins=0
+    active_mins=$((active_mins + INTERVAL))
+    printf 'bell_epoch=%d\nacked=%d\nactive_mins=%d\norigin=%s\n' "$bell_epoch" "${acked:-0}" "$active_mins" "$origin" > "$f.tmp" && mv "$f.tmp" "$f"
+  ) 9>"$_lock"
+  _flock_rc=$?
+  [ "$_flock_rc" -eq 0 ] && "$SCRIPT_DIR"/tmux-bell-color "$idx" "$state_key"
+done
+
+# --- Heat log maintenance ---
+HEAT_LOG="$STATE_DIR/heat.log"
+HEAT_DAILY="$STATE_DIR/heat-daily.log"
+
+if [ -f "$HEAT_LOG" ]; then
+  # Hourly rollup: aggregate events into heat-daily.log
+  # MUST run before truncation to preserve events older than 24h after long idle
+  hour_marker="$STATE_DIR/.heat-rollup-hour"
+  current_hour=$(date +%Y-%m-%dT%H)
+  last_hour=$(cat "$hour_marker" 2>/dev/null || echo "")
+  if [ "$current_hour" != "$last_hour" ] && [ -f "$HEAT_LOG" ]; then
+    # Determine how many hours to catch up (max 24 — beyond that, data is truncated anyway)
+    if [ -n "$last_hour" ]; then
+      last_epoch=$(date -d "$last_hour:00:00" +%s 2>/dev/null || date -j -f "%Y-%m-%dT%H" "$last_hour" +%s 2>/dev/null || echo "")
+    else
+      last_epoch=""
+    fi
+    if [ -n "$last_epoch" ]; then
+      hours_behind=$(( (now - last_epoch) / 3600 ))
+    else
+      hours_behind=1
+    fi
+    # Roll up each missed hour (clock-aligned to avoid overlapping windows)
+    for ((h=hours_behind; h>=1; h--)); do
+      h_start=$(( (now/3600 - h) * 3600 ))
+      h_end=$(( (now/3600 - h + 1) * 3600 ))
+      h_label=$(date -d "@$h_start" +%Y-%m-%dT%H 2>/dev/null || date -r "$h_start" +%Y-%m-%dT%H 2>/dev/null) || continue
+      # Skip if this hour already rolled up (dedup)
+      grep -q "^$h_label " "$HEAT_DAILY" 2>/dev/null && continue
+      flock "$HEAT_LOG.lock" awk -v s="$h_start" -v e="$h_end" -v h="$h_label" \
+        '$1+0>=s && $1+0<e {c[$2]++} END {for(id in c) print h, id, c[id]}' "$HEAT_LOG" >> "$HEAT_DAILY" 2>/dev/null
+    done
+    echo "$current_hour" > "$hour_marker"
+  fi
+
+  # Truncate heat.log to last 24h (under lock to avoid losing concurrent appends)
+  cutoff=$((now - 86400))
+  flock "$HEAT_LOG.lock" bash -c 'awk -v c="$1" "$2+0 > c+0" "$3" > "$3.tmp" && mv "$3.tmp" "$3"' _ "$cutoff" '$1' "$HEAT_LOG"
+
+  # Truncate heat-daily.log to last 30 days
+  if [ -f "$HEAT_DAILY" ]; then
+    cutoff_daily=$(date -d "-30 days" +%Y-%m-%dT%H 2>/dev/null || date -v-30d +%Y-%m-%dT%H 2>/dev/null || echo "")
+    if [ -n "$cutoff_daily" ]; then
+      awk -v c="$cutoff_daily" '$1 >= c' "$HEAT_DAILY" > "$HEAT_DAILY.tmp" && mv "$HEAT_DAILY.tmp" "$HEAT_DAILY"
+    fi
+  fi
+fi

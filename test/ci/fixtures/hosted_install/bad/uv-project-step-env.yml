@@ -1,0 +1,11 @@
+# T144 fix-forward 2 hosted-install fixture: UV_PROJECT in the step env
+name: uv-project-step-env
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          UV_PROJECT: sub
+        run: |
+          uv sync --frozen

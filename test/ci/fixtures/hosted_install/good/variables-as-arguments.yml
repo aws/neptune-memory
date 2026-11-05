@@ -1,0 +1,12 @@
+# T139 hosted-install fixture: variables only in argument position
+name: variables-as-arguments
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          cd "$GITHUB_WORKSPACE"
+          echo "$HOME" ${PATH}
+          bash -c 'echo $HOME'
+          X=$(pwd) && echo "$X"

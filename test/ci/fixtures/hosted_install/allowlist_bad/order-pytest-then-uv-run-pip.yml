@@ -1,0 +1,14 @@
+# wave-6 1c re-review round 4 (R4-2): the review's repro. pytest runs
+# repository code, which can rewrite the lock; the uv run --no-sync pip
+# install after it installs what that code wrote
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          python -P -m pytest -q
+          uv run --no-sync python -P -m pip install --require-hashes --no-deps --only-binary :all: -r tests/hosted-dev.lock

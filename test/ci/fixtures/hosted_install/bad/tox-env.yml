@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: tox builds its environments from PyPI
+name: tox-env
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          tox -e py312

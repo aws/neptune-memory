@@ -1,0 +1,63 @@
+# --- Neptune Memory bell system — tmux config snippet ---
+# Source from ~/.tmux.conf:  source-file ~/.neptune-memory/tmux-bell.conf
+# Or append to existing ~/.tmux.conf
+
+# Function keys → window switching (F1=window 0, F10=window 9)
+# Double-tap: if already on that window, toggle bell ack instead of navigating.
+bind -n F1  if-shell 'test #{window_index} -eq 0'  'run-shell "$HOME/.neptune-memory/bin/tmux-bell-toggle 0"'  'select-window -t :0'
+bind -n F2  if-shell 'test #{window_index} -eq 1'  'run-shell "$HOME/.neptune-memory/bin/tmux-bell-toggle 1"'  'select-window -t :1'
+bind -n F3  if-shell 'test #{window_index} -eq 2'  'run-shell "$HOME/.neptune-memory/bin/tmux-bell-toggle 2"'  'select-window -t :2'
+bind -n F4  if-shell 'test #{window_index} -eq 3'  'run-shell "$HOME/.neptune-memory/bin/tmux-bell-toggle 3"'  'select-window -t :3'
+bind -n F5  if-shell 'test #{window_index} -eq 4'  'run-shell "$HOME/.neptune-memory/bin/tmux-bell-toggle 4"'  'select-window -t :4'
+bind -n F6  if-shell 'test #{window_index} -eq 5'  'run-shell "$HOME/.neptune-memory/bin/tmux-bell-toggle 5"'  'select-window -t :5'
+bind -n F7  if-shell 'test #{window_index} -eq 6'  'run-shell "$HOME/.neptune-memory/bin/tmux-bell-toggle 6"'  'select-window -t :6'
+bind -n F8  if-shell 'test #{window_index} -eq 7'  'run-shell "$HOME/.neptune-memory/bin/tmux-bell-toggle 7"'  'select-window -t :7'
+bind -n F9  if-shell 'test #{window_index} -eq 8'  'run-shell "$HOME/.neptune-memory/bin/tmux-bell-toggle 8"'  'select-window -t :8'
+bind -n F10 if-shell 'test #{window_index} -eq 9'  'run-shell "$HOME/.neptune-memory/bin/tmux-bell-toggle 9"'  'select-window -t :9'
+
+# F12: toggle bell ack on current window (no navigation)
+bind -n F12 run-shell '$HOME/.neptune-memory/bin/tmux-bell-toggle #{window_index}'
+
+# For 20+ windows: Shift+F1-F10 → windows 10-19
+# bind -n S-F1  select-window -t :10
+# bind -n S-F2  select-window -t :11
+# bind -n S-F3  select-window -t :12
+# bind -n S-F4  select-window -t :13
+# bind -n S-F5  select-window -t :14
+# bind -n S-F6  select-window -t :15
+# bind -n S-F7  select-window -t :16
+# bind -n S-F8  select-window -t :17
+# bind -n S-F9  select-window -t :18
+# bind -n S-F10 select-window -t :19
+
+# For 30+ windows: Ctrl+F1-F10 → windows 20-29
+# bind -n C-F1  select-window -t :20
+# bind -n C-F2  select-window -t :21
+# bind -n C-F3  select-window -t :22
+# bind -n C-F4  select-window -t :23
+# bind -n C-F5  select-window -t :24
+# bind -n C-F6  select-window -t :25
+# bind -n C-F7  select-window -t :26
+# bind -n C-F8  select-window -t :27
+# bind -n C-F9  select-window -t :28
+# bind -n C-F10 select-window -t :29
+
+# Bell: visual bell + pass through (conductor uses bell for attention)
+set -g visual-bell off
+set -g bell-action other
+set -g monitor-bell on
+
+# Status bar: show window name + bell indicator
+set -g status-style 'bg=colour235 fg=colour248'
+set -g window-status-bell-style 'default'  # neutral — heat system owns colors
+set -g window-status-current-style 'bg=colour24 fg=colour255 bold'
+set -g window-status-format ' #I:#W#{?window_bell_flag,🔔,} '
+set -g window-status-current-format ' #I:#W '
+
+# Pane borders (requires tmux >= 3.2)
+set -g pane-border-lines heavy
+set -g pane-border-style 'fg=colour240'
+set -g pane-active-border-style 'fg=colour39'
+
+# History
+set -g history-limit 50000

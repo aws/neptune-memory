@@ -1,0 +1,103 @@
+#!/bin/bash
+# tmux-bell-toggle: Toggle ack state for a window.
+# Called by F-key double-tap.
+umask 077
+
+# Real location, not the invoking path: cron and tmux key bindings run these
+# through ~/bin symlinks, and lib-pane-idle.sh lives beside the target.
+# readlink -f is GNU/macOS 12.3+; python3 (required by the hooks) otherwise.
+_self="$(readlink -f "$0" 2>/dev/null)" || _self=""
+[ -n "$_self" ] || _self="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$0")"
+# Fail closed: an unresolved path would make SCRIPT_DIR the cwd and source
+# whatever lib-pane-idle.sh is there.
+case "$_self" in /*) ;; *) echo "tmux-bell-toggle: cannot resolve own path from $0" >&2; exit 1 ;; esac
+SCRIPT_DIR="$(cd "$(dirname "$_self")" && pwd -P)"
+SESSION="${TMUX_BELL_SESSION:-work}"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/tmux-bell"
+idx="$1"
+
+[ -z "$idx" ] && exit 1
+[[ "$idx" =~ ^[0-9]+$ ]] || exit 1
+
+# Resolve @nm_id for durable bell state keying
+nm_id=$(tmux show-option -wqv -t "$SESSION:$idx" @nm_id 2>/dev/null || true)
+[[ "$nm_id" =~ ^[A-Za-z0-9_.-]+$ ]] || nm_id=""  # CWE-22: reject path traversal
+state_key="${nm_id:-$idx}"
+
+# Locked out during active dispatch — user has no direct control (one-way mirror)
+_dispatch=$(tmux show-option -wqv -t "$SESSION:$idx" @dispatch 2>/dev/null || true)
+[ -n "$_dispatch" ] && exit 0
+
+# If human-active is set, F12 clears it — the user is taking control.
+# This handles the ESC-cancel case where stop hook never fires.
+# If human-active is set, check whether agent is still working.
+# Working → locked out (agent owns the color). Idle → clear it (ESC recovery).
+_agent_state=$(tmux show-option -wqv -t "$SESSION:$idx" @agent_state 2>/dev/null || true)
+if [ -n "$_agent_state" ]; then
+  _LIB="$SCRIPT_DIR/lib-pane-idle.sh"
+  if [ ! -r "$_LIB" ]; then
+    echo "tmux-bell-toggle: missing $_LIB — run bin/tmux/install" >&2
+    exit 1
+  fi
+  # shellcheck source=lib-pane-idle.sh
+  source "$_LIB"
+  if _pane_is_idle "$SESSION:$idx.0"; then
+    # Idle prompt → ESC recovery: clear stale green
+    tmux set-option -w -u -t "$SESSION:$idx" @agent_state 2>/dev/null || true
+    tmux set-option -u -t "$SESSION:$idx" window-status-style 2>/dev/null || true
+    tmux set-option -u -t "$SESSION:$idx" window-status-current-format 2>/dev/null || true
+  else
+    # Agent is working → locked out
+    exit 0
+  fi
+fi
+
+state="$STATE_DIR/win-$state_key"
+# Lock always on canonical (nm_id-preferred) key for migration serialization
+_lock="$STATE_DIR/win-$state_key.lock"
+
+# Ensure STATE_DIR exists before flock fd redirect
+[ -L "$STATE_DIR" ] && { echo "ERROR: $STATE_DIR is a symlink" >&2; exit 1; }
+mkdir -p "$STATE_DIR"
+chmod 700 "$STATE_DIR" 2>/dev/null || true
+
+bell_epoch=0 acked=0 active_mins=0
+(
+  flock -w 2 9 || exit 1
+  # Migration-gap fallback INSIDE flock to prevent TOCTOU with migration
+  # TLA+ model BellMigration_v2 proves this ordering is safe.
+  if [ ! -f "$state" ] && [ -n "$nm_id" ] && [ -f "$STATE_DIR/win-$idx" ]; then
+    state="$STATE_DIR/win-$idx"
+  fi
+  if [ ! -f "$state" ]; then
+    # No bell state — create fresh (user manually requesting attention indicator)
+    printf 'bell_epoch=%d\nacked=0\nactive_mins=0\n' "$(date +%s)" > "$state.tmp" && mv "$state.tmp" "$state"
+    exit 0  # exits subshell — bell-color runs after flock release (line 79)
+  fi
+  # Re-initialize inside subshell
+  bell_epoch=0 acked=0 active_mins=0 origin=human
+  while IFS="=" read -r _k _v; do
+    case "$_k" in bell_epoch) bell_epoch="$_v";; acked) acked="$_v";; active_mins) active_mins="$_v";; origin) origin="$_v";; esac
+  done < "$state"
+  [ "$origin" = "dispatch" ] || origin=human
+  [ -z "$bell_epoch" ] && exit 0
+
+  # Toggle acked
+  if [ "${acked:-0}" = "1" ]; then
+    # Un-ack: reset clock to fresh (yellow). F12 is a human action, so the
+    # origin line is dropped (absent = human; BellHeatMap_v1 ToggleUnack).
+    printf 'bell_epoch=%d\nacked=0\nactive_mins=0\n' "$(date +%s)" > "$state.tmp" && mv "$state.tmp" "$state"
+  else
+    printf 'bell_epoch=%d\nacked=1\nactive_mins=%d\norigin=%s\n' "$bell_epoch" "$active_mins" "$origin" > "$state.tmp" && mv "$state.tmp" "$state"
+    # Clearing a window means "I have seen it": close any open turn so the
+    # missed-bell backstop in tmux-bell-check does not ring it again.
+    [ -n "$nm_id" ] && rm -f -- "$STATE_DIR/turn-$nm_id" "$STATE_DIR/turn-idle-$nm_id"
+    # Also drop the working->idle transition marker: with acked=1 it would
+    # re-ring the cleared window on the next idle tick. A still-working pane
+    # rewrites it on the next tick, so a later turn is still detected.
+    rm -f -- "$STATE_DIR/working-$state_key"
+  fi
+) 9>"$_lock"
+_flock_rc=$?
+
+[ "$_flock_rc" -eq 0 ] && "$SCRIPT_DIR"/tmux-bell-color "$idx" "$state_key"

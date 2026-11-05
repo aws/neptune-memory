@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: pip in flock -c
+name: flock-c-pip
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          flock /tmp/lock -c 'pip install requests'

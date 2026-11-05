@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+"""Publish Trident A&RD starter kit procedures and constraints into a NeptuneMemory graph.
+
+Reads procedure markdown files, resolves inter-procedure metavariables via
+topological sort, and publishes them bottom-up so that references resolve
+to real PR-IDs. Also publishes constraints from the constraints/ directory.
+"""
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+# NeptuneMemory MCP server direct imports
+from neptune_memory.server import (ConstraintAdd, ProcedureCreate, ProcedureGet,
+                                    ProcedureUpdate, GraphSearch, GraphQuery, ScopeCreate)
+
+# Pattern matching for metavariable references
+PROC_REF_PATTERN = re.compile(r"\{\{PROC:\./([^}]+)\}\}")
+RESOURCE_REF_PATTERN = re.compile(r"\{\{RESOURCE:\./([^}]+)\}\}")
+SELF_REF_PATTERN = re.compile(r"\{\{SELF\}\}")
+H1_PATTERN = re.compile(r"^#\s+(.+)$", re.MULTILINE)
+
+DEFAULT_PROCEDURES_DIR = "features/starter-kits/trident-ard/procedures/"
+DEFAULT_RESOURCES_DIR = "features/starter-kits/trident-ard/resources/"
+DEFAULT_TAGS = ["trident", "ard", "starter-kit"]
+DEFAULT_SUMMARIES = "features/starter-kits/trident-ard/summaries.yaml"
+
+
+def _load_summaries(summaries_path: Path) -> dict[str, str]:
+    """Load filename→abstract mapping from summaries.yaml.
+
+    Returns dict keyed by filename (e.g. 'TP-0100-ard-workflow.md') with
+    the conforming abstract text as value. Returns empty dict if file
+    doesn't exist or can't be parsed.
+    """
+    if not summaries_path.exists():
+        return {}
+    try:
+        import yaml
+    except ImportError:
+        print("  Warning: PyYAML not installed — cannot load summaries.yaml")
+        return {}
+    with open(summaries_path) as f:
+        docs = list(yaml.safe_load_all(f))
+    result = {}
+    for doc in docs:
+        if doc and isinstance(doc, dict) and "file" in doc and "abstract" in doc:
+            result[doc["file"]] = doc["abstract"].strip()
+    return result
+
+
+def parse_title(content: str, filepath: Path) -> str:
+    """Extract the H1 title from markdown content."""
+    match = H1_PATTERN.search(content)
+    if not match:
+        sys.exit(f"Error: No H1 title found in {filepath}")
+    return match.group(1).strip()
+
+
+def find_dependencies(content: str) -> set[str]:
+    """Find all {{PROC:./filename.md}} references in content."""
+    return set(PROC_REF_PATTERN.findall(content))
+
+
+def topological_sort(graph: dict[str, set[str]]) -> list[str]:
+    """Kahn's algorithm. graph[node] = set of nodes it depends on.
+    Returns leaves-first order (nodes with no deps published first)."""
+    # in_degree[node] = number of unresolved dependencies
+    in_degree = {node: len(deps) for node, deps in graph.items()}
+
+    # Start with leaves (nodes with no dependencies)
+    queue = sorted([n for n in graph if in_degree[n] == 0])
+    order = []
+
+    while queue:
+        node = queue.pop(0)
+        order.append(node)
+        # For every other node that depends on `node`, decrement its in_degree
+        for other, deps in graph.items():
+            if node in deps:
+                in_degree[other] -= 1
+                if in_degree[other] == 0:
+                    queue.append(other)
+                    queue.sort()  # deterministic ordering
+
+    if len(order) != len(graph):
+        remaining = set(graph) - set(order)
+        sys.exit(f"Error: Dependency cycle detected among: {sorted(remaining)}")
+
+    return order
+
+
+def resolve_content(content: str, id_map: dict[str, str]) -> str:
+    """Replace {{PROC:./filename.md}} with published PR-IDs. Skip unresolved."""
+    def replacer(match):
+        filename = match.group(1)
+        if filename in id_map:
+            return id_map[filename]
+        return match.group(0)  # leave unresolved for second pass
+    return PROC_REF_PATTERN.sub(replacer, content)
+
+
+def resolve_resources(content: str, resources_dir: Path) -> str:
+    """Replace {{RESOURCE:./filename.md}} with file contents (publish-time include)."""
+    def replacer(match):
+        filename = match.group(1)
+        path = resources_dir / filename
+        if not path.resolve().is_relative_to(resources_dir.resolve()):
+            sys.exit(f"Error: Resource path escapes resources dir: {filename}")
+        if path.exists():
+            return path.read_text(encoding="utf-8").strip()
+        sys.exit(f"Error: Resource not found: {path}")
+    return RESOURCE_REF_PATTERN.sub(replacer, content)
+
+
+def find_existing_entity(title: str, scope_id: str | None, types: list[str] = None) -> str | None:
+    """Check if an entity with this numbered prefix already exists."""
+    # Extract "TRIDENT PROCEDURE NNNN:" prefix for matching
+    prefix = title.split(":")[0] + ":" if ":" in title else title
+    kwargs = {"query": prefix, "types": types or ["Procedure"], "limit": 5}
+    if scope_id:
+        kwargs["scope_id"] = scope_id
+    raw = GraphSearch(**kwargs)
+    for item in json.loads(raw).get("results", []):
+        if item.get("text", "").startswith(prefix):
+            return item["id"]
+    return None
+
+
+def _update_procedure(procedure_id: str, **kwargs) -> dict:
+    """Read the current version, then CAS-update (expected_version
+    is mandatory). Raises on any error response so a failed republish is
+    never silently reported as published."""
+    cur = json.loads(ProcedureGet(procedure_id=procedure_id, include_body=False))
+    if "error" in cur:
+        raise RuntimeError(f"ProcedureGet {procedure_id}: {cur['error']}")
+    if "current_version" not in cur:
+        # Version skew: this script is newer than the installed neptune_memory
+        # (servers from before mandatory expected_version do not report
+        # current_version). Refuse
+        # rather than guess a version — a guess is a blind write.
+        raise RuntimeError(
+            f"ProcedureGet {procedure_id} returned no current_version: the installed "
+            "neptune_memory predates mandatory expected_version. "
+            "Upgrade it (pip install .) before publishing.")
+    out = json.loads(ProcedureUpdate(procedure_id=procedure_id,
+                                     expected_version=cur["current_version"], **kwargs))
+    if "error" in out:
+        raise RuntimeError(f"ProcedureUpdate {procedure_id}: {out['error']}")
+    return out
+
+
+def publish_procedure(
+    title: str, body: str, scope_id: str | None, dry_run: bool
+) -> str | None:
+    """Create or update a procedure. Returns the PR-ID."""
+    if dry_run:
+        print(f"  [dry-run] Would publish: {title}")
+        return f"PR-dry-run-{title[:20]}"
+
+    kwargs = {
+        "title": title,
+        "body": body,
+        "format": "text/markdown",
+        "tags": DEFAULT_TAGS,
+    }
+    if scope_id:
+        kwargs["scope_id"] = scope_id
+
+    # Idempotency: check if already exists
+    existing_id = find_existing_entity(title, scope_id, types=["Procedure"])
+    if existing_id:
+        print(f"  Updating existing procedure: {existing_id}")
+        update_kwargs = {k: v for k, v in kwargs.items() if k != "scope_id"}
+        _update_procedure(existing_id, **update_kwargs)
+        return existing_id
+    else:
+        print(f"  Creating new procedure: {title}")
+        raw = ProcedureCreate(**kwargs)
+
+    return json.loads(raw).get("id")
+
+
+def publish_constraints(constraints_dir: Path, scope_id: str, dry_run: bool) -> dict:
+    """Publish constraint files idempotently using TC-NNNN prefix matching."""
+    if not constraints_dir.exists():
+        print(f"  No constraints/ directory at {constraints_dir}")
+        return {}
+
+    published = {}
+    for f in sorted(constraints_dir.glob("*.md")):
+        text = f.read_text().strip()
+        number = f.stem[3:7]  # "TC-0010-..." → "0010"
+        prefix = f"TRIDENT CONSTRAINT {number}:"
+        prefixed_text = f"{prefix} {text}"
+
+        existing = find_existing_entity(prefix, scope_id, types=["Constraint"])
+        if existing:
+            print(f"  SKIP {f.stem} (exists: {existing})")
+            published[f.stem] = existing
+            continue
+
+        if dry_run:
+            print(f"  [dry-run] Would create constraint: {f.stem}")
+            published[f.stem] = f"CN-dry-run-{f.stem}"
+            continue
+
+        raw = ConstraintAdd(text=prefixed_text, scope="project", scope_id=scope_id)
+        cn_id = json.loads(raw).get("id", "unknown")
+        print(f"  CREATE {f.stem} → {cn_id}")
+        published[f.stem] = cn_id
+
+    return published
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Publish Trident A&RD starter kit procedures to NeptuneMemory"
+    )
+    parser.add_argument(
+        "directory",
+        nargs="?",
+        default=DEFAULT_PROCEDURES_DIR,
+        help=f"Procedures directory (default: {DEFAULT_PROCEDURES_DIR})",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show publication order and resolved content without publishing",
+    )
+    parser.add_argument(
+        "--scope-id",
+        help="Scope all procedures to a given scope ID",
+    )
+    parser.add_argument(
+        "--constraints-only",
+        action="store_true",
+        help="Only publish constraints, skip procedures",
+    )
+    parser.add_argument(
+        "--procedures-only",
+        action="store_true",
+        help="Only publish procedures, skip constraints",
+    )
+    args = parser.parse_args()
+
+    proc_dir = Path(args.directory)
+    constraints_dir = proc_dir.parent / "constraints"
+    resources_dir = proc_dir.parent / "resources"
+    summaries_path = proc_dir.parent / "summaries.yaml"
+    summaries = _load_summaries(summaries_path)
+    if summaries:
+        print(f"Loaded {len(summaries)} abstracts from summaries.yaml")
+
+    # Publish constraints first (unless --procedures-only)
+    if not args.procedures_only:
+        if not args.scope_id:
+            if args.dry_run:
+                args.scope_id = "S-dry-run"
+                print("No --scope-id provided; would create default project scope (dry-run)")
+            else:
+                print("No --scope-id provided; creating default project scope...")
+                raw = ScopeCreate(name="Trident A&RD", kind="project")
+                args.scope_id = json.loads(raw).get("id")
+                if not args.scope_id:
+                    sys.exit("Error: ScopeCreate did not return an ID")
+                print(f"  Created scope: {args.scope_id}")
+        print("== Constraints ==")
+        publish_constraints(constraints_dir, args.scope_id, args.dry_run)
+        print()
+
+    if args.constraints_only:
+        return 0
+
+    if not proc_dir.is_dir():
+        sys.exit(f"Error: Directory not found: {proc_dir}")
+
+    # Load all markdown files (skip README — it's documentation, not a procedure)
+    files: dict[str, str] = {}
+    for md_file in sorted(proc_dir.glob("*.md")):
+        if md_file.name.lower() == "readme.md":
+            continue
+        files[md_file.name] = md_file.read_text(encoding="utf-8")
+
+    if not files:
+        sys.exit(f"Error: No .md files found in {proc_dir}")
+
+    # Validate references and build dependency graph
+    # graph[filename] = set of filenames it depends on
+    deps: dict[str, set[str]] = {}
+    for filename, content in files.items():
+        refs = find_dependencies(content)
+        refs.discard(filename)  # self-references resolved in second pass
+        for ref in refs:
+            if ref not in files:
+                sys.exit(
+                    f"Error: {filename} references {{{{PROC:./{ref}}}}} "
+                    f"but {ref} does not exist in {proc_dir}"
+                )
+        deps[filename] = refs
+
+    # Topological sort — returns leaves first
+    # Build reverse graph for Kahn's: edges point from dependency to dependent
+    pub_order = topological_sort(deps)
+
+    print(f"Publication order ({len(pub_order)} files):")
+    for i, name in enumerate(pub_order, 1):
+        dep_info = f" (depends on: {sorted(deps[name])})" if deps[name] else " (leaf)"
+        print(f"  {i}. {name}{dep_info}")
+    print()
+
+    # Publish in order, resolving metavariables as we go
+    id_map: dict[str, str] = {}  # filename -> PR-ID
+    self_ref_files: list[str] = []  # files needing {{SELF}} resolution
+
+    for filename in pub_order:
+        content = files[filename]
+        number = filename[3:7]  # "TP-0200-..." → "0200"
+        title = f"TRIDENT PROCEDURE {number}: {parse_title(content, proc_dir / filename)}"
+
+        # Strip HTML comments (design notes — not for agent consumption)
+        resolved = re.sub(r'<!--.*?-->', '', content, flags=re.DOTALL).strip()
+
+        has_self_ref = bool(SELF_REF_PATTERN.search(resolved))
+
+        # Resolve {{RESOURCE:./...}} includes (text injection)
+        resolved = resolve_resources(resolved, resources_dir)
+
+        # Resolve {{PROC:./...}} references
+        resolved = resolve_content(resolved, id_map)
+
+        print(f"Publishing: {filename} -> \"{title}\"")
+
+        if args.dry_run:
+            print(f"  [dry-run] Resolved content preview:")
+            # Show first 200 chars of resolved content
+            preview = resolved[:200] + ("..." if len(resolved) > 200 else "")
+            print(f"    {preview}")
+            pr_id = f"PR-dryrun-{filename}"
+            id_map[filename] = pr_id
+            if has_self_ref:
+                self_ref_files.append(filename)
+            print()
+            continue
+
+        try:
+            pr_id = publish_procedure(title, resolved, args.scope_id, dry_run=False)
+            if not pr_id:
+                print(f"  Warning: No ID returned for {filename}, skipping")
+                continue
+            id_map[filename] = pr_id
+
+            # Set dcterms:abstract from summaries.yaml (if available)
+            if filename in summaries and pr_id:
+                abstract_text = summaries[filename]
+                GraphQuery(cypher=(
+                    "MATCH (p {`~id`: $pid}) "
+                    "SET p.`http://purl.org/dc/terms/abstract` = $abs"
+                ), params={"pid": pr_id, "abs": abstract_text})
+                print(f"  Set abstract ({len(abstract_text)} chars)")
+
+            # Second pass for {{SELF}}: update with own ID resolved
+            if has_self_ref:
+                self_ref_files.append(filename)
+                final_content = SELF_REF_PATTERN.sub(pr_id, resolved)
+                print(f"  Resolving {{{{SELF}}}} -> {pr_id}")
+                _update_procedure(
+                    pr_id,
+                    title=title,
+                    body=final_content,
+                    format="text/markdown",
+                    tags=DEFAULT_TAGS,
+                )
+        except Exception as e:
+            print(f"  Error publishing {filename}: {e}", file=sys.stderr)
+            id_map.pop(filename, None)  # counted as failed -> non-zero exit
+            continue
+
+        print()
+
+    # Final summary
+    print("=" * 60)
+    print("Publication Summary")
+    print("=" * 60)
+    for filename, pr_id in id_map.items():
+        print(f"  {filename} -> {pr_id}")
+
+    if self_ref_files:
+        print(f"\n  Files with {{{{SELF}}}} resolution: {self_ref_files}")
+
+    failed = set(files) - set(id_map)
+    if failed:
+        print(f"\n  Failed to publish: {sorted(failed)}", file=sys.stderr)
+        return 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

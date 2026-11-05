@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: uv add resolves and installs a new dependency
+name: uv-add
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv add requests

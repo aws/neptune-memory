@@ -1,0 +1,13 @@
+# wave-6 1c re-review round 4 (R4-4): PyYAML keys these True and "on", so
+# safe_load sees no duplicate and the policy read only push
+name: p
+on: push
+"on": pull_request_target
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          echo hi

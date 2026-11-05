@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: a just recipe the scan does not follow
+name: just-recipe
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          just deps

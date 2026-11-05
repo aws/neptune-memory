@@ -1,0 +1,11 @@
+# T139 hosted-install fixture: uv run --frozen wrapping pip, from a Python step
+name: uv-run-frozen-pip-python-step
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - shell: python
+        run: |
+          import subprocess
+          subprocess.run(["uv", "run", "--frozen", "pip", "install", "requests"], check=True)

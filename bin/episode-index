@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Episode index daemon entry point
+exec python3 -m neptune_memory.episode_index "$@"

@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: python -mpip install
+name: python-mpip
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python -mpip install requests

@@ -1,0 +1,10 @@
+# T139 hosted-install fixture: the lock path read from another working directory
+name: pip-r-working-directory
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python -P -m pip install --require-hashes --no-deps --only-binary :all: -r tests/hosted-dev.lock
+        working-directory: sub

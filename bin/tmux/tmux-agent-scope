@@ -1,0 +1,267 @@
+#!/bin/bash
+# tmux-agent-scope: set an agent's scope.
+#
+# The one supported way to set (or change) a fleet agent's scope after
+# create. Under the workspace.json flock it makes the three records agree:
+#   1. the graph membership: agent -dcterms:isPartOf-> scope (ScopeAddMember);
+#   2. the workspace.json entry's scope_id;
+#   3. the run dir's neptune-memory-state/scope-id, which the hooks read every
+#      turn (nm-run-state scope-id, as every launch writes it).
+# A later step that fails undoes the earlier ones. On a change, the agent's
+# membership of the previous scope is removed last.
+#
+# tmux-window-create --scope S-... and --template call this after the create.
+#
+# Usage:
+#   tmux-agent-scope LABEL --scope S-xxxxxxxx
+#   tmux-agent-scope --check --scope S-xxxxxxxx   (exists and is a scope? no writes)
+
+set -euo pipefail
+
+resolve_path() {  # follow links back to the checkout (as tmux-window-create)
+  local target="$1"
+  while [ -L "$target" ]; do
+    local dir
+    dir="$(cd "$(dirname "$target")" && pwd)"
+    target="$(readlink "$target")"
+    case "$target" in /*) ;; *) target="$dir/$target" ;; esac
+  done
+  echo "$(cd "$(dirname "$target")" && pwd)/$(basename "$target")"
+}
+SCRIPT_DIR="$(dirname "$(resolve_path "${BASH_SOURCE[0]}")")"
+NM_ROOT="${NEPTUNE_MEMORY_HOME:-$(dirname "$(dirname "$SCRIPT_DIR")")}"
+NM_PYTHON="$NM_ROOT/.venv/bin/python3"
+WORKSPACE="${NEPTUNE_MEMORY_WORKSPACE:-$HOME/.neptune-memory/workspace.json}"
+LOCKFILE="${WORKSPACE}.lock"
+
+usage() { echo "Usage: tmux-agent-scope LABEL --scope S-xxxxxxxx | --check --scope S-xxxxxxxx" >&2; exit "${1:-1}"; }
+
+LABEL="" SCOPE="" CHECK=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --scope) [ $# -ge 2 ] || usage; SCOPE="$2"; shift 2 ;;
+    --check) CHECK=1; shift ;;
+    -h|--help) usage 0 ;;
+    -*) echo "Error: unknown option $1" >&2; usage ;;
+    *) [ -z "$LABEL" ] || usage; LABEL="$1"; shift ;;
+  esac
+done
+[ -n "$SCOPE" ] || usage
+if [ "$CHECK" = 1 ]; then [ -z "$LABEL" ] || usage; else [ -n "$LABEL" ] || usage; fi
+SCOPE="${SCOPE#scope/}"
+[[ "$SCOPE" =~ ^S-([0-9a-fA-F]{8}|[0-9a-fA-F]{12})$ ]] \
+  || { echo "Error: --scope must be S-<8 or 12 hex> (got: $SCOPE)" >&2; exit 1; }
+SCOPE="S-$(printf '%s' "${SCOPE#S-}" | tr 'A-F' 'a-f')"
+[ "$CHECK" = 1 ] || [ -f "$WORKSPACE" ] || { echo "Error: $WORKSPACE not found" >&2; exit 1; }
+[[ "${NM_SCOPE_GRAPH_TIMEOUT:-60}" =~ ^[1-9][0-9]*$ ]] || { echo "Error: NM_SCOPE_GRAPH_TIMEOUT must be a positive integer" >&2; exit 1; }
+[ -n "${NEPTUNE_GRAPH_ID:-}" ] || { echo "Error: NEPTUNE_GRAPH_ID is not set" >&2; exit 1; }
+[ -x "$NM_PYTHON" ] || { echo "Error: no venv at $NM_ROOT/.venv — run bin/setup (or set NEPTUNE_MEMORY_HOME)" >&2; exit 1; }
+RUN_STATE="$SCRIPT_DIR/nm-run-state"
+[ -x "$RUN_STATE" ] || RUN_STATE="$HOME/.neptune-memory/bin/nm-run-state"
+[ -x "$RUN_STATE" ] || { echo "Error: nm-run-state not found (run bin/tmux/install)" >&2; exit 1; }
+
+# graph OP SCOPE AGENT: one bounded call into the server's audited tools.
+# The membership write runs under the workspace.json flock on purpose: the
+# three records change together or not at all (a design
+# decision), so two concurrent sets cannot leave the graph disagreeing with
+# workspace.json. The lock is held for at most NM_SCOPE_GRAPH_TIMEOUT
+# (default 60 s) per call, and the scope is checked before the lock.
+#   check  -> prints "member" or "not-member"; fails if SCOPE is not a scope
+#   ensure -> prints "pre:<state>", adds the membership if absent, reads it
+#             back, prints "member"
+#   remove -> ScopeRemoveMember
+graph() {
+  local tmo=()
+  command -v timeout >/dev/null 2>&1 && tmo=(timeout -k 5 "$(( ${NM_SCOPE_GRAPH_TIMEOUT:-60} + 10 ))")
+  "${tmo[@]+"${tmo[@]}"}" "$NM_PYTHON" -c '
+import json, signal, sys
+op, scope, agent, root, tmo = sys.argv[1:6]
+signal.signal(signal.SIGALRM, lambda *_: sys.exit(f"graph call timed out after {tmo}s"))
+signal.alarm(int(tmo))
+sys.path.insert(0, root)
+from neptune_memory.server import GraphQuery, ScopeAddMember, ScopeRemoveMember, _resolve_id
+from neptune_memory.vocab import DCTERMS_IS_PART_OF, MEMORY_SCOPE_TYPE, SCOPE_KIND_LABELS
+def ok(r):
+    d = json.loads(r)
+    err = d.get("error") if isinstance(d, dict) else None
+    if err:
+        sys.exit(f"{op} failed: {err}")
+    return d
+def state():
+    r = ok(GraphQuery(cypher=f"MATCH (s {{id: $s}}) OPTIONAL MATCH (a {{id: $a}})-[m:`{DCTERMS_IS_PART_OF}`]->(s) "
+                             "RETURN labels(s) AS l, count(m) AS n",
+                      params={"s": _resolve_id(scope), "a": _resolve_id(agent)}))
+    rows = r.get("results", [])
+    if not rows:
+        sys.exit(f"scope {scope} not found in the graph")
+    kinds = set(SCOPE_KIND_LABELS.values()) | {MEMORY_SCOPE_TYPE}  # as ScopeCreate/ScopeList
+    labels = rows[0]["l"]
+    if not any(str(l) in kinds for l in labels):
+        sys.exit(f"{scope} is not a scope (labels {labels})")
+    return "member" if rows[0]["n"] else "not-member"
+if op == "ensure":
+    # One call under the lock: report the prior state first (flushed, so the
+    # caller can undo even if this process dies after the add), then add and
+    # read it back.
+    pre = state()
+    print(f"pre:{pre}", flush=True)
+    if pre == "not-member":
+        ok(ScopeAddMember(scope=scope, entity=agent))
+        if state() != "member":
+            sys.exit(f"membership {agent} -> {scope} not in the graph after ScopeAddMember")
+    print("member")
+if op == "check":
+    print(state())
+elif op == "remove":
+    ok(ScopeRemoveMember(scope=scope, entity=agent))
+' "$1" "$2" "$3" "$NM_ROOT" "${NM_SCOPE_GRAPH_TIMEOUT:-60}"
+}
+
+# write_scope_id VALUE: set (VALUE) or remove (empty) the entry's scope_id,
+# atomic tmp+fsync+rename. The caller holds the flock.
+write_scope_id() {
+  python3 - "$WORKSPACE" "$LABEL" "$1" << 'PYEOF'
+import json, os, sys, tempfile
+ws_path, label, value = sys.argv[1:4]
+with open(ws_path) as f:
+    ws = json.load(f)
+for w in ws["windows"]:
+    if w.get("label") == label:
+        if value:
+            w["scope_id"] = value
+        else:
+            w.pop("scope_id", None)
+        break
+else:
+    sys.exit(f"no workspace.json entry '{label}'")
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(ws_path), suffix=".tmp")
+try:
+    with os.fdopen(fd, "w") as f:
+        json.dump(ws, f, indent=2)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.rename(tmp, ws_path)
+except Exception:
+    os.unlink(tmp)
+    raise
+PYEOF
+}
+
+# Fast refusal before the lock: the scope must exist and be a scope (the
+# agent IRI is irrelevant to that: a placeholder). Rechecked under the lock.
+_ans=$(graph check "$SCOPE" actor/AG-00000000 | tail -n 1) \
+  || { echo "Error: scope $SCOPE could not be verified (see above); nothing changed" >&2; exit 1; }
+case "$_ans" in member|not-member) ;; *) echo "Error: unexpected graph answer '$_ans'" >&2; exit 1 ;; esac
+[ "$CHECK" = 1 ] && exit 0
+
+exec 9>"$LOCKFILE"
+flock -w 30 9 || { echo "Error: workspace.json lock busy for 30s; scope not set" >&2; exit 1; }
+
+entry=$(jq -c --arg l "$LABEL" 'first(.windows[] | select(.label == $l)) // empty' "$WORKSPACE")
+[ -n "$entry" ] || { echo "Error: no workspace.json entry '$LABEL'" >&2; exit 1; }
+AGENT=$(printf '%s' "$entry" | jq -r '.agent_iri // empty')
+[[ "$AGENT" =~ ^actor/AG-[0-9a-f]{8}$ ]] \
+  || { echo "Error: '$LABEL' has no agent_iri (actor/AG-…); register it first" >&2; exit 1; }
+DIR=$(printf '%s' "$entry" | jq -r '.directory // .dir // empty')
+DIR="${DIR/#\~/$HOME}"
+[ -d "$DIR" ] || { echo "Error: run dir '$DIR' of '$LABEL' does not exist" >&2; exit 1; }
+OLD=$(printf '%s' "$entry" | jq -r '.scope_id // empty')
+# The previous scope, in any form nm-run-state accepts (S-…, scope/S-…, a
+# full IRI); one it cannot parse is reported and its membership left alone.
+OLD_NORM=""
+if [ -n "$OLD" ]; then
+  if [[ "$OLD" =~ (^|/)(S-([0-9a-fA-F]{12}|[0-9a-fA-F]{8}))$ ]]; then
+    OLD_NORM="S-$(printf '%s' "${BASH_REMATCH[2]#S-}" | tr 'A-F' 'a-f')"
+  else
+    echo "Warning: '$LABEL' has a malformed scope_id '$OLD'; it is replaced, and no old membership is removed" >&2
+  fi
+fi
+
+# Undo what this run did so far, newest first. STEP: 0 nothing, 1 graph
+# membership added, 2 + workspace.json written, 3 + file written.
+# The ensure call's output goes to a file, not a variable: an interrupt
+# during the call runs the trap before any assignment would, and the file
+# already holds the flushed "pre:" line that says whether an add may have
+# committed (so a prior membership is never removed).
+STEP=0 FILE_SAVED="" SCOPE_FILE="" RESTORE_FAILED=0
+ENSURE_OUT=$(mktemp "${TMPDIR:-/tmp}/nm-scope-XXXXXX")
+added() { grep -q '^pre:not-member$' "$ENSURE_OUT" 2>/dev/null; }
+undo() {
+  if [ "$STEP" -ge 2 ]; then
+    write_scope_id "$OLD" || {
+      RESTORE_FAILED=1
+      echo "Error: records disagree for '$LABEL': could not restore workspace.json scope_id to '${OLD:-none}'; it may still hold 'scope/$SCOPE'. Fix the entry, then re-run tmux-agent-scope $LABEL --scope <scope>" >&2; }
+    # The file exactly as it was (or absent), whatever step 3 left there.
+    if [ -n "$FILE_SAVED" ]; then
+      if [ "$FILE_SAVED" = absent ]; then rm -f -- "$SCOPE_FILE" 2>/dev/null || true
+      else cp -p -- "$FILE_SAVED" "$SCOPE_FILE" 2>/dev/null || {
+             RESTORE_FAILED=1
+             echo "Error: records disagree for '$LABEL': could not restore $SCOPE_FILE, which now holds '$(tr -d '[:space:]' < "$SCOPE_FILE" 2>/dev/null)'; workspace.json and the graph were rolled back to '${OLD:-none}'. Fix the file, then re-run tmux-agent-scope $LABEL --scope <scope>" >&2; }
+      fi
+    fi
+  fi
+  if added; then
+    graph remove "$SCOPE" "$AGENT" >/dev/null \
+      || echo "Error: could not undo the membership $AGENT -> $SCOPE; remove it with ScopeRemoveMember" >&2
+  fi
+  return 0
+}
+trap 'undo; rm -f "$ENSURE_OUT" "$ENSURE_OUT.file"; echo "Error: interrupted; scope not set for '"'"'$LABEL'"'"'" >&2; exit 130' INT TERM HUP
+
+# 0. Save the run dir's scope-id file before anything changes, so an undo
+# puts back exactly what was there. No backup, no change: refuse here.
+SCOPE_FILE="$DIR/neptune-memory-state/scope-id"
+if [ -f "$SCOPE_FILE" ]; then
+  if ! cp -p -- "$SCOPE_FILE" "$ENSURE_OUT.file"; then
+    rm -f "$ENSURE_OUT" "$ENSURE_OUT.file"
+    echo "Error: could not back up $SCOPE_FILE; scope not set for '$LABEL' (nothing changed)" >&2
+    exit 1
+  fi
+  FILE_SAVED="$ENSURE_OUT.file"
+else
+  FILE_SAVED=absent
+fi
+
+# 1. Graph membership (one call: prior state, add, read back).
+graph ensure "$SCOPE" "$AGENT" > "$ENSURE_OUT" && _rc=0 || _rc=$?
+if [ "$_rc" -ne 0 ] || [ "$(tail -n 1 "$ENSURE_OUT")" != member ]; then
+  undo
+  rm -f "$ENSURE_OUT" "$ENSURE_OUT.file"
+  echo "Error: graph membership $AGENT -> $SCOPE not set; scope not set for '$LABEL'" >&2
+  exit 1
+fi
+STEP=1
+
+# 2. workspace.json scope_id.
+if ! write_scope_id "scope/$SCOPE"; then
+  undo; rm -f "$ENSURE_OUT" "$ENSURE_OUT.file"
+  echo "Error: workspace.json not written; scope not set for '$LABEL'" >&2
+  exit 1
+fi
+STEP=2
+
+# 3. The run dir's scope-id file, from the entry (the one writer; saved in step 0).
+if ! "$RUN_STATE" scope-id --dir "$DIR" --label "$LABEL" --workspace "$WORKSPACE" \
+   || [ "$(tr -d '[:space:]' < "$DIR/neptune-memory-state/scope-id" 2>/dev/null)" != "scope/$SCOPE" ]; then
+  undo; rm -f "$ENSURE_OUT" "$ENSURE_OUT.file"
+  if [ "$RESTORE_FAILED" = 1 ]; then
+    echo "Error: $SCOPE_FILE not written as scope/$SCOPE, and the rollback was incomplete (above); scope not set for '$LABEL'" >&2
+  else
+    echo "Error: $DIR/neptune-memory-state/scope-id not written; scope not set for '$LABEL'" >&2
+  fi
+  exit 1
+fi
+STEP=3
+trap - INT TERM HUP
+rm -f "$ENSURE_OUT" "$ENSURE_OUT.file"
+
+# The previous scope's membership goes last: a failure leaves an extra edge,
+# never a missing one.
+if [ -n "$OLD_NORM" ] && [ "$OLD_NORM" != "$SCOPE" ]; then
+  graph remove "$OLD_NORM" "$AGENT" >/dev/null \
+    || echo "Warning: '$LABEL' is still a member of its previous scope $OLD_NORM; remove it with ScopeRemoveMember" >&2
+fi
+flock -u 9
+
+echo "  scope: $LABEL ($AGENT) -> $SCOPE${OLD_NORM:+ (was $OLD_NORM)}; workspace.json, $DIR/neptune-memory-state/scope-id and graph membership set"

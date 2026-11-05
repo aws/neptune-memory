@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: python -c of a variable
+name: python-c-var
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python -c "$CODE"

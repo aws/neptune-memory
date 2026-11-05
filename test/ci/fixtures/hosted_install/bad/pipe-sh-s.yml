@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: a file piped into sh -s
+name: pipe-sh-s
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          cat ci/x.sh | sh -s -- arg

@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: an unhashed pip install behind sudo and env
+name: pip-via-sudo-env
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          sudo -H env PIP_NO_INPUT=1 pip install requests

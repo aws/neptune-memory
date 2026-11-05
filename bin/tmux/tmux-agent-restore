@@ -1,0 +1,171 @@
+#!/bin/bash
+# tmux-agent-restore: Load checkpoint and verify context was recovered.
+#
+# Checks if --resume-id already restored context (by comparing scrollback
+# against pre-checkpoint scrape). If not, sends /chat load. Verifies
+# by matching substantive lines.
+#
+# Usage:
+#   tmux-agent-restore LABEL [--datetime DATETIME]
+set -euo pipefail
+
+SESSION="${TMUX_BELL_SESSION:-work}"
+
+# --- Parse args ---
+LABEL="" DATETIME=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help)
+      echo "Usage: tmux-agent-restore LABEL [--datetime DATETIME]"
+      echo ""
+      echo "Load checkpoint and verify context recovery."
+      echo "Skips /chat load if resume-id already restored context."
+      exit 0
+      ;;
+    --datetime) [ $# -ge 2 ] || { echo "Error: --datetime requires a value" >&2; exit 1; }; DATETIME="$2"; shift 2 ;;
+    *) [ -z "$LABEL" ] && LABEL="$1" || { echo "Error: unexpected argument '$1'" >&2; exit 1; }; shift ;;
+  esac
+done
+
+[ -z "$LABEL" ] && { echo "Usage: tmux-agent-restore LABEL" >&2; exit 1; }
+
+# Validate DATETIME if provided
+if [ -n "$DATETIME" ]; then
+  [[ "$DATETIME" =~ ^[0-9T-]+Z?$ ]] || { echo "Error: --datetime must match [0-9T-]+Z?" >&2; exit 1; }
+fi
+
+# --- Resolve label to tmux index ---
+tmux list-windows -t "$SESSION" -F '#{window_name}' | grep -qxF "$LABEL" \
+  || { echo "Error: no window named '$LABEL'" >&2; exit 1; }
+
+TARGET="$SESSION:=$LABEL.0"
+
+# --- Check staging dispatch ---
+source "$(dirname "${BASH_SOURCE[0]}")/lib-staging-check.sh"
+if _is_in_staging "$LABEL"; then
+  echo "Error: '$LABEL' is in staging dispatch (task $STAGING_TASK) — cannot restore." >&2
+  exit 1
+fi
+
+# --- Wait for agent to be idle (poll 10s intervals, up to 2 minutes) ---
+# Initial delay: the start command needs time to begin (credential refresh + setup).
+# Without this, the first poll can match stale 'ask a question' from the
+# pre-restart scrollback before the new kiro process overwrites it.
+sleep 5
+IDLE_TIMEOUT=${IDLE_TIMEOUT:-120}
+IDLE_WAIT=0
+while true; do
+  PANE_TAIL=$(tmux capture-pane -t "$TARGET" -p -S -5 2>/dev/null || true)
+  HAS_IDLE=$(printf '%s\n' "$PANE_TAIL" | grep -cE 'ask a question|Type to steer' || true)
+  [ "$HAS_IDLE" != "0" ] && break
+  IDLE_WAIT=$((IDLE_WAIT + 10))
+  if [ "$IDLE_WAIT" -ge "$IDLE_TIMEOUT" ]; then
+    echo "Error: agent '$LABEL' not idle after ${IDLE_TIMEOUT}s" >&2
+    exit 1
+  fi
+  echo "  waiting for idle prompt (${IDLE_WAIT}s)..."
+  sleep 10
+done
+
+# --- Get agent CWD ---
+CWD=$(tmux display-message -t "$TARGET" -p '#{pane_current_path}' 2>/dev/null)
+[ -z "$CWD" ] && { echo "Error: cannot determine CWD for '$LABEL'" >&2; exit 1; }
+
+# --- Find checkpoint and scrape files ---
+if [ -n "$DATETIME" ]; then
+  CHECKPOINT="$CWD/checkpoint-${DATETIME}.json"
+  SCRAPE="$CWD/tmux-scrape-${DATETIME}.txt"
+  PROMPT_FILE="$CWD/prompt-text-${DATETIME}.txt"
+else
+  # Find most recent using bash glob (avoid parsing ls output)
+  shopt -s nullglob
+  CHECKPOINTS=("$CWD"/checkpoint-*.json)
+  SCRAPES=("$CWD"/tmux-scrape-*.txt)
+  shopt -u nullglob
+  [ ${#CHECKPOINTS[@]} -eq 0 ] && { echo "Error: no checkpoint files in $CWD" >&2; exit 1; }
+  # Lexicographic sort — DATETIME format makes this correct
+  CHECKPOINT="${CHECKPOINTS[-1]}"
+  SCRAPE=""
+  [ ${#SCRAPES[@]} -gt 0 ] && SCRAPE="${SCRAPES[-1]}"
+  # Derive DATETIME from checkpoint filename for prompt-text lookup
+  CKPT_BASE=$(basename "$CHECKPOINT")
+  CKPT_DT="${CKPT_BASE#checkpoint-}"
+  CKPT_DT="${CKPT_DT%.json}"
+  PROMPT_FILE="$CWD/prompt-text-${CKPT_DT}.txt"
+fi
+
+# Validate checkpoint filename (security: no injection via crafted names)
+CKPT_BASE=$(basename "$CHECKPOINT")
+if [[ ! "$CKPT_BASE" =~ ^checkpoint-[0-9T-]+Z?\.json$ ]]; then
+  echo "Error: checkpoint filename doesn't match expected pattern: $CKPT_BASE" >&2
+  exit 1
+fi
+
+[ -f "$CHECKPOINT" ] || { echo "Error: checkpoint not found: $CHECKPOINT" >&2; exit 1; }
+echo "  checkpoint: $CHECKPOINT"
+
+# --- Check if resume-id restored context or this is a fresh session ---
+# Welcome banner = fresh session (resume-id failed or wasn't used).
+# No banner = resume worked.
+_is_fresh_session() {
+  local SCROLLBACK
+  SCROLLBACK=$(tmux capture-pane -t "$TARGET" -p -S -30 2>/dev/null || true)
+  # The kiro welcome banner contains ASCII art and "What's new:"
+  if printf '%s\n' "$SCROLLBACK" | grep -qE '⠀⡴⡶|⠈⠻⠿⠿⠟⠁|What'\''s new:'; then
+    return 0  # fresh session
+  fi
+  return 1  # resumed session
+}
+
+NEEDS_LOAD=0
+
+# Enter at kiro's trust dialog would trust the directory and drop /chat load
+# (features/v3-workspace-trust.md 6.4): never send keys there.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-pane-idle.sh"
+_TD=0; pane_at_trust_dialog "$TARGET" || _TD=$?
+if [ "$_TD" -ne 1 ]; then
+  if [ "$_TD" -eq 0 ]; then
+    echo "Error: kiro-cli in '$LABEL' is asking to trust its workspace; not sending /chat load (answer it in the window, then rerun)" >&2
+  else
+    echo "Error: cannot read the pane of '$LABEL' to rule out kiro's trust dialog; not sending /chat load" >&2
+  fi
+  exit 1
+fi
+
+if _is_fresh_session; then
+  echo "  welcome banner detected — resume-id did not restore context"
+  NEEDS_LOAD=1
+else
+  echo "  no welcome banner — resume-id restored context, skipping /chat load"
+fi
+
+# --- Send /chat load if needed ---
+if [ "$NEEDS_LOAD" = "1" ]; then
+  echo "  sending /chat load $(basename "$CHECKPOINT")"
+  tmux send-keys -t "$TARGET" "/chat load $(basename "$CHECKPOINT")" Enter
+
+  # Wait for load to complete (up to 30s — poll for return to prompt)
+  LOADED=0
+  for i in $(seq 1 60); do
+    sleep 0.5
+    PANE_CHECK=$(tmux capture-pane -t "$TARGET" -p -S -3 2>/dev/null || true)
+    if printf '%s\n' "$PANE_CHECK" | grep -qE 'ask a question|Type to steer'; then
+      LOADED=1
+      break
+    fi
+  done
+
+  if [ "$LOADED" = "0" ]; then
+    echo "Warning: /chat load may not have completed for '$LABEL'" >&2
+  fi
+fi
+
+# --- Restore prompt text if saved (paste without Enter) ---
+if [ -f "$PROMPT_FILE" ]; then
+  # Strip control chars (prevent injection via tampered prompt-text file)
+  tr -d '\000-\010\013-\037\177' < "$PROMPT_FILE" | tmux load-buffer -
+  tmux paste-buffer -t "$TARGET"
+  echo "  prompt text restored (no Enter)"
+fi
+
+echo "Restored $LABEL"

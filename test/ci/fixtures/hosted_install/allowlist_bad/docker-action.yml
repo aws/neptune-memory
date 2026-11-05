@@ -1,0 +1,9 @@
+# wave-6 1c re-review round 3 (allowlist): a docker action
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker://python:3.12

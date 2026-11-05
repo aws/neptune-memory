@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: uvx fetches an unpinned tool
+name: uvx
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uvx ruff check .

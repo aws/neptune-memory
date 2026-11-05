@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: a gmake recipe the scan does not follow
+name: gmake-target
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          gmake deps

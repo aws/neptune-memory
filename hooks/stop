@@ -1,0 +1,1640 @@
+#!/usr/bin/env python3
+"""NeptuneMemory stop hook — episode capture.
+
+Fires after the agent finishes responding. Reads the saved prompt from
+<project>/neptune-memory-state/{agent}/last-prompt-<session>.json (written by
+the userPromptSubmit hook; last-prompt.json without a session id, and for the
+task of a worker, see _worker_prompt),
+combines with assistant_response from stdin, calls graph infrastructure
+for full-fidelity capture: secrets redaction (CN-005), S3 tiering
+(CN-006), embeddings, provenance.
+
+stdin: {"hook_event_name": "stop", "cwd": "...", "assistant_response": "..."}
+"""
+import json, os, re, signal, sys, stat as stat_mod, time
+
+# Hook-process entry time for the HookExecution event (F5).
+_HOOK_T0 = time.monotonic()
+from datetime import datetime, timezone
+
+sys.path.insert(0, os.path.dirname(
+    os.path.dirname(os.path.abspath(__file__))))
+
+from neptune_memory import prompt_file  # noqa: E402
+
+# Telemetry import — used for hooks integration per design doc §"Integration Point 4"
+try:
+    from neptune_memory.telemetry import emit as _telemetry_emit, categorize_error as _categorize_error
+except ImportError:
+    _telemetry_emit = None  # graceful degradation if telemetry module not available
+    _categorize_error = None
+
+#: How long the Stop runs before it starts no more slow work (the graph copy
+#: in both mode, the tool-event staging, the MCA tasks: graph, S3 and Bedrock
+#: calls; in graph mode the graph copy is the only one and is still tried).
+#: The hook's time limit is 15 s (bin/setup); the rest is for the clean-up.
+_STOP_BUDGET_SECONDS = 10.0
+_started = time.monotonic()  # set again when main() starts
+
+
+def _out_of_time():
+    return time.monotonic() - _started > _STOP_BUDGET_SECONDS
+
+
+def _report_unlocked_reads():
+    """Telemetry for the tool-event files this Stop read without their lock
+    (the file system takes no locks: hooks.tooltrap_stage.unlocked_reads),
+    so that how often this happens is known."""
+    try:
+        from hooks import tooltrap_stage
+        if tooltrap_stage.unlocked_reads and _telemetry_emit:
+            _telemetry_emit("ToolEventsReadUnlocked", 0, "error", error_type="other",
+                            component="hooks",
+                            properties={"files": tooltrap_stage.unlocked_reads,
+                                        "reason": "no flock on the tool-events file system"})
+    except Exception:
+        pass  # telemetry must never break the hook
+
+
+def _worker_prompt(path):
+    """True for a folder-wide prompt file (prompt_file.LEGACY_NAME) that
+    bin/worker-loop saved for the task this Stop runs for (NEPTUNE_TASK_ID,
+    which the worker sets): the kiro-cli a worker runs names its session
+    itself, so the worker cannot save the prompt under that name. A file
+    with no task id is a worker's from before 2.44 when this Stop runs for a
+    task. Any other folder-wide file is another session's."""
+    task = os.environ.get("NEPTUNE_TASK_ID")
+    record = prompt_file.load(path) if task else None
+    return bool(record) and record.get("task_id", task) == task
+
+
+def _exit_on_sigterm(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
+def _sanitize_error(msg):
+    """Strip openCypher query text from error messages before telemetry emission.
+
+    Neptune exceptions echo the failing query + bound params. Take first line
+    only, truncate at query-text markers. Mirrors server._sanitize_error_for_telemetry.
+    """
+    first_line = str(msg).split("\n")[0].strip()
+    for marker in ("MATCH ", "MERGE ", "CREATE ", "DELETE ", "SET ", "RETURN ",
+                   "WITH ", "UNWIND ", "OPTIONAL ", "{id:", "{`"):
+        idx = first_line.find(marker)
+        if idx > 0:
+            first_line = first_line[:idx].rstrip(" :;-")
+            break
+    return first_line[:256]
+
+# USI F5: one sanitized segment or "default" (logged), never a hook failure.
+from neptune_memory import session_identity as _si
+_AGENT = _si.agent_segment()
+
+class _SkipTooltrap(Exception):
+    """Sentinel — tooltrap_stage not available, skip gracefully."""
+
+
+#: The prompt of an episode for a Claude Code turn that had no prompt saved.
+_NO_PROMPT = ("[No prompt was saved for this turn. Claude Code started it (for "
+              "example, to answer a background task's notice), its message was "
+              "saved with the turn before, or the prompt hook could not save it.]")
+#: The answer of an episode for a Claude Code turn whose last message had no
+#: text (Claude Code then sends no last_assistant_message).
+_NO_ANSWER = "[The answer of this turn had no text.]"
+
+
+def _graph_id_or_local(id_str):
+    """(id, made_locally) for a session or episode id from neptune_memory.graph.
+
+    After one failed endpoint lookup, neptune_memory.graph keeps the endpoint
+    as "" and _iri() returns "/session/s-..." or "/episode/E-..." instead of
+    raising. Such an id must not reach the graph; the local copy keeps it in
+    the path form ("session/s-..."), which _resolve_id turns into the full
+    IRI once the graph answers again.
+    """
+    if str(id_str).startswith(("https://", "http://")):
+        return id_str, False
+    return str(id_str).lstrip("/"), True
+
+
+def _safe_read(path):
+    """Read file with O_NOFOLLOW + fstat (CN-034)."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    st = os.fstat(fd)
+    if not stat_mod.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+        os.close(fd)
+        return None
+    with os.fdopen(fd, "r") as f:
+        return f.read()
+
+
+def _safe_write(path, content):
+    """Write file atomically: tmp + os.replace (CN-034).
+
+    Writes to a temporary file in the same directory, then atomically
+    replaces the target. Prevents zero-byte files on SIGKILL/OOM.
+    """
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _write_graph_health(ok, error=None):
+    """Write graph health state for the slack bridge to read."""
+    import time
+    state_dir = os.path.join(os.path.expanduser("~/.local/state/neptune-memory"))
+    health_file = os.path.join(state_dir, "graph-health.json")
+    ts = int(time.time())
+    if ok:
+        data = f'{{"ok":true,"ts":{ts}}}\n'
+    else:
+        # Classify error to safe category — never persist raw exception text
+        err = "unknown"
+        if error:
+            e_lower = error.lower()
+            if "expired" in e_lower or "credential" in e_lower:
+                err = "auth_expired"
+            elif "timeout" in e_lower or "timed out" in e_lower:
+                err = "timeout"
+            elif "connection" in e_lower or "unreachable" in e_lower:
+                err = "connection"
+        data = f'{{"ok":false,"ts":{ts},"error":"{err}"}}\n'
+    try:
+        os.makedirs(state_dir, mode=0o700, exist_ok=True)
+        tmp = health_file + f".{os.getpid()}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(data)
+        os.replace(tmp, health_file)
+    except Exception:
+        pass  # best-effort — don't fail the hook
+
+
+_SECRET_RE = re.compile(
+    r'(?:'
+    r'AKIA[A-Z0-9]{12,}'           # AWS access key ID
+    r'|sk-[a-zA-Z0-9]{3,}'          # OpenAI / generic secret key
+    r'|sk-ant-[a-zA-Z0-9-]{10,}'   # Anthropic
+    r'|ghp_[a-zA-Z0-9]{4,}'       # GitHub PAT
+    r'|gho_[a-zA-Z0-9]{4,}'       # GitHub OAuth
+    r'|ghs_[a-zA-Z0-9]{4,}'       # GitHub App
+    r'|xox[bpras]-\S+'             # Slack tokens
+    r'|eyJ[a-zA-Z0-9_-]{20,}'      # JWT
+    r'|-----BEGIN\s+\S+\s+PRIVATE\s+KEY' # PEM private keys
+    r'|AIza[a-zA-Z0-9_-]{35}'      # Google API key
+    r'|ksk_[A-Za-z0-9]{8,}'        # Kiro API key (KIRO_API_KEY)
+    r'|(?:postgres|mysql|mongodb\+srv|redis)://[^:]+:[^@]+@\S+' # DB URIs with creds
+    r'|DefaultEndpointsProtocol=https;AccountName=\S+' # Azure storage connection string
+    r')'
+)
+
+
+def _redact_for_daemon(doc):
+    """Return a copy of doc with secret-looking string values redacted."""
+    out = {}
+    for k, v in doc.items():
+        if isinstance(v, str):
+            out[k] = _SECRET_RE.sub("[REDACTED]", v)
+        else:
+            out[k] = v
+    return out
+
+
+def _ring_bell(pane=None):
+    """Ring tmux bell to signal agent completion.
+
+    NEPTUNE_MEMORY_BELL values:
+        /path/to/script  — call script with --now <window_name>
+        1 (or any truthy) — simple \\a to /dev/tty
+
+    Rings only the pane this hook's agent session owns (tmux_pane.owned_pane):
+    pool workers that inherited another window's TMUX_PANE and headless
+    kiro-cli runs started from an agent's shell no longer ring that window.
+    Outside tmux entirely, the /dev/tty bell still rings.
+    """
+    bell = os.environ.get("NEPTUNE_MEMORY_BELL", "")
+    if not bell:
+        return
+    in_tmux = bool(os.environ.get("TMUX") or os.environ.get("TMUX_PANE"))
+    try:
+        if pane is None:
+            from neptune_memory.tmux_pane import owned_pane
+            pane = owned_pane()
+    except Exception:
+        pane = ""
+    if in_tmux and not pane:
+        return  # in tmux, but not this session's pane: never ring someone else's
+    try:
+        if pane and os.path.isfile(bell) and os.access(bell, os.X_OK):
+            import subprocess
+            result = subprocess.run(
+                ["tmux", "display-message", "-t", pane, "-p", "#{window_name}"],
+                capture_output=True, text=True, timeout=5)
+            if result.returncode == 0 and result.stdout.strip():
+                subprocess.run([bell, "--now", result.stdout.strip()],
+                               timeout=5, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+                return
+        with open("/dev/tty", "w") as tty:
+            tty.write("\a")
+    except Exception:
+        try:
+            with open("/dev/tty", "w") as tty:
+                tty.write("\a")
+        except OSError:
+            pass
+
+
+# ── kiro-cli V3: the current turn's response from the session log ──────────
+# The reader is neptune_memory/kiro_v3_turn.py (shared with the Slack bridge),
+# imported lazily so a missing module costs only the V3 response, never the hook.
+_V3_NO_TEXT = "[no assistant text in this turn]"
+
+
+def _early_return(branch, **props):
+    """Record that this Stop ended before its Episode was written.
+
+    One StopEarlyReturn record per early return, JSONL only (the hook process
+    is marked: kiro-cli puts hook stderr in the model's context).
+    *branch* is a fixed word naming the return; *props* are fixed words or
+    counts, never paths, prompts or log text. The run's HookExecution record
+    carries the branch too. Never raises."""
+    try:
+        _STOP_PROPS["early_return"] = branch
+        if _telemetry_emit:
+            fields = {"hook_name": "stop", "branch": branch}
+            fields.update({k: v for k, v in props.items() if v is not None})
+            _telemetry_emit(
+                "StopEarlyReturn", int((time.monotonic() - _HOOK_T0) * 1000),
+                "success", component="hooks", properties=fields)
+    except Exception:
+        pass  # telemetry must never break the hook
+
+
+def _v3_miss():
+    try:
+        from neptune_memory import kiro_v3_turn
+        return kiro_v3_turn.last_miss or "reader_error"
+    except Exception:
+        return "reader_unavailable"
+
+
+def _v3_session_dirs(cwd, session_id):
+    """How many kiro session folders for this cwd are named after
+    *session_id* (the folder itself, or with a _suffix as kiro writes for
+    some sessions); -1 if unreadable. A count, never a name."""
+    try:
+        from neptune_memory.kiro_v3_turn import session_root
+        sid = str(session_id or "")
+        root = session_root(cwd)
+        return sum(1 for n in os.listdir(root)
+                   if sid and (n == sid or n.startswith(sid + "_")))
+    except FileNotFoundError:
+        return 0
+    except Exception:
+        return -1
+
+
+def _count_prompt_files(agent_dir):
+    try:
+        return sum(1 for n in os.listdir(agent_dir) if prompt_file.is_prompt_file(n))
+    except Exception:
+        return -1
+
+
+def _v3_turn_response(cwd, session_id):
+    try:
+        from neptune_memory import kiro_v3_turn
+        return kiro_v3_turn.turn_response(cwd, session_id)
+    except Exception as e:  # noqa: BLE001 — never abort the hook (episode capture)
+        print(f"[NeptuneMemory hook] stop: V3 turn reader unavailable: "
+              f"{type(e).__name__}: {e}", file=sys.stderr)
+        return None
+
+
+def _clear_human_active(pane=None):
+    """Clear this pane's HUMAN-ACTIVE green and restore its heat color.
+
+    *pane*: the owned pane if main() already resolved it (None: resolve).
+    Returns the owned pane ("" if none). Runs on every stop path that ends
+    the agent's turn: kiro-cli
+    V3's Stop payload carries no assistant_response, so its stops take the
+    early return in main(), which used to ring without clearing — green
+    then outlived the turn until tmux-bell-check's backstop, and the
+    bell's own color repaint was suppressed by the still-set @agent_state.
+    """
+    # Clear HUMAN-ACTIVE color before bell — bell will set fresh yellow.
+    # Only for the pane this session owns: a worker or nested headless run
+    # must not clear another window's coloration.
+    # Pane resolution shared with userPromptSubmit.
+    if pane is None:
+        try:
+            from neptune_memory.tmux_pane import owned_pane
+            pane = owned_pane()
+        except Exception:
+            return None  # unresolvable: _ring_bell(None) resolves (guarded) itself
+    _pane = pane
+    if _pane:
+        try:
+            import subprocess as _sp
+            # Get window name for =LABEL targeting
+            _name = _sp.run(["tmux", "display-message", "-t", _pane, "-p",
+                            "#{window_name}"], capture_output=True, text=True,
+                           timeout=5).stdout.strip()
+            if not _name or not re.fullmatch(r'[a-zA-Z0-9_().-]+', _name):
+                raise ValueError(f"Invalid window name: {_name!r}")
+            # Get window index for bell-color (expects numeric)
+            _widx = _sp.run(["tmux", "display-message", "-t", _pane, "-p",
+                            "#{window_index}"], capture_output=True, text=True,
+                           timeout=5).stdout.strip()
+            _session = os.environ.get("NEPTUNE_TMUX_SESSION",
+                                      os.environ.get("TMUX_BELL_SESSION", "work"))
+            # Dual targeting: =name for tmux options (stable under
+            # renumber-windows), @nm_id for bell-color state keying.
+            _target = f"{_session}:={_name}"
+            # Resolve @nm_id for durable bell state keying
+            _nm_id = _sp.run(["tmux", "show-option", "-wqv", "-t",
+                              _target, "@nm_id"],
+                             capture_output=True, text=True, timeout=5).stdout.strip()
+            # CWE-22: reject path traversal characters
+            import re as _re_stop
+            if _nm_id and not _re_stop.fullmatch(r'[A-Za-z0-9_.-]+', _nm_id):
+                _nm_id = ""
+            _state_key = _nm_id if _nm_id else _widx
+            # bell-color handles its own legacy fallback internally, so we pass
+            # the canonical _state_key (nm_id) and let it resolve the data file.
+            _sp.run(["tmux", "set-option", "-w", "-u", "-t", _target,
+                     "@agent_state"], capture_output=True, timeout=5)
+            # Only unset style and restore heat if NOT in dispatch.
+            # Dispatch owns the color — don't touch it.
+            _disp = _sp.run(["tmux", "show-option", "-wqv", "-t",
+                             _target, "@dispatch"],
+                            capture_output=True, text=True, timeout=5).stdout.strip()
+            if not _disp:
+                _sp.run(["tmux", "set-option", "-u", "-t", _target,
+                         "window-status-style"], capture_output=True, timeout=5)
+                _sp.run(["tmux", "set-option", "-u", "-t", _target,
+                         "window-status-current-format"], capture_output=True, timeout=5)
+                # Find bell-color script relative to this hook's location
+                _bell_color = os.path.join(os.path.dirname(os.path.dirname(
+                    os.path.abspath(__file__))), "bin", "tmux", "tmux-bell-color")
+                if os.path.isfile(_bell_color) and _widx:
+                    _sp.run([_bell_color, _widx, _state_key], capture_output=True, timeout=5)
+            # Propagate pane ID to env so _ring_bell finds the right window
+            if _pane:
+                os.environ["TMUX_PANE"] = _pane
+        except Exception:
+            pass  # Non-fatal
+    return _pane
+
+
+def _main():
+    # Host-owned capture (KiroCrew app): the host writes this turn's episode
+    # and tool calls itself; capturing here too wrote every turn twice.
+    try:
+        from neptune_memory.host_capture import host_managed_capture
+        if host_managed_capture():
+            _early_return("host_capture")
+            return
+    except ImportError:
+        pass
+    try:
+        hook_input = json.load(sys.stdin)
+    except Exception:
+        hook_input = {}
+
+    # Is this Stop the end of the pane's top-level turn? Its engine (its
+    # parent; under Claude Code the NEPTUNE_MEMORY_ENGINE_PID its command
+    # passes, tmux_pane._engine_id) must be the one userPromptSubmit
+    # recorded (PID + start time). A hook script
+    # run by a tool subprocess is not: it neither rings, clears green, nor
+    # captures an Episode (it would consume the agent's saved prompt).
+    # Unknown (no record, dead owner, no tmux pane): as before.
+    _own_pane = None   # resolved once; reused by _clear_human_active
+    try:
+        from neptune_memory.tmux_pane import owned_pane, owns_turn
+        _own_pane = owned_pane()
+        if _own_pane and owns_turn(_own_pane) is False:
+            _early_return("not_turn_owner")
+            return
+    except Exception:
+        _own_pane = None
+
+    # A Claude Code subagent's Stop arrives as SubagentStop. It has no prompt of
+    # its own (UserPromptSubmit fires only for the session agent), and taking
+    # the session's saved prompt would pair it with the subagent's answer.
+    if hook_input.get("hook_event_name") == "SubagentStop":
+        _early_return("subagent_stop")
+        return
+
+    cwd = hook_input.get("cwd", os.getcwd())
+    assistant_response = hook_input.get("assistant_response") or hook_input.get("last_assistant_message", "")
+    # Claude Code is told by NEPTUNE_MEMORY_CLIENT, which bin/setup puts in its
+    # hook commands: kiro-cli V3 also sends "Stop".
+    claude_code = os.environ.get("NEPTUNE_MEMORY_CLIENT") == "claude-code"
+    # kiro-cli V3 is recognised by the response key being absent, not by an
+    # empty value: a V2 Stop with an empty response keeps the V2 path. Claude
+    # Code also leaves last_assistant_message out (an answer with no text).
+    if (not claude_code and "assistant_response" not in hook_input
+            and "last_assistant_message" not in hook_input):
+        try:
+            v3 = _v3_turn_response(cwd, hook_input.get("session_id"))
+        except Exception as exc:  # noqa: BLE001 — best effort; never abort the hook
+            print(f"[NeptuneMemory hook] stop: V3 response unavailable: {exc}", file=sys.stderr)
+            v3 = None
+        if v3 is None:
+            _early_return("v3_no_turn", v3_miss=_v3_miss(),
+                          v3_session_dirs=_v3_session_dirs(cwd, hook_input.get("session_id")))
+            # No readable turn in this session's log (no log of its own, or
+            # turn start beyond bound). Do not consume the saved prompt, but
+            # the turn did end: clear green and ring.
+            _ring_bell(_clear_human_active(_own_pane))
+            return
+        # A turn with tool calls but no Say still gets its Episode, so its
+        # tool events are staged with it, not with the next turn. The
+        # placeholder is stored as agentResponse, so it is embedded and
+        # searchable like any response text.
+        assistant_response = v3 or _V3_NO_TEXT
+    # Per-agent hook state lives in the state tree (never touched by the
+    # deploy, G4): <project>/neptune-memory-state/{agent}/, the folder
+    # hooks/userPromptSubmit uses (see the comment there). The same folder is
+    # the run directory whose state file names the session.
+    state_root = os.environ.get("NEPTUNE_MEMORY_PROJECT_DIR") or cwd
+    agent_dir = str(_si.agent_state_dir(state_root))
+
+    # Read the prompt the userPromptSubmit hook saved for this session. The
+    # folder-wide last-prompt.json is the name for input with no session id.
+    # A kiro-cli Stop with a session of its own reads it only when a worker
+    # saved it for this Stop's task (_worker_prompt); any other is another
+    # session's prompt. A Claude Code Stop always has a session id and never
+    # reads it.
+    names = [prompt_file.file_name(hook_input)]
+    if not claude_code:
+        names.append(prompt_file.LEGACY_NAME)
+    record = None
+    # The prompt hook may be adding a message sent during this turn
+    with prompt_file.locked(agent_dir):
+        for name in dict.fromkeys(names):
+            path = os.path.join(agent_dir, name)
+            if name != names[0] and not _worker_prompt(path):
+                continue
+            record = prompt_file.take(path)  # consume it
+            if record and record["prompt"]:
+                break
+    prompt = record["prompt"] if record else ""
+    newest = record.get("newest", "") if record else ""
+    saved = record or {}  # its scope_id: the scope the prompt hook used
+
+    if not prompt and claude_code and assistant_response:
+        # Claude Code runs some turns with no prompt saved: the turn that answers
+        # a background task's notice, a message typed while the previous answer
+        # was written (it was saved with that turn), a Stop-hook continuation.
+        # Keep the answer and the turn's tool events in an episode anyway.
+        prompt = _NO_PROMPT
+        print("[NeptuneMemory hook] no prompt saved for this turn: "
+              "the episode has a placeholder prompt", file=sys.stderr)
+    elif prompt and claude_code and not assistant_response:
+        # The prompt was taken above: keep it, and the turn's tool events.
+        assistant_response = _NO_ANSWER
+        print("[NeptuneMemory hook] the answer had no text: "
+              "the episode has a placeholder answer", file=sys.stderr)
+
+    # Entities the start hook injected this turn (steering rules,
+    # constraints, MCA reflections): recorded on the Episode as prov:used.
+    _inj = saved.get("injected") if isinstance(saved, dict) else None
+    # Full IRIs; short ids from an older start
+    # hook are still accepted and resolved below.
+    _ID_RE = (r"(?:https?://[A-Za-z0-9.:-]+/(?:resource|constraint|issue|decision)/)?"
+              r"(?:R|CN|I|D)-[a-f0-9]{8}")
+    injected_ids = list(dict.fromkeys(
+        i for i in _inj if isinstance(i, str)
+        and re.fullmatch(_ID_RE, i)))[:50] \
+        if isinstance(_inj, list) else []
+
+    if not prompt or not assistant_response:
+        _early_return("no_prompt" if not prompt else "no_response",
+                      # what take() found: no file, or a file with no prompt
+                      prompt_record=("none" if record is None
+                                     else "empty" if not record.get("prompt") else "taken"),
+                      prompt_files=_count_prompt_files(agent_dir),
+                      has_session_id=bool(hook_input.get("session_id")))
+        # Still ring bell — agent finished even if episode capture can't proceed
+        _ring_bell(_clear_human_active(_own_pane))
+        return
+
+    mode = os.environ.get("NEPTUNE_MEMORY_EPISODE_STORAGE", "local")
+    if mode not in ("local", "graph", "both"):
+        print(f"[NeptuneMemory hook] invalid NEPTUNE_MEMORY_EPISODE_STORAGE={mode!r}", file=sys.stderr)
+        mode = "local"  # fall back to local — don't lose data
+
+    has_graph = bool(os.environ.get("NEPTUNE_GRAPH_ID"))
+    if not has_graph and mode in ("graph", "both"):
+        mode = "local"  # downgrade — can't reach graph without NEPTUNE_GRAPH_ID
+
+    scope_id = None
+    episode_created = False
+    local_written = False
+    graph_error = None    # why the graph copy was not written
+    tool_events_lost = None  # why the graph copy of the tool calls was not written
+    capture_error = None  # why the episode capture stopped
+    local_ids = False     # an id was made here because the graph did not answer
+    # Bound before the try: the output-steering and MCA blocks below read
+    # them even if episode capture raises early.
+    human_input = ""
+    agent_response = ""
+    eid = None  # bound early: MCA staging must not NameError if capture fails
+
+    try:
+        import uuid
+
+        if has_graph:
+            from neptune_memory.graph import (
+                _redact_secrets, _tier_to_s3, _store_jsonld_deferred,
+                _get_session_id, _query, _episode_id, _resolve_id,
+                _generate_abstract, DCTERMS_IS_PART_OF,
+                CypherBatch as _CypherBatch,
+                _create_interaction_deferred,
+                chain_append_episode,
+            )
+        else:
+            # Local-only: generate IDs without graph, skip redaction warnings
+            def _episode_id():
+                return f"episode/E-{uuid.uuid4().hex[:8]}"
+            def _redact_secrets(text):
+                return _SECRET_RE.sub("[REDACTED]", text), []
+
+        # USI 4c: the run directory's state file (state_root, above), else
+        # contract violation (no env channel; the hook never
+        # writes or creates one).
+        try:
+            nm_short = _si.require_session_id(state_root, component="hooks")
+        except _si.SessionContractViolation as cv:
+            print(f"[NeptuneMemory hook] {cv}; episode not captured", file=sys.stderr)
+            _early_return("no_session_file")
+            _ring_bell(_clear_human_active(_own_pane))  # as every other early return
+            # Claude Code shows stderr in its debug log only: tell the user.
+            return ("this turn's episode was not saved: this folder has no "
+                    "NeptuneMemory session file; run bin/setup with --target "
+                    "set to it") if claude_code else None
+        # Pin for local storage too: episodes must use the run directory's
+        # session, not the process cwd's.
+        _si.pin_session_id(nm_short)
+        try:
+            if has_graph:
+                from neptune_memory.graph import pin_session_id as _pin_session_id
+                _pin_session_id(nm_short)
+            sid = _get_session_id() if has_graph else _si.to_iri(nm_short)
+        except Exception as e:
+            if mode == "graph":
+                raise
+            # The graph ids need the graph endpoint (network, credentials).
+            # Without it the local copy is still written, under local ids.
+            sid = _si.to_iri(nm_short)
+            graph_error = _sanitize_error(e)
+            local_ids = True
+        sid, made_locally = _graph_id_or_local(sid)
+        local_ids = local_ids or made_locally
+
+        # Resolve scope. The prompt hook saves the scope it
+        # used with the prompt, so the episode is filed under the same
+        # scope steering used. A prompt saved by an older hook has no
+        # scope_id key: resolve it here the same way (worker run scope from
+        # env if valid, else {run dir}/neptune-memory-state/scope-id, the run
+        # dir being state_root). The graph checks of this scope, and the
+        # session's scope edge when there is none, come after the local copy
+        # is written (below).
+        from neptune_memory.run_scope import parse_scope_id, resolve_scope_id
+        if "scope_id" in saved:
+            scope_id = parse_scope_id(saved.get("scope_id") or "")
+        else:
+            scope_id = resolve_scope_id(state_root)
+        # The local episode records the agent's scope as resolved; only the
+        # graph write needs the scope to exist in the graph.
+        local_scope_id = scope_id
+
+        warnings = []
+        if newest and prompt.endswith(newest) and len(prompt) > len(newest):
+            # Messages Claude Code added during the turn: redact the older text
+            # and the newest message apart, so the local fields can keep the
+            # newest message (the one the answer replies to) whole.
+            older, w = _redact_secrets(prompt[:-len(newest)]); warnings.extend(w)
+            newest, w = _redact_secrets(newest); warnings.extend(w)
+            human_input = older + newest
+        else:
+            human_input, w = _redact_secrets(prompt); warnings.extend(w)
+            newest = ""
+        agent_response, w = _redact_secrets(assistant_response); warnings.extend(w)
+
+        try:
+            eid = _episode_id()
+        except Exception as e:
+            if mode == "graph":
+                raise
+            eid = f"episode/E-{uuid.uuid4().hex[:8]}"  # as above
+            graph_error = graph_error or _sanitize_error(e)
+            local_ids = True
+        eid, made_locally = _graph_id_or_local(eid)
+        local_ids = local_ids or made_locally
+        # Default for local-only. The placeholder says nothing: use the answer.
+        abstract = (agent_response[:300] if prompt == _NO_PROMPT
+                    else prompt_file.shorten(human_input, newest, 300))
+
+        # The injected ids as full IRIs. Local episodes record full IRIs too;
+        # without a graph base (no graph, or ids made locally because the
+        # graph did not answer) a short id cannot be made one and is dropped.
+        injected_paths = [i for i in injected_ids if "://" in i]
+        if has_graph and not local_ids:
+            # The graph ids were made, so the endpoint is known. Per id, like
+            # the prompt hook's _record_injection: one bad id drops only
+            # itself, so the local episode and the graph's prov:used edges
+            # record the same set.
+            from neptune_memory.graph import _resolve_id as _rid
+            injected_paths = []
+            for i in injected_ids:
+                try:
+                    injected_paths.append(_rid(i))
+                except Exception:
+                    pass
+
+        # ── Episode chain: read previous head pointer (shared by both modes)
+        ep_head_file = os.path.join(agent_dir, "chain-head-episode")
+        prev_ep_head = None
+        try:
+            ep_head_data = _safe_read(ep_head_file)
+            if ep_head_data:
+                prev_ep_head = ep_head_data.strip()
+        except (OSError, TypeError):
+            pass
+
+        # Write local first — JSONL is source of truth for disaster recovery
+        if mode in ("local", "both"):
+            from neptune_memory.episodes import episode_write, _cwd_slug
+            local_doc = {
+                "@type": "http://aws.amazon.com/neptune/memory/vocab#Episode", "@id": eid,
+                "dcterms:created": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                "dcterms:description": human_input,  # full text
+                "memory:agentResponse": agent_response,
+                "dcterms:abstract": abstract,
+                "memory:session_id": sid,
+                "memory:cwd_slug": _cwd_slug(),
+            }
+            if local_scope_id: local_doc["memory:scope_id"] = local_scope_id  # portable path form
+            if prev_ep_head: local_doc["memory:prev_episode_id"] = prev_ep_head
+            if injected_paths: local_doc["prov:used"] = injected_paths
+
+            episode_write(local_doc)
+            local_written = True
+            # The head names this episode once it is saved: a Stop stopped
+            # later (in the scope query or the graph copy) would leave the next
+            # turn's episode pointing at this one's predecessor.
+            try:
+                _safe_write(ep_head_file, eid)
+            except OSError as head_err:
+                print(f"[NeptuneMemory hook] episode chain head not saved: {head_err}",
+                      file=sys.stderr)
+            try:
+                from neptune_memory.episode_index.client import daemon_index
+                daemon_index(_redact_for_daemon(local_doc))
+            except Exception:
+                pass  # Daemon not running — graceful degradation
+
+        # The scope in the graph, for the graph copy, its tool actions and the
+        # MCA tasks. Asked only after the local copy is written (which names
+        # the scope resolved above): a graph that is slow or does not answer
+        # must not cost the local copy when the hook is stopped at its time
+        # limit. Not asked when the graph ids could not be made (the graph did
+        # not answer), nor once the time budget is spent: the queries have no
+        # time limit of their own.
+        _env_scope = parse_scope_id(os.environ.get("NEPTUNE_MEMORY_SCOPE_ID", ""))
+        if not scope_id or not has_graph or mode == "local" or local_ids:
+            pass  # no graph write: keep the path form, no graph dependency
+        elif scope_id == _env_scope and os.environ.get("NEPTUNE_TASK_ID"):
+            # A worker run: worker-loop read the run scope from this graph
+            # for this task. Trust it (no extra query).
+            try:
+                scope_id = _resolve_id(scope_id)
+            except Exception as exc:  # noqa: BLE001 — never lose the episode over scope
+                print(f"[NeptuneMemory hook] stop: scope resolve failed ({exc}); "
+                      f"graph episode left unscoped", file=sys.stderr)
+                scope_id = None
+        elif _out_of_time():
+            # The scope cannot be checked (below), so the graph copy is not
+            # filed under it.
+            print(f"[NeptuneMemory hook] stop: no time left to check scope {scope_id}; "
+                  f"graph episode left unscoped", file=sys.stderr)
+            scope_id = None
+        else:
+            # Any other scope (the agent's file, or an env value inherited
+            # outside a worker run): expand it to this graph's IRI and drop
+            # it if it does not exist here. An isPartOf to a missing node
+            # is a zero-row MATCH that would silently truncate the rest of
+            # the episode batch.
+            try:
+                _sid = _resolve_id(scope_id)
+                _ok = _query(f"MATCH (s {{id: $sid}}) RETURN count(s) AS n", {"sid": _sid})
+                if _ok and _ok[0].get("n"):
+                    scope_id = _sid
+                else:
+                    print(f"[NeptuneMemory hook] stop: scope {scope_id} not in graph; "
+                          f"episode left unscoped", file=sys.stderr)
+                    scope_id = None
+            except Exception as exc:  # noqa: BLE001 — never lose the episode over scope
+                print(f"[NeptuneMemory hook] stop: scope check failed ({exc}); "
+                      f"episode left unscoped", file=sys.stderr)
+                scope_id = None
+        # No usable scope (no scope-id file and no worker scope, or one this
+        # graph does not have): fall back to the scope the session is part
+        # of, so an agent's episodes are never filed unscoped while its
+        # session has a scope. The result comes from the graph, so it exists.
+        # Local-only storage never queries the graph.
+        if (not scope_id and has_graph and mode != "local" and not local_ids
+                and not _out_of_time()):
+            try:
+                _sc = _query(
+                    f"MATCH (s {{id: $sid}})-[:`{DCTERMS_IS_PART_OF}`]->(sc) "
+                    f"WHERE sc.id CONTAINS '/scope/' "
+                    f"RETURN sc.id AS scid LIMIT 1",
+                    {"sid": sid})
+                if _sc:
+                    scope_id = _sc[0]["scid"]
+            except Exception:
+                pass
+
+        episode_created = False  # tracks graph Episode persistence for tooltrap gating
+
+        # A local id (made above when the graph did not answer) must not reach
+        # the graph, even when the graph answers again by now.
+        if mode in ("graph", "both") and local_ids:
+            graph_error = graph_error or "the graph ids could not be made"
+        # A slow graph took the time (the scope query): the hook would be
+        # stopped part-way through the graph copy. In "both" mode the local copy
+        # is kept and the copy is not started; in "graph" mode it is the only
+        # copy, so it is still tried.
+        no_time = mode == "both" and not local_ids and _out_of_time()
+        if no_time:
+            graph_error = "no time was left for the graph copy"
+        if mode in ("graph", "both") and (local_ids or no_time):
+            # The graph copy is not tried: say so on stderr and in telemetry,
+            # as a failed copy does below. An id failure is a graph failure
+            # (credentials, endpoint) for the bridge's health file too.
+            print(f"[NeptuneMemory hook] graph copy not written: {graph_error}",
+                  file=sys.stderr)
+            if local_ids:
+                _write_graph_health(False, graph_error)
+            try:
+                if _telemetry_emit:
+                    _telemetry_emit(
+                        "EpisodeCreated", 0, "error",
+                        error_type="timeout" if no_time else "other",
+                        component="hooks",
+                        properties={"episode_id": eid, "skipped": True,
+                                    "error_message": graph_error},
+                    )
+            except Exception:
+                pass  # telemetry must never break hook
+
+        if mode == "graph" and not local_ids and _out_of_time():
+            # The only copy, so it is tried past the budget. Said before the
+            # copy (stderr and telemetry): the hook's time limit can stop it
+            # part-way.
+            print("[NeptuneMemory hook] graph copy started after the Stop's time "
+                  f"budget ({_STOP_BUDGET_SECONDS:g} s): it is the only copy in graph mode",
+                  file=sys.stderr)
+            _STOP_PROPS["graph_copy"] = "after_budget"
+            try:
+                if _telemetry_emit:
+                    _telemetry_emit(
+                        "GraphCopyAfterBudget",
+                        int((time.monotonic() - _started) * 1000), "timeout",
+                        error_type="timeout", component="hooks",
+                        properties={"episode_id": eid,
+                                    "budget_seconds": _STOP_BUDGET_SECONDS})
+            except Exception:
+                pass  # telemetry must never break hook
+
+        if mode in ("graph", "both") and not local_ids and not no_time:
+            # S3 tiering + Bedrock abstract — only needed for graph storage
+            # Emit S3Tiered telemetry per design doc §"Integration Point 4"
+            _s3_tier_t0 = time.time()
+            _s3_tier_err = None
+            try:
+                h_text, h_uri = _tier_to_s3(human_input, eid, "humanInput")
+                a_text, a_uri = _tier_to_s3(agent_response, eid, "agentResponse")
+            except Exception as _s3e:
+                _s3_tier_err = _s3e
+                # The graph copy failed (an S3 or Bedrock error): the MCA gate
+                # below goes by graph_error
+                graph_error = graph_error or _sanitize_error(_s3e)
+                # Emit S3Tiered failure telemetry (soft-failure)
+                try:
+                    if _telemetry_emit:
+                        _s3_dur = int((time.time() - _s3_tier_t0) * 1000)
+                        _s3_cat = _categorize_error(_s3e) if _categorize_error else "other"
+                        _telemetry_emit(
+                            "S3Tiered", _s3_dur, "error",
+                            error_type=_s3_cat,
+                            component="hooks",
+                            properties={"episode_id": eid,
+                                        "error_message": _sanitize_error(_s3e)},
+                        )
+                except Exception:
+                    pass  # telemetry must never break hook
+                raise  # re-raise — episode creation depends on tiered content
+            else:
+                # Emit S3Tiered success telemetry (soft-failure)
+                try:
+                    if _telemetry_emit:
+                        _s3_dur = int((time.time() - _s3_tier_t0) * 1000)
+                        _telemetry_emit(
+                            "S3Tiered", _s3_dur, "success",
+                            component="hooks",
+                            properties={"episode_id": eid,
+                                        "tiered_human": bool(h_uri),
+                                        "tiered_agent": bool(a_uri)},
+                        )
+                except Exception:
+                    pass  # telemetry must never break hook
+            if prompt != _NO_PROMPT:
+                abstract = _generate_abstract(human_input)
+
+            doc = {
+                "@type": "memory:Episode", "@id": eid,
+                "description": h_text, "agentResponse": a_text,
+                "abstract": abstract,
+            }
+            if h_uri: doc["source"] = h_uri
+            if a_uri: doc["agentResponseUri"] = a_uri
+            if scope_id: doc["dcterms:isPartOf"] = scope_id
+
+            # ── Atomic Episode batch: create + Session link ──
+            # One CypherBatch = one transaction. No partial Episode state. The
+            # episode chain is linked after it (chain_append_episode, below).
+            ep_batch = _CypherBatch()
+            iid = _create_interaction_deferred(ep_batch, summary="episode-capture")
+            _store_jsonld_deferred(doc, ep_batch, node_id=eid, interaction_id=iid,
+                                  validate=False)
+            ep_batch.add(
+                f"MATCH (e {{id: $eid}}), (s {{id: $sid}}) "
+                f"MERGE (e)-[:`{DCTERMS_IS_PART_OF}`]->(s)",
+                {"eid": eid, "sid": sid})
+
+            episode_created = False
+            _ep_batch_t0 = time.time()
+            try:
+                ep_batch.execute(retry_on_conflict=True)
+                _write_graph_health(True)
+                episode_created = True
+                # prov:used edges to what was injected this turn. Separate,
+                # best-effort query AFTER the batch: a missing target must
+                # not truncate the episode batch (zero-row propagation). Not
+                # once the time budget is spent: the local copy (both mode)
+                # already records them.
+                if injected_paths and _out_of_time():
+                    _STOP_PROPS["injected_used"] = "skip_no_time"
+                elif injected_paths:
+                    try:
+                        from neptune_memory.vocab import (
+                            PROV_USED as _PROV_USED, MEMORY_RESOURCE as _MR,
+                            MEMORY_CONSTRAINT as _MC, IBIS_ISSUE as _II,
+                            MEMORY_DECISION as _MD, MEMORY_EPISODE as _ME)
+                        # Label-scoped target (EDGE_SCHEMA range); count the
+                        # edges actually merged — unknown ids drop out.
+                        _rows = _query(
+                            f"UNWIND $tids AS tid MATCH (e:`{_ME}` {{id: $eid}}) "
+                            f"MATCH (t {{id: tid}}) "
+                            f"WHERE t:`{_MR}` OR t:`{_MC}` OR t:`{_II}` OR t:`{_MD}` "
+                            f"MERGE (e)-[:`{_PROV_USED}`]->(t) "
+                            f"RETURN count(*) AS n",
+                            {"eid": eid, "tids": injected_paths})
+                        _STOP_PROPS["injected_used"] = (
+                            _rows[0]["n"] if _rows else 0)
+                    except Exception as _u_err:
+                        _STOP_PROPS["injected_used"] = (
+                            f"error: {type(_u_err).__name__}")
+                # Emit EpisodeCreated success telemetry (soft-failure)
+                try:
+                    if _telemetry_emit:
+                        _ep_dur = int((time.time() - _ep_batch_t0) * 1000)
+                        _telemetry_emit(
+                            "EpisodeCreated", _ep_dur, "success",
+                            component="hooks",
+                            properties={"episode_id": eid,
+                                        "scope_id": scope_id or ""},
+                        )
+                except Exception:
+                    pass  # telemetry must never break hook
+            except Exception as batch_err:
+                graph_error = _sanitize_error(batch_err)
+                print(f"[NeptuneMemory hook] graph copy not written: {graph_error}",
+                      file=sys.stderr)
+                _write_graph_health(False, str(batch_err)[:200])
+                # Emit EpisodeCreated failure telemetry (soft-failure)
+                try:
+                    if _telemetry_emit:
+                        _ep_dur = int((time.time() - _ep_batch_t0) * 1000)
+                        _ep_cat = _categorize_error(batch_err) if _categorize_error else "other"
+                        _telemetry_emit(
+                            "EpisodeCreated", _ep_dur, "error",
+                            error_type=_ep_cat,
+                            component="hooks",
+                            properties={"episode_id": eid,
+                                        "error_message": _sanitize_error(batch_err)},
+                        )
+                except Exception:
+                    pass  # telemetry must never break hook
+                # Don't raise — fall through to head pointer update and
+                # tooltrap quarantine. episode_created stays False, so
+                # tooltrap staging is skipped but JSONL is quarantined.
+
+            # Episode chain in the graph: (new)-[:precededBy]->(the Session's
+            # chainHead in the graph), then chainHead -> new. It links to the
+            # graph's own head, not to the local head file: in "both" mode the
+            # file can name an episode that only the local copy has (its graph
+            # copy was not written), and a link to it would match nothing.
+            # The Episode is already written, so a chain failure is reported,
+            # not fatal: bin/stitch-episode-chain.py can repair it later.
+            if episode_created:
+                try:
+                    chain_append_episode(sid, eid)
+                except Exception as chain_err:
+                    print(f"[NeptuneMemory hook] episode chain not linked: "
+                          f"{_sanitize_error(chain_err)}", file=sys.stderr)
+
+        # Update episode head pointer — only if the episode was persisted.
+        # In local and both mode it was written with the local copy (above);
+        # in graph-only mode, writing on batch failure would create a phantom
+        # head pointer (AutoSDE finding #2).
+        if episode_created and mode == "graph":
+            _safe_write(ep_head_file, eid)
+
+        # ── Tooltrap: stage tool call events ──────────────────────
+        # Respects NEPTUNE_MEMORY_EPISODE_STORAGE mode:
+        #   local: consume JSONL (events already captured by tooltrap.py)
+        #   graph: S3 upload + graph Resource nodes + chain edges
+        #   both: both
+        _tooltrap_available = False
+        try:
+            from hooks.tooltrap_stage import (
+                find_tooltrap_events, consume_tooltrap_files,
+                quarantine_tooltrap_files, stage_tool_actions,
+            )
+            _tooltrap_available = True
+        except ImportError:
+            pass  # tooltrap_stage not deployed yet — graceful skip
+        event_files, settled = [], False  # settled: consumed or quarantined
+        try:
+            if not _tooltrap_available:
+                raise _SkipTooltrap
+
+            # USI 4d: tooltrap files are keyed by the NM session (4a), never
+            # by the host's hook-JSON id (HookPipeline mutant H2).
+            tool_events, event_files = find_tooltrap_events(session_id=nm_short, claim=True)
+
+            # graph|both mode: upload + link via the shared stager (the same
+            # code neptune-memory-capture uses). ToolActions need a parent
+            # Episode, so nothing is staged when episode creation failed.
+            staged_ok = False
+            stage_error = None  # why this turn's tool events were not staged
+            if tool_events and mode in ("graph", "both") and not episode_created:
+                stage_error = graph_error or "the episode was not written to the graph"
+            if tool_events and mode in ("graph", "both") and episode_created:
+                def _on_upload_error(evt, te):
+                    # ToolActionUploadFailed telemetry (soft-failure)
+                    if _telemetry_emit:
+                        _ta_cat = _categorize_error(te) if _categorize_error else "other"
+                        _telemetry_emit(
+                            "ToolActionUploadFailed", 0, "error",
+                            error_type=_ta_cat,
+                            component="hooks",
+                            properties={"tool_name": evt.get("tool", "unknown"),
+                                        "error_message": _sanitize_error(te),
+                                        "episode_id": eid},
+                        )
+                try:
+                    stage_tool_actions(
+                        tool_events, eid, scope_id=scope_id, interaction_id=iid,
+                        on_upload_error=_on_upload_error, out_of_time=_out_of_time,
+                        log=lambda m: print(f"[NeptuneMemory hook] {m}", file=sys.stderr))
+                    staged_ok = True
+                except Exception as se:  # noqa: BLE001
+                    # Any staging failure, not only RuntimeError, must reach
+                    # the quarantine step below; an escape here would skip it
+                    # and leave this turn's JSONL for the NEXT turn's episode.
+                    stage_error = _sanitize_error(se)
+                    staged_ok = False
+
+            # Consume or quarantine the files this stop hook claimed. On
+            # success: consume (delete). On failure: quarantine to .failed/,
+            # where the hourly clean-up (_cleanup_tool_events) deletes them
+            # after a day. A Stop that is stopped part-way quarantines in the
+            # finally below; a Stop killed before that leaves the claimed files,
+            # and a later Stop takes them over once their claimer is gone
+            # (tooltrap_stage._claim).
+            if event_files:
+                if tool_events and not staged_ok and mode in ("graph", "both"):
+                    reason = stage_error or "they were not staged"
+                    print(f"[NeptuneMemory hook] tooltrap: {len(tool_events)} tool "
+                          f"events not written to the graph ({reason}); their "
+                          f"{len(event_files)} JSONL files go to .failed/, where they are "
+                          f"deleted a day later", file=sys.stderr)
+                    if episode_created:
+                        tool_events_lost = reason
+                    try:
+                        if _telemetry_emit:
+                            # An event of its own: ToolActionUploadFailed was
+                            # already sent once per failed upload.
+                            _telemetry_emit(
+                                "ToolEventsQuarantined", 0, "error",
+                                error_type=("timeout" if no_time or "out of time" in reason
+                                            else "other"),
+                                component="hooks",
+                                properties={"quarantined": len(tool_events),
+                                            "error_message": reason, "episode_id": eid},
+                            )
+                    except Exception:
+                        pass  # telemetry must never break hook
+                    quarantine_tooltrap_files(event_files)
+                else:
+                    n_consumed = consume_tooltrap_files(event_files)
+                    if n_consumed < len(event_files):
+                        print(f"[NeptuneMemory hook] tooltrap: consumed {n_consumed}/{len(event_files)} files",
+                              file=sys.stderr)
+            settled = True
+
+        except _SkipTooltrap:
+            pass
+        except Exception as te:
+            print(f"[NeptuneMemory hook] tooltrap staging error: {te}",
+                  file=sys.stderr)
+        finally:
+            if event_files and not settled:
+                # Stopped part-way (an error, or the exit of a SIGTERM at the
+                # hook's time limit): quarantine what this Stop claimed.
+                try:
+                    quarantine_tooltrap_files(event_files)
+                except Exception as qe:
+                    print(f"[NeptuneMemory hook] tooltrap quarantine failed: {qe}",
+                          file=sys.stderr)
+            _report_unlocked_reads()
+    except Exception as e:
+        print(f"[NeptuneMemory hook] episode capture failed: {e}",
+              file=sys.stderr)
+        capture_error = _sanitize_error(e)
+        _write_graph_health(False, str(e)[:200])
+
+    # What was not saved, for the user (see main()). The graph copy counts
+    # only where the storage mode asks for it.
+    not_saved = None
+    if mode in ("local", "both") and not local_written:
+        not_saved = ("this turn's episode was not saved: "
+                     f"{capture_error or graph_error or 'it was not written'}")
+    elif mode == "graph" and not episode_created:
+        not_saved = ("this turn's episode was not saved: "
+                     f"{graph_error or capture_error or 'it was not written to the graph'}")
+    elif mode == "both" and not episode_created:
+        not_saved = ("the graph copy of this turn's episode was not saved: "
+                     f"{graph_error or capture_error or 'it was not written to the graph'}"
+                     "; the local copy was written")
+    if not_saved is None and tool_events_lost:
+        not_saved = ("the graph copy of this turn's tool calls was not saved: "
+                     f"{tool_events_lost}")
+
+    # Flush and compress audit log + episode file (best-effort)
+    try:
+        from neptune_memory.audit import audit_close, episode_close
+        audit_close()
+        episode_close()
+    except Exception as e:
+        print(f"[NeptuneMemory hook] audit/episode close failed: {e}",
+              file=sys.stderr)
+
+    _pane = _clear_human_active(_own_pane)
+
+    # ── MCA gate ─────────────────────────────────────────────────
+    # config.yaml mca.enabled is the only switch (design §9.4),
+    # default false (unpublished, config.py); an unreadable/invalid
+    # config.yaml fails closed. _mca_cfg is reused below so this hook run
+    # reads config.yaml once. Feedback on MCA reflections is a
+    # SteeringFeedback call by the agent, like any steering line (§3).
+    try:
+        from neptune_memory.mca import mca_gate as _mca_gate
+        mca_enabled, _mca_cfg = _mca_gate()
+        if _mca_cfg.get("_config_error"):
+            _STOP_PROPS["mca"] = "config_error"
+    except Exception:
+        mca_enabled, _mca_cfg = False, {}
+        _STOP_PROPS["mca"] = "gate_error"
+
+    # The output-matched steering and the MCA tasks below are graph and
+    # Bedrock calls. They are not made after a graph call failed in this
+    # Stop: the graph ids (graph_error, or ids made locally in any mode), the
+    # graph copy (graph_error, or an error that ended the capture:
+    # capture_error, as from the Bedrock abstract or embedding), nor with no
+    # time left: a hook stopped at its limit loses its output (the
+    # systemMessage). A chain link or a tool-event staging that failed does
+    # not count: they are caught where they run, after the Episode is
+    # written. The reason goes on the stop's HookExecution.
+    if _out_of_time():
+        _graph_skip = "skip_no_time"
+    elif graph_error or local_ids:
+        _graph_skip = "skip_graph_error"
+    elif capture_error:
+        _graph_skip = "skip_capture_error"
+    else:
+        _graph_skip = None
+
+    # ── Output-matched steering rules (designs/self-steering-rules.md) ──
+    # Steering rules fire on agent output too. Gated by
+    # config.yaml output_steering.enabled (default false, unpublished); the
+    # per-rule COOLDOWN_TURNS throttles it, as for prompt matching. Fired
+    # rules go to a pending file the next turn's start hook injects.
+    # A V3 tool-only turn carries the _V3_NO_TEXT placeholder, not output, and
+    # a Claude Code turn with no answer text the _NO_ANSWER one.
+    # A match not made (_graph_skip) is reported only when the feature is on.
+    try:
+        from neptune_memory.config import get_output_steering_config
+        _os_cfg = get_output_steering_config()
+    except Exception:
+        _os_cfg = None  # run_output_steering reads it again and reports it
+    _os_skip = _graph_skip if (_os_cfg or {}).get("enabled", False) else None
+    _os_output = assistant_response != _V3_NO_TEXT and assistant_response != _NO_ANSWER
+    if _os_skip and has_graph and scope_id and agent_response and _os_output:
+        _STOP_PROPS["output_steering"] = _os_skip  # the match is not tried
+    elif has_graph and scope_id and agent_response and \
+            assistant_response != _V3_NO_TEXT and assistant_response != _NO_ANSWER:
+        _os_t0 = time.monotonic()
+        _os_result = {"outcome": "error", "fired": 0, "rules": [], "turn": 0}
+        try:
+            from neptune_memory.steering import run_output_steering
+            _os_result = run_output_steering(agent_dir, scope_id, agent_response,
+                                             cfg=_os_cfg)
+        except ImportError:
+            _os_result["outcome"] = "unavailable"
+        except Exception as os_err:
+            _os_result["error"] = type(os_err).__name__
+        if _os_result["outcome"] in ("config_error", "unavailable"):
+            # A broken config.yaml is reported once per turn on the stop
+            # HookExecution, not as an OutputSteering error for a feature
+            # that may well be off.
+            _STOP_PROPS["output_steering"] = _os_result["outcome"]
+        try:
+            if _telemetry_emit and _os_result["outcome"] not in (
+                    "disabled", "unavailable", "config_error"):
+                _telemetry_emit(
+                    "OutputSteering", int((time.monotonic() - _os_t0) * 1000),
+                    "error" if _os_result["outcome"] == "error" else "success",
+                    error_type="other" if _os_result["outcome"] == "error" else None,
+                    component="hooks",
+                    properties={"outcome": _os_result["outcome"],
+                                "fired": _os_result["fired"],
+                                "rules": ",".join(_os_result["rules"]),
+                                "turn": _os_result["turn"],
+                                "cooldown_skips": _os_result.get(
+                                    "cooldown_skips", 0),
+                                "scope_id": scope_id})
+        except Exception:
+            pass  # telemetry must never break hook
+
+    # ── MCA task submission (§3b — two-hook cooperation) ──────────
+    # After episode creation, submit tasks for the MCA procedures whose
+    # cooldown has elapsed. Default is OFF (config.yaml mca.enabled,
+    # unpublished default — see config.py _UNPUBLISHED_DEFAULTS). An empty
+    # mca.critics list submits nothing.
+    # Tempo: code constants; legacy .mca-tempo.json may override cadence.
+    class _McaSkip(Exception):
+        """Sentinel: MCA cannot run this turn (reason in _STOP_PROPS)."""
+
+    if mca_enabled:
+        if not has_graph:
+            _STOP_PROPS["mca"] = "skip_no_graph"
+        elif not scope_id:
+            _STOP_PROPS["mca"] = "skip_no_scope"
+        elif not (episode_created or mode in ("local", "both")):
+            _STOP_PROPS["mca"] = "skip_no_episode"
+
+    if has_graph and scope_id and (episode_created or mode in ("local", "both")) and mca_enabled:
+        try:
+            from neptune_memory.steering import _diag as _mca_diag
+        except Exception:
+            _mca_diag = lambda _m: None  # noqa: E731  (never break the hook)
+        try:
+            from neptune_memory.steering import (
+                _read_mca_tempo, MCA_COOLDOWN_SECONDS, update_mca_state)
+            import time as _time
+
+            # Skips first: no staging I/O when MCA cannot run this turn.
+            tempo = _read_mca_tempo(_mca_cfg)
+            from neptune_memory.mca import format_mca_critics
+            if _mca_cfg.get("critics") == []:
+                _STOP_PROPS["mca"] = "skip_no_critics"
+                raise _McaSkip()
+            _critics_line = format_mca_critics(_mca_cfg)
+
+            # ── Episode staging: write to mca-recent/ for MCACriticProc ──
+            # Local files only, so also on a turn whose graph calls are not
+            # made (below): the critic's window keeps every turn.
+            mca_recent_dir = os.path.join(agent_dir, "mca-recent")
+            # Not a placeholder answer (no trajectory content): V3's tool-only
+            # one, or Claude Code's for an answer with no text.
+            if human_input and agent_response and \
+                    assistant_response != _V3_NO_TEXT and assistant_response != _NO_ANSWER:
+                try:
+                    from neptune_memory.mca import stage_episode as _stage_ep
+                    from neptune_memory.mca import prune_staged_episodes as _prune_ep
+                    # kiro's conversation id: a restart or new chat starts a
+                    # fresh critic window.
+                    _conv = hook_input.get("session_id") or None
+                    _stage_ep(mca_recent_dir, eid, human_input,
+                              agent_response, scope_id, conversation_id=_conv)
+                    _prune_ep(mca_recent_dir, keep=20, conversation_id=_conv)
+                except Exception as stage_err:
+                    _mca_diag(f"Hook: MCA episode staging failed: {stage_err}")
+
+            # No time left: no file below is read, and no lock waited on (up
+            # to 2 s), which could take the hook past its limit.
+            if _graph_skip == "skip_no_time" or _out_of_time():
+                _STOP_PROPS["mca"] = "skip_no_time"
+                raise _McaSkip()
+
+            # MIN_EPISODES gate (§9.3): don't pay for a worker that
+            # MCACriticProc would answer with NOTHING.
+            from neptune_memory.mca import has_sufficient_episodes
+            if not has_sufficient_episodes(mca_recent_dir):
+                _STOP_PROPS["mca"] = "skip_min_episodes"
+                raise _McaSkip()
+
+            cooldown_secs = tempo.get("cooldown_seconds", MCA_COOLDOWN_SECONDS)
+            min_turns = tempo.get("min_turns_between", 0)
+
+            mca_state_file = os.path.join(agent_dir, "mca-state.json")
+            try:
+                mca_raw = _safe_read(mca_state_file)
+            except OSError:
+                mca_raw = None  # file doesn't exist on first turn
+            try:
+                mca_state = json.loads(mca_raw) if mca_raw else {}
+            except (json.JSONDecodeError, ValueError):
+                mca_state = {}  # corrupt file — reset to empty
+            if not isinstance(mca_state, dict):
+                mca_state = {}
+
+            mca_pending = mca_state.get("mca_pending")
+            mca_pending = mca_pending if isinstance(mca_pending, dict) else {}
+            mca_cooldowns = mca_state.get("mca_cooldowns")
+            mca_cooldowns = mca_cooldowns if isinstance(mca_cooldowns, dict) else {}
+            mca_turn_counts = {}  # as saved this turn (below)
+            now_iso = datetime.now(timezone.utc).isoformat()
+            now_ts = _time.time()
+
+            # MCA procedures are files installed host-globally by bin/setup
+            # (neptune_memory/global_procedures.py): no graph search, no
+            # embedding, no scan. A missing or unreadable file is a telemetry
+            # error, never a silent skip.
+            from neptune_memory.server import TaskCreate, Submit
+            from neptune_memory.global_procedures import (
+                MCA_GROUP, MCA_PROCEDURE_FILES, procedure_path, procedure_id,
+                read_procedure)
+            mca_procs = []
+            for _pf in MCA_PROCEDURE_FILES:
+                _pp = procedure_path(MCA_GROUP, _pf)
+                try:
+                    # O_NOFOLLOW + owner check: the file becomes the critic's
+                    # instructions, so a planted symlink is an error.
+                    _body = read_procedure(MCA_GROUP, _pf)
+                    _title = next((ln.lstrip("# ").strip()
+                                   for ln in _body.splitlines()
+                                   if ln.startswith("# ")), procedure_id(_pf))
+                    mca_procs.append({"id": procedure_id(_pf), "path": _pp,
+                                      "title": _title})
+                except (OSError, UnicodeDecodeError) as _pe:
+                    _STOP_PROPS["mca_procedure_error"] = type(_pe).__name__
+                    try:
+                        if _telemetry_emit:
+                            _telemetry_emit(
+                                "MCAProcedureUnavailable", 0, "error",
+                                error_type="other", component="hooks",
+                                properties={"procedure": "file://" + _pp,
+                                            "error_message": _sanitize_error(_pe)})
+                    except Exception:
+                        pass
+                    _mca_diag(f"Hook: MCA procedure unavailable {_pp}: {_pe}")
+
+            def _short(proc):
+                proc_id = proc.get("id", "")
+                return proc_id.rsplit("/", 1)[-1] if "/" in proc_id else proc_id
+
+            # No NEPTUNE_MEMORY_AGENT_IRI requirement (design §9.4): it was
+            # empty in every observed hook run, so MCA never submitted. The
+            # worker is told the agent by its agent-directory name.
+
+            # This Stop's pending entries not saved yet, written into what the
+            # file holds when they are saved: the prompt hook may have changed
+            # it since the read (and may end a task between two saves).
+            mine = {"mca_pending": {}}
+
+            def _cooling(last_sub):
+                """True while a submission at last_sub is within the cooldown."""
+                if not last_sub:
+                    return False
+                try:
+                    from datetime import datetime as _dt
+                    last_ts = _dt.fromisoformat(str(last_sub).replace("Z", "+00:00")).timestamp()
+                except (ValueError, OSError):
+                    return False  # malformed timestamp — allow submission
+                return now_ts - last_ts < cooldown_secs
+
+            def _counts(state):
+                counts = state.get("mca_turn_counts")
+                counts = counts if isinstance(counts, dict) else {}
+                state["mca_turn_counts"] = counts
+                return counts
+
+            def _save(change=None):
+                """Write this Stop's unsaved pending entries, then change(state),
+                into what mca-state.json holds now (update_mca_state). True when
+                the file was written."""
+                def apply(state):
+                    held = state.get("mca_pending")
+                    state["mca_pending"] = {**(held if isinstance(held, dict) else {}),
+                                            **mine["mca_pending"]}
+                    if change:
+                        change(state)
+                try:
+                    if not update_mca_state(mca_state_file, apply):
+                        return False
+                except Exception as save_err:
+                    _mca_diag(f"Hook: MCA state not saved: {save_err!r}")
+                    return False
+                mine["mca_pending"].clear()
+                return True
+
+            if min_turns > 0:
+                # Count this turn first, so min_turns_between means turns
+                # since the last submission, not turns after the cooldown:
+                # one more turn for each procedure not pending, onto the
+                # counts the file holds now.
+                def _count_turn(state):
+                    counts = _counts(state)
+                    for _p in mca_procs:
+                        sid = _short(_p)
+                        if sid and sid not in state["mca_pending"]:
+                            n = counts.get(sid)
+                            counts[sid] = (n if type(n) is int else 0) + 1
+                    mca_turn_counts.update(counts)
+                _save(_count_turn)
+
+            def _claim(short_id):
+                """Take the procedure for this Stop, deciding on what the file
+                holds now, under the folder's lock: another Stop of this folder
+                may have taken it since this one read the file, and two tasks
+                for one procedure leave one that no prompt hook polls. Its
+                cooldown starts here, before TaskCreate, so a failing graph does
+                not bring a submission on every turn."""
+                took = []
+
+                def take(state):
+                    cooldowns = state.get("mca_cooldowns")
+                    cooldowns = cooldowns if isinstance(cooldowns, dict) else {}
+                    if short_id in state["mca_pending"] or _cooling(cooldowns.get(short_id)):
+                        return
+                    if min_turns > 0:
+                        counts = _counts(state)
+                        n = counts.get(short_id)
+                        if (n if type(n) is int else 0) < min_turns:
+                            return  # not enough turns since the last MCA run
+                        counts[short_id] = 0  # reset — will fire
+                    cooldowns[short_id] = now_iso
+                    state["mca_cooldowns"] = cooldowns
+                    took.append(short_id)
+                return _save(take) and bool(took)
+
+            def _drop_pending(short_id, task_id):
+                """Remove the pending entry of task_id (a task cancelled here),
+                if it is still the file's entry for its procedure."""
+                def drop(state):
+                    entry = state["mca_pending"].get(short_id)
+                    if isinstance(entry, dict) and entry.get("task_id") == task_id:
+                        del state["mca_pending"][short_id]
+                _save(drop)
+
+            # After a graph failure the turn is counted above (local files
+            # only), as mainline counts every turn; the graph calls below are
+            # not made.
+            if _graph_skip:
+                _STOP_PROPS["mca"] = _graph_skip
+                raise _McaSkip()
+
+            for proc in mca_procs:
+                if _out_of_time():
+                    _STOP_PROPS["mca"] = "skip_no_time"
+                    break  # the rest wait for a later Stop
+                short_id = _short(proc)
+                if not short_id:
+                    continue
+
+                # Pending, in its wall-clock cooldown, or short of turns, in
+                # the file as read (_claim decides again on what the file
+                # holds then)
+                if short_id in mca_pending or _cooling(mca_cooldowns.get(short_id, "")):
+                    continue
+                if min_turns > 0 and mca_turn_counts.get(short_id, 0) < min_turns:
+                    continue
+
+                # Submit task for this procedure — wrapped in try/except
+                # so an exception on one proc doesn't discard cooldown
+                # advances from earlier procs.
+                try:
+                    ep_ref = f"Latest episode: {eid}. " if episode_created else ""
+                    proc_title = proc.get("title", proc.get("text", short_id))
+                    # Name the agent under review: _AGENT is only the state
+                    # subdirectory ("default"), not who the agent is.
+                    try:
+                        from neptune_memory.rooms import current_agent_iri
+                        _who_iri = current_agent_iri(state_root) or ""
+                        _who = os.path.basename(os.path.realpath(state_root)) or _AGENT
+                    except Exception:
+                        _who_iri, _who = "", _AGENT
+                    _who_ref = f"{_who} ({_who_iri})" if _who_iri else _who
+
+                    if not _claim(short_id):
+                        continue  # taken by another Stop meanwhile, or not saved
+
+                    task_result = json.loads(TaskCreate(
+                        title=f"MCA: {proc_title} for {_who}",
+                        description=(
+                            f"Run the MCA procedure in file {proc['path']} "
+                            f"(read it in full and follow it) for agent "
+                            f"{_who_ref} in scope {scope_id}. "
+                            f"{ep_ref}"
+                            f"Recent episodes: {mca_recent_dir} "
+                            f"{_critics_line} "
+                            f"Create reflection as Resource(s) tagged "
+                            f"mca-injection. Record Resource IDs in task outcome."
+                        ),
+                        scope_id=scope_id,
+                    ))
+                    task_id = task_result.get("id", "")
+                    if task_id and "error" not in task_result:
+                        # Write-ahead pending entry before Submit: if the hook
+                        # dies here, the prompt hook's timeout path cancels
+                        # the task instead of leaking it.
+                        mine["mca_pending"][short_id] = {
+                            "task_id": task_id,
+                            "procedure_uri": "file://" + proc["path"],
+                            "submitted_at": now_iso,
+                        }
+                        if not _save():
+                            # Cannot record it (the save failed, or found the
+                            # folder's lock held too long): no prompt hook
+                            # would poll it, so cancel it. Its procedure's
+                            # cooldown is saved already.
+                            mine["mca_pending"].pop(short_id, None)
+                            try:
+                                from neptune_memory.server import TaskCancel as _TC
+                                _TC(task_id=task_id)
+                            except Exception:
+                                pass
+                            _mca_diag(f"Hook: MCA task {task_id} (proc {short_id}) "
+                                      f"cancelled: its pending entry was not saved")
+                            continue
+                        submitted = False
+                        try:
+                            submit_result = json.loads(Submit(task_id=task_id))
+                            submitted = submit_result.get("status") in (
+                                "submitted", "already_submitted")
+                        except Exception:
+                            pass
+                        if submitted:
+                            _mca_diag(f"Hook: MCA task submitted {task_id} "
+                                      f"(proc {short_id})")
+                        else:
+                            # Cancel orphaned task to prevent leak.
+                            # Keep the pending entry unless the cancel worked:
+                            # the prompt hook's timeout path retries it.
+                            try:
+                                from neptune_memory.server import TaskCancel as _TC
+                                _TC(task_id=task_id)
+                                _drop_pending(short_id, task_id)
+                            except Exception:
+                                pass
+                            _mca_diag(f"Hook: MCA Submit failed for {task_id} "
+                                      f"(proc {short_id}) — task cancelled")
+                    else:
+                        _mca_diag(f"Hook: MCA TaskCreate failed for proc "
+                                  f"{short_id}: {task_result.get('error', 'no id')}")
+                except Exception as proc_err:
+                    _mca_diag(f"Hook: MCA proc {short_id} failed: "
+                              f"{proc_err!r}")
+        except _McaSkip:
+            pass  # skip reason recorded in _STOP_PROPS
+        except Exception as mca_err:
+            _mca_diag(f"Hook: MCA submission failed: {mca_err}")
+
+    # Ring bell so tmux monitor-bell highlights the window, on the pane
+    # _clear_human_active resolved.
+    _ring_bell(_pane)
+    return not_saved if claude_code else None
+
+
+_STOP_PROPS = {"hook_name": "stop"}  # MCA / output-steering skip reasons
+
+
+def _emit_hook_execution(status):
+    """Emit one HookExecution event for this stop-hook run (F5).
+    Soft-failure: telemetry must never break the hook."""
+    try:
+        if _telemetry_emit:
+            _telemetry_emit(
+                "HookExecution", int((time.monotonic() - _HOOK_T0) * 1000),
+                status, error_type="other" if status == "error" else None,
+                component="hooks", properties=dict(_STOP_PROPS))
+    except Exception:
+        pass  # telemetry must never break hook
+
+
+def _mark_hook_process():
+    """Keep telemetry off stderr (it reaches the model). Called only from
+    the __main__ entrypoint, so importing this module (tests) never marks."""
+    try:
+        from neptune_memory import telemetry as _t
+        _t.mark_hook_process()
+    except Exception:
+        pass
+
+
+#: The tool-event clean-up walks the whole tree; once an hour is enough for
+#: files that are deleted when they are a day old.
+_CLEANUP_INTERVAL_SECONDS = 3600
+
+
+def _cleanup_tool_events():
+    """Delete tool-event files that no Stop consumed (a session that ended in
+    the middle of a turn; a subagent, whose Stop arrives as SubagentStop) once
+    they are a day old: they hold unredacted tool input and output. Runs after
+    every Stop and SubagentStop, whatever happened before, and at most once an
+    hour (the mtime of a stamp file in the tool-events folder)."""
+    try:
+        from hooks.tooltrap_stage import cleanup_stale_events, _default_tool_events_dir
+        base = _default_tool_events_dir()
+        if not os.path.isdir(base):
+            return
+        stamp = os.path.join(base, ".last-cleanup")
+        try:
+            if time.time() - os.lstat(stamp).st_mtime < _CLEANUP_INTERVAL_SECONDS:
+                return
+        except FileNotFoundError:
+            pass
+        os.close(os.open(stamp, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600))
+        os.utime(stamp, follow_symlinks=False)
+        cleanup_stale_events(base)
+    except Exception as e:
+        print(f"[NeptuneMemory hook] tool-event clean-up failed: {e}", file=sys.stderr)
+
+
+def main():
+    global _started
+    _started = time.monotonic()
+    _STOP_PROPS.clear()
+    _STOP_PROPS["hook_name"] = "stop"
+    # Claude Code stops a hook at its time limit. Python's default for SIGTERM
+    # ends the process at once; as an exit, the Stop still puts the tool-event
+    # files it claimed in quarantine (_main). neptune_memory.audit puts in a
+    # handler of its own when it is loaded, which also exits.
+    try:
+        if signal.getsignal(signal.SIGTERM) == signal.SIG_DFL:
+            signal.signal(signal.SIGTERM, _exit_on_sigterm)
+    except (ValueError, OSError):
+        pass  # not the main thread
+    try:
+        not_saved = _main()
+    finally:
+        _cleanup_tool_events()
+    if not_saved:
+        # Claude Code input. Claude Code puts the stderr of a hook that exits
+        # 0 in its debug log only; a non-zero exit is shown as a hook error,
+        # and exit 2 makes Claude go on working. A JSON systemMessage is shown
+        # to the user as a warning.
+        print(json.dumps({"systemMessage": f"NeptuneMemory: {not_saved}"}))
+
+
+if __name__ == "__main__":
+    _mark_hook_process()  # hook entrypoint only: keep telemetry off stderr
+    _hook_status = "error"
+    try:
+        main()
+        _hook_status = "success"
+    finally:
+        _emit_hook_execution(_hook_status)

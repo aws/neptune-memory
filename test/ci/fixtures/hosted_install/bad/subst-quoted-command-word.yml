@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: a quoted command substitution as the command word
+name: subst-quoted-command-word
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          "$(command -v pip)" install foo

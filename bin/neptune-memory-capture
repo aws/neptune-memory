@@ -1,0 +1,864 @@
+#!/usr/bin/env python3
+"""NeptuneMemory capture CLI — stateless episode capture for host integrations.
+
+Reads ONE episode document (JSON) from stdin and writes an Episode through the
+full capture pipeline: secrets redaction (CN-005), S3 tiering (CN-006),
+embeddings, provenance.
+
+Unlike hooks/stop, this command is STATELESS: both halves of the exchange
+arrive in a single payload, so there is no last-prompt.json handoff and no
+shared per-(cwd, agent) files. Concurrent callers (e.g. multiple KiRoom
+threads in the same room, same agent, same working dir) cannot swap or lose
+episode halves. hooks/stop remains the entrypoint for serial kiro-cli
+sessions; this CLI is the entrypoint for hosts that own the turn lifecycle.
+
+stdin (JSON, one document):
+    {
+      "contract_version": 1,
+      "prompt": "...",                     // required (string); may be empty
+                                           //   for a turn with no user prompt
+      "assistant_response": "...",         // required, non-empty
+      "agent": "MyAgent",                  // optional — provenance
+      "session_id": "session/s-abc12345",  // explicit session
+      "session_key": "kiroom/room/14",     // deterministic session
+                                           //   (ignored when session_id given)
+                                           // A session is REQUIRED: give
+                                           //   session_id or session_key, or
+                                           //   run where cwd has the state file
+                                           //   {cwd}/neptune-memory-state/
+                                           //   session-id. Capture never mints
+                                           //   one (USI Decision 6).
+      "tools_used": ["GraphSearch"],       // optional
+      "tool_events": [                     // optional — tool calls of this
+        {"tool": "shell",                  //   turn, in call order. Written
+         "input": {...},                   //   as memory:ToolAction nodes
+         "output": {...},                  //   (content in S3) linked to the
+         "ts": 1791171236119}              //   episode. Graph mode only.
+      ],
+      "tool_events_dropped": 0,            // optional — host-side calls not
+      "tool_events_merged": 0,             //   sent / folded together; both
+                                           //   flag the Episode when > 0
+      "truncated": false,                  // optional — payload was truncated
+      "end_reason": "completed",           // optional — host's turn-end reason
+      "cwd": "/path/to/project"            // optional — project dir for local
+                                           //   episode storage + slug
+    }
+
+Storage mode follows NEPTUNE_MEMORY_EPISODE_STORAGE (local | graph | both,
+default local), with the same downgrade rules as hooks/stop.
+
+stdout on success (JSON): {"episode_id", "session_id", "mode",
+    "tool_actions"[, "tool_actions_pending"]} — by default ToolActions are
+    written AFTER this process exits, by a detached
+    `neptune-memory-capture --stage-tool-actions JOB` writer, so
+    "tool_actions_pending" is the number handed to it and "tool_actions" is
+    0. The writer logs to tool-events/pending/tool-actions.log and leaves a
+    failed job as tool-events/pending/ta-*.json.failed (job files are redacted,
+    swept after 24h, and the writer is capped at 300s). With
+    NEPTUNE_MEMORY_TOOL_ACTIONS_SYNC=1 (or when the writer cannot start) they
+    are written inline and "tool_actions" is the number written. A ToolAction
+    failure does not fail the capture: the episode is the primary record, so
+    it is reported as "tool_actions_error" with exit 0.
+
+    In graph mode the Episode is appended to its Session's chain
+    ((new)-[:precededBy]->(previous), Session chainHead -> new). A chain
+    failure is reported as "episode_chain_error" with exit 0 for the same
+    reason; bin/stitch-episode-chain.py repairs a broken chain.
+
+    Once the Episode is stored, its scope and session links are each written
+    on their own: a failure is reported as "episode_scope_error" /
+    "episode_session_error" (stderr + an EpisodeScopeLink /
+    EpisodeSessionLink telemetry error; a link query that matches nothing
+    counts as failed; messages are first-line, query text cut, keys and
+    endpoints redacted) with exit 0, and the chain append and
+    ToolActions still run — a failed link never makes the stored Episode
+    count as absent.
+
+Exit codes:
+    0 — episode captured (all requested stores succeeded; a failed chain,
+        scope or session link or ToolAction write is reported in the stdout
+        JSON, see above)
+    1 — capture failed (or partially failed; details on stderr), including
+        a session contract violation: no session_id, no session_key and no
+        state file in cwd (SessionContractViolation, logged with the cwd)
+    2 — invalid input (bad JSON, absent or non-string "prompt", missing/empty
+        "assistant_response", malformed optional fields). An EMPTY "prompt" is
+        NOT invalid input; see the parameter notes above.
+
+Exit codes are the host's failure signal: callers count non-zero exits and
+surface them (e.g. KiRoom capture-health panel). Nothing is silent.
+"""
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+from datetime import datetime, timezone
+
+# Self-locate: when invoked via a PATH symlink (~/.local/bin) under a bare
+# system python, re-exec under the install root's venv so imports resolve.
+# NEPTUNE_MEMORY_HOME overrides the root (developer → checkout).
+# Guarded by __main__ so test imports via exec_module don't trigger the
+# re-exec (an unguarded os.execv would replace the pytest process).
+_REAL = os.path.realpath(__file__)
+_ROOT = os.environ.get("NEPTUNE_MEMORY_HOME") or os.path.dirname(os.path.dirname(_REAL))
+if __name__ == "__main__":
+    _VENV_PY = os.path.join(_ROOT, ".venv", "bin", "python3")
+    # Re-exec into the venv unless we are ALREADY running from it. Compare
+    # sys.prefix (the active environment), NOT realpath(sys.executable): a venv's
+    # python3 is a symlink to the base interpreter, so their realpaths are
+    # identical even though only the venv has the project's site-packages. The
+    # old realpath check saw them equal and skipped the re-exec whenever the
+    # caller's python happened to be the same base (e.g. a Homebrew python first
+    # on PATH), leaving the body under a boto3-less interpreter — the measured
+    # "No module named 'boto3'" / 0-scopes failure.
+    #
+    # _NEPTUNE_MEMORY_REEXEC is a loop breaker: a damaged venv (no pyvenv.cfg)
+    # makes .venv/bin/python3 report the BASE prefix, so the comparison would
+    # fire again after the exec — forever. Exec at most once; if we still are
+    # not in the venv afterwards, run in place and let the import error speak.
+    if (os.path.exists(_VENV_PY)
+            and os.path.realpath(sys.prefix) != os.path.realpath(os.path.join(_ROOT, ".venv"))
+            and not os.environ.get("_NEPTUNE_MEMORY_REEXEC")):
+        os.environ["_NEPTUNE_MEMORY_REEXEC"] = "1"
+        os.execv(_VENV_PY, [_VENV_PY, _REAL] + sys.argv[1:])
+
+sys.path.insert(0, _ROOT)
+
+# Stays at 1 deliberately. Accepting an empty "prompt" WIDENS the documented v1
+# stdin contract, so it is backward compatible for producers: every payload an
+# older host sent is still valid, and nothing that used to be captured stops
+# being captured. It is NOT backward compatible for consumers that assumed a
+# non-empty prompt (a reader treating dcterms:description as always populated
+# now sees ""), which is why the abstract falls back to the assistant response
+# below rather than leaving the episode unsearchable.
+# Known skew, deliberately NOT solved here: the KiRoom plugin hardcodes
+# contract_version 1 and this CLI only WARNS on mismatch, so a new plugin
+# running against an older CLI cannot feature-detect the widening: every
+# promptless turn just exits 2, indistinguishable from a real capture failure.
+# Bumping the version would not fix that (the old CLI would only warn louder);
+# the plugin's own update job is what pulls a CLI new enough to accept these.
+CONTRACT_VERSION = 1
+
+# Local episodes keep the full turn text, as hooks/stop does;
+# only the abstract is bounded.
+_LOCAL_ABSTRACT_MAX = 300
+
+
+#: Upper bound on ToolActions per episode. Each one is an S3 PUT plus graph
+#: writes inside the host's capture budget; a runaway tool loop must not turn
+#: one capture into hundreds of round-trips.
+_MAX_TOOL_EVENTS = 64
+
+
+def _normalize_tool_event(evt: dict) -> dict:
+    """Coerce a host tool event to the postToolUse shape tooltrap_stage expects."""
+    tool = evt.get("tool") or evt.get("tool_name") or "unknown"
+    out = {
+        "event": "postToolUse",
+        "tool": str(tool)[:256],
+        "input": evt.get("input", evt.get("tool_input", {})),
+        "output": evt.get("output", evt.get("tool_response", {})),
+    }
+    if isinstance(evt.get("ts"), (int, float)):
+        out["ts"] = evt["ts"]
+    return out
+
+
+_QUERY_TEXT = re.compile(
+    r"\b(?:MATCH|MERGE|CREATE|DELETE|SET|RETURN|WITH|UNWIND|OPTIONAL)\s|\{id:|\{`")
+
+
+def _safe_error_text(exc: BaseException, limit: int = 300) -> str:
+    """An error message fit for stdout/stderr: first line only, cut before any
+    openCypher text, keys/ARNs/endpoints redacted. Never raises."""
+    try:
+        text = str(exc).split("\n")[0].strip()
+        # Cut at the earliest openCypher keyword (whole word, so "RESET" or
+        # "OFFSET" in an error text survive) or property-map opener.
+        m = _QUERY_TEXT.search(text)
+        if m:
+            text = text[:m.start()].rstrip(" :;-")
+        try:
+            from neptune_memory.graph import _sanitize_error
+            text = _sanitize_error(text)
+        except Exception:
+            pass
+        return text[:limit] or type(exc).__name__
+    except Exception:
+        return type(exc).__name__
+
+
+def _report_link_failure(name: str, exc: BaseException) -> str:
+    """A link to an already-stored Episode failed: stderr + one telemetry
+    record; returns the sanitized message for the result field. Never raises
+    — a failure here must not skip the chain append or the ToolActions
+    (telemetry must not break capture)."""
+    text = _safe_error_text(exc)
+    try:
+        print(f"[neptune-memory-capture] {name} failed (episode kept, "
+              f"ToolActions still written): {text}", file=sys.stderr)
+    except Exception:
+        pass
+    try:
+        from neptune_memory.telemetry import emit, categorize_error
+        # Class name only: telemetry carries no query text.
+        emit(name, 0, "error", error_type=categorize_error(exc),
+             component="hooks",
+             properties={"error_type": type(exc).__name__})
+    except Exception:
+        pass
+    return text
+
+
+class _LinkNotWritten(Exception):
+    """A link query matched no rows: nothing was written."""
+
+
+def _fail(code: int, message: str) -> "None":
+    print(f"[neptune-memory-capture] {message}", file=sys.stderr)
+    sys.exit(code)
+
+
+def _derive_session_id(session_key: str) -> str:
+    """Deterministic session id from a host-provided key.
+
+    Same key → same session across invocations, with no state file. The id is
+    shaped like a native session id (session/s-{hex}) so _resolve_id and all
+    downstream queries treat it identically.
+
+    Width: 12 hex chars / 48 bits. The birthday bound is
+    P ≈ 1 − e^(−n²/2d); at n = 65_536 keys that is ~0.00047% here, against
+    ~39% at the 8-hex/32-bit width this used to use (2**32 gives
+    1 − e^(−0.5) ≈ 0.39 — an earlier version of this docstring claimed
+    ~0.05%, which was wrong by three orders of magnitude). A collision
+    silently merges two sessions under one id, so the margin matters even
+    though nothing is deleted.
+
+    NOTE: widening changed the derived id for every existing session_key, so
+    episodes captured before this change stay attached to their old 8-hex
+    session node. Session-level grouping splits once per key; scope
+    attribution is unaffected (that edge is written from the binding, not
+    from the session id).
+    """
+    # One implementation (USI 4g, F6): the shared derivation.
+    from neptune_memory.session_identity import derive_session_id
+    return derive_session_id(session_key)
+
+
+def _redact_for_daemon(doc: dict) -> dict:
+    """Strip fields the episode-index daemon must not see (parity w/ hooks/stop)."""
+    allowed = {
+        "@type", "@id", "dcterms:created", "dcterms:description",
+        "memory:agentResponse", "dcterms:abstract", "memory:session_id",
+        "memory:cwd_slug", "memory:scope_id",
+    }
+    return {k: v for k, v in doc.items() if k in allowed}
+
+
+def _tool_actions_jobs_dir() -> str:
+    from hooks.tooltrap_stage import _default_tool_events_dir
+    return os.path.join(_default_tool_events_dir(), "pending")
+
+
+def _write_tool_actions(job: dict) -> int:
+    """Write one turn's ToolActions (the inline path and the background job)."""
+    from hooks.tooltrap_stage import stage_tool_actions
+    return stage_tool_actions(
+        job["events"], job["episode_id"], scope_id=job.get("scope_id"),
+        interaction_id=job.get("interaction_id"), creator=job.get("creator"),
+        log=lambda m: print(f"[neptune-memory-capture] {m}", file=sys.stderr))
+
+
+_JOB_TTL_S = 24 * 3600          # stale ta-*.json / *.failed are swept after this
+_JOB_LOG_MAX = 1 << 20          # rotate tool-actions.log past 1 MiB (one .1 kept)
+_JOB_TIMEOUT_S = 300            # wall-clock cap on one background writer
+
+
+def _secure_jobs_dir(jobs: str) -> None:
+    """Create ``jobs`` 0700 and refuse it unless it is our own real directory.
+
+    ``makedirs(mode=0o700, exist_ok=True)`` neither tightens an existing dir
+    nor checks who owns it, and NEPTUNE_MEMORY_TOOL_EVENTS_DIR may point at a
+    shared location where another user pre-created it to receive raw tool I/O.
+    """
+    import stat as _stat
+    os.makedirs(jobs, mode=0o700, exist_ok=True)
+    st = os.lstat(jobs)
+    if not _stat.S_ISDIR(st.st_mode) or (
+            hasattr(os, "getuid") and st.st_uid != os.getuid()):
+        raise RuntimeError(f"refusing tool-actions job dir {jobs}: "
+                           "not a directory owned by this user")
+    if _stat.S_IMODE(st.st_mode) & 0o077:
+        os.chmod(jobs, 0o700)
+
+
+def _sweep_jobs_dir(jobs: str, now: float | None = None) -> int:
+    """Delete our job files older than the TTL and rotate the writer log.
+
+    A writer that died (SIGKILL, OOM, reboot) leaves ta-*.json behind and a
+    failed one leaves *.failed; nothing retries them, and they hold tool I/O.
+    """
+    import glob as _glob
+    import stat as _stat
+    now = time.time() if now is None else now
+    removed = 0
+    for path in (_glob.glob(os.path.join(jobs, "ta-*.json"))
+                 + _glob.glob(os.path.join(jobs, "ta-*.json.failed"))):
+        try:
+            st = os.lstat(path)
+            if (_stat.S_ISREG(st.st_mode)
+                    and (not hasattr(os, "getuid") or st.st_uid == os.getuid())
+                    and now - st.st_mtime > _JOB_TTL_S):
+                os.unlink(path)
+                removed += 1
+        except OSError:
+            continue
+    log = os.path.join(jobs, "tool-actions.log")
+    try:
+        if os.lstat(log).st_size > _JOB_LOG_MAX:
+            os.replace(log, log + ".1")
+    except OSError:
+        pass
+    return removed
+
+
+def _spawn_tool_actions_job(job: dict, redact=None) -> str:
+    """Persist ``job`` and start a detached writer for it; return the job path.
+
+    The child runs in its own session with stdio detached, so the host's
+    ``subprocess.run`` returns as soon as THIS process exits (no inherited
+    pipe keeps it waiting) and a host timeout that kills this process does not
+    reach the writer. The job file is the hand-off and the failure record: the
+    writer deletes it on success and renames it ``*.failed`` otherwise; both
+    are swept after ``_JOB_TTL_S``. ``redact`` (text -> (text, warnings)) is
+    applied to the job before it touches disk, so the file never holds secrets
+    the stager would have removed.
+    """
+    import subprocess
+    import tempfile
+    jobs = _tool_actions_jobs_dir()
+    _secure_jobs_dir(jobs)
+    _sweep_jobs_dir(jobs)
+    text = json.dumps(job)
+    if redact is not None:
+        clean, _w = redact(text)
+        json.loads(clean)  # a redaction that broke the JSON -> inline path
+        text = clean
+    fd, path = tempfile.mkstemp(prefix="ta-", suffix=".json", dir=jobs)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    log = open(os.path.join(jobs, "tool-actions.log"), "ab")
+    try:
+        subprocess.Popen(
+            [sys.executable, _REAL, "--stage-tool-actions", path],
+            stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            start_new_session=True, close_fds=True, cwd=_ROOT)
+    except Exception:
+        os.unlink(path)
+        raise
+    finally:
+        log.close()
+    return path
+
+
+def _run_tool_actions_job(path: str) -> int:
+    """Background entrypoint: ``neptune-memory-capture --stage-tool-actions JOB``.
+
+    Bounded by ``_JOB_TIMEOUT_S`` (NEPTUNE_MEMORY_TOOL_ACTIONS_TIMEOUT
+    overrides): a hung boto/graph call must not leave one process per turn.
+    """
+    import signal
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    if hasattr(signal, "SIGALRM"):
+        def _expired(_sig, _frm):
+            raise TimeoutError("tool-actions writer timed out")
+        signal.signal(signal.SIGALRM, _expired)
+        try:
+            limit = int(os.environ.get("NEPTUNE_MEMORY_TOOL_ACTIONS_TIMEOUT")
+                        or _JOB_TIMEOUT_S)
+        except ValueError:
+            limit = _JOB_TIMEOUT_S
+        signal.alarm(max(1, limit))
+    try:
+        with open(path) as f:
+            job = json.load(f)
+        n = _write_tool_actions(job)
+    except BaseException as e:  # TimeoutError, and anything else, -> .failed
+        print(f"[{stamp}] tool actions FAILED job={os.path.basename(path)}: {e}",
+              file=sys.stderr, flush=True)
+        try:
+            os.replace(path, path + ".failed")
+        except OSError:
+            pass
+        return 1
+    finally:
+        if hasattr(signal, "SIGALRM"):
+            signal.alarm(0)
+    os.unlink(path)
+    print(f"[{stamp}] tool actions written={n} episode={job.get('episode_id')}",
+          file=sys.stderr, flush=True)
+    return 0
+
+
+def main() -> None:
+    if len(sys.argv) == 3 and sys.argv[1] == "--stage-tool-actions":
+        sys.exit(_run_tool_actions_job(sys.argv[2]))
+    try:
+        payload = json.load(sys.stdin)
+    except Exception as e:
+        _fail(2, f"invalid JSON on stdin: {e}")
+    if not isinstance(payload, dict):
+        _fail(2, "stdin payload must be a JSON object")
+
+    version = payload.get("contract_version", CONTRACT_VERSION)
+    if version != CONTRACT_VERSION:
+        print(f"[neptune-memory-capture] warning: contract_version {version} "
+              f"(this build implements {CONTRACT_VERSION}); best-effort parse",
+              file=sys.stderr)
+
+    # Validate type AND non-emptiness, the same way tools_used is checked
+    # below: `payload.get(...) or ""` only coerces FALSY values, so a truthy
+    # non-string (a number, a list) would survive to .strip() and raise an
+    # uncaught AttributeError → Python exit code 1, not the exit code 2 this
+    # CLI documents for invalid input (and the KiRoom plugin relies on).
+    # The prompt must be a string, but it MAY be empty: a host that owns the
+    # turn lifecycle produces turns with no user prompt at all (auto-continue,
+    # a tool loop, a retry after a cancel). Those turns still carry an
+    # assistant response worth remembering, and the alternative — the host
+    # inventing a placeholder prompt — writes a fabricated human utterance
+    # into the graph. assistant_response below stays required and non-empty,
+    # so an episode with neither half is still rejected.
+    prompt = payload.get("prompt")
+    if not isinstance(prompt, str):
+        _fail(2, "missing required field: prompt (must be a string)")
+    if not prompt.strip():
+        # Normalize whitespace-only to empty. Storing "  " verbatim would give
+        # two representations of the same thing (a turn with no user prompt),
+        # and would make a host-side truncation or field-mapping bug that
+        # yields whitespace indistinguishable from a genuine promptless turn:
+        # it captures cleanly, so neither the exit code nor the plugin's
+        # capture-health counters flag it. Still accepted, just stored honestly.
+        # A prompt with actual content is left byte-for-byte as the host sent it.
+        prompt = ""
+    assistant_response = payload.get("assistant_response")
+    if not isinstance(assistant_response, str) or not assistant_response.strip():
+        _fail(2, "missing/empty required field: assistant_response")
+
+    tools_used = payload.get("tools_used") or []
+    if not isinstance(tools_used, list):
+        _fail(2, "tools_used must be a list of strings")
+    # Names only: a host may report a shell call's name as its full command
+    # line, which must not reach the Episode's tools_used unredacted.
+    try:
+        from hooks.tooltrap_stage import tool_title
+    except ImportError:  # hooks/ not importable: keep only the first token
+        def tool_title(name):
+            toks = str(name or "").split()
+            return (toks[0].split("=", 1)[0][:256] if toks else "") or "unknown"
+    tools_used = list(dict.fromkeys(tool_title(t) for t in tools_used))
+    tool_events = payload.get("tool_events") or []
+    if not isinstance(tool_events, list) or not all(
+            isinstance(e, dict) for e in tool_events):
+        _fail(2, "tool_events must be a list of objects")
+    # Neither the host's losses nor this cap may be silent: both are counted
+    # and flagged on the Episode (memory:tool_events_dropped / _merged).
+    def _count(key):
+        try:
+            return max(0, int(payload.get(key) or 0))
+        except (TypeError, ValueError):
+            return 0
+    tool_events_dropped = (_count("tool_events_dropped")
+                           + max(0, len(tool_events) - _MAX_TOOL_EVENTS))
+    tool_events_merged = _count("tool_events_merged")
+    tool_events = [_normalize_tool_event(e) for e in tool_events[:_MAX_TOOL_EVENTS]]
+    truncated = bool(payload.get("truncated", False))
+    end_reason = str(payload.get("end_reason", "") or "")
+    agent = str(payload.get("agent", "") or "")
+
+    # Project dir: local episode storage + cwd slug derive from os.getcwd().
+    cwd = payload.get("cwd") or ""
+    if cwd:
+        if not os.path.isdir(cwd):
+            _fail(2, f"cwd does not exist or is not a directory: {cwd}")
+        os.chdir(cwd)
+
+    # Session identity: explicit id wins; else derived from key; else the
+    # state file. Pinned before _get_session_id() runs (cached per process).
+    session_id = str(payload.get("session_id", "") or "")
+    session_key = str(payload.get("session_key", "") or "")
+    # USI 4g: payload session_id > payload session_key (shared derivation) >
+    # state file; none of them = contract violation (no fresh session). There
+    # is no env channel.
+    from neptune_memory import session_identity as _si
+    if session_id and not _si.valid_session_id(session_id):
+        print(f"[neptune-memory-capture] ignoring malformed payload session_id "
+              f"{session_id!r}", file=sys.stderr)
+        session_id = ""
+    if session_id:
+        _capture_sid = _si.to_iri(session_id)
+    elif session_key:
+        _capture_sid = _derive_session_id(session_key)
+    else:
+        try:
+            _capture_sid = _si.to_iri(_si.require_session_id(component="hooks"))
+        except _si.SessionContractViolation as cv:
+            _fail(1, str(cv))  # capture failed: no session (launch requirement)
+    if agent:
+        # Provenance: _ensure_agent_node reads this for Session→Agent attribution.
+        os.environ.setdefault("NEPTUNE_MEMORY_AGENT_NAME", agent)
+
+    mode = os.environ.get("NEPTUNE_MEMORY_EPISODE_STORAGE", "local")
+    if mode not in ("local", "graph", "both"):
+        print(f"[neptune-memory-capture] invalid NEPTUNE_MEMORY_EPISODE_STORAGE"
+              f"={mode!r}; falling back to local", file=sys.stderr)
+        mode = "local"
+    has_graph = bool(os.environ.get("NEPTUNE_GRAPH_ID"))
+    if not has_graph and mode in ("graph", "both"):
+        mode = "local"  # downgrade — can't reach graph without NEPTUNE_GRAPH_ID
+
+    failures: list[str] = []
+
+    import uuid
+
+    if has_graph:
+        from neptune_memory.graph import (
+            _redact_secrets, _tier_to_s3, _store_jsonld,
+            _get_session_id, _query, _episode_id,
+            _generate_abstract, _resolve_id, chain_append_episode,
+        )
+        from neptune_memory.vocab import (
+            DCTERMS_IS_PART_OF, MEMORY_SESSION,
+        )
+        from neptune_memory.graph import pin_session_id
+        pin_session_id(_capture_sid)
+    else:
+        _si.pin_session_id(_capture_sid)  # local episode file names this session
+        import re as _re
+        # Local-only fallbacks (parity with hooks/stop).
+        _SECRET_RE = _re.compile(
+            r'(?:'
+            r'AKIA[A-Z0-9]{12,}'
+            r'|sk-[a-zA-Z0-9]{3,}'
+            r'|sk-ant-[a-zA-Z0-9-]{10,}'
+            r'|ghp_[a-zA-Z0-9]{4,}'
+            r'|gho_[a-zA-Z0-9]{4,}'
+            r'|ghs_[a-zA-Z0-9]{4,}'
+            r'|xox[bpras]-\S+'
+            r'|eyJ[a-zA-Z0-9_-]{20,}'
+            r'|-----BEGIN\s+\S+\s+PRIVATE\s+KEY'
+            r'|AIza[a-zA-Z0-9_-]{35}'
+            r'|(?:postgres|mysql|mongodb\+srv|redis)://[^:]+:[^@]+@\S+'
+            r'|DefaultEndpointsProtocol=https;AccountName=\S+'
+            r')')
+
+        def _episode_id():
+            return f"episode/E-{uuid.uuid4().hex[:8]}"
+
+        def _get_session_id():
+            return _capture_sid
+
+        def _redact_secrets(text):
+            return _SECRET_RE.sub("[REDACTED]", text), []
+
+    sid = _get_session_id()
+
+    # Scope resolution, in priority order:
+    #   1. Host-provided binding (payload "binding", else NEPTUNE_MEMORY_SCOPE_ID
+    #      env) — e.g. a KiRoom room's bound scope.
+    #   2. Existing session → scope edge in the graph (hooks-era behavior).
+    # When a binding is given and the graph is reachable, the scope node is
+    # MATCHed (NEVER created — ScopeCreate is not idempotent; a stale binding
+    # must not mint scopes) and the session is linked to it so FocusGet and
+    # scope-filtered queries see this session's episodes.
+    binding = str(payload.get("binding", "") or "") \
+        or os.environ.get("NEPTUNE_MEMORY_SCOPE_ID", "")
+    scope_id = None
+    if binding and has_graph:
+        try:
+            from neptune_memory.graph import _resolve_id
+            from neptune_memory.vocab import MEMORY_SESSION
+            resolved = _resolve_id(binding)
+            rows = _query("MATCH (sc {id: $scid}) RETURN sc.id AS scid LIMIT 1",
+                          {"scid": resolved})
+            if rows:
+                scope_id = rows[0]["scid"]
+                _query(
+                    f"MERGE (s:`{MEMORY_SESSION}` {{id: $sid}}) "
+                    f"WITH s MATCH (sc {{id: $scid}}) "
+                    f"MERGE (s)-[:`{DCTERMS_IS_PART_OF}`]->(sc)",
+                    {"sid": sid, "scid": scope_id})
+            else:
+                print(f"[neptune-memory-capture] binding {binding!r} does not "
+                      f"match an existing scope — episode will be scope-less",
+                      file=sys.stderr)
+        except Exception as e:
+            print(f"[neptune-memory-capture] scope binding failed: {e}",
+                  file=sys.stderr)
+    elif binding:
+        # Local-only mode: record the binding on the local doc verbatim.
+        scope_id = binding
+    if scope_id is None and not binding and has_graph:
+        # Fall back to an existing session → scope edge, best-effort.
+        # Only when NO binding was given. With an explicit binding that failed
+        # to resolve, this fallback would attach the episode to whatever scope
+        # the session was previously linked to — silently contradicting the
+        # "episode will be scope-less" warning above and misfiling the episode
+        # under a stale scope. A rebound room keeps its old session→scope edge
+        # (the session id is deterministic per room/thread), so that is the
+        # common case, not a corner one. Scope-less is the honest outcome.
+        try:
+            rows = _query(
+                f"MATCH (s {{id: $sid}})-[:`{DCTERMS_IS_PART_OF}`]->(sc) "
+                f"RETURN sc.id AS scid LIMIT 1", {"sid": sid})
+            if rows:
+                scope_id = rows[0]["scid"]
+        except Exception:
+            pass
+
+    human_input, _w = _redact_secrets(prompt)
+    agent_response, _w = _redact_secrets(assistant_response)
+
+    eid = _episode_id()
+    # The abstract is the retrieval/semantic surface (it is what the daemon
+    # index and the graph's embeddings see). A promptless turn has no prompt to
+    # derive it from, so the episode this CLI exists to preserve would be
+    # written with an empty abstract, stored with nothing to find it by. Fall
+    # back to the assistant response, the only half that has content. With a
+    # prompt present this is exactly the previous expression, so prompt-derived
+    # abstracts are unchanged.
+    abstract_source = human_input or agent_response
+    abstract = abstract_source[:_LOCAL_ABSTRACT_MAX]  # default for local-only
+
+    # Local first — JSONL is source of truth for disaster recovery.
+    if mode in ("local", "both"):
+        try:
+            from neptune_memory.episodes import episode_write, _cwd_slug
+            local_doc = {
+                "@type": "http://aws.amazon.com/neptune/memory/vocab#Episode",
+                "@id": eid,
+                "dcterms:created": datetime.now(timezone.utc)
+                    .isoformat().replace("+00:00", "Z"),
+                "dcterms:description": human_input,
+                "memory:agentResponse": agent_response,
+                "dcterms:abstract": abstract,
+                "memory:session_id": sid,
+                "memory:cwd_slug": _cwd_slug(),
+            }
+            if scope_id:
+                local_doc["memory:scope_id"] = scope_id
+            if tools_used:
+                # Intentional dual representation: local store keeps a JSON
+                # list; the graph write serializes to a comma-separated string
+                # (graph properties can't hold lists) — split on ", " to recover.
+                local_doc["memory:tools_used"] = tools_used
+            if truncated:
+                # Mirror the truncation marker: this JSONL is the disaster-
+                # recovery source of truth, so in local-only mode (or when the
+                # graph write fails) it would otherwise be the only copy and
+                # would claim a head-truncated body is complete.
+                local_doc["memory:truncated"] = True
+            if tool_events_dropped:
+                local_doc["memory:tool_events_dropped"] = tool_events_dropped
+            if tool_events_merged:
+                local_doc["memory:tool_events_merged"] = tool_events_merged
+            episode_write(local_doc)
+            try:
+                from neptune_memory.episode_index.client import daemon_index
+                daemon_index(_redact_for_daemon(local_doc))
+            except Exception:
+                pass  # Daemon not running — graceful degradation
+        except Exception as e:
+            failures.append(f"local write failed: {e}")
+
+    episode_in_graph = False
+    stored: dict = {}
+    graph_eid = eid
+    if mode in ("graph", "both"):
+        try:
+            h_text, h_uri = _tier_to_s3(human_input, eid, "humanInput")
+            a_text, a_uri = _tier_to_s3(agent_response, eid, "agentResponse")
+            # Same promptless fallback as the local default above. _tier_to_s3
+            # still short-circuits on the empty human_input (<= S3_THRESHOLD →
+            # no S3 put, no Bedrock).
+            #
+            # Cost note: _generate_abstract only calls Bedrock above
+            # _ABSTRACT_MAX (200 chars). Prompts are usually shorter than that
+            # and responses usually longer, so a promptless graph capture
+            # typically makes a synchronous nova-micro call where the prompted
+            # equivalent makes none. That is the price of a findable episode
+            # instead of an empty abstract, and the enclosing try keeps a
+            # Bedrock failure from failing the capture.
+            abstract = _generate_abstract(abstract_source)
+
+            doc = {
+                "@type": "memory:Episode", "@id": eid,
+                "description": h_text, "agentResponse": a_text,
+                "abstract": abstract,
+            }
+            if h_uri:
+                doc["source"] = h_uri
+            if a_uri:
+                doc["agentResponseUri"] = a_uri
+            if tools_used:
+                # Graph property values don't support lists — EpisodeCreate's
+                # contract (server.py) is a comma-separated string.
+                doc["tools_used"] = ", ".join(tools_used)
+            if truncated:
+                # Open-world property: marks a head-truncated payload so
+                # readers know the body is partial (host-side snapshot cap).
+                doc["memory:truncated"] = True
+            if tool_events_dropped:
+                doc["memory:tool_events_dropped"] = tool_events_dropped
+            if tool_events_merged:
+                doc["memory:tool_events_merged"] = tool_events_merged
+
+            stored = _store_jsonld(doc, validate=False)
+            graph_eid = stored.get("id") or eid
+            # The Episode exists from here on. Everything below is a link to
+            # it: a failed link is reported, never a reason to treat the
+            # episode as absent (that skipped the session chain and every
+            # ToolAction of the turn).
+            episode_in_graph = True
+        except Exception as e:
+            failures.append(f"graph write failed: {e}")
+
+    episode_scope_error = ""
+    episode_session_error = ""
+    link_eid = eid
+    if episode_in_graph:
+        try:
+            link_eid = _resolve_id(graph_eid)
+        except Exception:
+            link_eid = graph_eid  # unresolvable id: the link reports, never raises
+    if episode_in_graph and scope_id:
+        # Linked after the store, only if the scope exists: a reference
+        # property in the doc makes the guarded store write nothing when the
+        # scope was deleted (r20p4). A MATCH that finds nothing writes
+        # nothing and raises nothing, so the row count is checked.
+        try:
+            rows = _query(
+                f"MATCH (e {{id: $eid}}), (sc {{id: $sc}}) "
+                f"MERGE (e)-[:`{DCTERMS_IS_PART_OF}`]->(sc) RETURN count(*) AS n",
+                {"eid": link_eid, "sc": _resolve_id(scope_id)})
+            if not rows or not rows[0].get("n"):
+                raise _LinkNotWritten("episode or scope not found; no link written")
+        except Exception as e:
+            episode_scope_error = _report_link_failure("EpisodeScopeLink", e)
+    if episode_in_graph:
+        # MERGE the session node (labelled — pattern from graph.py
+        # interaction plumbing) so the episode↔session edge exists even
+        # when the session never made a graph tool call. Tried twice: the
+        # chain append below links the Episode into the session's chain
+        # either way, and bin/stitch-episode-chain.py finds episodes only
+        # through this edge, so a missing one is not repaired later.
+        for attempt in (1, 2):
+            try:
+                rows = _query(
+                    f"MERGE (s:`{MEMORY_SESSION}` {{id: $sid}}) "
+                    f"WITH s MATCH (e {{id: $eid}}) "
+                    f"MERGE (e)-[:`{DCTERMS_IS_PART_OF}`]->(s) RETURN count(*) AS n",
+                    {"eid": link_eid, "sid": _resolve_id(sid)})
+                if not rows or not rows[0].get("n"):
+                    raise _LinkNotWritten("episode not found; no session link written")
+                episode_session_error = ""
+                break
+            except Exception as e:
+                if attempt == 2:
+                    episode_session_error = _report_link_failure("EpisodeSessionLink", e)
+
+    # Episode chain: (new)-[:precededBy]->(previous) and Session chainHead,
+    # as hooks/stop does for kiro-cli. Without it no host-captured session had
+    # an ordered history. The Episode is already written, so a chain failure is
+    # reported, not fatal: bin/stitch-episode-chain.py can repair it later.
+    episode_chain_error = ""
+    if episode_in_graph:
+        try:
+            chain_append_episode(_resolve_id(sid), _resolve_id(graph_eid))
+        except Exception as e:
+            episode_chain_error = _safe_error_text(e)
+            print(f"[neptune-memory-capture] episode chain not linked: {episode_chain_error}",
+                  file=sys.stderr)
+
+    # Tool calls → ToolActions, only once the parent Episode exists. Failure is
+    # reported but does not fail the capture (see the stdout contract above).
+    # By default the write runs in a detached background process so the
+    # episode capture returns inside the host's budget regardless of how many
+    # tools the turn ran (19-34 events measured 30s+ against a 10s budget).
+    tool_actions = 0
+    tool_actions_pending = 0
+    tool_actions_error = ""
+    tool_actions_skipped = ""
+    if tool_events and not episode_in_graph:
+        # ToolActions live only in the graph (S3 body + node). Say so instead
+        # of dropping them silently in local mode or after a graph failure.
+        tool_actions_skipped = ("local storage mode" if mode == "local"
+                                else "episode not written to the graph")
+        print(f"[neptune-memory-capture] {len(tool_events)} tool events not "
+              f"written as ToolActions: {tool_actions_skipped}", file=sys.stderr)
+    if tool_events and episode_in_graph:
+        # dcterms:creator names the agent that ran the calls, as hooks/stop
+        # does for kiro-cli; a host (KiroCrew) passes it as "agent".
+        # ToolActions follow their Episode: no scope edge when the Episode's
+        # own scope link failed (they would be scope members whose episode
+        # is not).
+        job = {"episode_id": graph_eid,
+               "scope_id": None if episode_scope_error else scope_id,
+               "interaction_id": stored.get("interaction"),
+               "creator": agent or os.environ.get("NEPTUNE_MEMORY_AGENT_NAME")
+               or "neptune-memory-capture",
+               "events": tool_events}
+        spawned = False
+        if os.environ.get("NEPTUNE_MEMORY_TOOL_ACTIONS_SYNC") != "1":
+            try:
+                _spawn_tool_actions_job(job, redact=_redact_secrets)
+                spawned = True
+                tool_actions_pending = len(tool_events)
+            except Exception as e:
+                print(f"[neptune-memory-capture] background tool actions "
+                      f"unavailable, writing inline: {e}", file=sys.stderr)
+        if not spawned:
+            try:
+                tool_actions = _write_tool_actions(job)
+            except Exception as e:
+                tool_actions_error = _safe_error_text(e)
+                print(f"[neptune-memory-capture] tool actions not written: {tool_actions_error}",
+                      file=sys.stderr)
+
+    # Flush and compress audit log + episode file (best-effort).
+    try:
+        from neptune_memory.audit import audit_close, episode_close
+        audit_close()
+        episode_close()
+    except Exception:
+        pass
+
+    if failures:
+        detail = "; ".join(failures)
+        _fail(1, f"episode {eid} capture incomplete "
+                 f"(end_reason={end_reason or 'n/a'}): {detail}")
+
+    result = {"episode_id": eid, "session_id": sid, "mode": mode,
+              "tool_actions": tool_actions}
+    if tool_actions_pending:
+        result["tool_actions_pending"] = tool_actions_pending
+    if tool_actions_error:
+        result["tool_actions_error"] = tool_actions_error
+    if tool_actions_skipped:
+        result["tool_actions_skipped"] = tool_actions_skipped
+    if episode_chain_error:
+        result["episode_chain_error"] = episode_chain_error
+    if episode_scope_error:
+        result["episode_scope_error"] = episode_scope_error
+    if episode_session_error:
+        result["episode_session_error"] = episode_session_error
+    if tool_events_dropped:
+        result["tool_events_dropped"] = tool_events_dropped
+    if tool_events_merged:
+        result["tool_events_merged"] = tool_events_merged
+    print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    main()

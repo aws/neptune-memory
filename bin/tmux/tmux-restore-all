@@ -1,0 +1,147 @@
+#!/bin/bash
+# tmux-restore-all: Restore context for all agents at TUI prompt.
+#
+# Loops workspace.json, skips utility/parked windows, restores each
+# agent that has a TUI visible. Also restores bell state from snapshot.
+#
+# Usage:
+#   tmux-restore-all [--yes] [--skip LABEL,...] [--datetime DATETIME]
+set -uo pipefail
+
+SESSION="${TMUX_BELL_SESSION:-work}"
+WORKSPACE="${NEPTUNE_MEMORY_WORKSPACE:-$HOME/.neptune-memory/workspace.json}"
+[ -f "$WORKSPACE" ] || { echo "Error: $WORKSPACE not found" >&2; exit 1; }
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# --- Precondition: global gitignore ---
+GLOBAL_IGNORE="${XDG_CONFIG_HOME:-$HOME/.config}/git/ignore"
+REQUIRED_PATTERNS=("checkpoint-*.json" "tmux-scrape-*.txt" "prompt-text-*.txt")
+MISSING=()
+for pat in "${REQUIRED_PATTERNS[@]}"; do
+  grep -qF "$pat" "$GLOBAL_IGNORE" 2>/dev/null || MISSING+=("$pat")
+done
+if [ ${#MISSING[@]} -gt 0 ]; then
+  echo "Error: global gitignore ($GLOBAL_IGNORE) is missing patterns:" >&2
+  printf "  %s\n" "${MISSING[@]}" >&2
+  echo "Add them to prevent accidental commits of checkpoint data." >&2
+  exit 1
+fi
+
+# --- Parse args ---
+YES=0 SKIP_LIST="" DATETIME=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help)
+      echo "Usage: tmux-restore-all [--yes] [--skip LABEL,...] [--datetime DATETIME]"
+      exit 0
+      ;;
+    --yes) YES=1; shift ;;
+    --skip) [ $# -ge 2 ] || { echo "Error: --skip requires a value" >&2; exit 1; }; SKIP_LIST="$2"; shift 2 ;;
+    --datetime) [ $# -ge 2 ] || { echo "Error: --datetime requires a value" >&2; exit 1; }; DATETIME="$2"; shift 2 ;;
+    *) echo "Unknown option: $1" >&2; exit 1 ;;
+  esac
+done
+
+# --- Warning ---
+if [ "$YES" = "0" ]; then
+  echo "⚠  This script sends commands to agent panes."
+  echo "   Do not type in the tmux session while it runs."
+  read -rp "   Press Enter to continue, or Ctrl+C to abort. "
+fi
+
+# --- Sentinel file (prevents concurrent lifecycle ops, suppresses bell-check) ---
+SENTINEL="$HOME/.neptune-memory/.lifecycle-active"
+mkdir -p "$(dirname "$SENTINEL")"
+[ -L "$SENTINEL" ] && { echo "Error: $SENTINEL is a symlink" >&2; exit 1; }
+exec 8>>"$SENTINEL"
+if ! flock -n 8; then
+  echo "Error: another lifecycle operation is running (sentinel locked)" >&2
+  echo "  Check: $SENTINEL" >&2
+  exit 1
+fi
+# Truncate after lock acquired (append-open prevents clobber before lock)
+: >"$SENTINEL"
+echo "pid=$$ started=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >&8
+trap 'flock -u 8 2>/dev/null' EXIT
+
+# --- Skip set ---
+declare -A SKIP_SET
+for s in emacs shell Claude super; do SKIP_SET["$s"]=1; done
+IFS=',' read -ra EXTRA_SKIPS <<< "$SKIP_LIST"
+for s in ${EXTRA_SKIPS[@]+"${EXTRA_SKIPS[@]}"}; do [ -n "$s" ] && SKIP_SET["$s"]=1; done
+
+# --- Get agent list from workspace.json ---
+LABELS=()
+while IFS=$'\t' read -r label parked; do
+  [ "$parked" = "true" ] && continue
+  [ -n "${SKIP_SET[$label]:-}" ] && continue
+  LABELS+=("$label")
+done < <(jq -r '.windows[] | "\(.label)\t\(.parked // false)"' "$WORKSPACE")
+
+echo "Restoring ${#LABELS[@]} agents"
+echo ""
+
+RESTORED=0 SKIPPED=0 FLAGGED=0
+SKIPPED_LABELS="" FLAGGED_LABELS=""
+
+DT_ARGS=()
+[ -n "$DATETIME" ] && DT_ARGS=(--datetime "$DATETIME")
+
+for label in "${LABELS[@]}"; do
+  printf "%-20s " "$label"
+
+  # Check if agent has TUI (skip if at shell prompt or not running)
+  if ! tmux list-windows -t "$SESSION" -F '#{window_name}' | grep -qxF "$label"; then
+    printf "SKIPPED (no window)\n"
+    SKIPPED=$((SKIPPED + 1))
+    SKIPPED_LABELS="$SKIPPED_LABELS $label"
+    continue
+  fi
+
+  PANE_TAIL=$(tmux capture-pane -t "$SESSION:=$label.0" -p -S -5 2>/dev/null || true)
+  HAS_TUI=$(printf '%s\n' "$PANE_TAIL" | grep -cE 'ask a question|Type to steer|Context:|◔' || true)
+  if [ "$HAS_TUI" = "0" ]; then
+    printf "SKIPPED (no TUI)\n"
+    SKIPPED=$((SKIPPED + 1))
+    SKIPPED_LABELS="$SKIPPED_LABELS $label"
+    continue
+  fi
+
+  if "$SCRIPT_DIR/tmux-agent-restore" "$label" ${DT_ARGS[@]+"${DT_ARGS[@]}"} 2>&1; then
+    RESTORED=$((RESTORED + 1))
+  else
+    printf "FLAGGED (review needed)\n"
+    FLAGGED=$((FLAGGED + 1))
+    FLAGGED_LABELS="$FLAGGED_LABELS $label"
+  fi
+done
+
+# --- Restore bell state from snapshot ---
+BELL_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/tmux-bell"
+SNAPSHOT_DIR="$BELL_STATE/snapshot"
+if [ -d "$SNAPSHOT_DIR" ]; then
+  BELL_RESTORED=0
+  for f in "$SNAPSHOT_DIR"/win-*; do
+    [ -f "$f" ] || continue
+    key="${f##*win-}"
+    [[ "$key" == *.lock ]] && continue
+    [[ "$key" == *.tmp ]] && continue
+    current="$BELL_STATE/win-$key"
+    [ -f "$current" ] || continue
+    snap_acked=$(grep '^acked=' "$f" 2>/dev/null | cut -d= -f2)
+    [ "${snap_acked:-0}" = "1" ] || continue
+    cur_acked=$(grep '^acked=' "$current" 2>/dev/null | cut -d= -f2)
+    [ "${cur_acked:-0}" = "0" ] || continue
+    cp "$f" "$current"
+    BELL_RESTORED=$((BELL_RESTORED + 1))
+  done
+  echo ""
+  echo "Bell state: restored $BELL_RESTORED windows from snapshot"
+fi
+
+echo ""
+echo "=== Summary ==="
+echo "Restored: $RESTORED"
+[ "$SKIPPED" -gt 0 ] && echo "Skipped:$SKIPPED_LABELS"
+[ "$FLAGGED" -gt 0 ] && echo "Flagged (review needed):$FLAGGED_LABELS"
+exit 0

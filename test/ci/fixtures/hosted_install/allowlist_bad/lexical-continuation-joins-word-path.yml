@@ -1,0 +1,15 @@
+# wave-6 1c re-review round 4 (R4-1): the same, with a word starting with /
+# that kept the body out of the bash differential check
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          git log -n1 --format=%B --out\
+          put=tests/hosted-dev.lock
+          echo /
+          python -P -m pip install --require-hashes --no-deps --only-binary :all: -r tests/hosted-dev.lock

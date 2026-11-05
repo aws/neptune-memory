@@ -1,0 +1,10 @@
+# T144 hosted-install fixture: working-directory . and --directory . are the repository root
+name: uv-sync-frozen-working-directory-root
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv sync --frozen --directory .
+        working-directory: .

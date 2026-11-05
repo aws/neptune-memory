@@ -1,0 +1,251 @@
+#!/bin/bash
+# Install tmux bell system.
+# Idempotent — safe to re-run after upgrades (git pull && install).
+#
+# Copies bell scripts to ~/.neptune-memory/bin/ and installs cron.
+# Use --no-cron to skip cron (containers, CI).
+#
+# Usage:
+#   bin/tmux/install                    # full install
+#   bin/tmux/install --no-cron          # skip cron (containers, CI)
+
+set -euo pipefail
+umask 077
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# --- Defaults ---
+CONFIG_DIR="$HOME/.neptune-memory"
+BIN_DIR="$CONFIG_DIR/bin"
+WORKSPACE_JSON="$CONFIG_DIR/workspace.json"
+DO_CRON=1
+
+# --- Parse arguments ---
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --no-cron)    DO_CRON=0; shift ;;
+    -h|--help)
+      echo "Usage: install [--no-cron]"
+      echo ""
+      echo "  --no-cron         Skip cron job installation"
+      echo ""
+      echo "Installs to ~/.neptune-memory/bin/"
+      exit 0 ;;
+    *) echo "Unknown option: $1" >&2; exit 1 ;;
+  esac
+done
+
+# --- Prerequisite checks ---
+if ! command -v jq &>/dev/null; then
+  echo "ERROR: jq is required but not found in PATH" >&2
+  exit 1
+fi
+if ! command -v tmux &>/dev/null; then
+  echo "ERROR: tmux is required but not found in PATH" >&2
+  exit 1
+fi
+if [ "$DO_CRON" = 1 ] && ! command -v crontab &>/dev/null; then
+  echo "WARNING: crontab not found — skipping cron installation" >&2
+  DO_CRON=0
+fi
+
+# --- Helpers ---
+info()  { printf '\033[32m✓\033[0m %s\n' "$1"; }
+warn()  { printf '\033[33m!\033[0m %s\n' "$1"; }
+error() { printf '\033[31m✗\033[0m %s\n' "$1" >&2; }
+skip()  { printf '  %s (already exists)\n' "$1"; }
+
+# --- Step 1: Copy scripts to ~/.neptune-memory/bin/ ---
+
+mkdir -p "$BIN_DIR"
+
+SCRIPTS=(
+  # Bell system
+  tmux-bell tmux-bell-age tmux-bell-check tmux-bell-color
+  tmux-bell-real tmux-bell-toggle
+  # Heat map & setup
+  tmux-heat tmux-setup tmux-setup-v3.sh tmux-tag-windows
+  # Window management
+  tmux-window-create tmux-window-remove tmux-agent-scope
+  # Park/resume (named workers)
+  tmux-window-park tmux-window-resume
+  # Task dispatch
+  tmux-dispatch-task
+  tmux-dispatch-placeholder
+  tmux-swap-back
+  lib-staging-check.sh
+  lib-pane-idle.sh
+  lib-launch-command.sh  # sourced by the installed launchers (USI)
+  # Run-dir state writer (agent-iri)
+  nm-run-state
+  # Session tools
+  nm-session-list pane-has-agent
+  # Agent lifecycle
+  tmux-agent-checkpoint tmux-agent-stop tmux-agent-start tmux-agent-restore
+  tmux-checkpoint-all tmux-restore-all tmux-rolling-restart
+)
+
+# Scripts that import neptune_memory are symlinked, not copied, so they can
+# find the checkout and its .venv (bin/neptune-memory-mcp uses the same
+# scheme).
+LINKED=" tmux-window-create tmux-agent-scope "
+
+# The link pins the fleet to this checkout, so refuse a checkout that cannot
+# serve it: no venv, or a temporary worktree that will be deleted.
+# The venv is found as tmux-window-create finds it (NEPTUNE_MEMORY_HOME
+# overrides the checkout).
+_NM_ROOT=$(cd "$SCRIPT_DIR/../.." && pwd -P)
+_NM_VENV_ROOT="${NEPTUNE_MEMORY_HOME:-$_NM_ROOT}"
+if [ "${NM_INSTALL_FORCE:-0}" != "1" ]; then
+  if [ ! -x "$_NM_VENV_ROOT/.venv/bin/python3" ]; then
+    error "No venv at $_NM_VENV_ROOT/.venv: run bin/setup first (or NM_INSTALL_FORCE=1)"; exit 1
+  fi
+  # Fleet scripts run under kiro-cli, which strips the environment: the linked
+  # script will use the checkout's own .venv, not NEPTUNE_MEMORY_HOME.
+  if [ "$_NM_VENV_ROOT" != "$_NM_ROOT" ] && [ ! -x "$_NM_ROOT/.venv/bin/python3" ]; then
+    warn "Checked NEPTUNE_MEMORY_HOME=$_NM_VENV_ROOT, but $_NM_ROOT has no .venv: creates run without NEPTUNE_MEMORY_HOME will fail"
+  fi
+  case "$_NM_ROOT/" in
+    /tmp/*|/var/tmp/*|/private/tmp/*|/private/var/tmp/*)
+      error "Refusing to link the fleet to temporary checkout $_NM_ROOT (NM_INSTALL_FORCE=1 to override)"; exit 1 ;;
+  esac
+fi
+
+copied=0
+for script in "${SCRIPTS[@]}"; do
+  src="$SCRIPT_DIR/$script"
+  if [ -f "$src" ]; then
+    dst="$BIN_DIR/$script"
+    # Build the new file or link beside the target, then rename over it: the
+    # target is never missing, and mv replaces a link rather than writing
+    # through it.
+    tmp="$BIN_DIR/.$script.$$"
+    rm -f "$tmp"
+    case "$LINKED" in
+      *" $script "*)
+        if [ -L "$dst" ]; then
+          [ "$(readlink "$dst")" != "$src" ] && warn "Re-pointing $dst from $(readlink "$dst") to $src"
+        elif [ -e "$dst" ]; then
+          warn "Replacing regular file $dst with a link to $src"
+        fi
+        ln -s "$src" "$tmp"
+        mv -f "$tmp" "$dst"
+        info "Linked $dst -> $src (this checkout and its .venv must stay)" ;;
+      *) cp "$src" "$tmp"; chmod 755 "$tmp"; mv -f "$tmp" "$dst" ;;
+    esac
+    ((copied++)) || true
+  else
+    warn "Script not found in source: $script"
+  fi
+done
+if [ "$copied" -lt "${#SCRIPTS[@]}" ]; then
+  warn "Only $copied of ${#SCRIPTS[@]} scripts installed ($(( ${#SCRIPTS[@]} - copied )) missing)"
+else
+  info "Scripts installed to $BIN_DIR ($copied files)"
+fi
+
+# Symlink ~/.tmux-setup.sh → installed tmux-setup-v3.sh
+_SETUP_LINK="$HOME/.tmux-setup.sh"
+_SETUP_TARGET="$BIN_DIR/tmux-setup-v3.sh"
+if [ -f "$_SETUP_TARGET" ]; then
+  if [ -L "$_SETUP_LINK" ] && [ "$(readlink "$_SETUP_LINK")" = "$_SETUP_TARGET" ]; then
+    skip "~/.tmux-setup.sh symlink"
+  elif [ -e "$_SETUP_LINK" ] && [ ! -L "$_SETUP_LINK" ]; then
+    warn "~/.tmux-setup.sh exists as a regular file — not overwriting (manual migration needed)"
+  else
+    ln -sf "$_SETUP_TARGET" "$_SETUP_LINK"
+    info "Symlinked ~/.tmux-setup.sh → $BIN_DIR/tmux-setup-v3.sh"
+  fi
+fi
+
+# Host steering: tmux pane status line. Copied verbatim to the kiro host
+# steering dir; idempotent (cmp before copy).
+_STEER_SRC="$SCRIPT_DIR/steering/tmux-pane-status.md"
+_STEER_DIR="$HOME/.kiro/steering/host"
+_STEER_DST="$_STEER_DIR/tmux-pane-status.md"
+if [ -f "$_STEER_SRC" ]; then
+  mkdir -p "$_STEER_DIR"
+  if [ -f "$_STEER_DST" ] && cmp -s "$_STEER_SRC" "$_STEER_DST"; then
+    skip "~/.kiro/steering/host/tmux-pane-status.md"
+  else
+    _steer_tmp="$_STEER_DIR/.tmux-pane-status.md.$$"
+    cp "$_STEER_SRC" "$_steer_tmp" && chmod 644 "$_steer_tmp" && mv -f "$_steer_tmp" "$_STEER_DST"
+    info "Installed ~/.kiro/steering/host/tmux-pane-status.md"
+  fi
+fi
+
+# --- Step 2: Workspace config (create once, never overwrite) ---
+
+mkdir -p "$CONFIG_DIR"
+
+if [ -f "$WORKSPACE_JSON" ]; then
+  _schema=$(jq -r '.["$schema"] // empty' "$WORKSPACE_JSON" 2>/dev/null)
+  if [ "$_schema" != "neptune-memory-workspace-v2" ] && [ -n "$_schema" ]; then
+    warn "workspace.json has unknown schema '$_schema' — may need manual update"
+  fi
+  skip "workspace.json"
+else
+  cp "$SCRIPT_DIR/workspace-template.json" "$WORKSPACE_JSON"
+  chmod 600 "$WORKSPACE_JSON"
+  info "Created $WORKSPACE_JSON from template"
+  warn "Edit workspace.json: set your window layout, directories, and credentials"
+fi
+
+# --- Step 3: Cron jobs (idempotent — replaces existing bell entries) ---
+
+if [ "$DO_CRON" = 1 ]; then
+  interval=$(jq -r '.bell.age_interval_minutes // 15' "$WORKSPACE_JSON" 2>/dev/null || echo 15)
+  [[ "$interval" =~ ^[1-9][0-9]*$ ]] || interval=15
+  # The @reboot line carries NEPTUNE_MEMORY_EXTRA_PATH the same way
+  # tmux-setup-v3.sh --install does (cron passes no environment). Only a list
+  # of absolute dirs made of plain characters is written: a quote, a space or
+  # a shell character could change the cron command, and an empty or relative
+  # entry would put a working directory on PATH. Any other value is left out
+  # with a warning.
+  extra=""
+  if [ -n "${NEPTUNE_MEMORY_EXTRA_PATH:-}" ]; then
+    if [[ "$NEPTUNE_MEMORY_EXTRA_PATH" =~ ^/[A-Za-z0-9_./@+-]+(:/[A-Za-z0-9_./@+-]+)*$ ]]; then
+      extra="NEPTUNE_MEMORY_EXTRA_PATH=$NEPTUNE_MEMORY_EXTRA_PATH "
+    else
+      warn "NEPTUNE_MEMORY_EXTRA_PATH is not a colon-separated list of absolute dirs (letters, digits, ._/@+-): not written to the @reboot line."
+    fi
+  fi
+  tmp=$(mktemp "${CONFIG_DIR}/cron.XXXXXX")
+  trap 'rm -f "$tmp"' EXIT
+  {
+    { crontab -l 2>/dev/null || true; } | { grep -v 'neptune-memory/bin/tmux-bell\|# tmux-bell:\|# tmux-reboot:\|@reboot.*tmux-setup' || true; }
+    echo "# tmux-bell: advance bell age every ${interval} min"
+    echo "*/$interval * * * * $BIN_DIR/tmux-bell-age"
+    echo "# tmux-bell: fire pending bells when idle (every minute)"
+    echo "* * * * * $BIN_DIR/tmux-bell-check"
+    echo "# tmux-reboot: recreate tmux session after host restart"
+    echo "@reboot sleep 10 && [ -x \"$HOME/.tmux-setup.sh\" ] && ${extra}\"$HOME/.tmux-setup.sh\" >> \"$HOME/.neptune-memory/tmux-reboot.log\" 2>&1"
+  } > "$tmp" && crontab "$tmp"
+  rm -f "$tmp"
+  trap - EXIT
+  info "Crontab updated (bell-age every ${interval}m)"
+fi
+
+# --- Tag existing windows with @nm_id (fill in missing ones) ---
+# If a live tmux session exists, set @nm_id on all windows that are missing it.
+# This is idempotent — windows already tagged are skipped.
+if tmux has-session -t "${TMUX_BELL_SESSION:-work}" 2>/dev/null; then
+  if [ -x "$BIN_DIR/tmux-tag-windows" ]; then
+    info "Tagging existing windows with @nm_id..."
+    # Non-fatal: a tagging failure must not abort install (set -e/pipefail).
+    "$BIN_DIR/tmux-tag-windows" 2>&1 | sed 's/^/  /' \
+      || echo "  WARN: tmux-tag-windows failed — re-run it manually" >&2
+  fi
+fi
+
+# --- Done ---
+
+echo ""
+info "Installation complete"
+if [ ! -f "$WORKSPACE_JSON" ] || [ "$(jq '.windows | length' "$WORKSPACE_JSON" 2>/dev/null)" = "0" ]; then
+  echo ""
+  echo "Next: edit ~/.neptune-memory/workspace.json to define your windows"
+fi
+echo ""
+echo "Start session:  tmux-setup"
+echo "Upgrade:        git pull && bin/tmux/install"

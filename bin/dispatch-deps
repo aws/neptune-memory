@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""Check pending tasks and their unsatisfied deps."""
+import os, sys, json
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from neptune_memory.graph import _raw_query
+from neptune_memory.vocab import DCTERMS_REQUIRES, MEMORY_STATUS, DCTERMS_TITLE
+from neptune_memory.dispatch import list_pending
+
+pending = list_pending()
+print(f"Pending tasks: {len(pending)}\n")
+
+for task_iri in pending:
+    short = task_iri.split("/")[-1]
+    # Get task title
+    t_rows = _raw_query(
+        f"MATCH (t {{id: $id}}) OPTIONAL MATCH (t)-[:`{MEMORY_STATUS}`]->(s) "
+        f"RETURN t.`{DCTERMS_TITLE}` AS title, s.id AS status",
+        {"id": task_iri})
+    title = t_rows[0]["title"] if t_rows else "?"
+    status = (t_rows[0]["status"] or "").split("#")[-1].replace("status-", "") if t_rows else "?"
+    print(f"  {short}: {title}")
+    print(f"    graph status: {status}")
+
+    # Get deps
+    rows = _raw_query(
+        f"MATCH (t {{id: $id}})-[:`{DCTERMS_REQUIRES}`]->(dep) "
+        f"OPTIONAL MATCH (dep)-[:`{MEMORY_STATUS}`]->(s) "
+        f"RETURN dep.id AS dep_id, dep.`{DCTERMS_TITLE}` AS title, s.id AS status",
+        {"id": task_iri})
+    if not rows:
+        print(f"    deps: NONE (ready to claim)")
+    else:
+        unsatisfied = 0
+        for r in rows:
+            sid = (r["status"] or "").split("#")[-1].replace("status-", "") if r["status"] else "unknown"
+            satisfied = sid in ("done", "superseded")
+            if not satisfied:
+                unsatisfied += 1
+            dep_short = r["dep_id"].split("/")[-1]
+            marker = "✓" if satisfied else "✗"
+            print(f"    {marker} {dep_short} [{sid}] {(r.get('title') or '')[:50]}")
+        print(f"    unsatisfied: {unsatisfied}/{len(rows)}")
+    print()

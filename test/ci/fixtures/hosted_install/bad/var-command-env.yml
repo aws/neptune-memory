@@ -1,0 +1,11 @@
+# T139 hosted-install fixture: a command word held in an env variable
+name: var-command-env
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          $X
+        env:
+          X: pip install requests

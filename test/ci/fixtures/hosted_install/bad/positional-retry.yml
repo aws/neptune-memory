@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: an install passed to a retry wrapper that runs "$@"
+name: positional-retry
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          retry() { for i in 1 2 3; do "$@" && break; done; }; retry pip install requests

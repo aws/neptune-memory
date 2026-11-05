@@ -1,0 +1,15 @@
+# T144 fix-forward 2 hosted-install fixture: interpreters asked for their
+# version only, and process substitution feeding a command that is not a
+# shell or interpreter; none of these reads code from stdin.
+name: interpreter-info-and-diff
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python --version
+          python3 -V
+          bash --version
+          diff <(sort a.txt) <(sort b.txt)
+          uv sync --frozen

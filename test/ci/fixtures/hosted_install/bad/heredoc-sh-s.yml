@@ -1,0 +1,11 @@
+# T144 fix-forward 2 hosted-install fixture: a here-doc fed to sh -s
+name: heredoc-sh-s
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          sh -s <<'EOS'
+          echo hi
+          EOS

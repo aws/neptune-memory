@@ -1,0 +1,21 @@
+{
+  "_note": "kiro-cli V3 workspace-trust goldens (features/v3-workspace-trust.md section 3). Further vectors (trailing '/', spaces, non-ASCII, KIRO_HOME cases) come from the TR-O01 capture against real V3 Trust and are appended here.",
+  "vectors": [
+    {
+      "root": "/home/user/ACR2",
+      "hash": "ad586643ac1a10fc",
+      "record": "permissions.yaml",
+      "content": "rules: []\nworkspaceTrusted: true\n",
+      "file_mode": "0600",
+      "dir_mode": "0700",
+      "source": "real kiro-cli V3 on this host"
+    },
+    {
+      "root": "/tmp/nm-integ-kiro-vmn5q6_9",
+      "hash": "4b402c9ff4d25ae1",
+      "record": "permissions.yaml",
+      "policy_home": "/root/.kiro",
+      "source": "real kiro-cli V3 dialog text in a fresh Fargate container (run nm-20261021-121847-c395f9f2 shard 10b): 'Revoke later by removing workspaceTrusted from /root/.kiro/workspace-roots/4b402c9ff4d25ae1/permissions.yaml'"
+    }
+  ]
+}

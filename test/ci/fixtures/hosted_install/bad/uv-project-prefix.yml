@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: UV_PROJECT=DIR prefix points uv at another project
+name: uv-project-prefix
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          UV_PROJECT=sub uv sync --frozen

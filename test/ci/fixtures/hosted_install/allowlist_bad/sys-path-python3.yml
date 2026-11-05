@@ -1,0 +1,11 @@
+# R5-1: python3.12 -m pip without -P or -I
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          python3.12 -m pip install --require-hashes --no-deps --only-binary :all: -r tests/hosted-dev.lock

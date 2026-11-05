@@ -1,0 +1,9 @@
+# T144 hosted-install fixture: a bash -c "$@" wrapper that runs a frozen uv sync
+name: bash-c-positional-locked
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          bash -c '"$@"' _ uv sync --frozen

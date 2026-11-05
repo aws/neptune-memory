@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: hashed pip install --requirement=FILE
+name: pip-requirement-equals
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python -m pip install --require-hashes --no-deps --only-binary :all: --requirement=other.txt

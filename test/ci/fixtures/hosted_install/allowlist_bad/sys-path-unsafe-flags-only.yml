@@ -1,0 +1,11 @@
+# R5-1: interpreter flags that keep the checkout on sys.path (-u -B -E -s)
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          python -u -B -E -s -m pip install --require-hashes --no-deps --only-binary :all: -r tests/hosted-dev.lock

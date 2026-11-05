@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: uv run --frozen -- pip install
+name: uv-run-frozen-dashdash-pip
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv run --frozen -- pip install requests

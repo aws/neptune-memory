@@ -1,0 +1,12 @@
+# wave-6 1c re-review round 3 (fix round 4): an escaped space before # hides cp of the lock
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          echo lock\ #; cp test/ci/fixtures/x.lock tests/hosted-dev.lock
+          python -P -m pip install --require-hashes --no-deps --only-binary :all: -r tests/hosted-dev.lock

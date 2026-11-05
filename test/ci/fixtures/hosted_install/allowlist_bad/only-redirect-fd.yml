@@ -1,0 +1,11 @@
+# wave-6 1c re-review round 5 R5-2: witness for the redirect-fd rule (bash runs git log -n1 2, the 2 is an argument)
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          git log -n1 2 >/dev/null

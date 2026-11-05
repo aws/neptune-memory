@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: a "$@" wrapper running a frozen uv sync
+name: positional-runner-locked
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          retry() { "$@"; }; retry uv sync --frozen

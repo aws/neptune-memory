@@ -1,0 +1,11 @@
+# Synthetic local composite action that satisfies every policy.
+name: local-helper
+description: Synthetic benign composite action.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@0123456789abcdef0123456789abcdef01234567
+      with:
+        python-version: "3.11"
+    - shell: bash --noprofile --norc -eo pipefail -c "umask 022 && . {0}"
+      run: echo helper

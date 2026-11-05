@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: python3 -I -m pip install
+name: python-I-m-pip
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python3 -I -m pip install requests

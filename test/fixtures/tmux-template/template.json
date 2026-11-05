@@ -1,0 +1,8 @@
+{
+  "name": "tmux-template",
+  "description": "Test fixture: a minimal tmux-window-create template",
+  "parameters": {
+    "GROUP": {"required": false, "description": "Workspace group", "default": "cold"}
+  },
+  "directory": "~/${LABEL}-work"
+}

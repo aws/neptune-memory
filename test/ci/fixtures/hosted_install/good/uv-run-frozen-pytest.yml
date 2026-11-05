@@ -1,0 +1,10 @@
+# T139 hosted-install fixture: uv run --frozen running a test command
+name: uv-run-frozen-pytest
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv run --frozen pytest -q
+          uv run --locked -- python -u -P -m pytest -q

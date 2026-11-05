@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: uv run --with-editable
+name: uv-run-with-editable
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv run --frozen --with-editable ./pkg pytest

@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: poetry install uses poetry.lock, not uv.lock
+name: poetry-install
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          poetry install

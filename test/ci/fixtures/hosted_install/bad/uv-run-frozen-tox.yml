@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: tox wrapped by uv run --frozen
+name: uv-run-frozen-tox
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv run --frozen tox

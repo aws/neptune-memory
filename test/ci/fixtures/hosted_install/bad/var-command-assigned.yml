@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: a command word assigned on the line
+name: var-command-assigned
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          P=pip; $P install requests

@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: code piped into perl
+name: pipe-perl
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo 'system(1)' | perl

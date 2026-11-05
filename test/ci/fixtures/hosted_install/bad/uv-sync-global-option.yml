@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: uv sync with a global option and no --frozen
+name: uv-sync-global-option
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv --quiet sync

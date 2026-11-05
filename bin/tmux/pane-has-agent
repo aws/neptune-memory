@@ -1,0 +1,94 @@
+#!/bin/bash
+# pane-has-agent: Check if tmux pane(s) have a live agent process in their tree.
+#
+# BFS descendant walk from pane PID, checking /proc/PID/comm against
+# known agent process names. O(tree_size) per pane, no global pgrep.
+# Uses /proc/PID/task/TID/children (Linux 3.5+, CONFIG_PROC_CHILDREN=y).
+#
+# Usage:
+#   pane-has-agent %42              # exits 0 if agent found, 1 otherwise
+#   pane-has-agent %42 -v           # prints matched process name and PID
+#   pane-has-agent --batch %1 %2 %3 # check multiple panes, output "pane_id:0" or "pane_id:1"
+#
+# Known agent processes: kiro-cli-chat, kiro-cli, claude
+# NOT kiro-cli-term — that is the terminal wrapper present in ALL panes.
+# This is the single source of truth — all agent detection should call this.
+set -euo pipefail
+
+# Agent process names — the chat backend, the CLI launcher, or claude.
+# kiro-cli-term is deliberately excluded: it is the terminal wrapper
+# and is present in EVERY pane (including emacs, shell, etc.).
+# Must match _AGENT_NAMES in kiro-slack-listener.py.
+AGENT_NAMES="kiro-cli-chat kiro-cli claude"
+
+# Max PIDs to visit per pane (safety bound for fork-heavy panes)
+MAX_VISITED=500
+
+check_one() {
+  # Returns 0 if agent found, 1 otherwise.
+  # With -v as $2: prints "comm pid" on match.
+  local PANE_ID="$1"
+  local VERBOSE="${2:-0}"
+  local PANE_PID
+  PANE_PID=$(tmux display-message -p -t "$PANE_ID" '#{pane_pid}' 2>/dev/null) || return 1
+  [ -z "$PANE_PID" ] && return 1
+
+  local QUEUE="$PANE_PID"
+  local VISITED=0
+  while [ -n "$QUEUE" ]; do
+    local NEXT=""
+    for pid in $QUEUE; do
+      VISITED=$((VISITED + 1))
+      # safety bound: assume agent present to avoid false prune
+      [ "$VISITED" -gt "$MAX_VISITED" ] && return 0
+
+      if [ -r "/proc/${pid}/comm" ]; then
+        local COMM
+        COMM=$(<"/proc/${pid}/comm") || continue
+        for name in $AGENT_NAMES; do
+          if [ "$COMM" = "$name" ]; then
+            [ "$VERBOSE" = "1" ] && echo "$COMM $pid"
+            return 0
+          fi
+        done
+      fi
+      # Get children via /proc (no subprocess, Linux 3.5+)
+      if [ -d "/proc/${pid}/task" ]; then
+        for tid_file in /proc/${pid}/task/*/children; do
+          [ -r "$tid_file" ] && NEXT="$NEXT $(<"$tid_file")" || true
+        done
+      fi
+    done
+    QUEUE="$NEXT"
+  done
+  return 1
+}
+
+# Parse mode
+if [ "${1:-}" = "--batch" ]; then
+  shift
+  for pane_id in "$@"; do
+    if check_one "$pane_id"; then
+      echo "${pane_id}:0"
+    else
+      echo "${pane_id}:1"
+    fi
+  done
+  exit 0
+fi
+
+PANE_ID="${1:-}"
+VERBOSE=0
+[ "${2:-}" = "-v" ] && VERBOSE=1
+
+if [ -z "$PANE_ID" ]; then
+  echo "Usage: pane-has-agent <pane_id> [-v]" >&2
+  echo "       pane-has-agent --batch <pane_id> [pane_id ...]" >&2
+  exit 2
+fi
+
+if check_one "$PANE_ID" "$VERBOSE"; then
+  exit 0
+else
+  exit 1
+fi

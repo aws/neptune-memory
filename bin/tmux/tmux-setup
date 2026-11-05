@@ -1,0 +1,161 @@
+#!/bin/bash
+# tmux-setup: Create tmux session from workspace.json
+# Deploy: run bin/tmux/install to copy scripts to ~/.neptune-memory/bin/
+# Then: tmux-setup && tmux attach -t work
+#
+# Prerequisites:
+#   - tmux (>= 3.2) on PATH
+#   - jq on PATH
+#   - Bell scripts at ~/.neptune-memory/bin/
+#   - ~/.neptune-memory/workspace.json configured
+#
+# Usage:
+#   tmux-setup              # create session from workspace.json
+
+set -euo pipefail
+
+WORKSPACE_JSON="${NEPTUNE_MEMORY_WORKSPACE:-${WORKSPACE_JSON:-$HOME/.neptune-memory/workspace.json}}"
+
+# --- Load config: workspace.json (v2) ---
+
+if [ -f "$WORKSPACE_JSON" ] && command -v jq &>/dev/null; then
+  _schema=$(jq -r '.["$schema"] // empty' "$WORKSPACE_JSON")
+  if [ "$_schema" != "neptune-memory-workspace-v2" ]; then
+    echo "ERROR: workspace.json: \$schema must be 'neptune-memory-workspace-v2', got '$_schema'" >&2
+    exit 1
+  fi
+
+  SESSION=$(jq -r '.session // "work"' "$WORKSPACE_JSON")
+  [[ "$SESSION" =~ ^[a-zA-Z0-9_.-]+$ ]] || { echo "ERROR: invalid session name '$SESSION'" >&2; exit 1; }
+  DELAY="${KIRO_DELAY:-5}"
+  [[ "$DELAY" =~ ^[0-9]+$ ]] || DELAY=5
+
+  # Commands object: named command templates
+  declare -A COMMANDS
+  while IFS=$'\t' read -r key val; do
+    COMMANDS["$key"]="$val"
+  done < <(jq -r '.commands | to_entries[] | "\(.key)\t\(.value)"' "$WORKSPACE_JSON")
+
+  # Windows array: id:label:directory:command:agent:parked
+  WINDOWS=()
+  while IFS= read -r line; do
+    WINDOWS+=("$line")
+  done < <(jq -r '.windows[] | "\(.id)\t\(.label)\t\(.directory // .dir)\t\(.command // (.panes[0].command // "shell"))\t\(.agent // "NeptuneMemory")\t\(.parked // false)"' "$WORKSPACE_JSON")
+
+  # Dashboard: find window with splits/panes
+  DASHBOARD_WINDOW=$(jq -r '[.windows[] | select(.splits | length > 0) | .label] | first // empty' "$WORKSPACE_JSON")
+  CONDUCTOR_LINES=$(jq -r '[.windows[] | select(.splits | length > 0) | .splits[0] | capture("-l (?<n>[0-9]+)") | .n] | first // "36"' "$WORKSPACE_JSON" 2>/dev/null)
+  [[ "${CONDUCTOR_LINES:-}" =~ ^[0-9]+$ ]] || CONDUCTOR_LINES=36
+
+  echo "Using workspace config: $WORKSPACE_JSON"
+else
+  echo "ERROR: $WORKSPACE_JSON not found or jq not available." >&2
+  exit 1
+fi
+
+# --- Resolve a command name to its shell string ---
+_resolve_cmd() {
+  local key="$1"
+  if [ "$key" = "shell" ] || [ "$key" = "null" ]; then
+    return 1
+  fi
+  [ -n "${COMMANDS[$key]:-}" ] || return 1
+  printf '%s' "${COMMANDS[$key]}"
+}
+
+# --- Functions ---
+
+install_cron() {
+  echo "Use bin/tmux/install to set up cron jobs." >&2
+  echo "tmux-setup --install is deprecated." >&2
+  exit 1
+}
+
+setup_nm_panes() {
+  # NMQ retired — NM-Claude is a regular kiro window now.
+  # This function is a no-op placeholder for future multi-pane setups.
+  :
+}
+
+create_session() {
+  if tmux has-session -t "$SESSION" 2>/dev/null; then
+    echo "Session '$SESSION' already exists. Attach with: tmux attach -t $SESSION"
+    exit 0
+  fi
+
+  local first=1
+  local deferred_names=()
+  local deferred_cmds=()
+
+  for entry in "${WINDOWS[@]}"; do
+    IFS=$'\t' read -r win_id name dir cmd_key agent parked <<< "$entry"
+    dir="${dir/#\~/$HOME}"
+
+    # Skip parked agents — they stay parked until explicitly resumed
+    if [ "$parked" = "true" ]; then
+      continue
+    fi
+
+    if [ "$first" = 1 ]; then
+      tmux new-session -d -s "$SESSION" -n "$name" -c "$dir"
+      first=0
+    else
+      tmux new-window -t "$SESSION" -n "$name" -c "$dir"
+    fi
+
+    # Set durable window identity (Design Decision #8)
+    [ -n "$win_id" ] && tmux set-option -w -t "$SESSION:=$name" @nm_id "$win_id"
+
+    local resolved
+    if resolved=$(_resolve_cmd "$cmd_key"); then
+      # Substitute ${AGENT} with per-window agent value
+      resolved="${resolved//\$\{AGENT\}/$agent}"
+      deferred_names+=("$name")
+      deferred_cmds+=("$resolved")
+    fi
+  done
+
+  # Guard: if all entries were parked, no session was created
+  if [ "$first" = 1 ]; then
+    echo "Error: all workspace.json entries are parked — no session to create." >&2
+    echo "  Resume at least one agent with tmux-window-resume before running tmux-setup." >&2
+    return 1
+  fi
+
+  # Stagger command launches to avoid MCP startup contention
+  for i in "${!deferred_names[@]}"; do
+    local name="${deferred_names[$i]}"
+    local cmd="${deferred_cmds[$i]}"
+    printf '%s\n' "$cmd" | tmux load-buffer -b "launch-$i" -
+    tmux paste-buffer -b "launch-$i" -t "$SESSION:=$name"
+    tmux delete-buffer -b "launch-$i"
+    sleep "$DELAY"
+  done
+
+  # Dashboard: split for conductor if configured
+  if [ -n "$DASHBOARD_WINDOW" ] && [ -n "${COMMANDS[conductor]:-}" ]; then
+    if tmux list-windows -t "$SESSION" -F '#{window_name}' | grep -qx "$DASHBOARD_WINDOW"; then
+      tmux split-window -b -v -l "$CONDUCTOR_LINES" -t "$SESSION:$DASHBOARD_WINDOW.0" "${COMMANDS[conductor]}"
+    fi
+  fi
+
+  tmux select-window -t "$SESSION:1"
+
+  echo "Session '$SESSION' created with $(tmux list-windows -t "$SESSION" | wc -l) windows."
+  echo "Attach with: tmux attach -t $SESSION"
+}
+
+# --- Main ---
+
+case "${1:-}" in
+  --install)
+    install_cron  # exits with deprecation message
+    ;;
+  "")
+    create_session
+    ;;
+  *)
+    echo "Usage: $0 [--install]" >&2
+    exit 1
+    ;;
+esac

@@ -1,0 +1,11 @@
+# wave-6 1c re-review round 3 (allowlist): an unlisted wrapper program (doas)
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          doas pip install foo

@@ -1,0 +1,12 @@
+# R5-1: uv run python -m pytest without -P or -I
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          uv sync --frozen --no-install-project
+          uv run --no-sync -- python -u -m pytest -q

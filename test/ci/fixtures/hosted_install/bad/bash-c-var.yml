@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: bash -c of a variable
+name: bash-c-var
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          bash -c "$CMD"

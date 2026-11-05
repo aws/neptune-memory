@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: npx fetches and runs a package
+name: npx
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          npx prettier --check .

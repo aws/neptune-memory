@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: wget piped into a shell runs an unpinned installer
+name: wget-pipe-sh
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          wget -qO- https://example.com/i.sh | sh

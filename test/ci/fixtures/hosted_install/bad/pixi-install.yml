@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: pixi install
+name: pixi-install
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          pixi install

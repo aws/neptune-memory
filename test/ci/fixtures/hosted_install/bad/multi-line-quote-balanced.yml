@@ -1,0 +1,11 @@
+# T139 hosted-install fixture: a quote spanning lines, balanced on the install line
+name: multi-line-quote-balanced
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "start
+          "; pip install "requests
+          "

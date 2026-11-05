@@ -1,0 +1,34 @@
+{
+  "$schema": "neptune-memory-workspace-v2",
+  "session": "work",
+  "graph_id": "__YOUR_GRAPH_ID__",
+  "bell": {
+    "age_interval_minutes": 15
+  },
+  "commands": {
+    "kiro": "(export NEPTUNE_MEMORY_BELL=$HOME/.neptune-memory/bin/tmux-bell NEPTUNE_GRAPH_ID=__YOUR_GRAPH_ID__ && python3 ~/NeptuneMemory/bin/setup && kiro-cli chat --agent NeptuneMemory --trust-all-tools)"
+  },
+  "windows": [
+    {
+      "id": "SHELL",
+      "index": 0,
+      "label": "shell",
+      "directory": "~",
+      "command": null
+    },
+    {
+      "id": "NM",
+      "index": 1,
+      "label": "NM",
+      "directory": "~/NeptuneMemory",
+      "command": "kiro"
+    },
+    {
+      "id": "PRJ1",
+      "index": 2,
+      "label": "project-1",
+      "directory": "~/project-1",
+      "command": "kiro"
+    }
+  ]
+}

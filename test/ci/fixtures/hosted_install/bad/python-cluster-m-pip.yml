@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: python -uB -m pip install
+name: python-cluster-m-pip
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python -uB -m pip install requests

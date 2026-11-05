@@ -1,0 +1,11 @@
+# R5-2: 2 >&1 (a blank) passes 2 as an argument
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          echo x 2 >&1

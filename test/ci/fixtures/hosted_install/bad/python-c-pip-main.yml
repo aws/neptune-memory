@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: pip.main called in-process
+name: python-c-pip-main
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python -c "import pip; pip.main(['install', 'requests'])"

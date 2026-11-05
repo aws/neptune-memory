@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: hatch run (builds its environment first)
+name: hatch-run
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          hatch run test

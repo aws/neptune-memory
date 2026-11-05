@@ -1,0 +1,869 @@
+#!/bin/bash
+# tmux-window-create: Create a workspace window with durable identity.
+#
+# All mutations (workspace.json write, with the entry's session_id, + tmux
+# window creation + positioning) happen under a single flock to prevent races
+# with concurrent operations. If window creation fails, workspace.json is
+# rolled back.
+#
+# A create that does not launch kiro (--parked, or no --start) then deploys
+# the run dir with the commands.kiro bin/setup step, as a launch would
+# Neptune-memory/, the .kiro agent config and the session file.
+# That runs after the flock (bin/setup takes it itself), needs what a launch
+# needs (credentials), and a failure rolls the entry back.
+#
+# Usage:
+#   tmux-window-create --label NAME --dir PATH [--after INDEX|LABEL] [--group GROUP] [--id ID] [--start] [--resume] [--resume-id UUID] [--agent AGENT] [--title TEXT] [--parked] [--template DIR] [--param KEY=VALUE ...] [--scope S-ID]
+#
+# Examples:
+#   tmux-window-create --label ZoneMaps --dir ~/zonemaps-monorepo --after PI --group ddl --start
+#   tmux-window-create --label FED --dir /tmp/FED --after 24 --start --resume
+#   tmux-window-create --label GenMC --dir ~/neptune-genmc-analyzer --after 62 --start --resume-id 12345678-abcd-ef01-2345-678901234567
+#   tmux-window-create --label pool-1 --parked --dir ~/pool-1-monorepo --group pool
+#   tmux-window-create --label worker-3 --parked --template templates/my-worker --param SCOPE_NAME=worker-3 --param FEATURE_BRANCH=feature/x
+set -euo pipefail
+
+SESSION="${TMUX_BELL_SESSION:-work}"
+WORKSPACE="${NEPTUNE_MEMORY_WORKSPACE:-$HOME/.neptune-memory/workspace.json}"
+LOCKFILE="${WORKSPACE}.lock"
+
+# --- Parse args ---
+LABEL="" DIR="" AFTER="" GROUP="cold" ID="" TITLE="" START=0 RESUME=0 AGENT="NeptuneMemory" RESUME_ID=""
+PARKED=0 TEMPLATE="" PARAMS=() MODEL="" PARENT_SCOPE="" SCOPE_ARG=""  # --parked, --template, --param, --model, --parent-scope, --scope
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help)
+      echo "Usage: tmux-window-create --label NAME --dir PATH [OPTIONS]"
+      echo ""
+      echo "Create a workspace window with durable identity."
+      echo ""
+      echo "Options:"
+      echo "  --label NAME       Window name (required)"
+      echo "  --dir PATH         Working directory (required, must be unique per agent)"
+      echo "  --after INDEX|LABEL  Insert after this window"
+      echo "  --group GROUP      Workspace group (default: cold)"
+      echo "  --id ID            Explicit ID (default: auto-generate)"
+      echo "  --title TEXT       Human-readable title"
+      echo "  --start            Launch kiro (without it, the run dir is deployed here)"
+      echo "  --resume           Pass --resume to kiro (implies --start)"
+      echo "  --resume-id UUID   Pass --resume-id to kiro (implies --start)"
+      echo "  --agent NAME       Agent name (default: NeptuneMemory)"
+      echo "  --parked           Create as parked (no tmux window); deploys the run dir"
+      echo "  --template DIR     Apply template (AGENTS.md) and create the agent's scope"
+      echo "  --param KEY=VALUE  Template parameter (repeatable)"
+      echo "  --model MODEL      Foundation model (e.g., sonnet-4, haiku-3)"
+      echo "  --parent-scope ID  Parent scope to nest agent scope under (e.g.)"
+      echo "  --scope ID         Set the agent's scope (an existing scope; see tmux-agent-scope)"
+      echo ""
+      echo "Every create registers the agent in the graph (NEPTUNE_GRAPH_ID required)"
+      echo "and stores its actor/AG-* id as agent_iri; failure exits non-zero, writes nothing."
+      echo ""
+      echo "Each agent MUST have its own directory — two agents sharing a directory"
+      echo "clobber .kiro/run/ session state. Use e.g. ~/project-review for a review agent."
+      exit 0 ;;
+    --label)  [ $# -ge 2 ] || { echo "Error: --label requires a value" >&2; exit 1; }; LABEL="$2"; shift 2 ;;
+    --dir)    [ $# -ge 2 ] || { echo "Error: --dir requires a value" >&2; exit 1; }; DIR="$2"; shift 2 ;;
+    --after)  [ $# -ge 2 ] || { echo "Error: --after requires a value" >&2; exit 1; }; AFTER="$2"; shift 2 ;;
+    --group)  [ $# -ge 2 ] || { echo "Error: --group requires a value" >&2; exit 1; }; GROUP="$2"; shift 2 ;;
+    --id)     [ $# -ge 2 ] || { echo "Error: --id requires a value" >&2; exit 1; }; ID="$2"; shift 2 ;;
+    --title)  [ $# -ge 2 ] || { echo "Error: --title requires a value" >&2; exit 1; }; TITLE="$2"; shift 2 ;;
+    --start)  START=1; shift ;;
+    --resume) RESUME=1; START=1; shift ;;
+    --resume-id) [ $# -ge 2 ] || { echo "Error: --resume-id requires a UUID" >&2; exit 1; }; RESUME_ID="$2"; START=1; shift 2 ;;
+    --agent)  [ $# -ge 2 ] || { echo "Error: --agent requires a value" >&2; exit 1; }; AGENT="$2"; shift 2 ;;
+    --parked) PARKED=1; shift ;;
+    --template) [ $# -ge 2 ] || { echo "Error: --template requires a value" >&2; exit 1; }; TEMPLATE="$2"; shift 2 ;;
+    --param)  [ $# -ge 2 ] || { echo "Error: --param requires KEY=VALUE" >&2; exit 1; }; PARAMS+=("$2"); shift 2 ;;
+    --model)  [ $# -ge 2 ] || { echo "Error: --model requires a value" >&2; exit 1; }; MODEL="$2"; shift 2 ;;
+    --parent-scope) [ $# -ge 2 ] || { echo "Error: --parent-scope requires a value" >&2; exit 1; }; PARENT_SCOPE="$2"; shift 2 ;;
+    --scope) [ $# -ge 2 ] || { echo "Error: --scope requires a value" >&2; exit 1; }; SCOPE_ARG="$2"; shift 2 ;;
+    *) echo "Unknown option: $1" >&2; exit 1 ;;
+  esac
+done
+
+[ -z "$LABEL" ] && { echo "Error: --label required" >&2; exit 1; }
+
+# --- Validate --parked conflicts ---
+if [ "$PARKED" = "1" ]; then
+  [ "$START" = "1" ] && { echo "Error: --parked and --start/--resume/--resume-id are mutually exclusive" >&2; exit 1; }
+fi
+
+# --- Locate the checkout (same scheme as bin/neptune-memory-mcp) ---
+# bin/tmux/install symlinks this script into ~/.neptune-memory/bin, so
+# follow the links back to bin/tmux/ in the checkout. NEPTUNE_MEMORY_HOME
+# overrides the checkout root.
+resolve_path() {
+  local target="$1"
+  while [ -L "$target" ]; do
+    local dir
+    dir="$(cd "$(dirname "$target")" && pwd)"
+    target="$(readlink "$target")"
+    case "$target" in /*) ;; *) target="$dir/$target" ;; esac
+  done
+  echo "$(cd "$(dirname "$target")" && pwd)/$(basename "$target")"
+}
+SCRIPT_DIR="$(dirname "$(resolve_path "${BASH_SOURCE[0]}")")"
+NM_ROOT="${NEPTUNE_MEMORY_HOME:-$(dirname "$(dirname "$SCRIPT_DIR")")}"
+NM_PYTHON="$NM_ROOT/.venv/bin/python3"
+
+# --- Resolve template directory (relative to bin/tmux/) ---
+if [ -n "$TEMPLATE" ]; then
+  # Resolve relative to script dir
+  if [ ! -d "$TEMPLATE" ]; then
+    if [ -d "$SCRIPT_DIR/$TEMPLATE" ]; then
+      TEMPLATE="$SCRIPT_DIR/$TEMPLATE"
+    else
+      echo "Error: template directory not found: $TEMPLATE" >&2; exit 1
+    fi
+  fi
+  [ -f "$TEMPLATE/template.json" ] || { echo "Error: $TEMPLATE/template.json not found" >&2; exit 1; }
+
+  # If --dir not explicitly provided, derive from template's "directory" field
+  if [ -z "$DIR" ]; then
+    DIR=$(python3 -c "
+import json, sys, os, re
+tmpl = json.load(open(sys.argv[1] + '/template.json'))
+d = tmpl.get('directory', '')
+if not d:
+    sys.exit(1)
+# Build full param map: defaults + --param args + builtins (builtins win)
+params = {}
+for key, spec in tmpl.get('parameters', {}).items():
+    if 'default' in spec:
+        params[key] = spec['default']
+for kv in sys.argv[3:]:
+    if '=' in kv:
+        k, v = kv.split('=', 1)
+        params[k] = v
+# Builtins always win — set last (DESIGN.md: 'cannot be overridden')
+params['LABEL'] = sys.argv[2]
+params['HOME'] = os.path.expanduser('~')
+# Reuse substitute() logic — mirrors tmux-template-apply's substitute()
+def substitute(text, p):
+    def _replace(m):
+        key = m.group(1)
+        if key not in p:
+            raise ValueError(f'Unresolved parameter: \${{{key}}}')
+        return str(p[key])
+    return re.sub(r'\\\$\{([A-Za-z_][A-Za-z0-9_]*)\}', _replace, text)
+d = substitute(d, params)
+d = os.path.expanduser(d)
+print(d)
+" "$TEMPLATE" "$LABEL" "${PARAMS[@]+"${PARAMS[@]}"}" 2>/dev/null) || { echo "Error: template has no 'directory' field and --dir not provided" >&2; exit 1; }
+  fi
+fi
+
+[ -z "$DIR" ] && { echo "Error: --dir required (or use --template with a directory field)" >&2; exit 1; }
+
+# Expand ~ in DIR
+DIR="${DIR/#\~/$HOME}"
+
+[ -z "$TITLE" ] && TITLE="$LABEL"
+
+# --- Validate workspace.json exists ---
+[ -f "$WORKSPACE" ] || { echo "Error: $WORKSPACE not found" >&2; exit 1; }
+
+# --- Validate inputs ---
+# Dots are forbidden — tmux parses .N as a pane suffix, so =$LABEL.0 is
+# ambiguous when LABEL contains a dot (e.g., =foo.bar.0 → window "foo", pane "bar.0")
+[[ "$LABEL" =~ ^[a-zA-Z0-9_()+-]+$ ]] || { echo "Error: --label contains invalid characters (use alphanumeric, _-+(); no dots)" >&2; exit 1; }
+# Same rule as the launch-command builder (lib-launch-command.sh), checked
+# here before the window or the workspace.json entry exists.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-launch-command.sh"
+valid_agent_name "$AGENT" || { echo "Error: --agent '$AGENT' is not a valid agent name (letters, digits, _ . -; no '/' or '..')" >&2; exit 1; }
+# Workspace trust (features/v3-workspace-trust.md 6.2): refuse before the
+# window or the entry exists. A relative --dir is made absolute first.
+if [ -n "$DIR" ] && [ "${DIR:0:1}" != "/" ]; then DIR="$PWD/$DIR"; fi
+# A missing --dir is created only for the check (so it sees the directory
+# the later mkdir makes) and removed again right after, deepest component
+# first, pass or fail: a later failure (e.g. graph registration, AI04) must
+# leave no directory, and the normal mkdir below recreates it.
+if [ "$START" = "1" ] && [ -n "$DIR" ]; then
+  _CREATED=() _TRUST_OK=1
+  if [ ! -d "$DIR" ]; then
+    _p="$DIR"
+    while [ ! -e "$_p" ] && [ "$_p" != "/" ]; do _CREATED+=("$_p"); _p=$(dirname "$_p"); done
+    mkdir -p "$DIR" || { echo "Error: cannot create --dir $DIR" >&2; exit 1; }
+  fi
+  check_launch_trust "$DIR" "$LABEL" || _TRUST_OK=0
+  for _p in "${_CREATED[@]+"${_CREATED[@]}"}"; do rmdir -- "$_p" 2>/dev/null; done  # bash < 4.4: empty array under set -u
+  if [ "$_TRUST_OK" = 0 ]; then
+    echo "Error: '$LABEL' not created (workspace trust)" >&2
+    exit 1
+  fi
+fi
+if [ -n "$MODEL" ]; then
+  [[ "$MODEL" =~ ^[a-zA-Z0-9/_.-]+$ ]] || { echo "Error: --model contains invalid characters: $MODEL" >&2; exit 1; }
+fi
+
+# --- Validate --resume-id ---
+if [ -n "$RESUME_ID" ]; then
+  [ "$RESUME" = "1" ] && { echo "Error: --resume and --resume-id are mutually exclusive" >&2; exit 1; }
+  # kiro-cli formats: bare UUID, cli_{UUID}_{suffix}, sess_{UUID}
+  [[ "$RESUME_ID" =~ ^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*$ ]] \
+    || { echo "Error: --resume-id contains invalid characters (got: $RESUME_ID)" >&2; exit 1; }
+fi
+
+# --- Register the agent in the graph BEFORE flock ---
+# Every create registers: a window without agent_iri can never receive named
+# dispatch. --template additionally creates the agent's feature scope.
+# register_agent is the single place a label becomes a graph identity; owner
+# scoping slots in here. Mints a new agent named by the label. Prints {"agent_iri", "scope_id"} JSON.
+register_agent() {  # $1 = label, $2 = 1 to create a scope, $3 = parent scope, $4 = 1 to mint the agent
+  [ -n "${NEPTUNE_GRAPH_ID:-}" ] || { echo "NEPTUNE_GRAPH_ID is not set" >&2; return 1; }
+  [ -x "$NM_PYTHON" ] || { echo "no venv at $NM_ROOT/.venv — run bin/setup (or set NEPTUNE_MEMORY_HOME)" >&2; return 1; }
+  # Bound the graph calls; timeout(1) is coreutils (absent on stock macOS).
+  local tmo=()
+  # The python alarm (NM_REGISTER_TIMEOUT) fires first and says why; timeout(1),
+  # 10 s later, is only a backstop for a hang the alarm cannot interrupt.
+  command -v timeout >/dev/null 2>&1 && tmo=(timeout -k 5 "$(( ${NM_REGISTER_TIMEOUT:-120} + 10 ))")
+  "${tmo[@]+"${tmo[@]}"}" "$NM_PYTHON" -c '
+import json, re, signal, sys
+# Bound holds even where timeout(1) is missing (stock macOS).
+_tmo = int(sys.argv[5])
+signal.signal(signal.SIGALRM, lambda *_: sys.exit(f"graph registration timed out after {_tmo}s"))
+signal.alarm(_tmo)
+sys.path.insert(0, sys.argv[4])
+from neptune_memory.server import ScopeCreate
+label, with_scope, parent = sys.argv[1], sys.argv[2] == "1", sys.argv[3]
+with_agent = sys.argv[6] == "1"
+def short(iri):
+    return "/".join(iri.rsplit("/", 2)[-2:]) if "/" in iri else iri
+# Identity is the minted actor/AG- id, stored in workspace.json; the name is
+# just the label. Never look the agent up by name: the graph is shared, and
+# an agent of another user or host may carry the same name. workspace.json
+# (label unique, existing agent_iri kept) is what prevents a duplicate.
+from neptune_memory.server import CreateEntity  # audited, like any MCP write
+from neptune_memory.vocab import PROV_SOFTWARE_AGENT
+agent = ""
+if with_agent:  # an entry that already holds agent_iri is never re-minted
+    r = json.loads(CreateEntity(jsonld=json.dumps({"@type": PROV_SOFTWARE_AGENT, "name": label}), echo=False))
+    agent = short(r.get("id", ""))
+    if not re.fullmatch(r"actor/AG-[0-9a-f]{8}", agent):
+        sys.exit(f"agent registration failed for {label!r}: {r}")
+scope = ""
+if with_scope:
+    if parent:  # create-or-adopt under the parent, linked in the same call
+        r = json.loads(ScopeCreate(name=label, kind="feature", ensure=True,
+                                   parent_scope_id=parent, echo=False))
+    else:       # no parent: ensure would match any same-named scope graph-wide
+        r = json.loads(ScopeCreate(name=label, kind="feature", echo=False))
+    scope = short(r.get("id", ""))
+    if not re.fullmatch(r"scope/S-[0-9a-f]+", scope):
+        sys.exit(f"ScopeCreate failed for {label!r}: {r}")
+print(json.dumps({"agent_iri": agent, "scope_id": scope}))
+' "$1" "$2" "${3:-}" "$NM_ROOT" "${NM_REGISTER_TIMEOUT:-120}" "${4:-1}"
+}
+
+# --- Label + directory uniqueness (sets REUSE_PARKED, may set ID) ---
+# Called twice: read-only pre-flight before graph registration, so a create
+# that will be rejected registers nothing, and again under the flock, which
+# is authoritative.
+check_unique() {
+  existing_label=$(tmux list-windows -t "$SESSION" -F '#{window_name}' | grep -cxF "$LABEL" || true)
+  [ "$existing_label" -gt 0 ] && { echo "Error: window '$LABEL' already exists in session" >&2; exit 1; }
+
+  ws_label_dup=$(jq -r --arg l "$LABEL" '.windows[] | select(.label == $l) | .id' "$WORKSPACE" 2>/dev/null)
+  # If the existing entry is parked, this is a resume — reuse the entry, don't error
+  REUSE_PARKED=0
+  if [ -n "$ws_label_dup" ]; then
+    ws_is_parked=$(jq -r --arg l "$LABEL" '.windows[] | select(.label == $l) | .parked // false' "$WORKSPACE" 2>/dev/null)
+    if [ "$ws_is_parked" = "true" ]; then
+      REUSE_PARKED=1
+      ID="$ws_label_dup"
+    else
+      echo "Error: workspace.json already has label '$LABEL' (id=$ws_label_dup)" >&2; exit 1
+    fi
+  fi
+
+  # --- Check directory uniqueness (two kiro agents in the same dir clobber .kiro/run/) ---
+  # Normalize DIR for comparison (collapse trailing slashes, expand ~)
+  # Strip all trailing slashes (match jq's gsub("/+$"; ""))
+  _NORM_DIR="${DIR}"
+  while [[ "$_NORM_DIR" == */ ]]; do _NORM_DIR="${_NORM_DIR%/}"; done
+  _DIR_COLLISION=$(jq -r --arg d "$_NORM_DIR" --arg home "$HOME" \
+    '.windows[] |  # parked entries own their dir
+     
+     (.directory // .dir // "") | gsub("~"; $home) | gsub("/+$"; "") |
+     select(. == $d)' "$WORKSPACE" 2>/dev/null | head -1)
+  # A parked reuse keeps its stored directory: a different --dir would split
+  # the run dir (agent-iri, .kiro state) between two places.
+  if [ "$REUSE_PARKED" = "1" ]; then
+    _STORED_DIR=$(jq -r --arg l "$LABEL" --arg home "$HOME" \
+      'first(.windows[] | select(.label == $l) | (.directory // .dir // "")) | gsub("^~"; $home) | gsub("/+$"; "")' \
+      "$WORKSPACE" 2>/dev/null)
+    if [ -n "$_STORED_DIR" ] && [ "$_STORED_DIR" != "$_NORM_DIR" ]; then
+      echo "Error: parked '$LABEL' lives in '$_STORED_DIR'; --dir '$DIR' differs (resume in place, or remove and recreate)" >&2
+      exit 1
+    fi
+  fi
+  if [ -n "$_DIR_COLLISION" ] && [ "$REUSE_PARKED" = "0" ]; then
+    _COLLISION_LABEL=$(jq -r --arg d "$_NORM_DIR" --arg home "$HOME" \
+      '.windows[] |
+       select(((.directory // .dir // "") | gsub("~"; $home) | gsub("/+$"; "")) == $d) |
+       .label' "$WORKSPACE" 2>/dev/null | head -1)
+    echo "Error: directory '$DIR' is already used by window '$_COLLISION_LABEL'" >&2
+    echo "  Each kiro agent MUST have its own directory (.kiro/run/ session state collides)." >&2
+    echo "  Create a separate directory for this agent (e.g., ${DIR}-review)." >&2
+    exit 1
+  fi
+
+  # --- Explicit --id must be new (a parked reuse keeps its own id) ---
+  if [ "$REUSE_PARKED" = "0" ] && [ -n "$ID" ]; then
+    existing=$(jq -r --arg id "$ID" '.windows[] | select(.id == $id) | .id' "$WORKSPACE" 2>/dev/null)
+    [ -n "$existing" ] && { echo "Error: ID '$ID' already exists in workspace.json" >&2; exit 1; }
+  fi
+  return 0  # a fresh --id leaves [ -n "" ] as the last status; set -e must not see it
+}
+
+if ! [[ "${NM_REGISTER_TIMEOUT:-120}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "Error: NM_REGISTER_TIMEOUT must be a positive integer (seconds), got '${NM_REGISTER_TIMEOUT}'" >&2; exit 1
+fi
+# Argument checks that need no lock run before graph registration, so a bad
+# --id never leaves an orphan agent in the graph.
+if [ -n "$ID" ] && ! [[ "$ID" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+  echo "Error: --id contains invalid characters" >&2; exit 1
+fi
+_USER_ID="$ID"  # check_unique may set ID from a parked entry; the locked call starts clean
+check_unique
+_PRE_REUSE="$REUSE_PARKED"
+if [ -n "$AFTER" ] && ! [[ "$AFTER" =~ ^[0-9]+$ ]]; then
+  tmux list-windows -t "$SESSION" -F '#{window_name}' | grep -qxF "$AFTER" \
+    || { echo "Error: no window exactly matching '$AFTER'" >&2; exit 1; }
+fi
+
+# --- Deploy pre-flight, before graph registration ---
+# A create that does not launch deploys the run dir itself (deploy_run_dir).
+# Everything that can refuse it is checked here, so a refusal leaves no
+# graph agent behind: the template's deploy step, the timeout, and a named
+# worker running in DIR (its neptune-memory/ must not be swapped under it).
+DEPLOY_CMD="" DEPLOYED=0
+if [ "$START" != "1" ]; then
+  _tmpl=$(jq -r '.commands.kiro // empty' "$WORKSPACE" 2>/dev/null || true)
+  DEPLOY_CMD=$(deploy_command_from_template "$_tmpl") \
+    || { echo "Error: '$LABEL' not created: cannot deploy its run dir from commands.kiro" >&2; exit 1; }
+  if [ -n "$DEPLOY_CMD" ]; then
+    DEPLOY_CMD=$(build_launch_command "$DEPLOY_CMD" "$AGENT" "" "") || exit 1
+  fi
+  [[ "${NM_DEPLOY_TIMEOUT:-300}" =~ ^[1-9][0-9]*$ ]] \
+    || { echo "Error: NM_DEPLOY_TIMEOUT must be a positive integer (seconds)" >&2; exit 1; }
+  if [ -n "$DEPLOY_CMD" ] && [ -e "$DIR/.worker-lock" ] && ! flock -n "$DIR/.worker-lock" true; then
+    echo "Error: a worker is running in $DIR (.worker-lock held); not deploying over it — '$LABEL' not created" >&2
+    exit 1
+  fi
+fi
+
+# --- --scope pre-flight, before graph registration ---
+# The scope must exist (and be a scope) before anything is registered or
+# written; tmux-agent-scope sets it after the create (set_agent_scope).
+if [ -n "$SCOPE_ARG" ]; then
+  [[ "${SCOPE_ARG#scope/}" =~ ^S-([0-9a-fA-F]{8}|[0-9a-fA-F]{12})$ ]] \
+    || { echo "Error: --scope must be S-<8 or 12 hex> (got: $SCOPE_ARG)" >&2; exit 1; }
+  "$SCRIPT_DIR/tmux-agent-scope" --check --scope "$SCOPE_ARG" \
+    || { echo "Error: '$LABEL' not created: --scope $SCOPE_ARG could not be verified as a scope (see above)" >&2; exit 1; }
+fi
+
+# A parked entry that already has agent_iri (resume) keeps it: no agent
+# registration then, and the existing value is never replaced.
+SCOPE_ID="" AGENT_IRI=""
+# Only the actor/AG-{8 hex} form counts; a legacy full IRI or URN is replaced.
+EXISTING_IRI=$(jq -r --arg l "$LABEL" \
+  'first(.windows[] | select(.label == $l and .parked == true) | .agent_iri // empty) // empty
+   | select(type == "string" and test("^actor/AG-[0-9a-f]{8}$"))' \
+  "$WORKSPACE" 2>/dev/null || true)
+# Likewise an existing scope_id is kept: a resume never mints a second scope.
+EXISTING_SCOPE=$(jq -r --arg l "$LABEL" \
+  'first(.windows[] | select(.label == $l and .parked == true) | .scope_id // empty) // empty' \
+  "$WORKSPACE" 2>/dev/null || true)
+WANT_SCOPE=0
+[ -n "$TEMPLATE" ] && [ -z "$EXISTING_SCOPE" ] && [ -z "$SCOPE_ARG" ] && WANT_SCOPE=1
+WANT_AGENT=0
+[ -z "$EXISTING_IRI" ] && WANT_AGENT=1
+if [ "$WANT_AGENT" = 1 ] || [ "$WANT_SCOPE" = 1 ]; then
+  _rc=0
+  GRAPH_RESULT=$(register_agent "$LABEL" "$WANT_SCOPE" "${PARENT_SCOPE:-}" "$WANT_AGENT") || _rc=$?
+  if [ "$_rc" -ne 0 ]; then
+    if [ "$_rc" -eq 124 ] || [ "$_rc" -eq 137 ]; then
+      echo "Error: graph registration hung past NM_REGISTER_TIMEOUT=${NM_REGISTER_TIMEOUT:-120}s" >&2
+    fi
+    echo "Error: graph registration failed for '$LABEL' — nothing written" >&2
+    exit 1
+  fi
+  GRAPH_RESULT=$(printf '%s\n' "$GRAPH_RESULT" | tail -1)
+  SCOPE_ID=$(printf '%s' "$GRAPH_RESULT" | jq -r '.scope_id // empty' 2>/dev/null || true)
+  AGENT_IRI=$(printf '%s' "$GRAPH_RESULT" | jq -r '.agent_iri // empty' 2>/dev/null || true)
+  [ "$WANT_AGENT" = 0 ] || [ -n "$AGENT_IRI" ] || { echo "Error: graph registration returned no agent_iri for '$LABEL' — nothing written" >&2; exit 1; }
+fi
+[ -n "$EXISTING_IRI" ] && AGENT_IRI="$EXISTING_IRI"
+[ -n "$EXISTING_SCOPE" ] && SCOPE_ID="$EXISTING_SCOPE"
+# --scope: the template renders it, but the entry does not get it here:
+# set_agent_scope (tmux-agent-scope) writes it together with the run-dir file
+# and the graph membership after the create, or not at all.
+ENTRY_SCOPE="$SCOPE_ID"
+if [ -n "$SCOPE_ARG" ]; then
+  _s="${SCOPE_ARG#scope/}"; SCOPE_ID="scope/S-$(printf '%s' "${_s#S-}" | tr 'A-F' 'a-f')"
+  ENTRY_SCOPE=""
+fi
+echo "  graph: agent_iri=$AGENT_IRI${SCOPE_ID:+ scope_id=$SCOPE_ID}"
+mkdir -p "$DIR"
+
+# --- Acquire lock for the ENTIRE operation (JSON + tmux mutations) ---
+exec 9>"$LOCKFILE"
+flock 9
+
+# --- Resolve --after (inside lock — indices are stable while locked) ---
+TARGET_IDX=""
+if [ -n "$AFTER" ]; then
+  if [[ "$AFTER" =~ ^[0-9]+$ ]]; then
+    TARGET_IDX="$AFTER"
+  else
+    TARGET_IDX=$(tmux list-windows -t "$SESSION" -F '#{window_index} #{window_name}' \
+      | awk -v name="$AFTER" '$2 == name {print $1; exit}')
+    [ -z "$TARGET_IDX" ] && { echo "Error: no window exactly matching '$AFTER'" >&2; exit 1; }
+  fi
+fi
+
+ID="$_USER_ID"
+check_unique
+# The entry changed between the pre-flight read and the flock (another create
+# took the new label, or the parked entry was removed): we lost a race. Do not
+# turn into a "resume" of the winner, or write a removed entry's identity.
+if [ "$_PRE_REUSE" != "$REUSE_PARKED" ]; then
+  echo "Error: '$LABEL' was created concurrently by another tmux-window-create — nothing written" >&2
+  exit 1
+fi
+
+# Values stored by a concurrent writer since the pre-flight read win: the
+# entry keeps one agent_iri and one scope_id, and the template renders them.
+if [ "$REUSE_PARKED" = "1" ]; then
+  _LOCKED_IRI=$(jq -r --arg l "$LABEL" 'first(.windows[] | select(.label == $l) | .agent_iri // empty) // empty | select(type == "string" and test("^actor/AG-[0-9a-f]{8}$"))' "$WORKSPACE" 2>/dev/null || true)
+  _LOCKED_SCOPE=$(jq -r --arg l "$LABEL" 'first(.windows[] | select(.label == $l) | .scope_id // empty) // empty' "$WORKSPACE" 2>/dev/null || true)
+  if [ -n "$_LOCKED_IRI" ] && [ "$_LOCKED_IRI" != "$AGENT_IRI" ]; then
+    echo "  note: keeping stored agent_iri=$_LOCKED_IRI (set concurrently)" >&2; AGENT_IRI="$_LOCKED_IRI"
+  fi
+  if [ -n "$_LOCKED_SCOPE" ] && [ "$_LOCKED_SCOPE" != "$SCOPE_ID" ]; then
+    echo "  note: keeping stored scope_id=$_LOCKED_SCOPE (set concurrently)" >&2; SCOPE_ID="$_LOCKED_SCOPE"
+  fi
+fi
+
+# --- Generate ID if not provided (inside lock — prevents race) ---
+if [ -z "$ID" ]; then
+  max=$(jq -r '.windows[].id // empty' "$WORKSPACE" 2>/dev/null \
+    | sed -n 's/^W\([0-9]\+\)$/\1/p' | sort -rn | head -1 || true)
+  max=${max:-0}
+  ID="W$((max + 1))"
+fi
+
+[[ "$ID" =~ ^[a-zA-Z0-9_-]+$ ]] || { echo "Error: --id contains invalid characters" >&2; exit 1; }
+
+# Skip ID uniqueness check if reusing a parked entry
+if [ "$REUSE_PARKED" = "0" ]; then
+  existing=$(jq -r --arg id "$ID" '.windows[] | select(.id == $id) | .id' "$WORKSPACE" 2>/dev/null)
+  [ -n "$existing" ] && { echo "Error: ID '$ID' already exists in workspace.json" >&2; exit 1; }
+fi
+
+# The entry as it was, so a rollback of a parked reuse restores all of it
+# (agent_iri, scope_id, model...), not just parked.
+ORIG_ENTRY=$(jq -c --arg l "$LABEL" 'first(.windows[] | select(.label == $l)) // empty' "$WORKSPACE" 2>/dev/null || true)
+
+# --- Write workspace.json entry (atomic+fsync) ---
+python3 - "$WORKSPACE" "$ID" "$LABEL" "$TITLE" "$DIR" "$GROUP" "$REUSE_PARKED" "$AGENT" "$PARKED" "$MODEL" "$AGENT_IRI" "$ENTRY_SCOPE" << 'PYEOF'
+import json, sys, os, re, secrets, tempfile
+
+ws_path, ws_id, ws_label, ws_title, ws_dir, ws_group, reuse, ws_agent, parked, ws_model, agent_iri, scope_id = sys.argv[1:13]
+reuse = reuse == "1"
+parked = parked == "1"
+
+home = os.path.expanduser("~")
+if ws_dir.startswith(home):
+    ws_dir = "~" + ws_dir[len(home):]
+
+with open(ws_path) as f:
+    ws = json.load(f)
+
+if reuse:
+    # Clear parked state but keep resume_id (recovery path if agent crashes)
+    # Also update parked/model if re-specified
+    for w in ws["windows"]:
+        if w.get("label") == ws_label:
+            if parked:
+                w["parked"] = True
+            else:
+                w.pop("parked", None)
+            if ws_model:
+                w["model"] = ws_model
+            # Fill in only: an existing agent_iri is never replaced.
+            cur = w.get("agent_iri")
+            if not (isinstance(cur, str) and re.fullmatch(r"actor/AG-[0-9a-f]{8}", cur)):
+                w["agent_iri"] = agent_iri  # absent or legacy/malformed: replace
+            if scope_id and not w.get("scope_id"):
+                w["scope_id"] = scope_id
+            # Every create path mints the session identity under this flock
+            # Bin/setup writes the run-dir session file from it.
+            if not w.get("session_id"):
+                w["session_id"] = "session/s-" + secrets.token_hex(6)
+            break
+else:
+    entry = {
+        "id": ws_id,
+        "label": ws_label,
+        "title": ws_title,
+        "directory": ws_dir,
+        "command": "kiro",
+        "group": ws_group
+    }
+    if ws_agent and ws_agent != "NeptuneMemory":
+        entry["agent"] = ws_agent
+    if parked:
+        entry["parked"] = True
+    if ws_model:
+        entry["model"] = ws_model
+    entry["agent_iri"] = agent_iri
+    if scope_id:
+        entry["scope_id"] = scope_id
+    entry["session_id"] = "session/s-" + secrets.token_hex(6)
+    ws["windows"].append(entry)
+
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(ws_path), suffix=".tmp")
+try:
+    with os.fdopen(fd, "w") as f:
+        json.dump(ws, f, indent=2)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.rename(tmp, ws_path)
+except Exception:
+    os.unlink(tmp)
+    raise
+PYEOF
+# What this create wrote: a rollback after the flock is released only undoes
+# the entry if it is still exactly this (deploy_run_dir).
+WRITTEN_ENTRY=$(jq -c --arg l "$LABEL" 'first(.windows[] | select(.label == $l)) // empty' "$WORKSPACE" 2>/dev/null || true)
+
+# --- Apply template (writes AGENTS.md only) ---
+if [ -n "$TEMPLATE" ]; then
+  # Build params JSON from --param args + builtins (via argv, not interpolation)
+  # Builtins are set AFTER user params so they cannot be overridden (DESIGN.md contract)
+  PARAMS_JSON=$(python3 -c "
+import json, sys
+params = {}
+for kv in sys.argv[6:]:
+    if '=' in kv:
+        k, v = kv.split('=', 1)
+        params[k] = v
+# Builtins always win — set last (DESIGN.md: 'cannot be overridden')
+params['LABEL'] = sys.argv[1]
+params['DIR'] = sys.argv[2]
+params['HOME'] = sys.argv[3]
+# Graph-created values
+if sys.argv[4]:
+    params['SCOPE_ID'] = sys.argv[4]
+if sys.argv[5]:
+    params['AGENT_IRI'] = sys.argv[5]
+print(json.dumps(params))
+" "$LABEL" "$DIR" "$HOME" "$SCOPE_ID" "$AGENT_IRI" "${PARAMS[@]+"${PARAMS[@]}"}")
+
+  if ! python3 "$SCRIPT_DIR/tmux-template-apply" "$TEMPLATE" "$DIR" "$PARAMS_JSON"; then
+    echo "Error: template failed — rolling back workspace.json" >&2
+    # Rollback (reuse the existing rollback code pattern)
+    python3 - "$WORKSPACE" "$ID" "$REUSE_PARKED" "$LABEL" "$ORIG_ENTRY" << 'PYEOF2'
+import json, sys, os, tempfile
+ws_path, ws_id, reuse, label, orig = sys.argv[1:6]
+with open(ws_path) as f:
+    ws = json.load(f)
+if reuse == "1":
+    for i, w in enumerate(ws["windows"]):
+        if w.get("label") == label:
+            ws["windows"][i] = json.loads(orig) if orig else dict(w, parked=True)
+            break
+else:
+    ws["windows"] = [w for w in ws["windows"] if w.get("id") != ws_id]
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(ws_path), suffix=".tmp")
+try:
+    with os.fdopen(fd, "w") as f:
+        json.dump(ws, f, indent=2)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.rename(tmp, ws_path)
+except Exception:
+    os.unlink(tmp)
+    raise
+PYEOF2
+    exit 1
+  fi
+
+fi
+
+# --- Deploy the run dir when this create does not launch ---
+# A launch runs commands.kiro, whose bin/setup step copies neptune-memory/
+# into the run dir, writes its .kiro agent config and its session file. A
+# create that does not launch (--parked, or a window without --start) runs
+# the same step here, so a parked agent's named worker finds NeptuneMemory.
+# Outside the flock: bin/setup takes the workspace.json lock itself (session
+# id fill-in), and the entry it reads (with session_id) is already written.
+# A failed or interrupted deploy is refused: the entry (and window) is rolled
+# back, but only if the entry is still exactly what this create wrote.
+rollback_create() {  # $1 = 1 when a window was created
+  local rrc=0
+  exec 9>"$LOCKFILE"
+  flock 9
+  python3 - "$WORKSPACE" "$LABEL" "$REUSE_PARKED" "$ORIG_ENTRY" "$WRITTEN_ENTRY" << 'PYEOF3' || rrc=$?
+import json, sys, os, tempfile
+ws_path, label, reuse, orig, written = sys.argv[1:6]
+with open(ws_path) as f:
+    ws = json.load(f)
+idx = [i for i, w in enumerate(ws["windows"]) if w.get("label") == label]
+if not idx or not written or ws["windows"][idx[0]] != json.loads(written):
+    print(f"Error: entry '{label}' changed since this create wrote it; left as is", file=sys.stderr)
+    sys.exit(3)
+i = idx[0]
+if reuse == "1":
+    ws["windows"][i] = json.loads(orig) if orig else dict(ws["windows"][i], parked=True)
+else:
+    del ws["windows"][i]
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(ws_path), suffix=".tmp")
+try:
+    with os.fdopen(fd, "w") as f:
+        json.dump(ws, f, indent=2)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.rename(tmp, ws_path)
+except Exception:
+    os.unlink(tmp)
+    raise
+PYEOF3
+  if [ "$rrc" -eq 0 ] && [ "${1:-0}" = 1 ]; then
+    tmux kill-window -t "$SESSION:=$LABEL" 2>/dev/null || true
+  fi
+  flock -u 9
+  if [ "$rrc" -eq 0 ]; then
+    echo "Error: '$LABEL' not created; workspace.json rolled back" >&2
+  else
+    echo "Error: '$LABEL' failed and was NOT rolled back (rc=$rrc); fix its workspace.json entry by hand" >&2
+  fi
+  # Graph identity minted by this create stays (as for every failed create).
+  [ "$WANT_AGENT" = 1 ] && echo "  note: graph agent $AGENT_IRI was registered and is now unused" >&2
+  [ "$WANT_SCOPE" = 1 ] && [ -n "$SCOPE_ID" ] && echo "  note: graph scope $SCOPE_ID was created and is now unused" >&2
+  [ -n "$TEMPLATE" ] && echo "  note: $DIR/AGENTS.md from the template was left in place" >&2
+  [ "$DEPLOYED" = 1 ] && echo "  note: the run dir was deployed ($DIR/neptune-memory, .kiro, session file) and left in place" >&2
+  return 0
+}
+
+deploy_swap_note() {  # a deploy killed mid-swap can leave no neptune-memory/
+  if [ ! -d "$DIR/neptune-memory" ] && { [ -e "$DIR/neptune-memory.old" ] || [ -e "$DIR/neptune-memory.staging" ]; }; then
+    echo "  note: $DIR/neptune-memory is missing (deploy stopped mid-swap); run bin/setup --target $DIR" >&2
+  fi
+  return 0
+}
+
+deploy_run_dir() {  # $1 = 1 when a window was created
+  local win="${1:-0}" log mark rc=0 sid got
+  if [ -z "$DEPLOY_CMD" ]; then
+    echo "  note: commands.kiro has no bin/setup step; run dir not deployed (a launch deploys nothing either)"
+    return 0
+  fi
+  sid=$(printf '%s' "$WRITTEN_ENTRY" | jq -r '.session_id // empty' 2>/dev/null) || sid=""
+  log=$(mktemp "${TMPDIR:-/tmp}/nm-deploy-XXXXXX") || { rollback_create "$win"; exit 1; }
+  # The freshness mark lives in DIR: same filesystem (and clock) as the copy.
+  mark=$(mktemp "$DIR/.nm-deploy-mark-XXXXXX") || { rm -f "$log"; rollback_create "$win"; exit 1; }
+  # .worker-lock held for the deploy: no named worker starts in DIR mid-swap.
+  # A python3 runner (no timeout(1)/setsid/pkill needed: absent on stock
+  # macOS and in the CI image) starts the deploy in its own session, waits up
+  # to NM_DEPLOY_TIMEOUT, and on timeout or INT/TERM/HUP kills that whole
+  # process group. It alone holds the lock fd, so nothing it leaves behind
+  # can hold .worker-lock. It runs in the background and is waited on: wait
+  # is interruptible, so a signal rolls back now, not when setup finishes.
+  # The trap is set before the launch: no signal can land between them.
+  DEPLOY_PID=""
+  # ${DEPLOY_PID:-$!}: a signal between the launch and the assignment below
+  # still finds the deploy ($! is it; this script starts no other job).
+  trap 'set +u; _dp="${DEPLOY_PID:-$!}"; set -u; [ -z "$_dp" ] || { kill -TERM "$_dp" 2>/dev/null; wait "$_dp" 2>/dev/null; } || true
+        rm -f "$mark"; echo "Error: deploy for '"'"'$LABEL'"'"' interrupted; full output: $log" >&2
+        deploy_swap_note; rollback_create "$win"; exit 130' INT TERM HUP
+  ( cd "$DIR" || exit 1
+    exec 9>&-
+    flock -n 7 || { echo "a worker took $DIR/.worker-lock"; exit 75; }
+    export NEPTUNE_MEMORY_WORKSPACE="$WORKSPACE"
+    exec python3 -c '
+import os, signal, subprocess, sys
+cmd, tmo = sys.argv[1], int(sys.argv[2])
+p = subprocess.Popen(["bash", "-c", cmd], start_new_session=True, stdin=subprocess.DEVNULL)
+def stop(rc):
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(p.pid, sig)
+        except ProcessLookupError:
+            break
+        try:
+            p.wait(5)
+            break
+        except subprocess.TimeoutExpired:
+            pass
+    os._exit(rc)
+for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(s, lambda n, _f: stop(128 + n))
+try:
+    rc = p.wait(tmo)
+except subprocess.TimeoutExpired:
+    stop(124)
+sys.exit(128 - rc if rc < 0 else rc)
+' "$DEPLOY_CMD" "${NM_DEPLOY_TIMEOUT:-300}"
+  ) 7>>"$DIR/.worker-lock" >>"$log" 2>&1 &
+  DEPLOY_PID=$!
+  wait "$DEPLOY_PID" || rc=$?
+  trap - INT TERM HUP
+  got=$(head -c 200 "$DIR/neptune-memory-state/session-id" 2>/dev/null | tr -d '[:space:]') || got=""
+  # A fresh copy: neptune-memory/ is newer than the deploy's start marker.
+  if [ "$rc" -eq 0 ] && [ -n "$sid" ] && [ "$got" = "$sid" ] \
+     && [ -n "$(find "$DIR/neptune-memory" -maxdepth 0 -newer "$mark" 2>/dev/null)" ]; then
+    rm -f "$log" "$mark"
+    DEPLOYED=1
+    echo "  deployed: $DIR/neptune-memory (commands.kiro setup step)"
+    return 0
+  fi
+  rm -f "$mark"
+  case "$rc" in
+    0)       echo "Error: deploy for '$LABEL' exited 0 but did not write $DIR/neptune-memory and its session file" >&2 ;;
+    124) echo "Error: deploy for '$LABEL' timed out after NM_DEPLOY_TIMEOUT=${NM_DEPLOY_TIMEOUT:-300}s" >&2 ;;
+    75)      echo "Error: deploy for '$LABEL' refused: a worker took $DIR/.worker-lock" >&2 ;;
+    *)       echo "Error: deploy (commands.kiro steps through bin/setup, incl. any credential step) for '$LABEL' failed (rc=$rc)" >&2 ;;
+  esac
+  # Only error lines; the full output stays in the 0600 log. Sign-in and
+  # credential failures are matched by generic words, never a tool's name.
+  grep -E '✗|Error|error:|Traceback|Missing dependencies|[Cc]redential|[Ss]ign-in|[Aa]uthenticat|expired' "$log" | tail -n 10 | sed 's/^/  | /' >&2 || true
+  echo "  full output: $log" >&2
+  deploy_swap_note
+  rollback_create "$win"
+  exit 1
+}
+
+# --- Agent scope: workspace.json, run-dir file and graph membership ---
+# When this create was given --scope or made a scope (--template), set it the
+# supported way, all three records under the workspace.json flock. Outside
+# this create's own flock (tmux-agent-scope takes it). A failure leaves the
+# created agent and says how to finish.
+set_agent_scope() {
+  { [ -n "$SCOPE_ARG" ] || [ "$WANT_SCOPE" = 1 ]; } && [ -n "$SCOPE_ID" ] || return 0
+  local win="${1:-0}"
+  if ! "$SCRIPT_DIR/tmux-agent-scope" "$LABEL" --scope "$SCOPE_ID"; then
+    # All or nothing, as for a failed deploy: tmux-agent-scope undid its own
+    # writes, and the create is rolled back (window too).
+    echo "Error: scope $SCOPE_ID not set for '$LABEL'" >&2
+    rollback_create "$win"
+    exit 1
+  fi
+}
+
+# --- If parked, skip tmux window creation entirely ---
+if [ "$PARKED" = "1" ]; then
+  flock -u 9
+  deploy_run_dir 0
+  set_agent_scope 0
+  echo "Created parked agent $LABEL (id=$ID, dir=$DIR)"
+  exit 0
+fi
+
+# --- Create tmux window ---
+FREE_IDX=$(tmux list-windows -t "$SESSION" -F '#{window_index}' | sort -n | tail -1)
+FREE_IDX=$((FREE_IDX + 1))
+
+if ! tmux new-window -d -t "$SESSION:$FREE_IDX" -n "$LABEL" -c "$DIR"; then
+  # Rollback workspace.json (still under lock)
+  python3 - "$WORKSPACE" "$ID" "$REUSE_PARKED" "$LABEL" "$ORIG_ENTRY" << 'PYEOF'
+import json, sys, os, tempfile
+ws_path, ws_id, reuse, label, orig = sys.argv[1:6]
+with open(ws_path) as f:
+    ws = json.load(f)
+if reuse == "1":
+    # Restore the entry exactly as it was before this run
+    for i, w in enumerate(ws["windows"]):
+        if w.get("label") == label:
+            ws["windows"][i] = json.loads(orig) if orig else dict(w, parked=True)
+            break
+else:
+    # Remove the appended entry
+    ws["windows"] = [w for w in ws["windows"] if w.get("id") != ws_id]
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(ws_path), suffix=".tmp")
+try:
+    with os.fdopen(fd, "w") as f:
+        json.dump(ws, f, indent=2)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.rename(tmp, ws_path)
+except Exception:
+    os.unlink(tmp)
+    raise
+PYEOF
+  echo "Error: tmux window creation failed — workspace.json rolled back" >&2
+  exit 1
+fi
+
+# --- Set @nm_id ---
+tmux set-option -w -t "$SESSION:=$LABEL" @nm_id "$ID"
+
+# --- Move into position if --after specified ---
+FINAL_IDX="$FREE_IDX"
+if [ -n "$TARGET_IDX" ]; then
+  INSERT_AT=$((TARGET_IDX + 1))
+  for ((i=FREE_IDX - 1; i >= INSERT_AT; i--)); do
+    tmux swap-window -d -s "$SESSION:$((i+1))" -t "$SESSION:$i" 2>/dev/null || true
+  done
+  FINAL_IDX="$INSERT_AT"
+fi
+
+# --- Release lock (all mutations complete) ---
+flock -u 9
+
+# A window that is not launched now still gets its run dir.
+[ "$START" = "1" ] || deploy_run_dir 1
+# Before any launch: the agent's first turn reads the scope-id file.
+set_agent_scope 1
+
+# --- Start kiro if requested (outside lock — long-running, no shared state) ---
+if [ "$START" = "1" ]; then
+  CMD_TEMPLATE=$(jq -r '.commands.kiro // empty' "$WORKSPACE" 2>/dev/null)
+  if [ -z "$CMD_TEMPLATE" ]; then
+    echo "Warning: no commands.kiro in workspace.json — cannot start" >&2
+  else
+    # USI Layer 2a: ensure session_id exists for this entry (mint under flock if absent)
+    source "$SCRIPT_DIR/lib-launch-command.sh"
+    ensure_entry_session_id "$WORKSPACE" "$LOCKFILE" "$LABEL"
+
+    # Handle bare --resume (not --resume-id) — this adds the flag before the builder
+    _LAUNCH_RESUME_ID="$RESUME_ID"
+    if [ "$RESUME" = "1" ] && [ -z "$RESUME_ID" ]; then
+      # Bare --resume: inject the flag into the template before building
+      if [[ "$CMD_TEMPLATE" != *"--resume"* ]]; then
+        if [[ "$CMD_TEMPLATE" == *")" ]]; then
+          CMD_TEMPLATE="${CMD_TEMPLATE%)} --resume)"
+        else
+          CMD_TEMPLATE="$CMD_TEMPLATE --resume"
+        fi
+      fi
+    fi
+
+    CMD=$(build_launch_command "$CMD_TEMPLATE" "$AGENT" "$_LAUNCH_RESUME_ID" "$MODEL") || {
+      echo "error: launch command not built for '$LABEL'; not launched" >&2; exit 1; }
+    # USI Layer 1 + Rooms identity: every launch rewrites the run dir's
+    # session-id (required: no file, no launch) and agent-iri (warns).
+    if write_launch_state "$DIR" "$WORKSPACE" "$LABEL"; then
+      clear_pane_for_launch "$SESSION:=$LABEL"  # no stale frame (design 6.4)
+      printf '%s' "$CMD" | tmux load-buffer -
+      tmux paste-buffer -t "$SESSION:=$LABEL"
+      tmux send-keys -t "$SESSION:=$LABEL" Enter
+      answer_home_trust_dialog "$SESSION:=$LABEL" || _LAUNCH_REFUSED=1
+    else
+      _LAUNCH_REFUSED=1
+    fi
+  fi
+fi
+
+echo "Created window $FINAL_IDX:$LABEL (id=$ID, dir=$DIR)"
+if [ "${_LAUNCH_REFUSED:-0}" = "1" ]; then
+  echo "error: kiro not started in '$LABEL' (see the error above)" >&2
+  exit 1
+fi

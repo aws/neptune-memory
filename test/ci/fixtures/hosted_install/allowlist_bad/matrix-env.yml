@@ -1,0 +1,14 @@
+# wave-6 1c re-review round 3 (allowlist): a strategy matrix (job key outside the allowlist)
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        p: [sub]
+    steps:
+      - run: |
+          umask 022
+          uv sync --frozen

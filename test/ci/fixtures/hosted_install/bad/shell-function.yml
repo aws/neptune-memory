@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: an install in a one-line shell function
+name: shell-function
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          f() { pip install requests; }; f

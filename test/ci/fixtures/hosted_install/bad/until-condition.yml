@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: an install as an until condition
+name: until-condition
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          until pip install requests; do sleep 1; done

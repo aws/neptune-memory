@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: process substitution run by bash
+name: procsub-bash
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          bash <(echo pip install foo)

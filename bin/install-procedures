@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""Install this checkout's global procedure files by hand (no full bin/setup).
+
+Copies resources/procedures/<group>/*.md to ~/.neptune-memory/procedures/<group>/
+exactly as bin/setup does (one file at a time: temp file, fsync, rename), so a
+procedure edit can be tested on this host without redeploying agents. Running
+agents pick it up on their next critic submission. Exit status 1 if any file
+failed.
+"""
+import os
+import sys
+
+PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, PROJECT_DIR)
+
+from neptune_memory.global_procedures import (  # noqa: E402
+    global_procedures_dir, install_global_procedures)
+
+
+def main():
+    failed = False
+    for rel, action in install_global_procedures(PROJECT_DIR):
+        print(f"{rel}: {action}")
+        failed |= action.startswith("error")
+    print(f"-> {global_procedures_dir()}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,30 @@
+# allowlist fixture: the shapes test-roots.yml uses
+name: p
+on: push
+permissions: {}
+defaults:
+  run:
+    shell: bash
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: "3.12"
+      - run: |
+          umask 022
+          python -P -m pip install --require-hashes --no-deps --only-binary :all: -r tests/hosted-dev.lock
+          python -P -m pip install --no-deps --no-build-isolation -e .
+      - run: |
+          umask 022
+          python -P -m pytest -q -p no:cacheprovider test/ci test/edition_contract
+        timeout-minutes: 25
+        env: {NM_H_PROMOTION: "1"}

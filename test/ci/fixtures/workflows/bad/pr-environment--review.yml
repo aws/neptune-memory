@@ -1,0 +1,18 @@
+# Synthetic planted-bad fixture: violates exactly one policy (pr-environment).
+name: bad-pr-environment--review
+on:
+  pull_request_review:
+permissions: {}
+defaults:
+  run:
+    shell: bash --noprofile --norc -eo pipefail -c "umask 022 && . {0}"
+jobs:
+  job:
+    runs-on: ubuntu-latest
+    environment: trusted
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567
+        with:
+          persist-credentials: false

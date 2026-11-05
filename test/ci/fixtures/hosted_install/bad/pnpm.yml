@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: pnpm installs from the npm registry
+name: pnpm
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          pnpm install

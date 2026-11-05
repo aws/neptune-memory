@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: a frozen export of uv.lock (no install)
+name: uv-export-frozen
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv export --frozen --extra dev --no-emit-project -o /tmp/req.txt

@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: an install inside if ... then
+name: if-then
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          if [ -n "$CI" ]; then pip install requests; fi

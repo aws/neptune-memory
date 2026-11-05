@@ -1,0 +1,4 @@
+# wave-6 1c re-review round 4 (R4-3): no permissions: and no job that sets it
+name: p
+on: push
+jobs: {}

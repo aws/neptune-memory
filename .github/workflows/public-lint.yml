@@ -1,0 +1,47 @@
+# Hosted public-lint (design 5.3 "Defence in depth"): a default-deny scan of
+# every tracked file for internal hosts, e-mail domains, home-path user
+# names, 12-digit account ids, graph ids, graph entity ids and CR ids
+# (tests/public_lint.py, allowlist tests/public-lint.allow). Public rules
+# only, no secrets, so a fork sees red in seconds; the OSS gate stays the
+# authority. The scan runs as `python -P -m pytest tests/public_lint.py`
+# because the hosted install policy (test/ci/test_hosted_install_pinned.py)
+# allows `python -P -m pytest` and no script form; -P keeps the checkout
+# off sys.path so pip and pytest import from the hashed install. Its unit
+# tests are test/ci/test_public_lint.py, run by the test-roots workflow.
+name: public-lint
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions: {}
+# Plain bash (bash --noprofile --norc -eo pipefail {0}): the only shell the
+# hosted allowlist accepts. Each run step starts with umask 022 instead.
+defaults:
+  run:
+    shell: bash
+jobs:
+  public-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Install
+        # Hashed pins only, as in test-roots.yml: tests/hosted-dev.lock.
+        run: |
+          umask 022
+          python -P -m pip install --require-hashes --no-deps --only-binary :all: -r tests/hosted-dev.lock
+      - name: Scan the tree
+        timeout-minutes: 10
+        run: |
+          umask 022
+          python -P -m pytest -q -p no:cacheprovider tests/public_lint.py

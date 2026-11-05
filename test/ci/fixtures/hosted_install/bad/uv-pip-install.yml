@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: uv pip install from PyPI
+name: uv-pip-install
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv pip install requests

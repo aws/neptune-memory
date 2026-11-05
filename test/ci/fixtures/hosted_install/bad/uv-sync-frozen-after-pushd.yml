@@ -1,0 +1,10 @@
+# T144 hosted-install fixture: uv sync --locked after pushd installs sub/uv.lock
+name: uv-sync-frozen-after-pushd
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          pushd sub
+          uv sync --locked

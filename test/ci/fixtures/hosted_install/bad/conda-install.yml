@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: conda install fetches unpinned packages
+name: conda-install
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          conda install -y numpy

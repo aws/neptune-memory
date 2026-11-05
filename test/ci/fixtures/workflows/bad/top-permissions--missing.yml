@@ -1,0 +1,17 @@
+# Synthetic planted-bad fixture: violates exactly one policy (top-permissions).
+name: bad-top-permissions--missing
+on:
+  push:
+    branches: [main]
+jobs:
+  job:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567
+        with:
+          persist-credentials: false
+      - run: |
+          umask 022
+          echo build

@@ -1,0 +1,10 @@
+# T139 hosted-install fixture: run steps that call repo scripts; the installs
+# are in the scripts, not the workflow.
+name: calls-scripts
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: bash ci/setup.sh
+      - run: python tools/bootstrap.py --quiet

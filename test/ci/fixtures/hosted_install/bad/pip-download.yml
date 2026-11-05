@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: pip download fetches unhashed files
+name: pip-download
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          pip download requests -d wheels

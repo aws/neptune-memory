@@ -1,0 +1,11 @@
+# R5-2: 3>/dev/null opens descriptor 3
+name: p
+on: push
+permissions: {}
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          umask 022
+          echo x 3>/dev/null

@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: an install in an elif branch
+name: elif-branch
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          if false; then echo no; elif true; then npm install left-pad; fi

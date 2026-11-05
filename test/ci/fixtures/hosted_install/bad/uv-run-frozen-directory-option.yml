@@ -1,0 +1,9 @@
+# T144 fix-forward fixture: uv run --frozen --directory sub syncs sub/uv.lock
+name: uv-run-frozen-directory-option
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv run --frozen --directory sub pytest

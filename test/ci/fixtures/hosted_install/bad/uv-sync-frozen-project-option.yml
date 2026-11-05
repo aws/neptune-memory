@@ -1,0 +1,9 @@
+# T144 hosted-install fixture: uv sync --project= reads another project's uv.lock
+name: uv-sync-frozen-project-option
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv sync --frozen --project=sub

@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""NeptuneMemory script-hook entrypoint for KiroCrew.
+
+One executable serves both halves of a turn; it dispatches on the
+``hook_event_name`` field of the JSON document KiroCrew writes to stdin.
+
+    UserPromptSubmit  stdin {prompt, parent_session_key, cwd (gateway's, unused)}
+                      → spools the prompt, prints the scope's context block
+                        on stdout. KiroCrew collects exit-0 stdout and
+                        prepends it to the prompt as ``[Hook context]``.
+
+    PreToolUse /      stdin {tool_name, tool_input | tool_response,
+    PostToolUse         parent_session_key}
+                      → appends the call half to the session's tool spool
+                        (only while the turn is being captured). Prints
+                        nothing.
+
+    Stop              stdin {assistant_text, parent_session_key, cwd (gateway's, unused)}
+                      → pairs with the spooled prompt and writes one episode
+                        through ``neptune-memory-capture``, then refreshes the
+                        scope's cached context block. stdout is ignored by
+                        KiroCrew for this event, so nothing is printed.
+
+The context block is WRITE-BEHIND across the two halves. UserPromptSubmit runs
+inside the user's wait, so it reads the block from the on-disk cache and spawns
+nothing; Stop runs after the response, so it owns the ~0.5-0.9s fetch that keeps
+that cache warm. A fresh process per turn cannot hold a warm graph client, which
+is why the cache is on disk rather than in memory (see nmcore.read_context).
+The prompt path still fetches inline on a cold or aged entry, so a chat whose
+Stop never refreshes degrades to one fetch per ``context_stale_max_s`` rather
+than losing its context.
+
+Also accepts kiro-cli's native lowercase event names (``userPromptSubmit`` /
+``stop``) so the same script can be registered through ``agent.kiro_hooks``
+instead of KiroCrew's own hook store, without a second implementation.
+
+**Always exits 0.** A non-zero exit from a UserPromptSubmit hook is a warning
+surfaced to the user, and exit 2 on a PreToolUse hook blocks the tool — so a
+memory subsystem that raises must not be able to interfere with the turn.
+Failures are recorded in the app log instead.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+from pathlib import Path
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import nmcore  # noqa: E402
+
+
+def _event_of(payload: dict) -> str:
+    """Normalize KiroCrew and kiro-cli event names to a single vocabulary."""
+    raw = str(payload.get("hook_event_name") or os.environ.get("KIROCREW_HOOK_EVENT") or "")
+    low = raw.strip().lower()
+    if low in ("userpromptsubmit", "user_prompt_submit"):
+        return "prompt"
+    if low == "stop":
+        return "stop"
+    if low == "agentspawn":
+        return "spawn"
+    if low in ("pretooluse", "pre_tool_use"):
+        return "pretool"
+    if low in ("posttooluse", "post_tool_use"):
+        return "posttool"
+    return low
+
+
+def _session_key(payload: dict) -> str:
+    """Session identity for this turn.
+
+    KiroCrew passes ``parent_session_key`` on every fire from the chat runner.
+    ``KIROCREW_SESSION_KEY`` is the fallback for a hook fired from a context
+    that does not thread it (and for kiro-cli-native registration).
+    """
+    for key in ("parent_session_key", "session_key"):
+        val = payload.get(key)
+        if isinstance(val, str) and val:
+            return val
+    return os.environ.get("KIROCREW_SESSION_KEY", "")
+
+
+def handle_prompt(payload: dict) -> str:
+    """Spool the prompt and return the context block to inject."""
+    cfg = nmcore.load_config()
+    session = _session_key(payload)
+    prompt = str(payload.get("prompt") or os.environ.get("KIROCREW_HOOK_CONTEXT") or "")
+
+    # NOTE: the payload's "cwd" is os.getcwd() of the *gateway*, identical for
+    # every session, so it identifies nothing and is deliberately not recorded
+    # here. Folder identity comes from the dashboard (see remember_session_context).
+
+    why = nmcore.explain_scope(session)
+    scope = why["scope_id"]
+    opted_out = bool(scope) and nmcore.agent_opted_out(
+        session, str(payload.get("agent_role") or ""), cfg
+    )
+    quiet = not scope or opted_out
+
+    # An agent manager owns ~/.kiro/agents and re-renders those files on update, dropping our
+    # MCP entry. Repair it here: this hook already runs once per turn, and in the
+    # common case the check is one stat per config and no writes. A repair
+    # reaches the NEXT session — a session already running keeps the tool set it
+    # was given — so an agent-manager update mid-session costs that session its tools until
+    # it restarts. The repair is instance-wide, so it runs on EVERY turn, bound
+    # or not; only its log lines are gated, so a failure it cannot fix (a sandbox
+    # denying ~/.kiro/agents writes) surfaces on bound turns, not on every turn.
+    try:
+        from nmcore import wiring  # noqa: PLC0415 — only needed on this path
+
+        ctx = wiring.quiet_logs() if quiet else contextlib.nullcontext()
+        with ctx:
+            wiring.repair_agent_mcp(
+                Path(__file__).resolve().parent / "nm-kirocrew-mcp-shim", nmcore.data_dir()
+            )
+    except Exception:  # noqa: BLE001 — never let upkeep break a turn
+        pass
+
+    # Silent early exit. An unbound chat (never bound, or explicitly "none") is
+    # the default state, not an event: nothing is spooled, so nothing is
+    # captured at Stop, nothing is injected, and nothing is logged. The same
+    # holds for a non-NeptuneMemory agent when the app's nm_agents_only
+    # opt-out is on. Both checks are local file reads — no graph, no spawn.
+    if quiet:
+        return ""
+
+    # Spool before fetching context: if the graph call times out we still want
+    # the episode paired at Stop. The exclusion state travels with the spool so
+    # a mid-turn opt-IN cannot capture a turn whose prompt ran under a
+    # "not recorded" promise.
+    excluded_now = nmcore.capture_excluded(session, cfg)
+    nmcore.spool_prompt(session, prompt, scope, "", excluded=excluded_now,
+                        tools=bool(cfg.get("capture_tool_actions", False)))
+
+    # The scope's IDENTITY is injected whenever a chat is bound, separately from
+    # its CONTENT. Previously an empty context block suppressed the whole
+    # injection, so an agent in a correctly-bound chat could not say which scope
+    # it was writing to — true for any scope with no constraints yet, and for
+    # any transient graph failure. Identity is local knowledge and never needs
+    # the graph, so it should not fail with it.
+    where = "this chat" if why["source"] == "session" else f'folder "{why["detail"]}"'
+    lines = [
+        f"[NeptuneMemory · {scope}]",
+        f"Memory scope for this conversation: {scope} (set for {where}). "
+        f"Episodes are captured here, and @neptune-memory tools read and write within it.",
+    ]
+    # Private mode: context still flows IN, and the agent must know nothing
+    # flows OUT — otherwise it will truthfully-sounding claim "this is saved
+    # in memory" about a conversation that is deliberately not.
+    if not cfg.get("capture_enabled", True):
+        # App-wide capture off: same honesty rule as private mode — the agent
+        # must not claim the exchange is being saved.
+        lines[1] = (
+            f"Memory scope for this conversation: {scope} (set for {where}). "
+            "Automatic capture is turned OFF in the NeptuneMemory app settings: "
+            "nothing said here is recorded unless you explicitly write it with a "
+            "tool. Reads are unaffected; @neptune-memory tools and this injected "
+            "context work normally."
+        )
+    elif nmcore.is_private(session):
+        lines[1] = (
+            f"Memory scope for this conversation: {scope} (set for {where}). "
+            "This chat is PRIVATE: automatic capture is off — nothing said here "
+            "is recorded unless you explicitly write it with a tool. Reads are "
+            "unaffected; @neptune-memory tools and this injected context work "
+            "normally."
+        )
+    block, ctx_why = nmcore.read_context(scope, cfg)
+    if block:
+        lines.append(block)
+    out = "\n".join(lines)
+    # One line per turn, unconditionally. Success used to be silent on both
+    # halves, which made "nothing was captured" indistinguishable from "the hook
+    # never ran" — and left the app's Activity log with nothing to show for a
+    # healthy turn. ``ctx=`` names where the block came from: injected_chars
+    # alone cannot separate an empty scope from a swallowed timeout, and those
+    # two want opposite responses.
+    nmcore.log(
+        f"prompt: session={session or '-'} scope={scope or 'unbound'} "
+        f"source={why['source']} prompt_chars={len(prompt)} injected_chars={len(out)} "
+        f"ctx={ctx_why}"
+    )
+    return out
+
+
+def _refresh_context_after_turn(scope: str) -> None:
+    """Write-behind: refresh the scope's cached context block, off-path.
+
+    The prompt hook now READS the block from cache (nmcore.read_context), so the
+    fetch that keeps it warm belongs here — after the response, where its
+    ~0.5-0.9s costs the user nothing. Claimed first, so a burst of turns on one
+    scope refreshes once per window rather than once per turn.
+
+    Runs even when the capture did not land: cache freshness is not conditional
+    on the episode write succeeding, and a private chat — which reads context but
+    never captures — needs this path too. Never raises; a refresh failure leaves
+    the previous block in place and the next turn serves that.
+
+    BUDGET: this is the SECOND CLI call on the Stop path, and wiring's
+    ``_HOOK_TIMEOUT_SECS`` (45) is the outer bound on the whole process. Defaults
+    sum to 14s (capture 10 + context 4), and the schema maxima sum to 40s
+    (capture 30 + context 10), so the 45s outer bound survives any schema-legal
+    config. It runs LAST regardless: the episode is already written, and a
+    killed refresh costs only a stale cache entry the next turn re-fetches.
+    """
+    try:
+        if scope and nmcore.claim_refresh_window(scope):
+            nmcore.refresh_context(scope)
+    except Exception:  # noqa: BLE001 — upkeep must never fail a turn
+        pass
+
+
+def handle_tool(payload: dict, phase: str) -> str:
+    """Spool one tool call half for the Stop hook to attach to the episode.
+
+    Runs on every tool call, so it does the minimum: one spool read decides
+    whether this turn is being captured at all (see
+    ``nmcore.spool_tool_event``). Prints nothing: stdout from a PreToolUse
+    hook is read by KiroCrew as a hook decision.
+    """
+    session = _session_key(payload)
+    if not session:
+        return ""
+    data = payload.get("tool_input") if phase == "pre" else payload.get("tool_response")
+    nmcore.spool_tool_event(session, phase, str(payload.get("tool_name") or ""), data or {})
+    return ""
+
+
+def handle_stop(payload: dict) -> str:
+    """Pair the spooled prompt with the response and capture an episode."""
+    session = _session_key(payload)
+    response = str(payload.get("assistant_text") or "")
+    # Drain the tool spool first, on EVERY path: an early return below must not
+    # leave this turn's calls to be attached to the next turn's episode.
+    tool_stats: dict = {}
+    tool_events = nmcore.take_tool_events(session, tool_stats)
+    rec = nmcore.take_prompt(session)
+    # No spooled prompt means the prompt half exited early — the chat was
+    # unbound, or its agent is opted out — so this half is silent too. A
+    # mid-turn bind does not capture the turn: its prompt ran unbound.
+    # (An expired or unreadable spool reads the same way, and pairing half a
+    # turn was never capturable anyway.)
+    if not rec:
+        return ""
+    prompt = str(rec.get("prompt") or "")
+    # The scope the prompt was read against — a rebind mid-turn must not
+    # re-file this episode under a scope the agent never saw.
+    scope = str(rec.get("scope_id") or "")
+    if not scope:
+        return ""
+
+    if not prompt and not response:
+        nmcore.log(
+            f"stop: session={session or '-'} scope={scope or 'unbound'} "
+            "prompt_chars=0 response_chars=0 captured=no (nothing to pair)"
+        )
+        return ""
+    # Excluded when EITHER end of the turn says so, checked fresh at Stop and
+    # read from the spool for prompt time. Opt-out latches immediately (a
+    # mid-turn opt-out covers this turn); opt-IN does not (a prompt submitted
+    # under a "not recorded" promise stays unrecorded — the notice must never
+    # become retroactively false). The spool is consumed first either way, so
+    # a later rebind cannot pair this prompt with a future response.
+    why_now = nmcore.capture_exclusion_reason(session)
+    if rec.get("excluded") or why_now:
+        if why_now:
+            why = why_now
+        else:
+            why = "exclusion at prompt time (mid-turn opt-in does not re-capture)"
+        # An excluded record is a marker — the text was never spooled — so
+        # the honest length comes from prompt_chars, not len(prompt).
+        pchars = len(prompt) or int(rec.get("prompt_chars") or 0)
+        nmcore.log(
+            f"stop: session={session or '-'} scope={scope or 'none'} "
+            f"prompt_chars={pchars} response_chars={len(response)} "
+            f"captured=no (excluded by {why})"
+        )
+        _refresh_context_after_turn(scope)
+        return ""
+    # Tool capture latches OFF the same way exclusion does: on only when it was
+    # on at prompt time (rec["tools"], which also gated the spool) AND is still
+    # on now. A mid-turn switch-off drops the turn's tool events.
+    if not rec.get("tools") or not nmcore.load_config().get("capture_tool_actions", False):
+        tool_events = []
+        tool_stats = {}
+    dropped = int(tool_stats.get("dropped") or 0)
+    merged = int(tool_stats.get("merged") or 0)
+    ok = nmcore.capture_episode(
+        scope_id=scope,
+        prompt=prompt,
+        response=response,
+        session_key=session,
+        cwd=str(rec.get("cwd") or ""),
+        agent=str(payload.get("agent_role") or ""),
+        tool_events=tool_events,
+        tool_events_dropped=dropped,
+        tool_events_merged=merged,
+        end_reason="stop",
+    )
+    nmcore.log(
+        f"stop: session={session or '-'} scope={scope or 'unbound'} "
+        f"prompt_chars={len(prompt)} response_chars={len(response)} "
+        f"tool_events={len(tool_events)} dropped={dropped} merged={merged} "
+        f"captured={'yes' if ok else 'NO'}"
+    )
+    _refresh_context_after_turn(scope)
+    return ""
+
+
+def main() -> int:
+    try:
+        raw = sys.stdin.read()
+    except (OSError, ValueError):
+        raw = ""
+    try:
+        payload = json.loads(raw) if raw.strip() else {}
+        if not isinstance(payload, dict):
+            payload = {}
+    except (json.JSONDecodeError, ValueError):
+        payload = {}
+
+    event = _event_of(payload)
+    try:
+        # Both hook generations can fire for one event during a hook swap;
+        # handle each delivery once (see nmcore.claim_hook_event).
+        if event and not nmcore.claim_hook_event(event, raw):
+            nmcore.log(f"hook {event}: duplicate delivery ignored")
+            return 0
+        if event == "prompt":
+            out = handle_prompt(payload)
+        elif event == "stop":
+            out = handle_stop(payload)
+        elif event == "pretool":
+            out = handle_tool(payload, "pre")
+        elif event == "posttool":
+            out = handle_tool(payload, "post")
+        else:
+            out = ""
+    except Exception as exc:  # noqa: BLE001 — a memory hook must never fail a turn
+        nmcore.log(f"hook {event}: unhandled {type(exc).__name__}: {exc}")
+        out = ""
+
+    if out:
+        sys.stdout.write(out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

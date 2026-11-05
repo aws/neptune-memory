@@ -1,0 +1,11 @@
+# T144 fix-forward 2 hosted-install fixture: UV_WORKING_DIRECTORY in the job env
+name: uv-working-directory-job-env
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    env:
+      UV_WORKING_DIRECTORY: sub
+    steps:
+      - run: |
+          uv sync --frozen

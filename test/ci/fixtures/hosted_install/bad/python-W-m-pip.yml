@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: python -W ignore -m pip install
+name: python-W-m-pip
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python -W ignore -m pip install requests

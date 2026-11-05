@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: a braced variable as the command word
+name: var-command-braced
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          ${PIP} install requests

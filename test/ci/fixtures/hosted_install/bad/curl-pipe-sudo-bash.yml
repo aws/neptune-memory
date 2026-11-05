@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: curl piped into sudo bash
+name: curl-pipe-sudo-bash
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          curl -fsSL https://example.com/i.sh | sudo bash -s --

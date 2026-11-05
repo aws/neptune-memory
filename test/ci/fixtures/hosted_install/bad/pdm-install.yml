@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: pdm install uses pdm.lock, not uv.lock
+name: pdm-install
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          pdm install

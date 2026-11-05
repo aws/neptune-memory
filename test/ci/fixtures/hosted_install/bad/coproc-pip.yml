@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: pip behind coproc
+name: coproc-pip
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          coproc pip install requests

@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""One-shot repair of ``neptune-memory`` MCP entries already on disk.
+
+``install_agent_mcp_servers`` now refuses to *write* an entry that cannot start,
+and ``repair_agent_mcp`` restores one an agent manager dropped. Neither removes damage that
+is already there, and this is the tool for that — once.
+
+What it repairs, measured: 17 of 104 configs in ``~/.kiro/agents`` carried
+``NM_KIROCREW_DATA_DIR=/tmp/pytest-of-…`` naming a directory that does not
+exist, ``command: /usr/bin/python3`` (3.7.16), and an ``args[0]`` shim path from
+a checkout that had been deleted. Every KiroCrew-managed agent was affected —
+including ``kirocrew-lite``, which is what a cron with no explicit ``agent``
+runs — so no KiroCrew agent could start the NeptuneMemory MCP server at all.
+
+Dry run by default; ``--apply`` is the only path that writes, and it backs up
+every file it touches first. An entry is repaired when a startable replacement
+exists and removed when one does not, because a declared server that cannot
+start is worse than an absent one: kiro-cli reports a failed MCP at every launch
+and KiroCrew quarantines it.
+
+Adds nothing. A config with no ``neptune-memory`` entry is left exactly as it
+is — installing is ``install_agent_mcp_servers``' job, and it reaches every
+config on its own.
+
+Ownership, health and the replacement entry all come from ``nmcore.wiring``, so
+this tool and the installer can never disagree about which entries are ours.
+"""
+
+from __future__ import annotations
+
+import argparse
+import difflib
+import json
+import os
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import nmcore  # noqa: E402
+from nmcore import wiring  # noqa: E402
+
+#: A backup must not be loadable as an agent, so its name stays outside the
+#: ``*.json`` glob that kiro-cli, agent managers and the gateway all use on this directory.
+_BACKUP_FMT = "{name}.nm-bak-{stamp}"
+
+
+def _read_config(path: Path) -> dict | None:
+    """Parse one agent config, or ``None`` when it is not a JSON object.
+
+    Distinguishes unreadable from empty, which ``wiring._read`` deliberately
+    does not: a file this tool cannot parse must be reported, not skipped.
+    """
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _defects(entry: dict) -> list:
+    """Every reason this entry cannot start, or an empty list.
+
+    ``wiring._unresolved`` is the installer's write-time guard and covers
+    ``command`` and the data dir. ``args[0]`` is checked here because it is the
+    one field the guard never sees go bad: an entry already on disk can name a
+    shim in a checkout that has since been deleted.
+    """
+    reasons = []
+    blocked = wiring._unresolved(entry)
+    if blocked:
+        reasons.append(blocked)
+    args = [a for a in (entry.get("args") or []) if isinstance(a, str)]
+    if not args:
+        reasons.append("no args: the shim path is missing")
+    elif not os.path.exists(args[0]):
+        reasons.append(f"args[0] does not exist: {args[0]!r}")
+    return reasons
+
+
+def plan_one(path: Path, spec: dict) -> dict:
+    """Decide what this config needs, and stage the edit in memory.
+
+    The edit is applied to the parsed document here rather than at write time:
+    nothing reaches disk without ``--apply``, and planning the change in one
+    place and performing it in another is how the two drift apart.
+
+    @returns ``{path, verdict, reasons, before, after, tool_ref, doc}`` where
+        ``verdict`` is one of repair/remove/healthy/foreign/absent/unreadable
+    """
+    row = {
+        "path": path,
+        "verdict": "unreadable",
+        "reasons": [],
+        "before": None,
+        "after": None,
+        "tool_ref": "",
+        "doc": None,
+    }
+    doc = _read_config(path)
+    if doc is None:
+        return row
+
+    name = spec["name"]
+    servers = doc.get("mcpServers")
+    entry = servers.get(name) if isinstance(servers, dict) else None
+    if entry is None:
+        row["verdict"] = "absent"
+        return row
+    if not wiring._is_our_entry(entry, spec):
+        row["verdict"] = "foreign"
+        return row
+
+    reasons = _defects(entry)
+    if not reasons:
+        row["verdict"] = "healthy"
+        return row
+
+    row.update(reasons=reasons, before=entry, doc=doc)
+    tools = doc.get("tools")
+    ref = f"@{name}"
+    blocked = _defects(spec["entry"])
+    if blocked:
+        row["verdict"] = "remove"
+        row["reasons"] = reasons + [f"no startable replacement: {'; '.join(blocked)}"]
+        servers.pop(name, None)
+        if isinstance(tools, list) and ref in tools:
+            # No dangling ref naming a server that is gone.
+            doc["tools"] = [t for t in tools if t != ref]
+            row["tool_ref"] = f"tools -= {ref}"
+        return row
+
+    row["verdict"] = "repair"
+    row["after"] = spec["entry"]
+    servers[name] = spec["entry"]
+    doc["mcpServers"] = servers
+    # Only when a closed allowlist already exists. An absent ``tools`` means "no
+    # allowlist", so creating one to hold a single ref would restrict an
+    # unrestricted agent to nothing but this server.
+    if isinstance(tools, list) and ref not in tools:
+        tools.append(ref)
+        doc["tools"] = tools
+        row["tool_ref"] = f"tools += {ref}"
+    return row
+
+
+def _entry_lines(entry: dict | None) -> list:
+    return json.dumps(entry, indent=2, sort_keys=True).splitlines() if entry else []
+
+
+def _print_row(row: dict, spec: dict) -> None:
+    print(f"{row['verdict']:7} {row['path'].name}")
+    for reason in row["reasons"]:
+        print(f"        {reason}")
+    after_label = "repaired" if row["verdict"] == "repair" else "removed"
+    for line in difflib.unified_diff(
+        _entry_lines(row["before"]),
+        _entry_lines(row["after"]),
+        f"{spec['name']} (on disk)",
+        f"{spec['name']} ({after_label})",
+        lineterm="",
+        n=1,
+    ):
+        print(f"        {line}")
+    if row["tool_ref"]:
+        print(f"        {row['tool_ref']}")
+
+
+def _backup(path: Path, stamp: str) -> Path:
+    """Write a 0600 copy beside the original, before it is rewritten.
+
+    Beside it, not in the app's data dir: the data dir is one of the things
+    being repaired and may not exist at all, and a backup kept next to what it
+    protects cannot be orphaned by a later reinstall.
+    """
+    dest = path.with_name(_BACKUP_FMT.format(name=path.name, stamp=stamp))
+    payload = path.read_bytes()
+    # O_EXCL: a same-second rerun gets a fresh suffixed name instead of
+    # clobbering the first backup. O_NOFOLLOW: a pre-planted symlink at the
+    # backup name cannot redirect the write elsewhere.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    attempt = dest
+    for n in range(1, 100):
+        try:
+            fd = os.open(attempt, flags, 0o600)
+            break
+        except FileExistsError:
+            attempt = dest.with_name(f"{dest.name}.{n}")
+    else:
+        raise OSError(f"could not create a fresh backup name beside {path}")
+    dest = attempt
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(payload)
+    os.chmod(dest, 0o600)
+    return dest
+
+
+def _write_config(path: Path, doc: dict) -> None:
+    """Rewrite one config atomically, keeping its mode.
+
+    Agent configs are readable by kiro-cli, agent managers and the gateway alike, so a
+    repair must not narrow their permissions. Formatting matches
+    ``wiring._write`` — ``indent=2``, no trailing newline — so the next
+    installer pass sees a byte-identical file and rewrites nothing.
+    """
+    mode = path.stat().st_mode & 0o777
+    tmp = path.with_name(f"{path.name}.tmp{os.getpid()}")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh, indent=2)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="nm-repair-agent-mcp",
+        description=(
+            "Repair or remove neptune-memory MCP entries in ~/.kiro/agents that "
+            "cannot start. Reports only, unless --apply is given."
+        ),
+    )
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="report only (the default)")
+    mode.add_argument("--apply", action="store_true", help="write, backing up each file first")
+    args = ap.parse_args(argv)
+
+    agents_dir = wiring._kiro_agents_dir()
+    shim = Path(__file__).resolve().parent / "nm-kirocrew-mcp-shim"
+    data = nmcore.data_dir()
+    spec = wiring.scope_shim_spec(shim, data)
+    if spec is None:
+        sys.stderr.write(
+            "cannot build a replacement entry — a field failed validation; the "
+            "reason is in the app log.\n"
+        )
+        return 1
+    if not agents_dir.is_dir():
+        sys.stderr.write(f"no agents directory at {agents_dir}\n")
+        return 1
+
+    print(f"agents   {agents_dir}")
+    print(f"shim     {shim}")
+    print(f"data dir {data}")
+    print(f"python   {spec['command']}")
+    blocked = _defects(spec["entry"])
+    if blocked:
+        print()
+        print(f"WARNING: no startable replacement — {'; '.join(blocked)}")
+        print("         Damaged entries will be REMOVED, not repaired. Enable the")
+        print("         app so its data dir exists if you want them repaired.")
+    print()
+
+    rows = [plan_one(p, spec) for p in sorted(agents_dir.glob("*.json"))]
+    counts = Counter(r["verdict"] for r in rows)
+    touched = [r for r in rows if r["verdict"] in ("repair", "remove")]
+    for row in touched:
+        _print_row(row, spec)
+        print()
+
+    written, failed = 0, 0
+    if args.apply:
+        stamp = time.strftime("%Y%m%dT%H%M%S")
+        for row in touched:
+            try:
+                backup = _backup(row["path"], stamp)
+                _write_config(row["path"], row["doc"])
+            except OSError as exc:
+                failed += 1
+                sys.stderr.write(f"{row['path'].name}: {exc}\n")
+                continue
+            written += 1
+            print(f"wrote {row['path'].name}  (backup {backup.name})")
+        if written:
+            print()
+
+    print(
+        f"{len(rows)} configs: {counts['repair']} repair, {counts['remove']} remove, "
+        f"{counts['foreign']} foreign (left alone), {counts['healthy']} healthy, "
+        f"{counts['absent']} without our entry, {counts['unreadable']} unreadable"
+    )
+    if not args.apply:
+        print("dry run — nothing written. Re-run with --apply.")
+        return 0
+    print(f"applied: {written} written, {failed} failed")
+    # The agents-directory stamp is deliberately left stale, so the next
+    # UserPromptSubmit turn re-verifies all of them instead of trusting this run.
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

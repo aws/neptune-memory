@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: pipx run fetches an unpinned tool
+name: pipx-run
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          pipx run black .

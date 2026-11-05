@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: a string piped into bash
+name: pipe-bash
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo 'pip install foo' | bash

@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: uv export re-locks without --frozen/--locked
+name: uv-export-unfrozen
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv export -o req.txt

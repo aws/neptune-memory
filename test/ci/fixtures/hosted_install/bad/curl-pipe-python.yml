@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: curl piped into python
+name: curl-pipe-python
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          curl -sSL https://install.python-poetry.org | python3 -

@@ -1,0 +1,9 @@
+# T144 fix-forward 2 hosted-install fixture: conda env create
+name: conda-env-create
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          conda env create -f environment.yml

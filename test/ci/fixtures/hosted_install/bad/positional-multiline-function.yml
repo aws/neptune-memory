@@ -1,0 +1,12 @@
+# T139 hosted-install fixture: a multi-line wrapper function running "$@"
+name: positional-multiline-function
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          retry() {
+            "$@"
+          }
+          retry uv sync

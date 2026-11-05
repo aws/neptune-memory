@@ -1,0 +1,31 @@
+# allowlist fixture (fix round 4): every allowlisted trigger, the read-only
+# permission forms and the hosted runner labels
+name: p
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+permissions: read-all
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: none
+    steps:
+      - run: |
+          umask 022
+          echo a
+  b:
+    runs-on: ubuntu-22.04
+    permissions: {}
+    steps:
+      - run: |
+          umask 022
+          # a comment line
+          echo b \
+            c

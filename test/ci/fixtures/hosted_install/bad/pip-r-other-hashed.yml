@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: hashed pip install from a file other than the lock export
+name: pip-r-other-hashed
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python -m pip install --require-hashes --no-deps --only-binary :all: -r other.txt

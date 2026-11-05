@@ -1,0 +1,10 @@
+# T139 hosted-install fixture: uv sync --locked fails instead of re-resolving
+name: uv-sync-locked
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv sync --locked
+          uv run --frozen pytest -q

@@ -1,0 +1,12 @@
+# T144 hosted-install fixture: uv sync --frozen under a job default working-directory
+name: uv-sync-frozen-job-working-directory
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sub
+    steps:
+      - run: |
+          uv sync --frozen

@@ -1,0 +1,134 @@
+#!/bin/bash
+# tmux-window-resume: Resume a parked agent from workspace.json.
+#
+# Reads the resume_id from the workspace.json entry and delegates to
+# tmux-window-create with --resume-id to restore the conversation.
+# tmux-window-create handles window creation, positioning, workspace.json
+# update (clears parked fields), and kiro launch.
+#
+# Usage:
+#   tmux-window-resume LABEL [--after LABEL|TMUX_INDEX]
+#
+# Examples:
+#   tmux-window-resume GenMC
+#   tmux-window-resume FGAC --after DDL
+set -euo pipefail
+
+WORKSPACE="${NEPTUNE_MEMORY_WORKSPACE:-$HOME/.neptune-memory/workspace.json}"
+LOCKFILE="${WORKSPACE}.lock"
+SESSION="${TMUX_BELL_SESSION:-work}"
+
+# --- Parse args ---
+LABEL="" AFTER=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help)
+      echo "Usage: tmux-window-resume LABEL [--after LABEL|TMUX_INDEX]"
+      echo ""
+      echo "Resume a parked agent. Restores conversation via --resume-id."
+      echo "Position determined from workspace.json neighbors or --after."
+      exit 0
+      ;;
+    --after) [ $# -ge 2 ] || { echo "Error: --after requires a value" >&2; exit 1; }; AFTER="$2"; shift 2 ;;
+    *) [ -z "$LABEL" ] && LABEL="$1" || { echo "Error: unexpected argument '$1'" >&2; exit 1; }; shift ;;
+  esac
+done
+
+[ -z "$LABEL" ] && { echo "Usage: tmux-window-resume LABEL [--after LABEL|TMUX_INDEX]" >&2; exit 1; }
+
+# --- Validate workspace.json exists ---
+[ -f "$WORKSPACE" ] || { echo "Error: $WORKSPACE not found" >&2; exit 1; }
+
+# --- Read entry (under lock for consistency) ---
+exec 9>"$LOCKFILE"
+flock 9
+
+ENTRY_JSON=$(jq -r --arg l "$LABEL" '.windows[] | select(.label == $l)' "$WORKSPACE" 2>/dev/null)
+[ -z "$ENTRY_JSON" ] && { echo "Error: no workspace.json entry for '$LABEL'" >&2; exit 1; }
+
+IS_PARKED=$(echo "$ENTRY_JSON" | jq -r '.parked // false')
+[ "$IS_PARKED" != "true" ] && { echo "Error: '$LABEL' is not parked" >&2; exit 1; }
+
+RESUME_ID=$(echo "$ENTRY_JSON" | jq -r '.resume_id // empty')
+DIR=$(echo "$ENTRY_JSON" | jq -r '.directory // .dir // empty')
+GROUP=$(echo "$ENTRY_JSON" | jq -r '.group // "cold"')
+AGENT=$(echo "$ENTRY_JSON" | jq -r '.agent // "NeptuneMemory"')
+
+if [ -z "$RESUME_ID" ]; then
+  echo "Warning: no resume_id for '$LABEL' — will start a fresh session" >&2
+fi
+
+# --- Auto-resolve --after from workspace.json neighbors ---
+if [ -z "$AFTER" ]; then
+  AFTER=$(python3 - "$WORKSPACE" "$LABEL" "$SESSION" << 'PYEOF'
+import json, sys, subprocess
+
+ws_path, target_label, session = sys.argv[1:4]
+
+with open(ws_path) as f:
+    ws = json.load(f)
+
+# Get live tmux windows: name → index
+result = subprocess.run(
+    ["tmux", "list-windows", "-t", session, "-F", "#{window_name}\t#{window_index}"],
+    capture_output=True, text=True)
+live = {}
+for line in result.stdout.strip().split("\n"):
+    if "\t" in line:
+        parts = line.split("\t", 1)
+        live[parts[0]] = parts[1]
+
+# Find target in array
+target_idx = None
+for i, w in enumerate(ws["windows"]):
+    if w.get("label") == target_label:
+        target_idx = i
+        break
+
+if target_idx is None:
+    sys.exit(0)
+
+# Scan backwards for nearest live, non-parked window — return its LABEL (not index)
+for i in range(target_idx - 1, -1, -1):
+    candidate = ws["windows"][i].get("label", "")
+    if candidate in live and not ws["windows"][i].get("parked"):
+        print(candidate)
+        sys.exit(0)
+PYEOF
+  )
+fi
+
+flock -u 9
+
+# --- Check .worker-lock (headless dispatch may be running) ---
+RESOLVED_DIR="${DIR/#\~/$HOME}"
+if [ -d "$RESOLVED_DIR" ] && ! flock -n "$RESOLVED_DIR/.worker-lock" true 2>/dev/null; then
+  echo "Error: '$LABEL' has a headless task running — wait for it to finish or check .worker-lock" >&2
+  exit 1
+fi
+
+# --- Check staging dispatch (TLA+ precondition: agent_locked = NULL) ---
+source "$(dirname "${BASH_SOURCE[0]}")/lib-staging-check.sh"
+if _is_in_staging "$LABEL"; then
+  echo "Error: '$LABEL' is executing a staging dispatch (task $STAGING_TASK) — cannot resume." >&2
+  echo "  The agent is running in staging. Wait for the task to complete." >&2
+  exit 1
+fi
+
+# --- Delegate to tmux-window-create ---
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+CREATE_ARGS=(--label "$LABEL" --dir "$DIR" --group "$GROUP" --agent "$AGENT")
+
+if [ -n "$AFTER" ]; then
+  CREATE_ARGS+=(--after "$AFTER")
+fi
+
+if [ -n "$RESUME_ID" ]; then
+  CREATE_ARGS+=(--resume-id "$RESUME_ID")
+else
+  CREATE_ARGS+=(--start)
+fi
+
+"$SCRIPT_DIR/tmux-window-create" "${CREATE_ARGS[@]}"
+
+echo "Resumed $LABEL${RESUME_ID:+ (session=$RESUME_ID)}"

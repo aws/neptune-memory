@@ -1,0 +1,9 @@
+# T139 hosted-install fixture: uv tool install fetches an unpinned tool
+name: uv-tool-install
+on: push
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          uv tool install ruff

@@ -1,0 +1,102 @@
+#!/bin/bash
+# nm-session-list: List agent sessions with state.
+#
+# Cross-references workspace.json with live tmux windows to show:
+#   active  — entry not parked, tmux window exists
+#   parked  — entry has parked=true, no tmux window
+#   orphan  — entry not parked but no tmux window (crashed/killed)
+#
+# Read-only — no flock needed (workspace.json is atomically replaced).
+#
+# Usage:
+#   nm-session-list [--state STATE]
+#
+# Examples:
+#   nm-session-list
+#   nm-session-list --state parked
+set -euo pipefail
+
+SESSION="${TMUX_BELL_SESSION:-work}"
+WORKSPACE="${NEPTUNE_MEMORY_WORKSPACE:-$HOME/.neptune-memory/workspace.json}"
+
+# --- Parse args ---
+FILTER_STATE=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help)
+      echo "Usage: nm-session-list [--state STATE]"
+      echo ""
+      echo "States: active, parked, orphan"
+      exit 0
+      ;;
+    --state) [ $# -ge 2 ] || { echo "Error: --state requires a value" >&2; exit 1; }; FILTER_STATE="$2"; shift 2 ;;
+    *) echo "Unknown option: $1" >&2; exit 1 ;;
+  esac
+done
+
+[ -f "$WORKSPACE" ] || { echo "Error: $WORKSPACE not found" >&2; exit 1; }
+
+python3 - "$WORKSPACE" "$SESSION" "$FILTER_STATE" << 'PYEOF'
+import json, os, subprocess, sys
+
+ws_path, session, filter_state = sys.argv[1:4]
+
+with open(ws_path) as f:
+    ws = json.load(f)
+
+# Get live tmux windows: name → index
+result = subprocess.run(
+    ["tmux", "list-windows", "-t", session, "-F", "#{window_name}\t#{window_index}"],
+    capture_output=True, text=True)
+live = {}
+if result.returncode != 0:
+    print(f"WARNING: tmux session '{session}' not found — all non-parked entries will show as orphan",
+          file=sys.stderr)
+for line in result.stdout.strip().split("\n"):
+    if "\t" in line:
+        name, idx = line.split("\t", 1)
+        live[name] = idx
+
+# Skip non-agent commands
+skip_commands = {"emacs", "conductor", "claude"}
+
+rows = []
+for w in ws.get("windows", []):
+    label = w.get("label", "?")
+    cmd = w.get("command", "")
+    if cmd in skip_commands:
+        continue
+
+    parked = w.get("parked", False)
+    has_window = label in live
+
+    if parked:
+        state = "parked"
+    elif has_window:
+        state = "active"
+    else:
+        state = "orphan"
+
+    if filter_state and state != filter_state:
+        continue
+
+    idx = live.get(label, "-")
+    resume_id = w.get("resume_id", "")
+    resume_short = resume_id[:8] + "..." if resume_id else "-"
+    group = w.get("group", "")
+
+    rows.append((idx, label, state, resume_short, group))
+
+# Print
+print(f"{'IDX':>4}  {'LABEL':<18} {'STATE':<8} {'RESUME':<12} {'GROUP':<10}")
+print(f"{'---':>4}  {'-----':<18} {'-----':<8} {'------':<12} {'-----':<10}")
+
+for idx, label, state, resume_short, group in rows:
+    print(f"{idx:>4}  {label:<18} {state:<8} {resume_short:<12} {group:<10}")
+
+# Summary
+active_count = sum(1 for r in rows if r[2] == "active")
+parked_count = sum(1 for r in rows if r[2] == "parked")
+orphan_count = sum(1 for r in rows if r[2] == "orphan")
+print(f"\n{active_count} active, {parked_count} parked, {orphan_count} orphan")
+PYEOF
