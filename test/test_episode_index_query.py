@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for lexical-arm correctness: query parsing, scope_id form, hit size.
 
 Three defects made the Tantivy arm silently useless for most real traffic:

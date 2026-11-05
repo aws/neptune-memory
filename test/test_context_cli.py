@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for bin/neptune-memory-context — stateless context block CLI.
 
 Validation paths run the CLI as a subprocess (its real interface).

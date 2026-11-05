@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # @steered SNARE-1 2026-09-23
 """NeptuneMemory graph infrastructure — Neptune client, JSON-LD core,
 content safety, S3 tiering, embeddings, provenance.

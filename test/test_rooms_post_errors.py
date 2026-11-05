@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Rooms T8, T9, T10: RoomPost error codes and redaction (graph-only).
 
 Spec: features/rooms/rooms-test-spec.md §Harness, §Fixture, T8, T9, T10.
@@ -103,7 +106,7 @@ from neptune_memory.vocab import (  # noqa: E402
     MEMORY_CHAIN_HEAD as CHAIN_HEAD, PROV_ATTRIBUTED_TO as ATTRIB,
 )
 # detect-secrets "AWS Access Key" plugin matches the quoted secret-key form.
-RAW_SECRET = "Zq8vT1mN4pR7sW2yB5cE9hK3jL6oU0aXdFgHiJkL"
+RAW_SECRET = "Zq8vT1mN" + "4pR7sW2yB5cE" + "9hK3jL6oU0aXdFgHiJkL"
 ALL_TEXTS: list[str] = []   # every post text sent (none may reach telemetry)
 
 

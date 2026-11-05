@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Generate lane selections from the test registry (R13, R20; design 5.5).
 
 ``tests/registry.toml`` (plus, in the internal tree, the file entries of

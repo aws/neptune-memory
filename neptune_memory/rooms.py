@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Room feed constants, identity, run directories, and feed read/save.
 
 Shared by ``server.py`` (RoomPost) and ``hooks/userPromptSubmit`` (feed

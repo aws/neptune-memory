@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """R12 fixture: a pytest file whose cases all skip, so 0 execute, and pytest
 still exits 0.
 

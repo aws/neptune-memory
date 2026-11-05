@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Phase 11: Replay — Idempotency and Error Recovery tests."""
 import importlib.util, json, os, sys, tempfile
 from pathlib import Path

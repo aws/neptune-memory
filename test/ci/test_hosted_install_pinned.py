@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The hosted workflows install only hashed, pinned packages (wave-3 follow-up
 F2; T137).
 

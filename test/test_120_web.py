@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Integration tests for neptune_memory.web — faceted linked data browser.
 
 Requires a local Neptune Analytics container. Tests MUST NOT run against

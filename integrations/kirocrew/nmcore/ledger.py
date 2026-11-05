@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Install inventory: everything this app wrote outside its own directory.
 
 Nothing in KiroCrew records that. ``deregister_app`` removes exactly four

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """T-SESS-09: bare CLI session convergence (2d), kiro-cli V2, graph sidecar.
 
 Entry file: the cases live in test/_sess_integration.py. Needs the Neptune

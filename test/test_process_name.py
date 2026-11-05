@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Test that various process-name faking mechanisms work in tmux.
 
 Verifies which approaches make tmux report a custom pane_current_command.

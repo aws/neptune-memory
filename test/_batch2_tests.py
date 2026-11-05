@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Phase 6 integration tests (batch 2): 6.4 ScopeAddMember, 6.5 error, 6.6 DecisionCreate, 6.7 ProcedureCreate."""
 import json, os, sys, tempfile
 from pathlib import Path

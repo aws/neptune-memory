@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The launchd-side StartLimitBurst analogue for the episode-index daemon.
 
 Review finding B: KeepAlive/SuccessfulExit=false has no

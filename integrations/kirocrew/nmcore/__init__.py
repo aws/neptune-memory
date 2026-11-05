@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """NeptuneMemory ⇄ KiroCrew shared core.
 
 Pure stdlib. Imported by three separate processes that must agree exactly:

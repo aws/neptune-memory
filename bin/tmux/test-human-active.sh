@@ -1,4 +1,7 @@
 #!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # test-human-active.sh — Integration tests for human-active heat reset state model.
 #
 # Tests the full color state machine in a real tmux session:

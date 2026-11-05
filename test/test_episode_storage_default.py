@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Test that NEPTUNE_MEMORY_EPISODE_STORAGE defaults to 'local'.
 
 Privacy constraint: people's conversations must not go to a remote graph

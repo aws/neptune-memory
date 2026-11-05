@@ -1,4 +1,7 @@
 #!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # test-heat.sh — Test heat tracking in isolation (no tmux needed)
 set -uo pipefail
 

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # test-graph-guard.sh — sourced by run-tests-safe.sh and the tmux test-*.sh files.
 # tmux tests may reach only the LOCAL Neptune test container.
 # Each test file checks this itself, not only the runner.

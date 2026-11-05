@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The hosted check scripts under ``.github/scripts/`` (T55; design 5.2, 5.3,
 5.5, 5.8, 7.7; R3, R9, R27; threats T23, T27).
 

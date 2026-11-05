@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """test_endpoint_cache.py — cross-process cache for the discovered graph endpoint.
 
 Proves the cache that removes ~294ms of ``get_graph`` from every short-lived

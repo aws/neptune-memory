@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Integration test — Claude Code: install the Claude Code target, run `claude -p`,
 verify the hooks, the MCP tool call and the agent name.
 

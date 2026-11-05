@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for bin/setup kiro-cli built-in memory handling (fake kiro-cli).
 
 config.yaml kiro.disable_builtin_memory (default true) makes setup set

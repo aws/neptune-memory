@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """nm-run-state: write a launcher-owned file in {dir}/neptune-memory-state/.
 
 The one writer for run-directory state that launchers hand to the agent

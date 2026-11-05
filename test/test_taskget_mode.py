@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Unit tests for TaskGet mode parameter (full/brief/status).
 
 Verifies that each mode returns the correct fields and nothing more.

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """No AWS account id in a public file (wave-6 1c review L9).
 
 A 12-digit account id names an internal deployment (the Fargate CI

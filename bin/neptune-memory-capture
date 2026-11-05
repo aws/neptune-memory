@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """NeptuneMemory capture CLI — stateless episode capture for host integrations.
 
 Reads ONE episode document (JSON) from stdin and writes an Episode through the

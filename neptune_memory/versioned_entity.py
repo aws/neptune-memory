@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Shared versioning engine for Procedure, Resource (and future Constraint, Decision).
 
 Implements the CAS version-swap pattern once, driven by the TLA+ formal

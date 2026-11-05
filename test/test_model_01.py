@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """T-MODEL-01: the formal models pass TLC and their mutants fail.
 
 features/unified-session-identity-tests.md T-MODEL-01. Driven by

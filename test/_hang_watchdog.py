@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Per-test hang watchdog: a stuck test fails fast with every stack dumped.
 
 Why: package-build dry runs of NeptuneMemory have stalled for hours with no output.

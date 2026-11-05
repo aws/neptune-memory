@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Batch 1: Missing unit tests for Phases 1-5."""
 import gzip, json, os, sys, tempfile, threading
 from pathlib import Path

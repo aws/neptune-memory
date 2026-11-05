@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Local episode storage and search.
 
 Episodes record full conversation turns (human_input + agent_response)

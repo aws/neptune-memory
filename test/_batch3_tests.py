@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Phase 7 prepare tests (batch 3): 7.2, 7.5, 7.6, 7.7, 7.8, 7.9, 7.10."""
 import gzip, importlib.util, json, os, sys, tempfile
 from io import StringIO

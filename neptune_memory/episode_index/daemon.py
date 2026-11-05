@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Episode index daemon — Starlette HTTP server for BM25 episode search.
 
 Durability contract:

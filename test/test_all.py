@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Run all NeptuneMemory test suites.
 
 Tests MUST run against a local Neptune Analytics container. There is no

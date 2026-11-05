@@ -1,4 +1,7 @@
 #!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # test-lifecycle.sh — Test agent lifecycle scripts (checkpoint, stop, start, restore)
 set -uo pipefail
 

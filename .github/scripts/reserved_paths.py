@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Hosted ``reserved-paths``: a PR may not add a file at a path the internal
 edition reserves (design 5.2, 5.5, 7.7; R4, R27; threat T27).
 

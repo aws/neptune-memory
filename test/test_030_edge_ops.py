@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Edge operations tests — _store_edge, _remove_edge, GraphError, _resolve_id.
 
 Design: features/edge-operations-design.md

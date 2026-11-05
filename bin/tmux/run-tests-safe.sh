@@ -1,4 +1,7 @@
 #!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # run-tests-safe.sh — Run tmux tests on an isolated server.
 # Guarantees the real "work" session is unreachable.
 #

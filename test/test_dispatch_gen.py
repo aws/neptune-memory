@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Generation-tagged dispatch queue (memory:dispatch_gen).
 
 Every Submit queues pending/<iri>.g<n+1> and then bumps memory:dispatch_gen;

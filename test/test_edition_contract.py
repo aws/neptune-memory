@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Edition seam contract tests (R22, R2).
 
 The public build loads no companion and uses the public ``Default*``

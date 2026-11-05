@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for tooltrap staging in hooks/stop — storage mode gate + attribution.
 
 Uses the same importlib pattern as test_stop_hook_storage_mode.py.

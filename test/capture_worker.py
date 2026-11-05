@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Capture worker for ARG_MAX integration test.
 
 Receives the prompt as the last CLI arg. Writes prompt info and task info

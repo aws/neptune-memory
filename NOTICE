@@ -1,0 +1,12 @@
+NeptuneMemory
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product depends on the following third-party software, which is
+distributed under its own license terms:
+
+certifi, MPL-2.0 (Mozilla Public License 2.0)
+  https://github.com/certifi/python-certifi
+  NeptuneMemory uses certifi unmodified as an installed dependency. Its
+  source code is available at the URL above.

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Isolation for every test in this suite — ``HOME`` included.
 
 A convention did not hold. ``test_kirocrew_app.py``'s ``_run`` helper handed a

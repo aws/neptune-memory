@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Live agent dispatch — tmux paste + graph poll.
 
 Extracted from bin/worker-loop to make the dispatch helpers importable

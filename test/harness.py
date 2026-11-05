@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Shared test harness for NeptuneMemory.
 
 Provides: server import, clear/preamble, test decorator, namespace constants.

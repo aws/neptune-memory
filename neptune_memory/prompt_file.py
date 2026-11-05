@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The prompt hand-off between hooks/userPromptSubmit and hooks/stop.
 
 userPromptSubmit saves a turn's prompt in

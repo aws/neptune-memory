@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Build-fleet test selection, derived from test_all.py.
 
 The package build runs on a fleet with no Neptune container, kiro-cli,

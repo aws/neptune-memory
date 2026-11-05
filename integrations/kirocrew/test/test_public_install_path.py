@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """T38: the KiroCrew app's public install path, run for real in a throwaway home.
 
 Fresh install and Update credentials on the PUBLIC edition, on a host with no

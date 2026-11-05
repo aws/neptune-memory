@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The tool spool never carries one turn's calls into another turn.
 
 the tool spool is append-only and was only cleared at

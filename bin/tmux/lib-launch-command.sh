@@ -1,4 +1,7 @@
 #!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # lib-launch-command.sh: shared launch-command builder for tmux fleet paths.
 # SOURCED LIBRARY — do not execute directly. Caller MUST set -euo pipefail.
 # No set flags here (they would leak into the caller). Sourced by

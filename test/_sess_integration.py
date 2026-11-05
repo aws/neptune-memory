@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """USI session-identity integration gates T-SESS-11..14 (design Layers 1, 2a, 3b).
 
   T-SESS-11  Interactive convergence with the MCP server env stripped (F8)

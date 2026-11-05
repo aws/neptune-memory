@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Telemetry epic F5: hook timing and hook_event names.
 
 - tooltrap normalizes hook_event through a table (PreToolUse -> preToolUse).

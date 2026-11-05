@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """T-SESS-13: every launch path satisfies the contract (unit level).
 T-UNIT-01: build_launch_command TEMPLATE AGENT RESUME_ID MODEL carries no
 session (v10.1: the run dir's session-id file is the one copy).

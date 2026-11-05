@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Per-file count gate (R13, R12; design 5.5 and 7.4).
 
 Compares each registered file's executed count in a run with its

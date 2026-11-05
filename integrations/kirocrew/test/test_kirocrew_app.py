@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for the NeptuneMemory ⇄ KiroCrew integration.
 
 Covers the seams that broke during the live bring-up, because each of those

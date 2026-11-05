@@ -1,4 +1,7 @@
 #!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # test-pane-idle.sh — lib-pane-idle.sh: when is an agent pane idle?
 # Fixtures are the screen shapes recorded live on kiro-cli 2.27.1–2.31.0 TUIs
 # (bellfire live-fire). Pure text tests: no tmux needed.

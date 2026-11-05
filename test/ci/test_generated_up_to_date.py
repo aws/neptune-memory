@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The generated-up-to-date check, split by tree (R13, R27; design 5.5).
 
 tests/check_generated.py runs every generator whose inputs the tree under test

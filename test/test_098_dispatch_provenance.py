@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Worker dispatch provenance tests.
 
 Tests the memory:dispatchedBy edge written by Submit() — dispatch audit trail.

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Test for the GraphSearch scope_id list/keyword path fix.
 
 Bug: The list path applied LIMIT to Cypher before scope post-filtering.

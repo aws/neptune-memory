@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Guard for the StagingPoolId_v1 TLC VIEW.
 
 ViewId projects out resume, cperm and leng (the session-file rule removed env_s/cfg_s;

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Integration test — kiro-cli: launch kiro-cli, verify hooks + MCP tool call.
 
 ONE kiro-cli launch verifies:

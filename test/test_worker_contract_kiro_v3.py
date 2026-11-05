@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Anonymous-worker contract for the 'kiro-v3' backend (see test/worker_contract.py).
 
 PARKED: not in the required suite until V3 workers pass;

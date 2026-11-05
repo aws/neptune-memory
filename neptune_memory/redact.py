@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Line redaction for worker logs (output.log) — no heavy imports.
 
 Used by bin/worker-loop (every byte a worker backend writes to output.log

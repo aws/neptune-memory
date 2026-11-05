@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """SteeringFeedback tool tests — per MCA Epoch 1 design §10.
 
 Unit tests (1–7): signal validation, reason enforcement, annotation creation.

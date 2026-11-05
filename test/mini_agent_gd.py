@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Mini agent for game day live dispatch tests.
 
 Simulates kiro-cli: sits at a prompt, reads pasted instruction,

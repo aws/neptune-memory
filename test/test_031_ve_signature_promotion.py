@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """VE signature / absent-status silent promotion.
 
 Covers the previously-UNTESTED surface: versioning a node whose memory:status

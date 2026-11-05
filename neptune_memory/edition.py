@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Build edition of this NeptuneMemory tree.
 
 ``EDITION`` is a build-time constant, never a runtime switch (R22b). The

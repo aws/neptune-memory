@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tantivy index schema for the episode index.
 
 Defines the field layout used by the episode search daemon.

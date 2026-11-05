@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Unified session identity: the single resolver and writer (USI design v10.1).
 
 Design: features/unified-session-identity.md (Layer 1, 1b, Layout).

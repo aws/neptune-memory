@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The current kiro-cli V3 turn's assistant text, from kiro's session log.
 
 V3's Stop hook payload has no ``assistant_response``. kiro

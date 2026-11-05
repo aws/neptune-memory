@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """An in-gateway reload must run the NEW nmcore, with no gateway restart.
 
 KiroCrew reloads an app in-process (enable, reinstall, trust grant): it tears

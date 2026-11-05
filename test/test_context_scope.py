@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for memory:contextScope edge and scope-walk inheritance through run scopes.
 
 Verifies that _resolve_walk_scopes follows memory:contextScope when walking "up"

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Unit tests for the cron uploader (bin/telemetry-upload).
 
 Tests T-CRON-001 through T-CRON-006 from the telemetry test specification.

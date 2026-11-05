@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for MCACriticProc (resources/procedures/mca/MCACriticProc.md) — P+F+I three-condition architecture.
 
 Tests T1.1–T1.10 from mca-epoch2-test-spec.md, Unit 1.

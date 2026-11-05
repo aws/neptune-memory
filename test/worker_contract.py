@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Anonymous-worker backend contract — one suite, run once per backend.
 
 Every anonymous worker backend (kiro-cli V2 engine, kiro-cli V3 engine,

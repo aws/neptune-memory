@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for neptune_memory.config — local config.yaml management.
 
 Policy (see the module docstring): absent file / section / key -> default;

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Design G8: parked named dispatch passes the kiro-cli engine explicitly.
 
 The engine comes from config.yaml ``supervisor.named_agent_engine`` (v2|v3,

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """NeptuneMemory script-hook entrypoint for KiroCrew.
 
 One executable serves both halves of a turn; it dispatches on the

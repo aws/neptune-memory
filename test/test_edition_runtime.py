@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The edition travels with the tree that actually runs (R22, T111).
 
 T32 stamps ``EDITION`` into the built wheel, but no runtime path imports the

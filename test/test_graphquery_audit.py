@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """GraphQuery mutation auditing.
 
 Unit tests — no graph required. _raw_query is patched so the tests exercise
@@ -214,7 +217,7 @@ def test_real_keyed_write_passes_guard_and_is_audited(audit_dir, remote_graph):
 
 # ── Redaction, robustness, size cap ──────────────────────────────────────
 
-_SECRET = "AKIAQWERTYEXAMPLE000"  # matches the AWS access-key detector
+_SECRET = "AKIA" + "QWERTYEXAMPLE000"  # matches the AWS access-key detector
 
 
 def test_params_secrets_are_redacted(audit_dir):

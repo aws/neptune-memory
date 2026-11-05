@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Workspace trust: unit tests (features/v3-workspace-trust-tests.md TR-U01..U20).
 
 Design: features/v3-workspace-trust.md. The writer under test is

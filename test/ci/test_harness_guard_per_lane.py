@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """R17 / T35: the local-endpoint guard is proven in every test lane.
 
 Each lane (the pytest/script harness, test/test_all.py, the Fargate

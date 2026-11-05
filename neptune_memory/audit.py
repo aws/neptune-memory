@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Local audit log and episode storage for recovery.
 
 Audit: records all graph-mutating MCP tool calls to local JSONL.

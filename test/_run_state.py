@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Test helper: write a run dir's scope-id with the production writer.
 
 bin/tmux/nm-run-state is the one writer for neptune-memory-state/ (it is a

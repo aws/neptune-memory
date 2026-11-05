@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Start budget for the episode-index daemon under launchd.
 
 systemd bounds a crash loop with ``StartLimitBurst``/``StartLimitInterval``:

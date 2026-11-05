@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """R12: the shared execution-proof checks fail a test file that ran nothing.
 
 An exit code of 0 used to be enough for a file to PASS, so three kinds of

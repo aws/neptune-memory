@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for MCA injection in the start hook — _mca_inject multi-Resource handling.
 
 Tests verify (T3.1–T3.9 from mca-epoch2-test-spec.md):

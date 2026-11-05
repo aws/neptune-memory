@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Critic outcome contract (neptune_memory.mca.parse_critic_outcome) and its
 telemetry in the prompt hook (steering._report_critic_outcome)."""
 import json

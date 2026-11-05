@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Integration tests for named worker dispatch in worker-loop.
 
 These tests exercise the full named-worker path: TaskCreate with

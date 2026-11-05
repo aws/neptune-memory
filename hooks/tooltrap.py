@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """NeptuneMemory tool-call capture hook (tooltrap).
 
 Logs every tool call to a per-agent JSONL file. Always exits 0 (allow).

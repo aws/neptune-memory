@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """T-PROV-06: attribution walk from structure only (local container).
 
 Design 3c "Attribution is per task" (decision rows 22, 24);

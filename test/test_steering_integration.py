@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Integration tests for steering.py against a real Neptune Analytics container.
 
 Tests the FULL steering pipeline end-to-end: real Bedrock Titan embeddings,

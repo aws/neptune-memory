@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """USI v10.1 unit tests T-UNIT-19 / T-UNIT-20: the session id
 has exactly ONE channel, {cwd}/neptune-memory-state/session-id, written only
 by bin/tmux/nm-run-state.

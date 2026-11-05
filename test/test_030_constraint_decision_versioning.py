@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Wiring tests for ConstraintUpdate and DecisionUpdate versioning.
 
 Verifies the MCP-level tools correctly delegate to the shared

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """ProcedureRun schema & graph validation tests — NO Bedrock, NO supervisor.
 
 PR06-PR07, PR11-PR12, PR14-PR17: scope correctness, Cypher syntax, idempotency,

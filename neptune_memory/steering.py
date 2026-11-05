@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Self-steering rules — vector-matched prompt injection.
 
 Matches user prompts against Resource[steering] triggers in the graph.

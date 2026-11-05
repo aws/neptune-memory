@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """USI M2: the already_claimed relaunch fails closed.
 
 Crash recovery (Claim committed, supervisor died before the rename) relaunches

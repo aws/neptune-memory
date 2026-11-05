@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tier-2 detection, the adapter → server map, and the stdio probe.
 
 The catalog is closed, so the only way a user brings a server of their own is

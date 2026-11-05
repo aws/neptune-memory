@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Integration tests for the _telemetry decorator and GraphSearch-specific telemetry.
 
 Tests T-DEC-001 through T-DEC-008 (decorator) and T-GS-001 through T-GS-003

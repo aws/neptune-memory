@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """bin/worker-install renders a cron line with no supervisor settings.
 
 worker-supervisor reads max_workers / worker_agent / worker_options /

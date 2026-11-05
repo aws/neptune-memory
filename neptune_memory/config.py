@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """NeptuneMemory local configuration (~/.neptune-memory/config.yaml).
 
 Created by bin/setup with defaults. Existing values are never overwritten.

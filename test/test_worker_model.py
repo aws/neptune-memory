@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Unit tests for per-task model selection (memory:model → kiro-cli --model).
 
 Pure unit tests — no graph container. worker-loop can't be imported as a

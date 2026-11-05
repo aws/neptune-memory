@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The end-to-end run, executed against an isolated ``KIROCREW_HOME``.
 
 Everything else in this suite tests the app's code. This file runs the

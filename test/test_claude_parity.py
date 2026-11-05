@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The Claude Code target is rendered from what install() writes for kiro.
 
 These tests run the real install() and install_claude() against a temp HOME

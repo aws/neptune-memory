@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Community file checks: SECURITY.md, CODE_OF_CONDUCT.md, the PR template
 and the issue templates.
 

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for the harness parity comparator tests/harness_parity.py (R11, R20, R27; design 7.6).
 
 Parity is per tree. Side 1 is the GitHub tree (H, trusted and nightly

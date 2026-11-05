@@ -1,4 +1,7 @@
 #!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # test-template.sh — Test --template and --param flags for tmux-window-create
 #
 # Uses a test fixture template in a temp directory. Requires tmux session "work".

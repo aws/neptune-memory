@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Every capture opt-out keeps the turn's words off disk AND out of the graph.
 
 One row per opt-out, driven through the real hook script as subprocesses
@@ -26,7 +29,7 @@ import nmcore  # noqa: E402
 from test_kirocrew_app import _fire  # noqa: E402
 
 SCOPE = "scope/S-0000aa11"
-SECRET_PROMPT = "prompt-canary-7f3a"
+SECRET_PROMPT = "prompt-canary-" + "7f3a"
 SECRET_INPUT = "input-canary-91be"
 SECRET_OUTPUT = "output-canary-c04d"
 

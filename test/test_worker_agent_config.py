@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Anonymous workers use the supervisor's own agent config.
 
 From 09-30 to 10-06 every anonymous worker loaded the GLOBAL

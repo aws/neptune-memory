@@ -1,4 +1,7 @@
 #!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # test-agent-iri.sh — every tmux-window-create registers the agent.
 #
 # Real graph only: runs against the local Neptune test container that

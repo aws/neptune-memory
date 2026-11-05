@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Code identity of the running NeptuneMemory install.
 
 ``ServerVersion`` reports a version and a *source identity*, so anyone can

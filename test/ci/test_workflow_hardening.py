@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Workflow hardening baseline: token scope, pins, injection and hosted-job
 hygiene.
 

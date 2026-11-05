@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Rooms feed — rooms ignore episode storage (T20) and a graph outage (T21).
 
 Room posts are always in the graph and the feed always reads the room's

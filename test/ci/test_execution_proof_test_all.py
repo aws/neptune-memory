@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """R12: test_all.py must fail a suite that ran nothing.
 
 test_all.py used to mark a suite PASS whenever its child exited 0

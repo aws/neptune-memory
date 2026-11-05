@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Closed-world validator for NeptuneMemory graphs.
 
 Enumerates all node labels, edge types, and properties in the graph and

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Integration tests for GraphSearch max_text_length parameter.
 
 Exercises the full GraphSearch tool (not just _merge_results) to verify

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for EpisodeCreate NEPTUNE_MEMORY_EPISODE_STORAGE mode gating."""
 import os
 from unittest.mock import patch, MagicMock

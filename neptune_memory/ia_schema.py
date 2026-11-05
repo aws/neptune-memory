@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Closed-world IA schema for JSON-LD validation.
 
 Types with entries in _PROPS have property constraints enforced when

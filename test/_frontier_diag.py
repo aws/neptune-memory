@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Failure context for _expand_frontier tests (EF10 flake).
 
 When a frontier assertion fails, the bare "got []" cannot tell a stale read

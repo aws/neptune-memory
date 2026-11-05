@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for the ``nm_agents_only`` opt-out.
 
 With the setting on, an agent that is not ``NeptuneMemory*`` gets no

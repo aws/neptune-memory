@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Integration test — kiro-cli live dispatch: real kiro-cli agent in tmux.
 
 Tests the full dispatch path with a real kiro-cli process:

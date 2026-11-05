@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """nmcore.edition: the app tree's EditionContext (edition hooks v4, E1).
 
 Each case runs in a fresh interpreter, because the loader's whole point is

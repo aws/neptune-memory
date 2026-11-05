@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """End-to-end telemetry epic checks against a local container.
 
 Container-gated harness suite (style of test_0xx): harness.py refuses to run

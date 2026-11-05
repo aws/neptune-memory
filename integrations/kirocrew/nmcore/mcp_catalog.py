@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The optional-MCP catalog: which servers a project may be wired to.
 
 No side effects on import. The records come from the edition of the tree this

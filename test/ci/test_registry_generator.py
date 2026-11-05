@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Hosted-mode tests of the registry generator tests/registry_gen.py (R13, R20).
 
 The public tree generates the GitHub unit-h matrix and the trusted-lane shard

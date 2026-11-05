@@ -1,4 +1,7 @@
 #!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # tmux-window-create: Create a workspace window with durable identity.
 #
 # All mutations (workspace.json write, with the entry's session_id, + tmux

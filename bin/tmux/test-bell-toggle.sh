@@ -1,4 +1,7 @@
 #!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # test-bell-toggle.sh — Tests for tmux-bell-toggle (F-key ack/unack)
 set -uo pipefail
 

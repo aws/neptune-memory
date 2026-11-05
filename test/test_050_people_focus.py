@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """People, Focus & Agent Delegation tests.
 
 Scenario: Bob and Alice build a payment service across 3 projects.

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Read and check the test registry ``tests/registry.toml`` (R13, R12).
 
 The registry lists every test file in the tree once, with its lane, the shard

@@ -1,4 +1,7 @@
 #!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # test-park.sh — Test tmux-window-park, tmux-window-resume, and named worker lifecycle
 set -uo pipefail
 

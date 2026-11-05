@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """USI v10 Phase-1 unit gaps: T-UNIT-03, T-UNIT-10, T-UNIT-11, T-UNIT-12.
 
 Spec: features/unified-session-identity-tests.md. Design sections: 2b, 4e, 4f,

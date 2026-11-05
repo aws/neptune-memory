@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Stub edition companion implementing every EditionContext method.
 
 It exists for the conformance suite in ``test_contract_suite.py``: each

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """every hooks/stop early return names itself in telemetry.
 
 T-SESS-14a's stop hook ran 108 ms and wrote no Episode; the early returns

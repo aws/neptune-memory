@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Fake kiro-cli for tests — shows as 'kiro-cli' in tmux pane_current_command.
 
 tmux reads pane_current_command from /proc/{pid}/comm (Linux) or the

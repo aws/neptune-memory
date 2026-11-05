@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """bin/setup kiro-cli memory handling against the REAL kiro-cli binary.
 
 The unit suite (test_bin_setup_kiro_memory.py) fakes kiro-cli. This suite

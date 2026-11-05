@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Load ``nmcore`` fresh once per in-gateway app load.
 
 Why this module exists: KiroCrew reloads an app without a gateway restart —

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Derived trusted-lane task role per shard (R11, R15; design 5.5, threat T13).
 
 The registry carries today's shard flags as columns; the generator derives

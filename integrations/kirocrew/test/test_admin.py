@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for the maintenance pipeline.
 
 Every case here runs with the PUBLIC host tooling (``public_tooling``: the

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The MCP shim satisfies the USI launcher contract without a shared session.
 
 On USI mainline the server refuses to start unless

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """bin/setup layers edition notes onto the role prompts (edition hooks v4, E4).
 
 A role whose prompt comes from ``resources/prompts/<doc>.md`` names that doc

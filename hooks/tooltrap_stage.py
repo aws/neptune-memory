@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tooltrap S3 staging — upload tool call events as Resources linked to Episodes.
 
 Called from the stop hook after episode creation. Reads the tooltrap JSONL

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Harness parity over per-case count reports (R11, R20, R27; design 7.6).
 
 Open question for the T67/T72 producers and the owners (wave 4 review H1):

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Storage mode test matrix: local-only, graph-only, both.
 
 Tests that each component (EpisodeCreate, hooks/stop, GraphSearch) correctly

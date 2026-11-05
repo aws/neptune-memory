@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Batch 8: Path structure and episode tests.
 
 Covers: _safe_component, _cwd_slug, _resolve_dir dimensions (user, host, date),

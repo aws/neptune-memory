@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """PR20: GraphSearch from run scope with scope_walk=up finds feature-scope entities.
 
 One test, one Fargate shard. Requires supervisor.

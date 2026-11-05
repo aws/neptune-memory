@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """NeptuneMemory vocabulary constants — IRIs for all prefixes, labels, edges, and properties.
 
 Single source of truth. Imported by server.py, bootstrap.py, harness.py, and tests.

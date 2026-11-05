@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Fake kiro-cli for tests — prints prompt then sleeps forever.
 
 Must be launched with: exec -a kiro-cli python3 test/fake-kiro.py

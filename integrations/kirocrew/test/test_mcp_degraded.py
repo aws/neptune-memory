@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """GET /mcp/servers ``degraded``: an empty catalog is normal on the public edition.
 
 The tool catalog comes from ``EditionContext.tool_catalog()`` (edition hooks

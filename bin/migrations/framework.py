@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Migration framework — shared utilities for graph schema migrations.
 
 Provides graph connection, verification helpers, GraphVersion management,

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Copy this host's local room posts into the graph.
 
 Since 2.42.2 room posts live only in the graph. Run this once per host

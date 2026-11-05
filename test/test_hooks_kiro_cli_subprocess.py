@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Hook subprocess test: verify setup deployment and episode capture via stop hook.
 
 Runs hooks as subprocesses and verifies episodes appear in the graph.

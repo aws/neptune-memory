@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Commands, skills and routes an edition adds to the app (edition hooks v4, E6).
 
 The public app declares none, and the public edition context adds none, so a

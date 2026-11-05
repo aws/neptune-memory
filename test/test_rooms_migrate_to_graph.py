@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Rooms — bin/rooms-migrate-to-graph.
 
 Before 2.42.2 RoomPost wrote room posts to local room files under

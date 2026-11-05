@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Keep every test run away from the real crontab.
 
 The user crontab is per-user, not per-HOME, so sandboxing HOME does not
