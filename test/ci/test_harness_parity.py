@@ -158,7 +158,7 @@ def test_smoke_mode_uses_nightly_report(registry, reports):
     # nightly, so the smoke subset (one kiro-cli case) does not fail them.
     result = _check(registry, reports["H"], reports["smoke"], reports["nightly"], reports["tier3"])
     assert result.ok, result.problems
-    assert result.trusted_source == "nightly"
+    assert result.lane_source == "nightly"
 
     # Smoke without a nightly report fails rather than comparing the subset.
     result = _check(registry, reports["H"], reports["smoke"], reports["tier3"])
@@ -179,10 +179,10 @@ def test_smoke_mode_uses_nightly_report(registry, reports):
     assert any("claude-code" in p for p in result.problems), result.problems
 
 
-def test_full_mode_trusted_source_is_trusted(registry, reports):
+def test_full_mode_lane_source_is_trusted(registry, reports):
     result = _check(registry, reports["H"], reports["trusted"], reports["nightly"], reports["tier3"])
     assert result.ok, result.problems
-    assert result.trusted_source == "trusted"
+    assert result.lane_source == "trusted"
 
 
 def test_unknown_harness_tag_fails(registry, reports):

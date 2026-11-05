@@ -125,12 +125,12 @@ def test_report_carries_no_outcome_text(monkeypatch):
     monkeypatch.setattr(telemetry, "emit",
                         lambda name, d, status, **kw: calls.append(kw["properties"]))
     monkeypatch.setattr(steering, "_diag", lambda m: diags.append(m))
-    secret = "user said: deploy to prod with key hunter2"
-    steering._report_critic_outcome("T-1", "file:///p.md", secret, [secret], False)
+    outcome_text = "user said: deploy to prod with key hunter2"
+    steering._report_critic_outcome("T-1", "file:///p.md", outcome_text, [outcome_text], False)
     flat = json.dumps(calls)
     assert "hunter2" not in flat and "deploy" not in flat
     assert all("error_message" not in c for c in calls)
-    assert calls[-1]["reason"] == "bad_token" and calls[-1]["outcome_chars"] == len(secret)
+    assert calls[-1]["reason"] == "bad_token" and calls[-1]["outcome_chars"] == len(outcome_text)
     assert any("hunter2" in d for d in diags)
 
 
