@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Hosted CHANGELOG check: a PR's ``CHANGELOG:`` field must be filled unless
 the ``no-changelog`` label, applied by a maintainer, is on the PR (design
 5.8, 7.7; R9).

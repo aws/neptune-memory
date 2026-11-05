@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """S3 tiering tests — uses moto to mock S3 and S3Vectors.
 
 No real AWS resources are created, modified, or destroyed.

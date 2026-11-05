@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Integration test: worker-loop prompt size under ARG_MAX.
 
 Creates a task with a large description (50KB), runs worker-loop with a

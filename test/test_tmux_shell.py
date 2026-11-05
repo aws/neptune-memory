@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tmux shell tests — runs bin/tmux/run-tests-safe.sh in an isolated tmux server.
 
 These tests exercise the tmux bell system, window management, heat tracking,

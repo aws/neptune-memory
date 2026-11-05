@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """H? promotion tests (R10, R13; design 7.4 "H? promotion", test-plan 5).
 
 An ``H?`` file belongs on the hosted lane, but its Linux hosted simulation

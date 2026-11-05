@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Neptune Memory page UI tests — the rebuilt, wizard-free page.
 
 There is no browser here and no build step, so this suite pins the failures

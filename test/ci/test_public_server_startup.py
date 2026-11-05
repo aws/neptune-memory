@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The public MCP server starts and lists its tools (hosted lane).
 
 The public export carries no internal-only module and no edition companion

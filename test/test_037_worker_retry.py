@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Worker retry and metrics integration tests.
 
 Exercises the worker-loop retry logic: if an agent exits without marking

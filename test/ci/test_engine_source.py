@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Engine and embedding source of every T-lane graph file (R18; T15).
 
 There is no public graph engine (design 2 "Graph engine"; OD-10). Under the

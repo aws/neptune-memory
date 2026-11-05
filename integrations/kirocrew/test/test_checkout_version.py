@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for the checkout freshness probe behind the Status card's version row.
 
 Real git repositories in the isolated tmp tree — a stubbed ``subprocess.run``

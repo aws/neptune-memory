@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for NEPTUNE_MEMORY_EPISODE_STORAGE gating and redaction in hooks/stop."""
 import contextlib
 import importlib, json, os, sys, types

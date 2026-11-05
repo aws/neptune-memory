@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """NeptuneMemory setuptools packaging shim.
 
 Package metadata lives in pyproject.toml; package-build/test options live in

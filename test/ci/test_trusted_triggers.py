@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Trusted-trigger policy: fork-reachable privileged triggers are banned, and
 no workflow reaches AWS or an in-account runner.
 

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The JSON-LD validator and the storage path must agree on what is an edge.
 
 Two exclusion sets exist for URI-valued properties: _NON_EDGE_REF_KEYS holds

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Portable process ancestry: ``(ppid, comm)`` for a pid.
 
 Linux answers from ``/proc/<pid>/stat``; macOS and the BSDs have no procfs, so

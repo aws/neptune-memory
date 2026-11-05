@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Worker supervisor v4 — 3-phase tick loop using local dispatch queue.
 
 The supervisor bridges the local filesystem dispatch queue and the graph.

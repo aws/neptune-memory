@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Maintenance pipeline — provision and repair NeptuneMemory from the UI.
 
 The counterpart of the KiRoom plugin's job runner. Without this the app can

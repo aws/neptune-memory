@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """nmcore.edition.app_root() for KiroCrew's installed copy of the app (E3).
 
 KiroCrew does not run the app inside a NeptuneMemory tree: it copies

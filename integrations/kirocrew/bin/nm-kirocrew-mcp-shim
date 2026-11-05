@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Per-session scope resolver in front of ``neptune-memory-mcp``.
 
 KiroCrew renders **one** agent config (``~/.kiro/agents/kirocrew.json``,

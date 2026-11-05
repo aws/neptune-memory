@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Integration tests for tooltrap S3 staging — real graph + moto S3.
 
 Tests the full pipeline: JSONL → find events → S3 upload → graph nodes
@@ -349,7 +352,7 @@ _AKIA = "AKIAIOSFODNN7EXAMPLE"
 
 def _turn_events():
     return [
-        {"tool": "curl -H 'Authorization: Bearer tok-SECRET-123' https://x",
+        {"tool": "curl -H 'Authorization: Bearer " + "tok-SECRET-123' https://x",
          "input": {"command": "curl ..."}, "output": {"stdout": "ok"}, "ts": 1},
         {"tool": "@example-mcp/FetchPage",
          "input": {"key": _AKIA}, "output": {"text": "page"}, "ts": 2},

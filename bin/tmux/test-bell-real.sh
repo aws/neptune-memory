@@ -1,4 +1,7 @@
 #!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # test-bell-real.sh — Tests for tmux-bell-real (send bell + write state)
 set -uo pipefail
 

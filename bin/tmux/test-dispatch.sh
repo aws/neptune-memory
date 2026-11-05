@@ -1,4 +1,7 @@
 #!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # test-dispatch.sh — Test tmux-dispatch-task prompt detection, arg parsing, dispatch
 # Note: no -e — tests check exit codes via rc_of which needs non-zero to not abort
 set -uo pipefail

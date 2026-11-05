@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Unit tests for SteeringRuleCreate MCP tool.
 
 Tests the thin wrapper logic: validation, title generation, delegation

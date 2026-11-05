@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Attempt telemetry (USI v10 design 3c, 'Attempt' row; T-PROV-07).
 
 Every execution attempt of a dispatched task emits one EMF event,

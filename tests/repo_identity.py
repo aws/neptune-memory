@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The public GitHub repository's identity (an owner decision).
 
 NeptuneMemory's public repository is ``aws/neptune-memory`` (private until
@@ -16,8 +19,10 @@ Deliberately absent:
   read is authorised, and the OIDC trust policy keys on them, so a guessed
   default would be a silent mis-trust. Callers that need them take them as
   required parameters.
-- License and visibility. Both are still open owner decisions
-  (``<<OWNER-TEXT-REQUIRED:license>>``; go-public).
+- License and visibility. The license is Apache-2.0 (LICENSE, NOTICE);
+  the IP review still has to record it in ``.license-hashes`` and
+  integrations/kirocrew/app.json. Visibility is still an open owner
+  decision (go-public).
 """
 
 #: GitHub organisation that owns the repository; also the org whose teams

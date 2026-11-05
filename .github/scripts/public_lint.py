@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Hosted ``public-lint``: public generic patterns over what a PR adds
 (design 5.3 "Hosted public-lint"; R3; threat T23).
 

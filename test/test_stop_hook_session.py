@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Stop hook session identity (USI 4c/4d; T-UNIT-08, T-UNIT-09).
 
 Runs the REAL hooks/stop in a subprocess, local storage, isolated HOME,

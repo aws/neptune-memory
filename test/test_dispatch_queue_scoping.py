@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Regression test: dispatch queue scoping by endpoint.
 
 Verifies that the dispatch queue is isolated by NEPTUNE_ANALYTICS_ENDPOINT_URL

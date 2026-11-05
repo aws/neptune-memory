@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """T-PROV-04 (unit): frontier submits name the completed run's session.
 
 Design: features/unified-session-identity.md 3c "Frontier submission" and

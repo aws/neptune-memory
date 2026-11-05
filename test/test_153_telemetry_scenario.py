@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Telemetry scenario, negative, edge case, supervisor, hook, and S3 tests.
 
 Exercises end-to-end telemetry behavior: concurrency, error cascades,

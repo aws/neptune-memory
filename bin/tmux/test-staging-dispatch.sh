@@ -1,4 +1,7 @@
 #!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # test-staging-dispatch.sh — Test staging session dispatch (v2)
 #
 # Tests the staging session model:

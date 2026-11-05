@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Verify pip install . works and key modules are importable."""
 import os, subprocess, sys, tempfile
 

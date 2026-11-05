@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Run TLC on every committed model config and compare with the manifest.
 
 T-MODEL-01 (features/unified-session-identity-tests.md): every cfg

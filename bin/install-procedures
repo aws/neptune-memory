@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Install this checkout's global procedure files by hand (no full bin/setup).
 
 Copies resources/procedures/<group>/*.md to ~/.neptune-memory/procedures/<group>/

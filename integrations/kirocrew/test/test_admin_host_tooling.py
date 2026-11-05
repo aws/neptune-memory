@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Public cases of the maintenance pipeline added with edition hooks v4 (E3).
 
 ``test_admin.py`` is a statically baselined file whose case count is pinned,

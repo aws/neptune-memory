@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Test worker cwd behavior — can a Submit()-dispatched agent operate on a project directory?
 
 This test does NOT require a graph container. It exercises the filesystem

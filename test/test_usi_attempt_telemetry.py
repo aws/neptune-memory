@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """T-PROV-07: every attempt is in telemetry (USI v10 design 3c, 'Attempt' row).
 
 Stubbed graph, captured EMF stream (the real telemetry.emit writes to stderr;

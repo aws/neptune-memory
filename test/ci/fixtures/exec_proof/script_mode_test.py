@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """R12 fixture: pytest-style test functions with no pytest import and no
 __main__ block.
 

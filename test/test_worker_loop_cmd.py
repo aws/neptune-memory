@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """worker-loop backend selection and command construction.
 
 No mocks and no copies: the REAL functions are extracted by name from

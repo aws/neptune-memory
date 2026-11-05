@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Retroactive episode chain stitching — graph + local JSONL.
 
 Creates memory:precededBy edges (newer→older) and memory:chainHead

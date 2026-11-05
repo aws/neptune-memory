@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Policy tests for tests/tools.lock and tests/install_tools.py (R14, T10).
 
 The lint/security tools the hosted `lint` job runs (actionlint, zizmor,

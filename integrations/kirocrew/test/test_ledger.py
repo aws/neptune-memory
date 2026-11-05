@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for the install ledger.
 
 Two properties carry the weight. First, the ledger is **not** trusted: ``data/``

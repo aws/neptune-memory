@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Skills agents load must come from the checkout the package was installed from.
 
 the App Store's copy of the app (~/.kiro/crew/apps/neptune-memory)

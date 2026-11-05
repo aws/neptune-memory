@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Harness parity over per-case count reports (R11, R20, R27; design 7.6).
 
 Open question for the T67/T72 producers and the owners (wave 4 review H1):
@@ -112,6 +115,7 @@ class ParityResult:
     # Which GitHub report the trusted-lane check used: "trusted", "nightly",
     # or None when neither was usable.
     trusted_source: object = None
+    lane_source: object = None
 
     @property
     def ok(self):
@@ -268,28 +272,28 @@ def check(registry, reports):
 
     trusted = by_lane.get(("github", "trusted"))
     nightly = ("github", "nightly") in by_lane
-    trusted_source = None
+    lane_source = None
     github_keys = [("github", "H"), ("github", "nightly")]
     if trusted is not None and trusted["mode"] == "smoke":
         # Smoke runs only a subset: parity and R11e use the nightly instead,
         # and the subset is left out of the union so it cannot hide a gap.
         if nightly:
-            trusted_source = "nightly"
+            lane_source = "nightly"
         else:
             problems.append("trusted report is smoke mode and there is no nightly report to use instead")
     elif trusted is not None:
-        trusted_source = "trusted"
+        lane_source = "trusted"
         github_keys.append(("github", "trusted"))
     elif nightly:
         problems.append("no trusted report: the trusted lane must report each harness (R11e)")
     else:
         problems.append("no trusted or nightly report: the trusted lane must report each harness (R11e)")
 
-    if trusted_source is not None:
-        source = cases[("github", trusted_source)]
+    if lane_source is not None:
+        source = cases[("github", lane_source)]
         for h, n in _harness_counts(source, registered).items():
             if n == 0:
-                problems.append(f"trusted lane ({trusted_source} report): harness {h} has 0 executed cases")
+                problems.append(f"trusted lane ({lane_source} report): harness {h} has 0 executed cases")
 
     sides = {"github": _union(cases[k] for k in github_keys if k in cases)}
     if ("tier3", "fargate") in cases:
@@ -304,7 +308,7 @@ def check(registry, reports):
 
     if "tier3" in sides:
         problems.extend(_compare(sides["github"], sides["tier3"], registered))
-    return ParityResult(problems=problems, trusted_source=trusted_source)
+    return ParityResult(problems=problems, lane_source=lane_source)
 
 
 def main(argv=None):
@@ -330,7 +334,7 @@ def main(argv=None):
     for line in result.problems:
         print(f"FAIL {line}")
     if result.ok:
-        print(f"harness parity OK (trusted lane from the {result.trusted_source} report)")
+        print(f"harness parity OK (trusted lane from the {result.lane_source} report)")
     return 0 if result.ok else 1
 
 

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Local episodes keep the full turn text and are
 readable by id from any directory (EpisodeGet).
 

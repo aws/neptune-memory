@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Where the MCP catalog's records come from (edition hooks v4, H1, task E2).
 
 ``nmcore.mcp_catalog`` serves ``EditionContext.tool_catalog()`` of the app

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for the global MCP server surface: ``GET``/``POST /mcp/servers``
 and ``POST /mcp/servers/custom``.
 

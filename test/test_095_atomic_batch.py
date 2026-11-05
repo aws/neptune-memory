@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Atomic CypherBatch commit tests — deferred API.
 
 Tests the _store_jsonld_deferred, _create_task_deferred,

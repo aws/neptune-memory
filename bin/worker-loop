@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Single-shot async worker — execute a pre-claimed task, exit.
 
 Usage: bin/worker-loop --task T-xxx [--agent NeptuneMemory]

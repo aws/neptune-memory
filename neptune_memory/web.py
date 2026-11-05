@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Linked data browser for NeptuneMemory.
 
 Single faceted browse page with type/status/scope/tag dimensions.

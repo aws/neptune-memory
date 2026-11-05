@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """bin/setup's _ensure_supervisor() waits for a slow-starting supervisor.
 
 The worker supervisor imports the server module and then retries its lock

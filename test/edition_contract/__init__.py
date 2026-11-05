@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Public contract conformance suite for the EditionContext seam (R22, R23).
 
 A companion author runs this suite to check an EditionContext implementation

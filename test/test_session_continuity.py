@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Integration test — parked agent session continuity via staging dispatch.
 
 Verifies that sequential tasks dispatched to a parked agent share cumulative

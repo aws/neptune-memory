@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Run the KiroCrew app suite (integrations/kirocrew/test) for the Fargate shards.
 
 The shard runner (``ci/fargate/run-shard.py``) accepts FILES under ``test/``

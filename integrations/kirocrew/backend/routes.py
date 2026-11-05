@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """In-gateway REST routes for the NeptuneMemory app.
 
 Registered through ``backend.hooks.routes`` and served by KiroCrew's

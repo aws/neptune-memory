@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """R12d: a test file a runner executes as a plain script must be a real pytest file.
 
 ``test_all.py`` runs every suite not tagged ``PYTEST`` as ``python file.py``,

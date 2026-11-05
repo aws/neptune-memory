@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Inventory of every test file in the tree and the lanes that execute it (R13, R12c).
 
 The inventory is generated from the tree, never from a hand count: the file

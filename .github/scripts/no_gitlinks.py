@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Hosted ``no-gitlinks`` (part of the ``lint`` job): the public tree holds
 no gitlink (submodule) and no ``.gitmodules`` (design 5.2, 5.6; r3-se N15).
 

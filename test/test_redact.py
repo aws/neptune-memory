@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """neptune_memory.redact — the output.log redactor (no graph, no mocks)."""
 import pytest
 
@@ -6,7 +9,7 @@ from neptune_memory.redact import LineRedactor, redact_text
 KEY_ID = "AKIA" + "ABCDEFGHIJKLMNOP"
 TMP_KEY_ID = "ASIA" + "QRSTUVWXYZ234567"
 SECRET = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
-TOKEN = "IQoJb3JpZ2luX2VjEJr" + "A" * 40
+TOKEN = "IQoJb3JpZ2" + "luX2VjEJr" + "A" * 40
 
 
 @pytest.mark.parametrize("line", [

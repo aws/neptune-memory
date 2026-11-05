@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Sandbox tests for NeptuneMemory hooks — Claude Code format.
 
 Mirrors test_080_hooks_kiro_cli.py but uses Claude Code's hook input schema:

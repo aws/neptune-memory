@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Export/import Neptune Analytics graph data via openCypher queries.
 
 For local NA containers where the managed StartExportTask API isn't available.

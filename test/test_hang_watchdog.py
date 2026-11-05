@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The per-test hang watchdog (test/_hang_watchdog.py, wired in conftest.py).
 
 Each case runs a throwaway pytest session in a subprocess, with this test

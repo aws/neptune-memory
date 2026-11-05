@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """owned_pane(): a hook only owns the tmux pane its own agent session runs in.
 
 Process trees below are the real shapes observed on a fleet host (2026-10-12,

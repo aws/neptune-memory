@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """CONTRIBUTING.md states what contributors need to know.
 
 CONTRIBUTING.md is public. These checks cover the statements the design
@@ -191,6 +194,9 @@ def test_this_public_file_has_no_literal_internal_references():
     # same scan: fixtures above are built by concatenation and use made-up
     # ids, as in test_registry_schema.py.
     src = Path(__file__).read_text(encoding="utf-8")
+    # The license header names the copyright holder's legal entity; only that
+    # exact form is dropped before the scan.
+    src = src.replace("Amazon" + ".com, Inc.", "")
     hits = [(n, m.group(0)) for n, line in enumerate(src.splitlines(), 1)
             for rx in _INTERNAL for m in rx.finditer(line)]
     assert not hits, hits

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """001_v1_to_v2: Migrate NeptuneMemory graph schema from v1 to v2.
 
 Changes:

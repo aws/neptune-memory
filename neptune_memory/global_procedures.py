@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Globally deployed procedure files (MCA critic procedures, and later others).
 
 bin/setup copies every ``*.md`` under ``resources/procedures/<group>/`` for each

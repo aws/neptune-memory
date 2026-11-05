@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Unit tests for neptune_memory/steering.py.
 
 Tests the pure logic (dedup, scoring, state mutation) without graph dependency.

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Pin: bin/setup grants no retired Bootstrap* tool, and ships legacy skills.
 
 The six ``Bootstrap*`` MCP tools were deleted when the parameterized-procedure

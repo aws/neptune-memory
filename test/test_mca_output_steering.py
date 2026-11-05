@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Output-matched steering rules (designs/self-steering-rules.md §Output-matched).
 
 Every test exercises production code — the functions in neptune_memory.steering

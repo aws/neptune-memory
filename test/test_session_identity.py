@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Unified session identity: shared resolver and writer (USI test spec v9).
 
 T-UNIT-02 (derivation), T-UNIT-06 (read_session_id), T-UNIT-07/08 contract

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """test_credential_isolation.py — verify named profile isolation.
 
 Proves: MCP server reads from NEPTUNE_MEMORY_AWS_PROFILE, not [default],
@@ -233,7 +236,7 @@ def test_sanitize_error_strips_access_keys():
     msg = "Error with key AKIAIOSFODNN7EXAMPLE in request"
     assert "AKIAIOSFODNN7EXAMPLE" not in _sanitize_error(msg)
     assert "[REDACTED_KEY]" in _sanitize_error(msg)
-    msg2 = "ExpiredToken: ASIA123456EXAMPLE000 is expired"
+    msg2 = "ExpiredToken: " + "ASIA" + "123456EXAMPLE000 is expired"
     assert "ASIA123456EXAMPLE000" not in _sanitize_error(msg2)
 
 def test_sanitize_error_strips_arns():

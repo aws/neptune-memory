@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """USI worker gates on a real kiro-cli V2 anonymous worker (Fargate only).
 
 features/unified-session-identity-tests.md, Phase 2 merge gates:

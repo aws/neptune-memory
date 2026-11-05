@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Strands worker capture: turns and tool calls.
 
 strands-worker's CaptureBridge maps Strands lifecycle events onto the

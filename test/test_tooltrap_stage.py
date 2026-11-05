@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for tooltrap S3 staging — uploading tool call events as Resources linked to Episodes.
 
 Tests verify:

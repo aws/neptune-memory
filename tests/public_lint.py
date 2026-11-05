@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """public-lint: default-deny scan of the public tree for internal data
 (design 5.3 "Defence in depth": hosted ``public-lint`` on every PR).
 
@@ -97,6 +100,10 @@ _SCP = re.compile(r"(?<![\w./-])[A-Za-z0-9._-]+@(" + _LABEL + r"(?:\." + _LABEL 
 _EMAIL = re.compile(r"(?<![\w.+-])[A-Za-z0-9._%+-]+@(" + _LABEL + r"(?:\." + _LABEL + r")+)")
 _BARE = re.compile(r"(?<![\w@/.-])((?:" + _LABEL + r"\.)+([A-Za-z]{2,24}))(?![\w-])")
 _USER_PATH = re.compile(r"(?:/home/|/Users/|pytest-of-)([A-Za-z0-9._-]+)")
+# The copyright holder's legal name in the source license headers. Only this
+# exact, case-sensitive bare-name form is exempt from the host rule; a URL,
+# an e-mail domain or any other spelling of the domain is still a finding.
+_LEGAL_NAME = "Amazon.com, Inc."
 
 PATTERNS = {
     "account-id": re.compile(r"(?<![0-9A-Za-z_.-])\d{12}(?![0-9A-Za-z_])"),
@@ -246,7 +253,7 @@ def scan_text(path, text, allow, aliases=(), first_line=1):
                 emails.add((domain, m.group(0).lower()))
         for m in _BARE.finditer(line):
             # A bare name preceded by ``@`` is an address domain (email rule).
-            if m.group(2).lower() in TLDS:
+            if m.group(2).lower() in TLDS and not line.startswith(_LEGAL_NAME, m.start()):
                 hosts.add(m.group(1).lower())
         for host in sorted(hosts):
             if host not in allow.values and not allow.host_ok(host):

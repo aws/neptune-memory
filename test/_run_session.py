@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The run session a Claim minted for a task (USI 3a; not a test module).
 
 Tests that Claim a task and then launch bin/worker-loop themselves must hand

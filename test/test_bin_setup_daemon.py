@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for bin/setup _ensure_daemon() and NEPTUNE_MEMORY_EPISODE_STORAGE config."""
 import importlib.machinery
 import importlib.util

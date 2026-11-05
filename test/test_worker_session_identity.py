@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Worker session identity (USI design 3a/3b; T-UNIT-04, T-UNIT-17, T-SESS-14 core).
 
 Drives the REAL bin/worker-loop execute_task / _dispatch_named_worker with the

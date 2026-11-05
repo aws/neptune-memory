@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Policy tests for the test registry tests/registry.toml (R13, R12).
 
 The registry is the one authoritative list of test files: every lane's

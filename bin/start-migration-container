@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # Start (or restart) the Neptune Analytics migration test container.
 #
 # Uses the same image and config as neptune-memory-local but on port 9877.

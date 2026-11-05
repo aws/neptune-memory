@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for bin/tmux/tmux-template-apply — AGENTS.md-only template engine.
 
 No tmux dependency. Tests the Python functions directly.

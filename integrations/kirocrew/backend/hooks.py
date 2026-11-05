@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """App lifecycle hooks — run inside the gateway process, and once outside it.
 
 ``on_startup`` is the app's whole install story: it wires the two script hooks

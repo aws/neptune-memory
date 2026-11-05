@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Operational telemetry for NeptuneMemory — EMF formatting + local JSONL writer.
 
 Emits CloudWatch Embedded Metric Format (EMF) JSON to two sinks:

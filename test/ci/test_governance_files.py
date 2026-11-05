@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Governance and legal file checks.
 
 * The SPDX id of the LICENSE text equals the ``LICENSE`` parameter
@@ -8,8 +11,9 @@
   value is ``pending`` until the IP review closes. ``pending`` is allowed in
   the tree but refuses an export to a public target.
 * Before the IP review, LICENSE and NOTICE may be absent (owner decision
-  2026-11-03: the private repository has neither, so both are internal-only
-  for now); an absent file must still be ``pending``.
+  2026-11-03, since superseded: both are now in the tree, and their hashes
+  stay ``pending`` until the review); an absent file must still be
+  ``pending``.
 * A change to ``.license-hashes`` carries an IP-review or OSPO evidence link:
   in the file itself once a hash is recorded, and in the PR description when
   a PR changes the file. A file that still records nothing (every hash and
@@ -139,8 +143,9 @@ def app_license_problems(app_license, spdx, evidence):
 def absent_problems(record, present):
     """LICENSE and NOTICE may be absent only before the IP review closes.
 
-    Owner decision 2026-11-03: the private repository gets no LICENSE and
-    no NOTICE, so they are internal-only for now and absent from the export.
+    LICENSE (Apache-2.0) and NOTICE are now in the tree; the owner decision
+    of 2026-11-03 to keep both out of the private repository is superseded.
+    The rule still tolerates their absence before the review closes.
     ``present`` maps each name in ``HASHED_FILES`` to whether the file
     exists. An absent file is allowed only while its hash, the evidence and
     the SPDX parameter are still the pre-review values; a recorded hash or
@@ -549,7 +554,7 @@ def test_dependency_licences_pass_policy():
     if NOTICE.is_file():
         problems = policy_problems(deps, NOTICE.read_text(encoding="utf-8"))
     else:
-        # No NOTICE before the IP review (owner decision 2026-11-03): strong
+        # NOTICE absent (allowed only before the IP review): strong
         # copyleft and unidentifiable licences still fail; weak-copyleft
         # attribution is checked once NOTICE exists, which the license rule
         # requires before any public push or release tag.

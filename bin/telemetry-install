@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # bin/telemetry-install — Install cron/systemd timer for telemetry upload
 #
 # Installs a periodic job that runs bin/telemetry-upload every 5 minutes.

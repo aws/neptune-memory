@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Stamp the build edition into the tree that runs (R22b, T111).
 
 ``neptune_memory/edition.py`` keeps ``EDITION = "oss"`` in source. When

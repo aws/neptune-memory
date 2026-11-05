@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """bin/worker-install renders a LaunchAgent with no supervisor settings.
 
 The macOS counterpart of test_worker_install_cron.py. worker-supervisor reads

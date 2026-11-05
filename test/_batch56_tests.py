@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Phase 9-10: Replay entity and edge tests.
 
 Replays individual audit entries into a fresh graph (port 9876) and verifies results.

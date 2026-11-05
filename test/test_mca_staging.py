@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for MCA episode staging — mca-recent/ directory management in the stop hook.
 
 Tests verify:

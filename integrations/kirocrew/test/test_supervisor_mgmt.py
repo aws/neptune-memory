@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Supervisor lifecycle management — the app-owned half of the worker plane.
 
 Covers the reviewer findings on the supervisor management surface:

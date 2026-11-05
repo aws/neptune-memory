@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """R12 execution proof: the zero-case checks every test lane shares.
 
 A file passes only when there is evidence it ran something. An exit code of

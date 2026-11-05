@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Move local room posts into the graph.
 
 Room posts used to follow NEPTUNE_MEMORY_EPISODE_STORAGE, so with the

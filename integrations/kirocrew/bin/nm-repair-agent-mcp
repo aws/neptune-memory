@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """One-shot repair of ``neptune-memory`` MCP entries already on disk.
 
 ``install_agent_mcp_servers`` now refuses to *write* an entry that cannot start,

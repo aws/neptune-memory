@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """tmux-window-park and tmux-agent-stop use the fleet idle test (lib-pane-idle.sh).
 
 both used to grep the last screen lines for

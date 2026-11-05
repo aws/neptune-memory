@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for hooks/tooltrap.py — tool call capture hook.
 
 The hook reads JSON from STDIN, writes JSONL to a local file, and MUST

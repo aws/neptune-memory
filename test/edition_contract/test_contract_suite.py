@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """EditionContext conformance suite (R22, R23).
 
 Asserts that an implementation of :class:`EditionContext` implements every

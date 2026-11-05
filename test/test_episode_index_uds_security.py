@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for UDS socket security in episode_index.daemon._prepare_socket_path."""
 import os
 import socket

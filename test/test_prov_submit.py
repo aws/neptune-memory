@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """T-PROV-01..03 + concurrent Submit: Submit = capacity check -> record -> enqueue.
 
 Design: features/unified-session-identity.md 3c (decision rows 21, 25),

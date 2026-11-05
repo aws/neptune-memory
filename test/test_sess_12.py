@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """T-SESS-12: Session survives a redeploy (F1).
 
 Entry file: the cases live in test/_sess_integration.py (USI integration

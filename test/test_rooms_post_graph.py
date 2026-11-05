@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Rooms — RoomPost graph storage and GraphSearch audience filter.
 
 Spec: features/rooms/rooms-test-spec.md T5, T7, T11, T12.

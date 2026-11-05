@@ -1,4 +1,7 @@
 #!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # test-window.sh — Test tmux-window-create, tmux-window-remove, and @nm_id heat tracking
 set -uo pipefail
 

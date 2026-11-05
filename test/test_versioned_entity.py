@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for the shared VersionedEntity engine (neptune_memory.versioned_entity).
 
 Spec: features/versioned-entity-engine.md §Test Plan (VE-S01..VE-X02).

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for parse_tables() content-based row reclassification.
 
 Verifies that property rows misplaced in the class section by LLM output

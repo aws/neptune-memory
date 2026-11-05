@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """R12 fixture: a script that prints SKIP: for a missing precondition and
 exits 0, in the shape test_kiro_live_dispatch.py uses.
 

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Test roots (R13): every test file lives in exactly one registered root.
 
 A test root is a directory that holds test files directly. Public roots are

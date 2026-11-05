@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for bin/neptune-memory-capture — stateless episode capture CLI.
 
 Runs the CLI as a subprocess (its real interface) in local-only storage mode

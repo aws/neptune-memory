@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Unit tests for _execute_live (live agent dispatch in worker-loop).
 
 Tests the dispatch + poll loop logic with mock tmux-dispatch-task script

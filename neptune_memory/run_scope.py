@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Per-run-directory agent scope: {cwd}/neptune-memory-state/scope-id.
 
 Scope is a mutable, optional property of an agent. It lives in the agent's

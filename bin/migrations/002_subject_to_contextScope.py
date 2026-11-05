@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """002_subject_to_contextScope: Migrate run scope dcterms:subject edges to memory:contextScope.
 
 Background:

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Anonymous-worker contract for the 'kiro-v2' backend (see test/worker_contract.py).
 
 Real graph, real bin/worker-loop, real backend and model — no mocks.

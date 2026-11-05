@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Verify every public tool in server.py is registered in bin/setup TOOLS list."""
 import ast, os, sys
 

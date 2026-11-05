@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Subprocess integration tests for userPromptSubmit hook.
 
 These tests run the actual hook as a subprocess (the way kiro-cli does),

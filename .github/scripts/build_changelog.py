@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Release CHANGELOG builder: release notes from merged PRs' ``CHANGELOG:``
 fields and authors, as a workflow artifact only (design 5.8, 7.7; R9).
 

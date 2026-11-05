@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """tests/public_lint.py: the hosted default-deny public-lint scan (design 5.3
 "Defence in depth").
 
@@ -128,6 +131,17 @@ def test_amazon_address_is_an_email_finding(allow):
     domain = "amazon" + ".com"
     found = pl.scan_text("f", "author someone" + "@" + domain + "\n", allow)
     assert [(f.rule, f.value) for f in found] == [("email", domain)]
+
+
+def test_copyright_legal_name_is_exempt_only_in_that_form(allow):
+    dot = "."
+    holder = "Amazon" + dot + "com, Inc."
+    assert pl.scan_text("f", f"# Copyright {holder} or its affiliates.\n", allow) == []
+    # Any other form of the domain is still a host finding.
+    domain = "amazon" + dot + "com"
+    for line in (f"see https://{holder}", f"bare {domain}, Inc. lowercase",
+                 f"bare Amazon{dot}com mention", f"x.{holder} prefixed"):
+        assert "host" in _rules(pl.scan_text("f", line, allow)), line
 
 
 def test_whole_address_allow_is_that_address_only(allow, tmp_path):

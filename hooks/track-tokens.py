@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Token tracking hook — append-only time series log.
 
 Fires on: postToolUse, userPromptSubmit, stop (kiro-cli), or

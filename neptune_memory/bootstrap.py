@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Graph bootstrap for NeptuneMemory.
 
 Shared by bin/setup (deploy) and tests (preamble).

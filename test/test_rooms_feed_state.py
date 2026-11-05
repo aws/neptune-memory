@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Rooms feed cursor / state tests — rooms-test-spec.md T18, T19, T22, T23.
 
 Integration tests against real components only.  Every test builds its own rooms and agents

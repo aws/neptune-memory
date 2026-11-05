@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for N-server MCP wiring and the optional-server catalog.
 
 The single-server suite lives in ``test_kirocrew_app.py``; this one covers what

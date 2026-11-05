@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Async Worker tests — Submit, Claim, host-key, HMAC, lifecycle.
 
 W01-W23: Covers happy path, error cases, security, and concurrency.
@@ -356,7 +359,7 @@ def _():
     tid = _create_ready_task("secret redaction test")
     json.loads(Submit(task_id=tid))
     json.loads(Claim(task_id=tid))
-    secret_outcome = "Failed with key=AKIA123456EXAMPLE000 in logs"
+    secret_outcome = "Failed with key=" + "AKIA" + "123456EXAMPLE000 in logs"
     TaskUpdate(task_id=tid, status="blocked", outcome=secret_outcome)
     rows = _raw_query(f"MATCH (t {{id: $id}}) RETURN t.`{MEMORY_OUTCOME}` AS o", {"id": tid})
     stored = rows[0]["o"]

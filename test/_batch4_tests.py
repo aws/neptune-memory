@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Batch 4: Missing Phase 8 replay filtering tests (8.2, 8.3, 8.5, 8.7–8.13)."""
 import importlib.util, io, json, os, sys, tempfile
 from contextlib import redirect_stdout, redirect_stderr

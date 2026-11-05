@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Gateway-side wiring: KiroCrew hook store + MCP registry.
 
 This module owns every write the app makes into KiroCrew's own config files.

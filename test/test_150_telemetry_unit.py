@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Unit tests for neptune_memory/telemetry.py — EMF formatter, local JSONL writer, error categorization.
 
 These are pure unit tests that exercise the telemetry module in isolation.

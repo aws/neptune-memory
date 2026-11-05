@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for bin/stitch-episode-chain.py — local + graph stitching.
 
 Unit tests:  stitch_local against synthetic JSONL in /tmp (no graph needed).

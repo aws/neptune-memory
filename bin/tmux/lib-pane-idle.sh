@@ -1,4 +1,7 @@
 #!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # shellcheck shell=bash
 # lib-pane-idle.sh: shared "is this agent pane idle?" test for the bell scripts.
 # SOURCED LIBRARY — do not execute directly. It sets no shell options in the

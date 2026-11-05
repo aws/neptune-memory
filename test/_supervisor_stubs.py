@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Stub-loaded bin/worker-supervisor for unit tests (not a test module).
 
 Imports the supervisor with mocked graph/server/dispatch/config modules so a

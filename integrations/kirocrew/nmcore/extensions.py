@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Commands, skills and routes an edition adds to this app (edition hooks v4, E6).
 
 The public app ships with none: ``app.json`` declares no Command Bar command

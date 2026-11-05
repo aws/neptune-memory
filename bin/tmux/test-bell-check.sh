@@ -1,4 +1,7 @@
 #!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # test-bell-check.sh — Tests for tmux-bell-check (cron: fire pending bells when idle)
 set -uo pipefail
 

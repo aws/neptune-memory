@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Unit tests for the telemetry epic: F1, F2, F4, F6, F7.
 
 Pure unit tests — no graph container, no AWS.  All telemetry output goes to

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Decompose() MCP tool — decompose a procedure into a task DAG.
 
 Takes a procedure + inputs, reads the body, produces work tasks + gate tasks.

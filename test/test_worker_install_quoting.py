@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Telemetry epic F7/F8: cron-line quoting, worker-loop graph-id validation,
 and the NEPTUNE_MEMORY_WORKER_METRICS override.
 

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Integration tests for ProcedureRun() — execution namespace & scope isolation.
 
 PR08-PR10, PR13: constraint propagation, __execution nesting, contextScope,

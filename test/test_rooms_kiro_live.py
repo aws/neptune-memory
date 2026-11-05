@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Rooms K1-K8: real kiro-cli agents launched by the fleet scripts.
 
 Plan: features/rooms/rooms-test-spec.md "Real kiro-cli integration tests".

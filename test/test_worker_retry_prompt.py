@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """A retry must resume an earlier attempt's work, not redo it.
 
 worker-loop retries a task up to MAX_ATTEMPTS times, and since f-BUG-3 it also

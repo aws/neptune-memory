@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Compressed episode/audit file names keep the session id when the run-dir
 slug contains a dot.
 

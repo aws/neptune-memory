@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """neptune_memory.procinfo — parent/comm without procfs (macOS)."""
 import os
 import shutil

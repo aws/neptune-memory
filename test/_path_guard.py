@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Keep test runs out of production log and telemetry paths.
 
 Tests used to write telemetry, audit records, supervisor.jsonl and

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """``capture_tool_actions``: tool calls become ToolActions only when opted in.
 
 Off by default. Off means the tool hooks write nothing to disk and Stop

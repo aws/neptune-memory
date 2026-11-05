@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """kiro-cli V3 capture: the Stop payload has no
 assistant_response, so the stop hook reads the current turn's response from
 kiro's session log; V3 capitalizes hook event names.

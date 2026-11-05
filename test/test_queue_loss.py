@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Queue-loss fix: an asked task is never stranded.
 
 These tests check three things. Submit creates the pending file for generation n+1

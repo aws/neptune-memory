@@ -1,4 +1,7 @@
 #!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # Live-fire workspace trust (features/v3-workspace-trust.md).
 #
 # Real kiro-cli V3, real HOME (its real trust store), private tmux server.

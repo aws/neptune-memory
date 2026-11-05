@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Supervisor end-to-end integration tests — NO MOCKS.
 
 Runs bin/worker-supervisor as a real subprocess against the local test container.
@@ -784,7 +787,7 @@ def _():
     import glob
     import tempfile
     key_id = "AKIA" + "SUP15TESTKEY0000"
-    secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYSUP15KEY"
+    secret = "wJalrXUt" + "nFEMI/" + "K7MDENG/bPxRfiCYSUP15KEY"
     task_id = json.loads(TaskCreate(title="SUP15 redaction", scope_id=_test_scope()))["id"]
     from neptune_memory.server import Claim
     Claim(task_id=task_id)

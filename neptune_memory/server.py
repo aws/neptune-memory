@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Neptune Memory MCP Server — MCP tool definitions.
 
 Infrastructure (Neptune client, JSON-LD, S3, embeddings, secrets) lives

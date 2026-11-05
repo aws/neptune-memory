@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for the per-file count gate tests/count_gate.py (R13, R12; design 7.4).
 
 The gate compares each file's executed count with its ``min_executed`` floor

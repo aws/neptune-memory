@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """MCA helpers — importable from hooks and tests.
 
 Extracted from hooks/stop to eliminate test reimplementations that drift

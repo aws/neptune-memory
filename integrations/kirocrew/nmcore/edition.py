@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """The EditionContext of the tree this app runs from (edition hooks v4, 3.0).
 
 KiroCrew runs the app from the store clone, the whole NeptuneMemory repo at

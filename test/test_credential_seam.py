@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Credential seam, public half (T34; R22a, R7d, design 5.4).
 
 The public build resolves AWS credentials with the boto3 default chain and

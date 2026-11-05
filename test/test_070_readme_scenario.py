@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """README scenario replay: Alice & Bob building a payments service.
 
 Replays every tool call from the README's "Two Engineers, Two Agents, One

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Mini worker for testing Submit await_completion.
 
 v4: Polls for a task in backlog status, claims it, transitions to a

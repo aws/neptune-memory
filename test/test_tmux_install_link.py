@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """bin/tmux/install symlinks tmux-window-create so it finds the checkout's .venv.
 
 An installed copy in ~/.neptune-memory/bin cannot locate the repo, so its

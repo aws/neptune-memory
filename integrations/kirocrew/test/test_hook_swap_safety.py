@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Hook swap safety: findings from a code review.
 
 - An older KiroCrew store without list_all/create/delete still gets hooks.

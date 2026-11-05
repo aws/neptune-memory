@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Validate starter kit procedure summaries against the format spec.
 
 Reads summaries.yaml and validates each abstract with the procedure

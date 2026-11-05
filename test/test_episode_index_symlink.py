@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Regression: episode-index paths must tolerate a symlinked $HOME.
 
 Amazon dev desktops symlink /home/<user> -> /local/home/<user>. Deriving the

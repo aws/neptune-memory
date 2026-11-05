@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Local filesystem dispatch queue for async task execution (v4).
 
 The dispatch queue is the local mechanism by which submitted tasks are

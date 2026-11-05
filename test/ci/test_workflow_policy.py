@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """GitHub Actions workflow policy: the checker and its fixture-driven tests.
 
 Every workflow under ``.github/workflows/`` must pass every check below. The

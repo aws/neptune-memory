@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for dual-backend routing in GraphSearch.
 
 When types includes Episode, GraphSearch should also query the daemon backend,

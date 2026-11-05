@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for neptune_memory.episode_index.client UDS HTTP client."""
 import http.client
 import http.server

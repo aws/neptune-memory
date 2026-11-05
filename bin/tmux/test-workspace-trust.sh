@@ -1,4 +1,7 @@
 #!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # test-workspace-trust.sh — kiro-cli V3 workspace trust at every launcher
 # (features/v3-workspace-trust-tests.md TR-S00..S10; design
 # features/v3-workspace-trust.md).

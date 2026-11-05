@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Future semantics integration tests for Submit/TaskAwait/TaskCancel.
 
 Design: Submit() is always async. Task ID serves as a Future handle.

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """A neutral tool catalog for the public catalog tests (edition hooks v4, H1).
 
 ``nmcore.mcp_catalog`` reads its records from the edition of the app tree

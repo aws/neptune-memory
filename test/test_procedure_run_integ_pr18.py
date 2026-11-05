@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """PR18: Constraint propagation via memory:contextScope.
 
 One test, one Fargate shard. Requires supervisor.

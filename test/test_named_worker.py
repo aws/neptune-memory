@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Unit tests for named worker support in worker-loop.
 
 Tests _derive_agent_iri, _lookup_named_worker, _validate_project_dir.

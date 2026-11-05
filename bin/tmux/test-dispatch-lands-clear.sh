@@ -1,4 +1,7 @@
 #!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # test-dispatch-lands-clear.sh — a live dispatch must not leave the window
 # belled (unacked) when the task came from another agent, or the next
 # dispatch to the same agent is refused with EBUSY (rc=6).

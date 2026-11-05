@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # Start the NeptuneMemory linked data web service in the background.
 # Usage: NEPTUNE_GRAPH_ID=g-xxx bash start-web.sh
 set -eu

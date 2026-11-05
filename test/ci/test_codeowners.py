@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """CODEOWNERS gives one maintainer team, never a bot, the protected paths.
 
 Code-owner review is the control on the files that decide what CI runs and

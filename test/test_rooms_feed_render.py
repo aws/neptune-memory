@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Rooms feed rendering tests — rooms-test-spec.md T13-T17.
 
 Every step is a separate real ``hooks/userPromptSubmit`` subprocess run

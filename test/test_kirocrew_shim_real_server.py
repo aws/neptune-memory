@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Contract: the KiroCrew MCP shim starts the REAL NeptuneMemory MCP server.
 
 USI made ``{cwd}/neptune-memory-state/session-id`` a launch requirement of the

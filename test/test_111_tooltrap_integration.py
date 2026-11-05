@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Integration test — tooltrap: tool call capture as ToolAction Resources.
 
 Tests the full pipeline: kiro-cli hooks → JSONL → stop hook → S3 + graph.

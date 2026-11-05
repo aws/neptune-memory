@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Tests for bin/setup's --global-agents install path.
 
 The flag copies the project-local NeptuneMemory*.json agent configs to

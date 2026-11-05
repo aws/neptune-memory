@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """A nonzero worker exit is not automatically a permanent failure.
 
 worker-loop marked ANY nonzero child exit `blocked` and broke out of the
