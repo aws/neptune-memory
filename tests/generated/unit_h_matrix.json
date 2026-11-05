@@ -400,6 +400,14 @@
         "min_executed": 40
       },
       {
+        "path": "test/test_placeholder.py",
+        "min_executed": 8
+      },
+      {
+        "path": "test/test_process_name.py",
+        "min_executed": 5
+      },
+      {
         "path": "test/test_procinfo.py",
         "min_executed": 21
       },
