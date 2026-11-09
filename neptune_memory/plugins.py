@@ -40,7 +40,7 @@ import os
 import re
 import sys
 import threading
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 from neptune_memory import edition as _edition
 
@@ -57,7 +57,10 @@ ENTRY_POINT_GROUP = "neptune_memory.plugins"
 #: 5: host_session, the host thread a server serves when its launcher wrote
 #:    no session file. The core used to import an edition-only host module
 #:    for it, so the public server could not start.
-CONTRACT_VERSION = 5
+#: 6: credential_sandbox and credential_env, and the host_tooling callable
+#:    credentials_check: the edition, not the core, recognises a managed
+#:    credentials file and names the variables its broker needs.
+CONTRACT_VERSION = 6
 
 
 class EditionLoadError(RuntimeError):
@@ -93,6 +96,27 @@ class EditionContext(abc.ABC):
         says what the credentials are for. Returns True only when new
         credentials were obtained; False means the caller relies on what the
         boto3 credential chain resolves on its own.
+        """
+
+    @abc.abstractmethod
+    def credential_sandbox(self, env: Mapping[str, str]) -> bool:
+        """True when ``env`` points at an edition-managed credentials file.
+
+        Such a file is filled by a broker outside the process, often after
+        the process starts. Inside one the core: uses the file's default
+        profile instead of ``NEPTUNE_MEMORY_AWS_PROFILE``; keeps serving when
+        the startup credential check fails; calls :meth:`refresh_credentials`
+        on a missing or expired credential; and the worker treats the file
+        as its credential source. ``env`` is the environment to judge (the
+        process's own, or a child's). Reads only; never raises.
+        """
+
+    @abc.abstractmethod
+    def credential_env(self) -> tuple[str, ...]:
+        """Extra variables the core forwards to MCP servers and workers.
+
+        Names only, never values: what the edition's credential broker needs
+        in a child process, beyond the standard ``AWS_*`` variables.
         """
 
     @abc.abstractmethod
@@ -147,8 +171,12 @@ class EditionContext(abc.ABC):
         may sit inside a workspace; ``text`` {key: str}; and the callables
         ``discover_profile() -> str``, ``preflight(mode, cfg) -> list[dict]``
         (rows ``{name, ok, blocking, detail, fix}``),
-        ``ensure_credentials(cfg, io) -> bool`` and
-        ``create_checkout(cfg, ws, io) -> bool``. ``io`` carries the app's
+        ``ensure_credentials(cfg, io) -> bool``,
+        ``create_checkout(cfg, ws, io) -> bool`` and
+        ``credentials_check(cfg, root) -> dict`` (the doctor's
+        ``aws_credentials`` row for the configured profile, ``root`` the
+        checkout: ``{ok: bool | None, detail: str}``, ``None`` when nothing
+        was checked). ``io`` carries the app's
         say/run/step functions so a companion never imports the app. An
         unknown key is an error (:func:`validate_host_tooling`).
         """
@@ -235,6 +263,14 @@ class DefaultEditionContext(EditionContext):
         # Nothing to obtain: boto3 resolves credentials itself.
         return False
 
+    def credential_sandbox(self, env: Mapping[str, str]) -> bool:
+        # The public build has no managed credentials file: boto3's chain
+        # reads the standard locations.
+        return False
+
+    def credential_env(self) -> tuple[str, ...]:
+        return ()
+
     #: Why the public credential step is a step: the boto3 chain's own
     #: error names the setting to fix, and only the user can change it.
     CREDENTIAL_STEP_WHY = ("Shows the AWS credential chain's own error for "
@@ -311,6 +347,7 @@ HOST_TOOLING_CALLABLES = {
     "preflight": ("mode", "cfg"),
     "ensure_credentials": ("cfg", "io"),
     "create_checkout": ("cfg", "ws", "io"),
+    "credentials_check": ("cfg", "root"),
 }
 HOST_TOOLING_KEYS = HOST_TOOLING_DATA_KEYS + tuple(HOST_TOOLING_CALLABLES)
 _PROVIDER_KEYS = ("value", "label", "help")
@@ -521,8 +558,18 @@ def validate_app_extensions(value: Any) -> list[str]:
     return problems
 
 
-#: Contract-4 data methods and their validators, in call order.
+def validate_credential_env(value: Any) -> list[str]:
+    """Problems with an :meth:`EditionContext.credential_env` answer."""
+    if not (_is_seq(value) and all(isinstance(v, str)
+                                   and _ENV_NAME_RE.match(v) for v in value)):
+        return ["credential_env: must be a tuple of variable names"]
+    return []
+
+
+#: Data methods (contract 4, plus credential_env from 6) and their
+#: validators, in call order.
 VALIDATORS = {
+    "credential_env": validate_credential_env,
     "tool_catalog": validate_tool_catalog,
     "host_tooling": validate_host_tooling,
     "agent_instructions": validate_agent_instructions,

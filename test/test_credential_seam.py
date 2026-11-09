@@ -30,11 +30,21 @@ sys.path.insert(0, str(ROOT))
 from neptune_memory import edition, plugins  # noqa: E402
 from neptune_memory import graph as g  # noqa: E402
 
-SBOX = "/home/user/.sbox-session/abc-123/creds"
-#: Variables a credential sandbox sets that the core reads. The internal
-#: tests add the broker's own variables to this dict before reusing the
-#: helpers below.
-SANDBOX_ENV = {"AWS_SHARED_CREDENTIALS_FILE": SBOX,
+def _load_stub_companion():
+    path = ROOT / "test" / "edition_contract" / "stub_companion.py"
+    spec = importlib.util.spec_from_file_location(
+        "edition_contract_stub_companion", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+#: The stub companion: an edition that manages a credentials file.
+STUB = _load_stub_companion()
+#: Variables a managed-credentials environment sets that the core reads.
+#: The internal tests replace the file path with their edition's own and add
+#: the broker's variables before reusing the helpers below.
+SANDBOX_ENV = {"AWS_SHARED_CREDENTIALS_FILE": STUB.MANAGED_CREDS,
                "NEPTUNE_MEMORY_AWS_ACCOUNT_ID": "123456789012",
                "NEPTUNE_MEMORY_AWS_ROLE": "MyGraphRole"}
 #: Prefixes of the variables the fixtures clear for a hermetic environment.
@@ -114,14 +124,18 @@ def _public_outputs(monkeypatch, tmp_path, caplog):
             g._validate_credentials()
     out["startup error"] = str(exc.value)
 
-    # Inside a sandbox: the startup check logs and serves.
+    # The sandbox's variables set: whether the startup check serves or
+    # raises is the edition's call (credential_sandbox).
     for name, value in SANDBOX_ENV.items():
         monkeypatch.setenv(name, value)
     out["hint, sandbox"] = g._credential_hint()
     caplog.clear()
     with caplog.at_level(logging.WARNING):
         with mock.patch.dict(sys.modules, {"boto3": boto3}):
-            g._validate_credentials()
+            try:
+                g._validate_credentials()
+            except RuntimeError as exc:
+                out["sandbox startup error"] = str(exc)
     out["sandbox startup log"] = caplog.text
 
     # A credential error while resolving the endpoint: the RuntimeError text.
@@ -143,11 +157,11 @@ def test_public_build_uses_boto3_default_chain_only(public_context,
     assert type(ctx) is plugins.DefaultEditionContext
     assert ctx.credential_source() == "boto3-default-chain"
 
-    # Even with the variables a sandbox sets, nothing is
-    # vended: the public provider never obtains credentials itself.
+    # Even with the variables a sandbox sets, the public edition manages no
+    # credentials file and never obtains credentials itself.
     for name, value in SANDBOX_ENV.items():
         monkeypatch.setenv(name, value)
-    assert g._in_credential_sandbox()
+    assert not g._in_credential_sandbox()
     assert g._vend_sandbox_credentials() is False
     assert g._vend_sandbox_credentials("graph access") is False
     with mock.patch.object(g, "_invalidate_clients") as inval:
@@ -172,18 +186,38 @@ def test_public_build_credential_output_is_the_boto3_chain_check(
         public_context, no_network, monkeypatch, tmp_path, caplog):
     outputs = _public_outputs(monkeypatch, tmp_path, caplog)
     for case, text in outputs.items():
-        assert text, case
-    # Every hint is the boto3 chain's own check, on the profile in use (the
-    # sandbox ignores a pinned profile). The internal tests scan these same
-    # outputs for internal tool names.
+        if case != "sandbox startup log":
+            assert text, case
+    # Every hint is the boto3 chain's own check, on the profile in use. The
+    # internal tests scan these same outputs for internal tool names.
     assert outputs["hint, no profile"] == "aws sts get-caller-identity"
     assert outputs["hint, static profile"] == \
         "aws sts get-caller-identity --profile neptune-memory"
     assert outputs["hint, credential_process profile"] == \
         "aws sts get-caller-identity --profile neptune-memory"
-    assert outputs["hint, sandbox"] == "aws sts get-caller-identity"
+    assert outputs["hint, sandbox"] == \
+        "aws sts get-caller-identity --profile neptune-memory"
     assert "aws sts get-caller-identity" in outputs["startup error"]
-    assert "serving anyway" in outputs["sandbox startup log"]
+    # The public edition is never in a sandbox: the startup check fails.
+    assert "aws sts get-caller-identity" in outputs["sandbox startup error"]
+    assert "serving anyway" not in outputs["sandbox startup log"]
+    assert no_network == []
+
+
+def test_managed_credentials_file_serves_through_startup_failure(
+        public_context, no_network, monkeypatch, caplog):
+    """When the edition manages the credentials file (the stub here), the
+    startup check logs and serves: the file is filled after start."""
+    monkeypatch.setenv("NEPTUNE_GRAPH_ID", "g-000000000000")
+    for name, value in SANDBOX_ENV.items():
+        monkeypatch.setenv(name, value)
+    boto3 = _fake_boto3(sts_error=Exception("Unable to locate credentials"))
+    with STUB.installed(), caplog.at_level(logging.WARNING):
+        assert g._in_credential_sandbox()
+        with mock.patch.dict(sys.modules, {"boto3": boto3}):
+            g._validate_credentials()
+        assert g._get_profile() is None  # file's default profile, not a pin
+    assert "serving anyway" in caplog.text
     assert no_network == []
 
 

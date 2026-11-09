@@ -589,36 +589,6 @@ def test_no_credential_source_refused():
         shutil.rmtree(home, ignore_errors=True)
 
 
-def test_sandbox_with_unreachable_creds_agent_fails_closed():
-    """Credential sandbox, empty session file, creds agent unreachable: the worker
-    must refuse rather than fall back to any other credentials."""
-    marker = secrets.token_hex(6)
-    home = Path(tempfile.mkdtemp(prefix="nm-sbox-"))
-    sess = home / ".sbox-session" / secrets.token_hex(4)
-    sess.mkdir(parents=True)
-    (sess / "credentials").write_text("")
-    keep = {"PATH", "LANG", "NEPTUNE_GRAPH_ID"}
-    env = {k: v for k, v in os.environ.items() if k in keep}
-    env.update(HOME=str(home), NM_INTEG_MARKER=marker, PYTHONPATH=str(PROJECT_DIR),
-               AWS_SHARED_CREDENTIALS_FILE=str(sess / "credentials"),
-               AWS_CONFIG_FILE=str(home / "none"),
-               AIM_CREDS_AGENT_URL="http://127.0.0.1:9/mcp",  # discard port: refused
-               NEPTUNE_MEMORY_AWS_ACCOUNT_ID="000000000000",
-               NEPTUNE_MEMORY_AWS_ROLE="NeptuneMemory")
-    _launcher_writes(home, _mint_session())   # cwd=home is the run dir
-    try:
-        proc = subprocess.run(
-            [sys.executable, str(STRANDS_WORKER), "--task", "T-00008000"],
-            env=env, capture_output=True, text=True, timeout=120, cwd=str(home))
-        assert proc.returncode == 1, proc.stderr[-2000:]
-        out = json.loads(proc.stdout.strip().splitlines()[-1])
-        assert out["status"] == "error"
-        assert "self-vend failed" in out["error"], out
-        _assert_no_survivors(marker, grace=2)
-    finally:
-        shutil.rmtree(home, ignore_errors=True)
-
-
 def test_no_process_ever_queries_instance_metadata():
     """Deterministic IMDS check that fails without the fix, on Fargate too
     (CR r3p3): IMDS is pointed at a local stub that counts requests. The

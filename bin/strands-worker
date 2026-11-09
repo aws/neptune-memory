@@ -159,8 +159,8 @@ def _check_credential_source(env: dict) -> str:
     get via NEPTUNE_MEMORY_AWS_PROFILE. Accepted sources, checked in this
     order:
 
-      sandbox    AWS_SHARED_CREDENTIALS_FILE under ~/.sbox-session/ (agent
-                 credential sandbox)
+      sandbox    a credentials file the edition manages
+                 (EditionContext.credential_sandbox)
       profile    NEPTUNE_MEMORY_AWS_PROFILE (env keys alongside are ignored)
       explicit   AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY (CI)
       container  AWS_CONTAINER_CREDENTIALS_* (ECS/Fargate task role)
@@ -168,13 +168,10 @@ def _check_credential_source(env: dict) -> str:
     Returns the source name. Raises RuntimeError otherwise, and when env
     keys would silently win over the sandbox file or a container role.
     """
-    # Same test as graph._in_credential_sandbox(), applied to the env dict
-    # the MCP server will get (graph's reads os.environ). Kept in step by
-    # test_sandbox_detection_matches_graph.
-    _p = env.get("AWS_SHARED_CREDENTIALS_FILE", "")
-    # A `.sbox-session` directory component, as graph._is_sandbox_creds_path.
-    from pathlib import PurePosixPath
-    sandbox = bool(_p) and ".sbox-session" in PurePosixPath(os.path.expanduser(_p)).parts[:-1]
+    # The edition judges the env dict the MCP server will get (graph's own
+    # check reads os.environ); the public build is never managed.
+    from neptune_memory.graph import _in_credential_sandbox
+    sandbox = _in_credential_sandbox(env)
     profile = env.get("NEPTUNE_MEMORY_AWS_PROFILE", "")
     container = bool(env.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")
                      or env.get("AWS_CONTAINER_CREDENTIALS_FULL_URI"))
@@ -279,9 +276,8 @@ def _ensure_sandbox_credentials(region: str | None) -> None:
             f"{region or 'the default region'}; plus {_VEND_TASK}")
     if not _vend_sandbox_credentials(task):
         raise RuntimeError(
-            "Refusing to start: the credential sandbox file is empty and "
-            "self-vend failed (needs AIM_CREDS_AGENT_URL, "
-            "NEPTUNE_MEMORY_AWS_ACCOUNT_ID and NEPTUNE_MEMORY_AWS_ROLE).")
+            "Refusing to start: the managed credentials file is empty and "
+            "the edition's credential refresh failed.")
 
 # SECURITY: Explicit env allowlist per DESIGN.md §3.1.
 # Only propagate variables the MCP server actually needs.
@@ -297,13 +293,12 @@ _MCP_ENV_ALLOWLIST = (
     # Scoped graph credentials. graph._get_profile() reads
     # this; without it boto3 falls back to the default chain (Admin on
     # dev hosts). AWS_CONFIG_FILE / AWS_SHARED_CREDENTIALS_FILE carry a
-    # relocated config and the credential sandbox's ~/.sbox-session/ files.
+    # relocated config or an edition-managed credentials file.
     "NEPTUNE_MEMORY_AWS_PROFILE",
     "AWS_CONFIG_FILE",
     "AWS_SHARED_CREDENTIALS_FILE",
-    # Credential sandbox self-vend: graph._vend_sandbox_credentials() calls the
-    # creds broker with these when the session creds file is empty.
-    "AIM_CREDS_AGENT_URL",
+    # Read by the edition's credential refresh when the managed file is
+    # empty; the edition's own broker variables come from credential_env().
     "NEPTUNE_MEMORY_AWS_ACCOUNT_ID",
     "NEPTUNE_MEMORY_AWS_ROLE",
     "NEPTUNE_MEMORY_AWS_PROVIDER",
@@ -336,9 +331,22 @@ def _scoped_env(allowlist) -> dict:
     sanctioned credential source only (env keys dropped when a profile is
     the source), never AWS_PROFILE/AWS_DEFAULT_PROFILE, and IMDS disabled.
     """
+    allowlist = tuple(allowlist) + _edition_env()
     env = {k: os.environ[k] for k in allowlist if k in os.environ}
     _pin_to_source(env, _check_credential_source(env))
     return env
+
+
+def _edition_env() -> tuple:
+    """Variable names the edition's credential broker needs in children
+    (EditionContext.credential_env); () for the public build or a broken
+    edition (startup_check has already refused one)."""
+    try:
+        from neptune_memory import plugins
+        return tuple(plugins.edition_context().credential_env())
+    except Exception as exc:  # noqa: BLE001 - an allowlist must not raise
+        log.error("Edition credential env unavailable: %s", exc)
+        return ()
 
 
 _CONTAINER_VARS = ("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",

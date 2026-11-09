@@ -124,7 +124,8 @@ class TestMcpSpec:
 
 
 class TestSandboxPassthroughEnv:
-    """The scope shim forwards the agent credential sandbox's vars as ``${VAR}``.
+    """The scope shim forwards the credential vars, and the edition's broker
+    vars (``credential_env``), as ``${VAR}``.
 
     Measured: a headless ``kiro-cli chat --no-interactive`` (the worker
     supervisor's launch) does not hand these to MCP children, so the server
@@ -132,7 +133,11 @@ class TestSandboxPassthroughEnv:
     exception that lets them through must stay exactly this narrow.
     """
 
-    KEYS = ("AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "AIM_CREDS_AGENT_URL")
+    KEYS = ("AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "EXAMPLE_CREDS_BROKER_URL")
+
+    @pytest.fixture(autouse=True)
+    def _edition(self, stub_edition):
+        return stub_edition
 
     def test_the_shim_spec_forwards_each_sandbox_var_as_its_own_reference(self, data_dir):
         spec = wiring.scope_shim_spec(Path(SHIM), data_dir)
@@ -155,7 +160,7 @@ class TestSandboxPassthroughEnv:
             {"AWS_CONFIG_FILE": "${HOME}"},
             {"AWS_SHARED_CREDENTIALS_FILE": "${AWS_CONFIG_FILE}"},
             # Self-reference with anything around it.
-            {"AIM_CREDS_AGENT_URL": "${AIM_CREDS_AGENT_URL}/x"},
+            {"EXAMPLE_CREDS_BROKER_URL": "${EXAMPLE_CREDS_BROKER_URL}/x"},
             {"AWS_CONFIG_FILE": " ${AWS_CONFIG_FILE}"},
             # The env: form kiro-cli does not expand.
             {"AWS_CONFIG_FILE": "${env:AWS_CONFIG_FILE}"},
@@ -176,6 +181,17 @@ class TestSandboxPassthroughEnv:
     def test_the_two_modules_share_one_key_list(self):
         assert wiring.SANDBOX_PASSTHROUGH_ENV is nmcore.SANDBOX_PASSTHROUGH_ENV
 
+    def test_the_public_edition_adds_no_broker_var(self, data_dir, monkeypatch):
+        import nmcore.edition as edition
+        from neptune_memory.plugins import DefaultEditionContext
+
+        monkeypatch.setattr(edition, "tree_context", lambda *a, **k: DefaultEditionContext())
+        assert nmcore.sandbox_passthrough_env() == nmcore.SANDBOX_PASSTHROUGH_ENV
+        env = wiring.scope_shim_spec(Path(SHIM), data_dir)["entry"]["env"]
+        assert "EXAMPLE_CREDS_BROKER_URL" not in env
+        assert wiring.mcp_spec("slack-mcp", sys.executable,
+                               env={"EXAMPLE_CREDS_BROKER_URL": "${EXAMPLE_CREDS_BROKER_URL}"}) is None
+
 
 class TestDropUnexpandedSandboxEnv:
     """Outside a sandbox the host leaves ``${VAR}`` empty or literal; the shim
@@ -191,10 +207,10 @@ class TestDropUnexpandedSandboxEnv:
         assert "AWS_SHARED_CREDENTIALS_FILE" not in environ
         assert environ["OTHER"] == "${KEEP}", "only the pass-through keys are touched"
 
-    def test_a_real_sandbox_value_is_kept_and_still_detected(self, monkeypatch):
-        sbox = "/Users/u/.sbox-session/4f2c/creds"
+    def test_a_real_sandbox_value_is_kept_and_still_detected(self, monkeypatch, stub_edition):
+        sbox = stub_edition.MANAGED_CREDS
         monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", sbox)
-        monkeypatch.setenv("AIM_CREDS_AGENT_URL", "http://127.0.0.1:50123")
+        monkeypatch.setenv("EXAMPLE_CREDS_BROKER_URL", "http://127.0.0.1:50123")
         assert nmcore.drop_unexpanded_sandbox_env(os.environ) == []
         assert os.environ["AWS_SHARED_CREDENTIALS_FILE"] == sbox
         assert nmcore._in_credential_sandbox()
@@ -253,22 +269,11 @@ class TestShimExecsWithACleanSandboxEnv:
         got = self._run(tmp_path, data_dir, {
             "AWS_SHARED_CREDENTIALS_FILE": "${AWS_SHARED_CREDENTIALS_FILE}",
             "AWS_CONFIG_FILE": "",
-            "AIM_CREDS_AGENT_URL": "${AIM_CREDS_AGENT_URL}",
         })
-        for key in ("AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "AIM_CREDS_AGENT_URL"):
+        for key in ("AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE"):
             assert key not in got
         assert got["AWS_PROFILE"] == "neptune-memory"
 
-    def test_real_sandbox_vars_pass_through_and_withhold_the_profile(self, tmp_path, data_dir):
-        sbox = {
-            "AWS_SHARED_CREDENTIALS_FILE": "/Users/u/.sbox-session/4f2c/creds",
-            "AWS_CONFIG_FILE": "/Users/u/.sbox-session/4f2c/config",
-            "AIM_CREDS_AGENT_URL": "http://127.0.0.1:50123",
-        }
-        got = self._run(tmp_path, data_dir, sbox)
-        for key, val in sbox.items():
-            assert got[key] == val
-        assert "AWS_PROFILE" not in got, "the sandbox masks ~/.aws; naming a profile kills the server"
 
 
 # ============================================================================

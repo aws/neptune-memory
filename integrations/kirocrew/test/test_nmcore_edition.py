@@ -74,7 +74,7 @@ def test_this_tree_loads_its_own_edition():
         assert got["file"].startswith(os.path.join(root, "edition") + os.sep)
     else:
         assert got["cls"] == "DefaultEditionContext", got
-    assert got["version"] == 5
+    assert got["version"] == 6
 
 
 def test_public_copy_gets_defaults_and_loads_no_plugin_code(tmp_path):
@@ -117,7 +117,7 @@ pkg.mkdir()
     'fixture = "nm_fixture_companion:Ctx"\\n')
 (pkg / "__init__.py").write_text(
     "from neptune_memory.plugins import DefaultEditionContext\\n"
-    "class Ctx(DefaultEditionContext):\\n    contract_version = 5\\n")
+    "class Ctx(DefaultEditionContext):\\n    contract_version = 6\\n")
 second = describe(sys.argv[1])
 again = E.tree_context(sys.argv[1]) is E.tree_context(sys.argv[1])
 print(json.dumps({"first": first, "second": second, "cached": again}))

@@ -639,26 +639,25 @@ def _attach_echo(data: dict, suppress: bool = False):
 import logging as _logging
 _log = _logging.getLogger(__name__)
 
-def _in_credential_sandbox() -> bool:
-    """Detect an agent credential sandbox.
+def _in_credential_sandbox(env=None) -> bool:
+    """True when the edition manages this process's credentials file.
 
-    The sandbox hides ~/.aws and points AWS_SHARED_CREDENTIALS_FILE at a
-    per-session file under ~/.sbox-session/<uuid>/ that a broker outside the
-    process fills. The edition's credential provider (refresh_credentials,
-    credential_hint) decides what can be done about it; the public build only
-    uses the detection to read the session file's default profile and to
-    serve instead of exiting when that file is still empty at startup.
+    The edition decides (EditionContext.credential_sandbox): such a file is
+    filled by a broker outside the process, often after it starts. Inside
+    one the core uses the file's default profile, serves when the file is
+    still empty at startup, and asks refresh_credentials on a miss. The
+    public build is never in one. ``env`` defaults to os.environ.
+
+    A broken edition counts as not managed and logs: the callers run in
+    credential paths, and plugins.startup_check is what refuses to serve.
     """
-    return _is_sandbox_creds_path(os.environ.get("AWS_SHARED_CREDENTIALS_FILE", ""))
-
-
-def _is_sandbox_creds_path(path: str) -> bool:
-    """A `.sbox-session` directory component — not a substring, which also
-    matched `.sbox-sessionX/` or `notes.sbox-session.bak`. Inlined in
-    bin/strands-worker (test_sandbox_detection_matches_graph keeps them equal).
-    """
-    from pathlib import PurePosixPath
-    return bool(path) and ".sbox-session" in PurePosixPath(os.path.expanduser(path)).parts[:-1]
+    try:
+        return bool(_edition().credential_sandbox(
+            os.environ if env is None else env))
+    except Exception as exc:  # noqa: BLE001 - never raises
+        _log.error("Credential sandbox check unavailable: %s: %s",
+                   type(exc).__name__, exc)
+        return False
 
 
 # Task description passed to the edition's refresh_credentials. Names the
@@ -669,11 +668,10 @@ _VEND_TASK = ("NeptuneMemory graph access: neptune-graph read and write, "
 
 
 def _sandbox_creds_present() -> bool:
-    """True if the sandbox session credentials file already holds credentials.
+    """True if the managed credentials file already holds credentials.
 
     Lets warm-vend skip a refresh when the agent (or a prior refresh) already
-    populated the session file. That file lives under ~/.sbox-session/
-    — outside ~/.aws — so it stays readable inside the sandbox.
+    populated the file.
     """
     path = os.environ.get("AWS_SHARED_CREDENTIALS_FILE", "")
     if not path:

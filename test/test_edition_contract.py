@@ -428,26 +428,26 @@ def test_v3_shaped_companion_declaring_4_cannot_start():
 # module; the edition names the host thread through the companion.
 
 
-def test_core_is_at_contract_5():
-    assert plugins.CONTRACT_VERSION == 5
+def test_core_is_at_contract_6():
+    assert plugins.CONTRACT_VERSION == 6
 
 
-def test_v4_companion_is_refused_by_the_v5_core():
+def test_v5_companion_is_refused_by_the_v6_core():
     with pytest.raises(EditionLoadError,
-                       match="contract_version 4 != core contract_version 5"):
-        load_edition_context(edition_name="amazon", entry_points=_eps(4))
+                       match="contract_version 5 != core contract_version 6"):
+        load_edition_context(edition_name="amazon", entry_points=_eps(5))
 
 
-def test_v4_shaped_companion_declaring_5_cannot_start():
-    """Declaring 5 without host_session leaves it abstract."""
-    v4_methods = {name: fn for name, fn in vars(DefaultEditionContext).items()
+def test_v5_shaped_companion_declaring_6_cannot_start():
+    """Declaring 6 without the credential hooks leaves them abstract."""
+    v5_methods = {name: fn for name, fn in vars(DefaultEditionContext).items()
                   if callable(fn) and not name.startswith("_")
-                  and name != "host_session"}
-    OnlyV4 = type("OnlyV4", (EditionContext,),
-                  {**v4_methods, "contract_version": 5})
+                  and name not in ("credential_sandbox", "credential_env")}
+    OnlyV5 = type("OnlyV5", (EditionContext,),
+                  {**v5_methods, "contract_version": 6})
     with pytest.raises(EditionLoadError, match="cannot be instantiated"):
         load_edition_context(edition_name="amazon",
-                             entry_points=[_FakeEntryPoint("v4", OnlyV4)])
+                             entry_points=[_FakeEntryPoint("v5", OnlyV5)])
 
 
 def test_public_default_names_no_host_thread():

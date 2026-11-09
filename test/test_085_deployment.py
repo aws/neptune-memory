@@ -661,82 +661,81 @@ def _():
             f"Validation regex accepted dangerous resume-id: {bad!r}"
 
 
-# ── Sandbox credential path ────────────────────────────────────────────
-# sandbox mode must not hard-fail at startup.
+# ── Managed credentials path ───────────────────────────────────────────
+# When the edition manages the credentials file, startup must not hard-fail.
+# The stub companion (test/edition_contract) stands in for that edition.
 
-@test("sandbox: _in_credential_sandbox detects sbox-session")
+def _stub_companion():
+    import importlib.util
+    path = os.path.join(PROJECT_DIR, "test", "edition_contract", "stub_companion.py")
+    spec = importlib.util.spec_from_file_location("edition_contract_stub_companion", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class _env:
+    """Set env vars (None unsets) for the block, then restore them."""
+    def __init__(self, **values):
+        self.values, self.saved = values, {}
+    def __enter__(self):
+        for k, v in self.values.items():
+            self.saved[k] = os.environ.get(k)
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    def __exit__(self, *exc):
+        for k, v in self.saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+_STUB = _stub_companion()
+
+
+@test("sandbox: _in_credential_sandbox asks the edition")
 def _():
-    """Sandbox detection keys on AWS_SHARED_CREDENTIALS_FILE containing .sbox-session."""
     from neptune_memory.graph import _in_credential_sandbox
-    saved = os.environ.get("AWS_SHARED_CREDENTIALS_FILE")
-    os.environ["AWS_SHARED_CREDENTIALS_FILE"] = "/home/user/.sbox-session/abc123/credentials"
-    try:
-        assert _in_credential_sandbox(), "Should detect sandbox"
-    finally:
-        if saved is not None:
-            os.environ["AWS_SHARED_CREDENTIALS_FILE"] = saved
-        else:
-            os.environ.pop("AWS_SHARED_CREDENTIALS_FILE", None)
+    with _env(AWS_SHARED_CREDENTIALS_FILE=_STUB.MANAGED_CREDS):
+        with _STUB.installed():
+            assert _in_credential_sandbox(), "stub edition manages this file"
+        from neptune_memory import plugins
+        with _STUB.installed(plugins.DefaultEditionContext()):
+            assert not _in_credential_sandbox(), "public edition manages none"
 
 
 @test("sandbox: _validate_credentials does not hard-fail in sandbox")
 def _():
-    """Inside the sandbox, missing/expired credentials at startup is normal.
-
-    _validate_credentials must log a warning and return, not raise.
-    This simulates the sandbox state: AWS_SHARED_CREDENTIALS_FILE points at
-    an empty file, AWS_PROFILE cleared, NEPTUNE_GRAPH_ID set.
-    """
-    saved_cred_file = os.environ.get("AWS_SHARED_CREDENTIALS_FILE")
-    saved_profile = os.environ.get("NEPTUNE_MEMORY_AWS_PROFILE")
-    saved_graph = os.environ.get("NEPTUNE_GRAPH_ID")
-    # Create a temporary sbox-session credentials file (empty — no creds yet)
-    sbox_dir = tempfile.mkdtemp(prefix="sbox-session-test-")
-    sbox_creds = os.path.join(sbox_dir, "credentials")
-    with open(sbox_creds, "w") as f:
-        f.write("")  # empty — agent hasn't vended yet
-    os.environ["AWS_SHARED_CREDENTIALS_FILE"] = sbox_creds
-    os.environ.pop("NEPTUNE_MEMORY_AWS_PROFILE", None)
-    os.environ["NEPTUNE_GRAPH_ID"] = "g-sandbox-test"
+    """With a managed credentials file, missing credentials at startup is
+    normal: _validate_credentials logs a warning and returns. The file is
+    empty, the profile cleared, NEPTUNE_GRAPH_ID set."""
+    import shutil
+    home = tempfile.mkdtemp(prefix="nm-managed-creds-test-")
+    managed = os.path.join(home, _STUB.StubEditionContext.MANAGED_DIR, "s1")
+    os.makedirs(managed)
+    creds = os.path.join(managed, "credentials")
+    with open(creds, "w") as f:
+        f.write("")  # empty: the broker has not filled it yet
     try:
-        from neptune_memory.graph import _validate_credentials
-        # Must not raise — sandbox startup with empty creds is normal
-        _validate_credentials()
+        with _env(AWS_SHARED_CREDENTIALS_FILE=creds, NEPTUNE_MEMORY_AWS_PROFILE=None,
+                  NEPTUNE_GRAPH_ID="g-sandbox-test"), _STUB.installed():
+            from neptune_memory.graph import _validate_credentials
+            _validate_credentials()  # must not raise
     finally:
-        if saved_cred_file is not None:
-            os.environ["AWS_SHARED_CREDENTIALS_FILE"] = saved_cred_file
-        else:
-            os.environ.pop("AWS_SHARED_CREDENTIALS_FILE", None)
-        if saved_profile is not None:
-            os.environ["NEPTUNE_MEMORY_AWS_PROFILE"] = saved_profile
-        if saved_graph is not None:
-            os.environ["NEPTUNE_GRAPH_ID"] = saved_graph
-        else:
-            os.environ.pop("NEPTUNE_GRAPH_ID", None)
-        import shutil
-        shutil.rmtree(sbox_dir, ignore_errors=True)
+        shutil.rmtree(home, ignore_errors=True)
 
 
 @test("sandbox: _get_profile returns None in sandbox (ignores AWS_PROFILE)")
 def _():
-    """Inside the sandbox, AWS_PROFILE must be ignored — creds go to [default]."""
+    """With a managed file, the pinned profile is ignored: creds go to [default]."""
     from neptune_memory.graph import _get_profile
-    saved_cred_file = os.environ.get("AWS_SHARED_CREDENTIALS_FILE")
-    saved_profile = os.environ.get("NEPTUNE_MEMORY_AWS_PROFILE")
-    os.environ["AWS_SHARED_CREDENTIALS_FILE"] = "/home/user/.sbox-session/test/credentials"
-    os.environ["NEPTUNE_MEMORY_AWS_PROFILE"] = "neptune-memory"
-    try:
+    with _env(AWS_SHARED_CREDENTIALS_FILE=_STUB.MANAGED_CREDS,
+              NEPTUNE_MEMORY_AWS_PROFILE="neptune-memory"), _STUB.installed():
         result = _get_profile()
         assert result is None, f"Expected None in sandbox, got {result!r}"
-    finally:
-        if saved_cred_file is not None:
-            os.environ["AWS_SHARED_CREDENTIALS_FILE"] = saved_cred_file
-        else:
-            os.environ.pop("AWS_SHARED_CREDENTIALS_FILE", None)
-        if saved_profile is not None:
-            os.environ["NEPTUNE_MEMORY_AWS_PROFILE"] = saved_profile
-        else:
-            os.environ.pop("NEPTUNE_MEMORY_AWS_PROFILE", None)
 
 
 # ── Role-based tool scoping ────────────────────────────────────────────

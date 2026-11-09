@@ -358,19 +358,33 @@ def save_config(cfg: dict) -> bool:
     return write_json(data_dir() / _CONFIG_FILE, merged)
 
 
-#: The agent credential sandbox's variables the scope shim's MCP ``env`` block
-#: forwards as ``${VAR}`` (``wiring.SANDBOX_PASSTHROUGH_ENV`` is this tuple).
+#: The credential variables the scope shim's MCP ``env`` block forwards as
+#: ``${VAR}`` (``wiring.SANDBOX_PASSTHROUGH_ENV`` is this tuple). The edition
+#: adds its broker's own (:func:`sandbox_passthrough_env`).
 SANDBOX_PASSTHROUGH_ENV = (
     "AWS_SHARED_CREDENTIALS_FILE",
     "AWS_CONFIG_FILE",
-    "AIM_CREDS_AGENT_URL",
 )
+
+
+def sandbox_passthrough_env() -> tuple[str, ...]:
+    """:data:`SANDBOX_PASSTHROUGH_ENV` plus ``EditionContext.credential_env()``
+    of the tree this app runs from; the base tuple when it cannot load."""
+    from .edition import tree_context
+
+    try:
+        extra = tuple(tree_context().credential_env())
+    except Exception as exc:  # noqa: BLE001 — wiring must not raise
+        log(f"edition credential env unavailable ({type(exc).__name__}: {exc})")
+        extra = ()
+    return SANDBOX_PASSTHROUGH_ENV + tuple(k for k in extra
+                                           if k not in SANDBOX_PASSTHROUGH_ENV)
 
 
 def drop_unexpanded_sandbox_env(environ) -> list[str]:
     """Remove sandbox pass-through vars that carry no real value, in place.
 
-    The scope shim's ``env`` block sets each of :data:`SANDBOX_PASSTHROUGH_ENV`
+    The scope shim's ``env`` block sets each of :func:`sandbox_passthrough_env`
     to ``${VAR}``. Outside a sandbox the host has nothing to expand, so the
     server would receive ``""`` or the literal ``${VAR}`` — and botocore given
     ``AWS_SHARED_CREDENTIALS_FILE=""`` stops looking at ``~/.aws/credentials``.
@@ -380,7 +394,7 @@ def drop_unexpanded_sandbox_env(environ) -> list[str]:
     @returns The keys removed, for the shim's log line
     """
     dropped = []
-    for key in SANDBOX_PASSTHROUGH_ENV:
+    for key in sandbox_passthrough_env():
         val = environ.get(key)
         if val is not None and (not val.strip() or "${" in val):
             del environ[key]
@@ -389,13 +403,21 @@ def drop_unexpanded_sandbox_env(environ) -> list[str]:
 
 
 def _in_credential_sandbox() -> bool:
-    """True when credentials are vended into a per-session sandbox file.
+    """True when the edition manages this process's credentials file.
 
-    Mirrors ``neptune_memory.graph``'s own probe: the sandbox points
-    ``AWS_SHARED_CREDENTIALS_FILE`` at a per-session file under
-    ``~/.sbox-session/<uuid>/``, and masks ``~/.aws`` entirely.
+    Same answer as ``neptune_memory.graph._in_credential_sandbox``: the tree's
+    ``EditionContext.credential_sandbox(os.environ)``. Such a file is filled
+    by a broker outside the process, and ``~/.aws`` may be unreadable. The
+    public tree is never in one; a tree whose edition cannot load counts as
+    not managed.
     """
-    return ".sbox-session" in os.environ.get("AWS_SHARED_CREDENTIALS_FILE", "")
+    from .edition import tree_context
+
+    try:
+        return bool(tree_context().credential_sandbox(os.environ))
+    except Exception as exc:  # noqa: BLE001 — a probe never raises
+        log(f"credential sandbox check unavailable ({type(exc).__name__}: {exc})")
+        return False
 
 
 def graph_env(cfg: dict | None = None) -> dict:
@@ -416,27 +438,24 @@ def graph_env(cfg: dict | None = None) -> dict:
         # Only outside a credential sandbox. Inside one, ~/.aws is unreadable, so
         # naming a profile cannot help and actively hurts: botocore raises
         # ProfileNotFound before it ever consults the sandbox credentials file,
-        # turning a recoverable "Unable to locate credentials — call
-        # get_aws_creds" into a hard failure with no stated remedy.
+        # turning a recoverable "Unable to locate credentials" (with the
+        # edition's hint) into a hard failure with no stated remedy.
         #
         # Measured: the gateway's own subprocesses resolve the configured
         # profile fine (that is where it is needed), while an agent's MCP server
         # runs inside kiro-cli's sandbox and cannot read ~/.aws at all.
         env["AWS_PROFILE"] = str(cfg["aws_profile"])
-    # Named in the credential-sandbox hint, so an agent can call get_aws_creds
-    # itself instead of being told to run list_profiles and then ask the user.
-    # graph.py falls back to that generic wording when either is absent, which is
-    # a dead end in exactly the case the hint exists for: list_profiles is empty
-    # inside a sandbox.
+    # Named in the edition's credential hint and read by its credential
+    # refresh, so an agent can fix credentials itself instead of asking the
+    # user for the account and role.
     if cfg.get("account_id"):
         env["NEPTUNE_MEMORY_AWS_ACCOUNT_ID"] = str(cfg["account_id"])
     if cfg.get("iam_role"):
         env["NEPTUNE_MEMORY_AWS_ROLE"] = str(cfg["iam_role"])
     if cfg.get("aws_provider"):
-        # Serves NeptuneMemory's own get_aws_creds self-vend inside the
-        # credential sandbox, where auto-detect fails for users of a
-        # non-default provider ("Account not found" — see the README). Emitted only when the
-        # user actually chose a provider, so an unset value leaves the CLI's
+        # Read by the edition's credential refresh inside a managed
+        # credentials file, where provider auto-detect can fail. Emitted only
+        # when the user chose a provider, so an unset value leaves
         # auto-detect untouched. Inert outside the sandbox.
         env["NEPTUNE_MEMORY_AWS_PROVIDER"] = str(cfg["aws_provider"])
     if cfg.get("aws_region"):
@@ -2831,38 +2850,12 @@ def supervisor_status(graph_id: str, endpoint: str = "") -> dict:
     return status
 
 
-#: The checkout's on-demand credential helper (credential_process + installer).
-CRED_SCRIPT_REL = Path("bin") / "ada-credential-process"
-#: Helper status() states under which the profile works as configured. A
-#: ``failing`` source (its sign-in expired) is fixed by signing in, not by a repair, and a
-#: ``static`` profile is the pre-on-demand setup: both are reported, not failed.
-_CRED_OK_STATES = ("ok", "foreign", "static", "failing")
-_cred_module: dict = {}
-
-
-def _load_cred_script(path: str):
-    """The checkout's credential helper as a module, re-read when it changes."""
-    import importlib.machinery
-    import importlib.util
-
-    mtime = os.stat(path).st_mtime_ns
-    hit = _cred_module.get(path)
-    if hit and hit[0] == mtime:
-        return hit[1]
-    loader = importlib.machinery.SourceFileLoader("nm_ada_credential_process", path)
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    _cred_module[path] = (mtime, mod)
-    return mod
-
-
 def _credentials_check(cfg: dict) -> dict:
-    """Doctor row: does the profile fetch credentials on demand?
+    """Doctor row: does the configured profile fetch credentials?
 
-    Delegates to ``status()`` of the checkout's ``bin/ada-credential-process``,
-    loaded in-process. It only reads files -- no subprocess, no network -- so
-    the gateway's startup path can afford it.
+    The edition answers (``host_tooling()["credentials_check"](cfg, root)``);
+    it must only read files -- no subprocess, no network -- so the gateway's
+    startup path can afford it.
 
     A row that checked nothing has ``ok: None`` (neutral), not ``True``: the
     UI shows it grey, and it neither fails the doctor nor counts as missing
@@ -2874,17 +2867,18 @@ def _credentials_check(cfg: dict) -> dict:
         return {"name": name, "ok": None, "detail": "not checked (no AWS profile configured)"}
     if _in_credential_sandbox():
         return {"name": name, "ok": None, "detail": "not checked inside the credential sandbox"}
-    root = _checkout_root(cfg)
-    script = os.path.join(root, CRED_SCRIPT_REL) if root else ""
-    if not script or not os.path.isfile(script):
+    check = _tooling_or_public().get("credentials_check")
+    if not check:
         return {"name": name, "ok": None,
-                "detail": "not checked (no checkout with bin/ada-credential-process yet)"}
+                "detail": "not checked (this edition has no credentials check)"}
     try:
-        report = _load_cred_script(script).status(profile)
+        row = check(cfg, _checkout_root(cfg) or "")
+        ok, detail = row.get("ok"), str(row.get("detail") or "")
     except Exception as exc:  # noqa: BLE001 -- a diagnosis must not raise
         return {"name": name, "ok": None, "detail": f"not checked ({type(exc).__name__}: {exc})"}
-    state = str(report.get("state") or "")
-    return {"name": name, "ok": state in _CRED_OK_STATES, "detail": str(report.get("detail") or state)}
+    if ok not in (True, False, None):
+        return {"name": name, "ok": None, "detail": f"not checked (bad answer {ok!r})"}
+    return {"name": name, "ok": ok, "detail": detail}
 
 
 def doctor(cfg: dict | None = None) -> dict:

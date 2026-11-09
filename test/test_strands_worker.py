@@ -37,6 +37,27 @@ def _load_strands_worker():
 _sw = _load_strands_worker()
 
 
+def _load_stub_companion():
+    """test/edition_contract/stub_companion.py, imported by path."""
+    path = Path(__file__).resolve().parent / "edition_contract" / "stub_companion.py"
+    spec = importlib.util.spec_from_file_location("edition_contract_stub_companion", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# The stub companion stands in for an edition that manages a credentials
+# file (EditionContext.credential_sandbox); the public build manages none.
+_stub = _load_stub_companion()
+MANAGED = _stub.MANAGED_CREDS
+
+
+def _public():
+    """The public edition context, whatever an earlier test installed."""
+    from neptune_memory import plugins
+    return _stub.installed(plugins.DefaultEditionContext())
+
+
 # ── Tests ────────────────────────────────────────────────────────
 
 
@@ -133,9 +154,12 @@ class TestCredentialSource(unittest.TestCase):
             "profile")
 
     def test_sandbox_accepted(self):
-        env = {"AWS_SHARED_CREDENTIALS_FILE": "/home/u/.sbox-session/abc/creds",
+        env = {"AWS_SHARED_CREDENTIALS_FILE": MANAGED,
                "NEPTUNE_MEMORY_AWS_PROFILE": "neptune-memory"}
-        self.assertEqual(_sw._check_credential_source(env), "sandbox")
+        with _stub.installed():
+            self.assertEqual(_sw._check_credential_source(env), "sandbox")
+        # The public edition manages no file: the profile is the source.
+        self.assertEqual(_sw._check_credential_source(env), "profile")
 
     def test_container_accepted(self):
         env = {"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/v2/credentials/x"}
@@ -196,9 +220,9 @@ class TestCredentialSource(unittest.TestCase):
 
     def test_keys_bypassing_sandbox_refused(self):
         """Env keys outrank the sandbox file in boto3, so the pair is refused."""
-        env = {"AWS_SHARED_CREDENTIALS_FILE": "/home/u/.sbox-session/abc/creds",
+        env = {"AWS_SHARED_CREDENTIALS_FILE": MANAGED,
                "AWS_ACCESS_KEY_ID": "AKIAEXAMPLE", "AWS_SECRET_ACCESS_KEY": "x"}
-        with self.assertRaises(RuntimeError) as cm:
+        with _stub.installed(), self.assertRaises(RuntimeError) as cm:
             _sw._check_credential_source(env)
         self.assertIn("sandbox", str(cm.exception))
 
@@ -211,12 +235,12 @@ class TestCredentialSource(unittest.TestCase):
 
     def test_local_endpoint_does_not_mask_key_bypass(self):
         """A localhost endpoint does not change the bypass guard."""
-        for extra in ({"AWS_SHARED_CREDENTIALS_FILE": "/home/u/.sbox-session/s/creds"},
+        for extra in ({"AWS_SHARED_CREDENTIALS_FILE": MANAGED},
                       {"AWS_CONTAINER_CREDENTIALS_FULL_URI": "http://169.254.170.23/v1"}):
             env = {"NEPTUNE_ANALYTICS_ENDPOINT_URL": "http://localhost:8182",
                    "AWS_ACCESS_KEY_ID": "AKIAEXAMPLE", "AWS_SECRET_ACCESS_KEY": "x",
                    **extra}
-            with self.assertRaises(RuntimeError, msg=str(extra)):
+            with _stub.installed(), self.assertRaises(RuntimeError, msg=str(extra)):
                 _sw._check_credential_source(env)
 
     @patch.dict(os.environ, {
@@ -242,26 +266,30 @@ class TestCredentialSource(unittest.TestCase):
     @patch.dict(os.environ, {
         "NEPTUNE_GRAPH_ID": "g-credtest0",
         "NEPTUNE_MEMORY_AWS_PROFILE": "neptune-memory",
-        "AWS_CONFIG_FILE": "/home/u/.sbox-session/s/config",
-        "AWS_SHARED_CREDENTIALS_FILE": "/home/u/.sbox-session/s/creds",
+        "AWS_CONFIG_FILE": "/home/u/relocated/config",
+        "AWS_SHARED_CREDENTIALS_FILE": "/home/u/relocated/creds",
         "AWS_PROFILE": "Admin",
-        "AIM_CREDS_AGENT_URL": "http://127.0.0.1:10810/mcp",
+        "EXAMPLE_CREDS_BROKER_URL": "http://127.0.0.1:10810/mcp",
         "NEPTUNE_MEMORY_AWS_ACCOUNT_ID": "000000000000",
         "NEPTUNE_MEMORY_AWS_ROLE": "NeptuneMemory",
         "NEPTUNE_MEMORY_AWS_PROVIDER": "example-idp",
         "PATH": "/usr/bin", "HOME": "/home/u",
     }, clear=True)
     def test_scoped_credential_vars_propagated(self):
-        env = self._build_env()
+        with _stub.installed():
+            env = self._build_env()
         self.assertEqual(env["NEPTUNE_MEMORY_AWS_PROFILE"], "neptune-memory")
-        self.assertEqual(env["AWS_CONFIG_FILE"], "/home/u/.sbox-session/s/config")
-        self.assertEqual(env["AWS_SHARED_CREDENTIALS_FILE"], "/home/u/.sbox-session/s/creds")
-        # Sandbox self-vend inputs reach the MCP server.
-        for k in ("AIM_CREDS_AGENT_URL", "NEPTUNE_MEMORY_AWS_ACCOUNT_ID",
+        self.assertEqual(env["AWS_CONFIG_FILE"], "/home/u/relocated/config")
+        self.assertEqual(env["AWS_SHARED_CREDENTIALS_FILE"], "/home/u/relocated/creds")
+        # Refresh inputs, and the edition's own broker variable
+        # (credential_env), reach the MCP server.
+        for k in ("EXAMPLE_CREDS_BROKER_URL", "NEPTUNE_MEMORY_AWS_ACCOUNT_ID",
                   "NEPTUNE_MEMORY_AWS_ROLE", "NEPTUNE_MEMORY_AWS_PROVIDER"):
             self.assertIn(k, env)
         # AWS_PROFILE stays out: it could point boto3 at a broader profile.
         self.assertNotIn("AWS_PROFILE", env)
+        # The public edition names no broker variable, so none is forwarded.
+        self.assertNotIn("EXAMPLE_CREDS_BROKER_URL", self._build_env())
 
     @patch.dict(os.environ, {"NEPTUNE_GRAPH_ID": "g-credtest1",
                              "PATH": "/usr/bin", "HOME": "/home/u"}, clear=True)
@@ -317,24 +345,20 @@ class TestBedrockSession(unittest.TestCase):
 
 
     def test_sandbox_detection_matches_graph(self):
-        """Model client and MCP server must agree on 'in the sandbox'."""
+        """Model client and MCP server must agree on 'in the sandbox': both
+        ask the edition, about os.environ and the child env respectively."""
         from neptune_memory.graph import _in_credential_sandbox
-        cases = ["", "/home/u/.aws/credentials", "/home/u/.sbox-session/s/creds",
-                 "~/.sbox-session/abc/creds", "/tmp/sbox-session/creds",
-                 "/home/u/.sbox-sessionX/creds", "/home/u/notes.sbox-session.bak",
-                 "/home/u/.sbox-session"]
-        expected = {"/home/u/.sbox-session/s/creds": True, "~/.sbox-session/abc/creds": True}
-        for path in cases:
-            env = {"AWS_SHARED_CREDENTIALS_FILE": path}
-            with patch.dict(os.environ, env, clear=True):
-                self.assertEqual(_in_credential_sandbox(), expected.get(path, False), path)
-        for path in cases:
-            env = {"AWS_SHARED_CREDENTIALS_FILE": path,
-                   "NEPTUNE_MEMORY_AWS_PROFILE": "neptune-memory"}
-            with patch.dict(os.environ, env, clear=True):
-                graph_says = _in_credential_sandbox()
-            self.assertEqual(_sw._check_credential_source(env) == "sandbox",
-                             graph_says, path)
+        cases = ["", "/home/u/.aws/credentials", MANAGED]
+        for ctx, managed in ((_stub.StubEditionContext(), {MANAGED}), (None, set())):
+            with _stub.installed(ctx) if ctx else _public():
+                for path in cases:
+                    env = {"AWS_SHARED_CREDENTIALS_FILE": path,
+                           "NEPTUNE_MEMORY_AWS_PROFILE": "neptune-memory"}
+                    with patch.dict(os.environ, env, clear=True):
+                        graph_says = _in_credential_sandbox()
+                    self.assertEqual(graph_says, path in managed, path)
+                    self.assertEqual(_sw._check_credential_source(env) == "sandbox",
+                                     graph_says, path)
 
 
 
@@ -593,7 +617,7 @@ class TestSourcePinning(unittest.TestCase):
 
     def test_pinning_is_idempotent_for_every_source(self):
         """Re-checking a pinned env yields the same source (CR r5p25/r6p7)."""
-        sbox = "/home/u/.sbox-session/credentials"
+        sbox = MANAGED
         for env, want in (
                 ({"NEPTUNE_MEMORY_AWS_PROFILE": "p", "AWS_ACCESS_KEY_ID": "AKIAEXAMPLEEXAMPLE00",
                   "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/v2"}, "profile"),
@@ -602,18 +626,19 @@ class TestSourcePinning(unittest.TestCase):
                 ({"AWS_ACCESS_KEY_ID": "AKIAEXAMPLEEXAMPLE00", "AWS_SECRET_ACCESS_KEY": "s"},
                  "explicit"),
                 ({"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/v2"}, "container")):
-            src = _sw._check_credential_source(env)
-            self.assertEqual(src, want)
-            _sw._pin_to_source(env, src)
-            once = dict(env)
-            self.assertEqual(_sw._check_credential_source(env), want)
+            with _stub.installed():
+                src = _sw._check_credential_source(env)
+                self.assertEqual(src, want)
+                _sw._pin_to_source(env, src)
+                once = dict(env)
+                self.assertEqual(_sw._check_credential_source(env), want)
             _sw._pin_to_source(env, want)
             self.assertEqual(env, once, want)
 
     def test_sandbox_source_drops_container_role(self):
         """An empty sandbox file must not fall through to the task role
         (CR r6p13/r6p24)."""
-        env = {"AWS_SHARED_CREDENTIALS_FILE": "/home/u/.sbox-session/credentials",
+        env = {"AWS_SHARED_CREDENTIALS_FILE": MANAGED,
                "AWS_CONTAINER_CREDENTIALS_FULL_URI": "http://169.254.170.23/v1/c",
                "AWS_CONTAINER_AUTHORIZATION_TOKEN": "t"}
         _sw._pin_to_source(env, "sandbox")

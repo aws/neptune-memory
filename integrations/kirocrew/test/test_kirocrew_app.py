@@ -2475,13 +2475,14 @@ class TestRewireRouteReachesAgentConfigs:
 
 
 class TestGraphEnvCredentialSandbox:
-    """AWS_PROFILE must not be exported into a credential sandbox.
+    """AWS_PROFILE must not be exported when the edition manages the
+    credentials file (the stub companion stands in for that edition).
 
-    Inside kiro-cli's sandbox ``~/.aws`` is unreadable, so botocore raises
-    ProfileNotFound before it consults the sandbox credentials file. That turns a
-    recoverable "Unable to locate credentials — call get_aws_creds" into a hard
-    failure with no remedy stated. Observed live: the gateway's own subprocesses
-    resolved the ada-managed profile while every agent MCP call failed.
+    Inside such a sandbox ``~/.aws`` may be unreadable, so botocore raises
+    ProfileNotFound before it consults the managed credentials file. That turns
+    a recoverable "Unable to locate credentials" into a hard failure with no
+    remedy stated. Observed live: the gateway's own subprocesses resolved the
+    profile while every agent MCP call failed.
     """
 
     CFG = {"aws_profile": "neptune-memory", "graph_id": "g-x", "aws_region": "us-east-1"}
@@ -2490,11 +2491,8 @@ class TestGraphEnvCredentialSandbox:
         monkeypatch.delenv("AWS_SHARED_CREDENTIALS_FILE", raising=False)
         assert nmcore.graph_env(self.CFG).get("AWS_PROFILE") == "neptune-memory"
 
-    def test_profile_is_withheld_inside_a_sandbox(self, monkeypatch):
-        monkeypatch.setenv(
-            "AWS_SHARED_CREDENTIALS_FILE",
-            "/home/u/.sbox-session/4f2c/credentials",
-        )
+    def test_profile_is_withheld_inside_a_sandbox(self, monkeypatch, stub_edition):
+        monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", stub_edition.MANAGED_CREDS)
         env = nmcore.graph_env(self.CFG)
         assert "AWS_PROFILE" not in env
         # Everything else still travels — only the profile is situational.
@@ -2502,8 +2500,8 @@ class TestGraphEnvCredentialSandbox:
         assert env["AWS_REGION"] == "us-east-1"
 
     def test_an_unrelated_shared_credentials_file_is_not_a_sandbox(self, monkeypatch):
-        # A user may legitimately point this at their own file; only the
-        # per-session sandbox path counts.
+        # A user may legitimately point this at their own file; only a file
+        # the edition manages counts.
         monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", "/home/u/.aws/credentials")
         assert nmcore.graph_env(self.CFG).get("AWS_PROFILE") == "neptune-memory"
 
@@ -2512,10 +2510,9 @@ class TestGraphEnvCredentialSandbox:
         assert "AWS_DEFAULT_REGION" not in nmcore.graph_env(self.CFG)
 
     def test_a_configured_provider_is_exported_for_the_sandbox_self_vend(self, monkeypatch):
-        """A user whose credential provider is not the sandbox's default fails
-        get_aws_creds auto-detect with "Account not found";
-        NEPTUNE_MEMORY_AWS_PROVIDER is the documented fix (README), and the
-        app's setting is where it comes from."""
+        """A user whose credential provider is not the broker's default fails
+        its auto-detect; NEPTUNE_MEMORY_AWS_PROVIDER is the fix, and the app's
+        setting is where it comes from."""
         monkeypatch.delenv("AWS_SHARED_CREDENTIALS_FILE", raising=False)
         env = nmcore.graph_env(dict(self.CFG, aws_provider="example-idp"))
         assert env["NEPTUNE_MEMORY_AWS_PROVIDER"] == "example-idp"
@@ -2529,16 +2526,10 @@ class TestGraphEnvCredentialSandbox:
             dict(self.CFG, aws_provider="")
         )
 
-    def test_account_and_role_are_named_for_the_sandbox_hint(self, monkeypatch):
-        """Without these, graph.py tells the agent to ask the user — a dead end.
-
-        The generic fallback sends the agent to `configure_aws_access
-        list_profiles`, which is empty inside a sandbox, so the turn ends in a
-        question instead of a `get_aws_creds` call it could have made itself.
-        """
-        monkeypatch.setenv(
-            "AWS_SHARED_CREDENTIALS_FILE", "/home/u/.sbox-session/4f2c/credentials"
-        )
+    def test_account_and_role_are_named_for_the_sandbox_hint(self, monkeypatch, stub_edition):
+        """Without these, the edition's credential hint can only tell the
+        agent to ask the user for the account and role: a dead end."""
+        monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", stub_edition.MANAGED_CREDS)
         cfg = dict(self.CFG, account_id="111122223333", iam_role="Admin")
         env = nmcore.graph_env(cfg)
         assert env["NEPTUNE_MEMORY_AWS_ACCOUNT_ID"] == "111122223333"

@@ -43,6 +43,7 @@ from neptune_memory.plugins import (  # noqa: E402
     context_problems,
     validate_agent_instructions,
     validate_app_extensions,
+    validate_credential_env,
     validate_host_session,
     validate_host_tooling,
     validate_tool_catalog,
@@ -149,8 +150,14 @@ def value_matches(value: Any, hint: Any) -> bool:
     return isinstance(value, hint)
 
 
+#: Sample arguments for contract methods that take required parameters.
+SAMPLE_ARGS = {"credential_sandbox": ({},)}
+
+
 def _call_with_defaults(instance, name: str):
-    """Call a contract method; every current method takes only ``self``."""
+    """Call a contract method with :data:`SAMPLE_ARGS` or no arguments."""
+    if name in SAMPLE_ARGS:
+        return getattr(instance, name)(*SAMPLE_ARGS[name])
     params = [p for p in inspect.signature(
         getattr(type(instance), name)).parameters.values()
         if p.name != "self"]
@@ -472,6 +479,39 @@ def test_host_session():
 def test_host_session_validator_rejects_bad_answers(answer, problem):
     problems = validate_host_session(answer)
     assert problems and any(problem in p for p in problems), problems
+
+
+# Contract 6: the edition recognises a managed credentials file and names
+# the variables its broker needs in child processes.
+
+
+def test_credential_sandbox():
+    stub = _load_stub()()
+    managed = {"AWS_SHARED_CREDENTIALS_FILE":
+               f"/home/user/{stub.MANAGED_DIR}/s1/creds"}
+    assert stub.credential_sandbox(managed) is True
+    assert stub.credential_sandbox({}) is False
+    # Public default: never managed, whatever the environment says.
+    assert DefaultEditionContext().credential_sandbox(managed) is False
+
+
+def test_credential_env():
+    stub = _load_stub()().credential_env()
+    assert value_matches(stub, tuple[str, ...]) and stub
+    assert validate_credential_env(stub) == []
+    assert DefaultEditionContext().credential_env() == ()
+
+
+@pytest.mark.parametrize("answer", ["URL", ("1BAD",), ("A=B",), (None,)])
+def test_credential_env_validator_rejects_bad_answers(answer):
+    assert validate_credential_env(answer)
+
+
+def test_credentials_check_host_tooling_callable():
+    check = _load_stub()().host_tooling()["credentials_check"]
+    row = check({}, "")
+    assert set(row) == {"ok", "detail"} and row["ok"] in (True, False, None)
+    assert validate_host_tooling({"credentials_check": lambda: {}})
 
 
 def test_every_implementation_passes_the_load_time_validators():

@@ -253,3 +253,27 @@ def isolate_home(tmp_path, monkeypatch, _real_home_state):
         "a test path leaked into the real home — a subprocess was spawned with an "
         "un-isolated HOME:\n  " + "\n  ".join(leaks)
     )
+
+
+def _load_stub_companion():
+    """The core's stub companion (``test/edition_contract/stub_companion.py``)."""
+    import importlib.util
+
+    path = APP_ROOT.parent.parent / "test" / "edition_contract" / "stub_companion.py"
+    spec = importlib.util.spec_from_file_location("edition_contract_stub_companion", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def stub_edition(monkeypatch):
+    """Make the stub companion this app's edition: it manages
+    ``stub.MANAGED_CREDS`` and names ``EXAMPLE_CREDS_BROKER_URL``. Returns the
+    stub module."""
+    import nmcore.edition as edition
+
+    stub = _load_stub_companion()
+    ctx = stub.StubEditionContext()
+    monkeypatch.setattr(edition, "tree_context", lambda *a, **k: ctx)
+    return stub

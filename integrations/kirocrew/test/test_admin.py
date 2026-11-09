@@ -748,35 +748,42 @@ class TestDoctorNamesTheRemedy:
 
 
 class TestDoctorCredentialsRow:
-    """The aws_credentials row reads the checkout helper's status() in-process."""
+    """The aws_credentials row is the edition's answer
+    (``host_tooling()["credentials_check"]``), checked for shape."""
 
-    STUB = 'def status(profile):\n    return {"state": %r, "detail": "d-" + profile}\n'
-
-    def _row(self, tmp_path, monkeypatch, source=None):
+    def _row(self, tmp_path, monkeypatch, check=None):
         co = tmp_path / "co"
         (co / "bin").mkdir(parents=True)
         (co / "bin" / "setup").write_text("", encoding="utf-8")
-        if source is not None:
-            (co / "bin" / "ada-credential-process").write_text(source, encoding="utf-8")
+        tooling = {"credentials_check": check} if check else {}
+        monkeypatch.setattr(nmcore, "_tooling_or_public", lambda: tooling)
         monkeypatch.setattr(nmcore, "_in_credential_sandbox", lambda: False)
         return nmcore._credentials_check({"install_path": str(co), "aws_profile": "neptune-memory"})
 
-    @pytest.mark.parametrize("state", ["ok", "foreign", "static", "failing"])
-    def test_healthy_transient_and_legacy_states_pass(self, tmp_path, monkeypatch, state):
-        # failing (sign-in expired) is fixed by signing in, not a repair; static is
-        # the pre-on-demand setup, which still works.
-        row = self._row(tmp_path, monkeypatch, self.STUB % state)
-        assert row == {"name": "aws_credentials", "ok": True, "detail": "d-neptune-memory"}
+    @pytest.mark.parametrize("ok", [True, False, None])
+    def test_the_editions_answer_is_the_row(self, tmp_path, monkeypatch, ok):
+        seen = []
 
-    @pytest.mark.parametrize("state", ["shadowed", "broken", "none"])
-    def test_install_defects_fail(self, tmp_path, monkeypatch, state):
-        assert self._row(tmp_path, monkeypatch, self.STUB % state)["ok"] is False
+        def check(cfg, root):
+            seen.append((cfg["aws_profile"], root))
+            return {"ok": ok, "detail": "d-" + cfg["aws_profile"]}
 
-    def test_a_broken_helper_never_raises(self, tmp_path, monkeypatch):
-        row = self._row(tmp_path, monkeypatch, "def status(:\n")
+        row = self._row(tmp_path, monkeypatch, check)
+        assert row == {"name": "aws_credentials", "ok": ok, "detail": "d-neptune-memory"}
+        assert seen == [("neptune-memory", str(tmp_path / "co"))]
+
+    def test_a_broken_check_never_raises(self, tmp_path, monkeypatch):
+        def check(cfg, root):
+            raise SyntaxError("bad helper")
+
+        row = self._row(tmp_path, monkeypatch, check)
         assert row["ok"] is None and row["detail"].startswith("not checked (SyntaxError")
 
-    def test_without_the_helper_it_is_not_checked(self, tmp_path, monkeypatch):
+    def test_a_bad_answer_is_neutral(self, tmp_path, monkeypatch):
+        row = self._row(tmp_path, monkeypatch, lambda cfg, root: {"ok": "yes"})
+        assert row["ok"] is None and "bad answer" in row["detail"]
+
+    def test_without_an_edition_check_it_is_not_checked(self, tmp_path, monkeypatch):
         row = self._row(tmp_path, monkeypatch, None)
         assert row["ok"] is None and row["detail"].startswith("not checked")
 

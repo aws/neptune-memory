@@ -3358,7 +3358,8 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 13
+min_executed = 12
+floor_reason = "1 managed-credentials fail-closed case moved to the internal edition (credential seam, contract 6)"
 baseline = "fargate"
 
 [[file]]

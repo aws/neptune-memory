@@ -63,6 +63,7 @@ from . import (  # noqa: E402,F401  (re-export)
     write_json,
 )
 from . import SANDBOX_PASSTHROUGH_ENV as _SANDBOX_PASSTHROUGH_ENV  # noqa: E402
+from . import sandbox_passthrough_env as _sandbox_passthrough_env  # noqa: E402
 
 
 @contextlib.contextmanager
@@ -575,15 +576,16 @@ _ENV_VALUE_RE = re.compile(r"^[A-Za-z0-9 ._@:+=,/-]{1,512}$")
 #: ``~``, ``%`` and other characters perfectly legal in an install path.
 _PATH_VALUED_ENV = frozenset({"NM_KIROCREW_DATA_DIR"})
 
-#: The agent credential sandbox's own variables, forwarded to the scope shim by
-#: kiro-cli's ``${VAR}`` expansion of the ``env`` block.
+#: The credential variables forwarded to the scope shim by kiro-cli's
+#: ``${VAR}`` expansion of the ``env`` block; the edition adds its broker's
+#: own (``nmcore.sandbox_passthrough_env``).
 #:
 #: Measured 2026-09-29: a headless ``kiro-cli chat --no-interactive`` (how the
 #: worker supervisor launches workers) does NOT pass these to its MCP children,
 #: though the dashboard's ``kiro-cli-chat acp`` does. Without them the shim
-#: cannot see it is sandboxed, names the ``~/.aws`` profile the sandbox masks,
-#: and the server dies with ProfileNotFound ("Connection closed"); with
-#: ``AIM_CREDS_AGENT_URL`` gone it cannot self-vend either.
+#: cannot see a managed credentials file, names the ``~/.aws`` profile the
+#: sandbox masks, and the server dies with ProfileNotFound ("Connection
+#: closed"); without the broker's variables it cannot refresh either.
 #:
 #: The exception to ``_ENV_VALUE_RE``'s ban on ``${`` is exact: only these
 #: keys, and each only with the literal self-reference ``${<KEY>}`` — a value
@@ -593,8 +595,8 @@ SANDBOX_PASSTHROUGH_ENV = _SANDBOX_PASSTHROUGH_ENV
 
 
 def _is_sandbox_passthrough(key: str, val: str) -> bool:
-    """True only for ``KEY="${KEY}"`` with KEY in :data:`SANDBOX_PASSTHROUGH_ENV`."""
-    return key in SANDBOX_PASSTHROUGH_ENV and val == "${" + key + "}"
+    """True only for ``KEY="${KEY}"`` with KEY in the pass-through set."""
+    return key in _sandbox_passthrough_env() and val == "${" + key + "}"
 
 #: Deliberately looser than ``_PATH_RE`` in ``backend/routes.py``: a checkout
 #: under a HOME containing ``+`` or a space is legal here, and the value never
@@ -690,12 +692,12 @@ def scope_shim_spec(shim: Path, data_dir: Path) -> dict | None:
     KiroCrew's own rule for a newly added MCP is that the user opts in.
 
     The sandbox variables are forwarded as ``${VAR}`` self-references (see
-    :data:`SANDBOX_PASSTHROUGH_ENV`) so a headless, supervisor-launched worker's
+    :data:`SANDBOX_PASSTHROUGH_ENV`, plus the edition's) so a headless, supervisor-launched worker's
     server sees the same credential sandbox the dashboard's does. Where a host
     leaves one unexpanded or empty (no sandbox), the shim drops it.
     """
     env = {"NM_KIROCREW_DATA_DIR": str(data_dir), "AWS_EC2_METADATA_DISABLED": "true"}
-    env.update({k: "${" + k + "}" for k in SANDBOX_PASSTHROUGH_ENV})
+    env.update({k: "${" + k + "}" for k in _sandbox_passthrough_env()})
     return mcp_spec(
         _MCP_SERVER_NAME,
         _shim_python(),

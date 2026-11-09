@@ -9,10 +9,15 @@ fixed value of that type. It loads no real plugin and has no side effects.
 
 When a seam task adds a method to :class:`EditionContext`, it adds the same
 method here; the suite fails until it does.
+
+Other tests use :func:`installed` to run the core's edition-dependent paths
+(a managed credentials file, the edition's broker variables) without a real
+companion: :data:`MANAGED_CREDS` is a path the stub treats as managed.
 """
 from __future__ import annotations
 
-from typing import Any, Optional
+import contextlib
+from typing import Any, Iterator, Mapping, Optional
 
 from neptune_memory.plugins import EditionContext
 
@@ -22,7 +27,7 @@ class StubEditionContext(EditionContext):
 
     # A companion declares the contract it implements (the loader refuses
     # one that inherits the core's value).
-    contract_version = 5
+    contract_version = 6
 
     def credential_source(self) -> str:
         return "stub-credential-source"
@@ -33,6 +38,15 @@ class StubEditionContext(EditionContext):
     def refresh_credentials(self, task_description: Optional[str] = None
                             ) -> bool:
         return False
+
+    #: Directory component that marks the stub's managed credentials file.
+    MANAGED_DIR = ".example-managed-creds"
+
+    def credential_sandbox(self, env: Mapping[str, str]) -> bool:
+        return self.MANAGED_DIR in env.get("AWS_SHARED_CREDENTIALS_FILE", "")
+
+    def credential_env(self) -> tuple[str, ...]:
+        return ("EXAMPLE_CREDS_BROKER_URL",)
 
     def identity_preflight(self, credentials_ok: bool = True
                            ) -> dict[str, list[dict[str, Any]]]:
@@ -72,6 +86,8 @@ class StubEditionContext(EditionContext):
             "preflight": lambda mode, cfg: [],
             "ensure_credentials": lambda cfg, io: True,
             "create_checkout": lambda cfg, ws, io: True,
+            "credentials_check": lambda cfg, root: {"ok": None,
+                                              "detail": "stub: not checked"},
         }
 
     def agent_instructions(self) -> dict[str, str]:
@@ -85,3 +101,22 @@ class StubEditionContext(EditionContext):
 
     def host_session(self) -> Optional[dict[str, str]]:
         return {"key": "example-room/1", "source": "stub"}
+
+
+#: A credentials file path the stub treats as edition-managed.
+MANAGED_CREDS = f"/home/user/{StubEditionContext.MANAGED_DIR}/s1/creds"
+
+
+@contextlib.contextmanager
+def installed(ctx: Optional[EditionContext] = None
+              ) -> Iterator[EditionContext]:
+    """Make ``ctx`` (default: a new stub) this process's EditionContext."""
+    from neptune_memory import plugins
+
+    old = plugins._current
+    plugins._current = ctx or StubEditionContext()
+    try:
+        yield plugins._current
+    finally:
+        plugins._current = old
+
