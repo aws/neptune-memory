@@ -1092,8 +1092,7 @@ class TestCriticSelection:
         assert self._run(mca_dir_5, self._api(), ()) == "NOTHING"
 
     def test_procedure_keeps_non_issue_ibis_hits(self):
-        """Step 5 must not drop Position/Argument/Evidence results (AutoSDE
-        ses-a61d2ec3f72e): each is resolved to its Issue (so status rules
+        """Step 5 must not drop Position/Argument/Evidence results: each is resolved to its Issue (so status rules
         apply, 3p contrib-r22 IBIS M1) or kept marked status unknown."""
         step5 = _PROC_TEXT[_PROC_TEXT.find("### 5."):_PROC_TEXT.find("### 6.")]
         assert "else:                                    # Position, Argument, Evidence" in step5

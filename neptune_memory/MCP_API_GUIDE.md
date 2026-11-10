@@ -1420,8 +1420,8 @@ The engine enforces:
   `*Update` tools return `warning: "embedding_failed"` (the entity will not
   appear in vector search until re-embedded). Credential errors are first
   refreshed and retried once; if that still fails the warning is
-  `"embedding_failed: credentials"` plus a `credential_hint` — follow it
-  (e.g. `get_aws_creds` in the sandbox), then re-run the update. `ProcedureUpdate` additionally
+  `"embedding_failed: credentials"` plus a `credential_hint` — follow it,
+  then re-run the update. `ProcedureUpdate` additionally
   returns the human-readable detail in `warnings`.
 
 The same engine backs `ConstraintUpdate` and `DecisionUpdate` (lazy mode).

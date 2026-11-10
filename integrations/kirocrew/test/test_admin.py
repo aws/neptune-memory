@@ -485,7 +485,7 @@ class TestSetupIsDeferredWithoutAGraph:
 class TestCheckoutComesFromTheStoreClone:
     """A registry install leaves the whole repo under <crew>/app-sources/
     neptune-memory. Fresh install copies THAT (local git clone, origin re-pointed
-    at the real remote) instead of requiring Brazil and re-fetching."""
+    at the real remote) instead of requiring a build tool and re-fetching."""
 
     def _wire(self, monkeypatch, store, remote="ssh://git.example.com/pkg/NeptuneMemory"):
         calls = []
@@ -507,12 +507,12 @@ class TestCheckoutComesFromTheStoreClone:
         monkeypatch.setattr(admin, "store_source_clone", lambda: store)
         return calls
 
-    def test_store_clone_wins_over_brazil_and_origin_is_repointed(self, tmp_path, monkeypatch):
+    def test_store_clone_needs_only_git_and_origin_is_repointed(self, tmp_path, monkeypatch):
         store = str(tmp_path / "crew" / "app-sources" / "neptune-memory")
         calls = self._wire(monkeypatch, store)
         dest = tmp_path / "NeptuneMemory"
         assert admin._fresh_install({"install_path": str(dest)}) is True
-        assert not any(a[0].endswith("brazil") for a in calls)
+        assert {os.path.basename(a[0]) for a in calls} == {"git"}, calls
         clone = next(a for a in calls if a[1] == "clone")
         assert clone[-2:] == [store, str(dest)]
         seturl = next(a for a in calls if a[1:3] == ["-C", str(dest)] and "set-url" in a)
@@ -553,7 +553,7 @@ class TestCheckoutModeNeedsNoCredentials:
 class TestDefaultPathAcceptsAGitCloneAtTheRoot:
     """The store path clones INTO ~/KiroCrew_NeptuneMemory (bin/setup at the root). With a
     blank install_path the candidates used to be only <ws>/src/NeptuneMemory —
-    the Brazil shape — so the clone never resolved and every enable re-kicked a
+    the build-tool workspace shape — so the clone never resolved and every enable re-kicked a
     checkout job that then refused the "non-empty" directory."""
 
     def test_blank_install_path_resolves_a_root_clone(self, tmp_path, monkeypatch):
@@ -894,7 +894,7 @@ class TestDoctorCredentialsRow:
 
 
 class TestLauncherSetsAreDistinct:
-    """AutoSDE: a second module-level LAUNCHER_NAMES shadowed the first, so the
+    """A second module-level LAUNCHER_NAMES shadowed the first, so the
     doctor silently started requiring neptune-memory-bootstrap. The teardown
     set (4, everything install-launchers writes) and the runtime set (3, what
     the hooks and MCP wiring need) are different things with different names."""
@@ -922,7 +922,7 @@ class TestLauncherSetsAreDistinct:
 
 
 # ============================================================================
-# D555929034 — fresh install on hosts without Python 3.12 or without ada
+# Fresh install on hosts without Python 3.12 or without a credential helper
 # ============================================================================
 #
 # Most of these run REAL subprocesses: fake interpreters are shell scripts the
@@ -1009,8 +1009,7 @@ class TestFindPythonNeedsRangeAndEnsurepip:
     def test_an_interpreter_without_ensurepip_is_not_used(self, tmp_path, monkeypatch):
         """Debian's python3.12 without python3.12-venv, or KiroCrew's bundled
         python on macOS: venv fails at the pip bootstrap and leaves a pip-less
-        .venv. On PATH, so the ensurepip check is what decides (AutoSDE
-        run-7552bbcc736e: as the gateway it never reached that check)."""
+        .venv. On PATH, so the ensurepip check is what decides (as the gateway it never reached that check)."""
         _only_these_on_path(monkeypatch, tmp_path / "bin")
         _fake_python(tmp_path / "bin" / "python3.12", 3, 12, ensurepip=False, pip=False)
         assert admin._find_python() == ""
@@ -1031,7 +1030,7 @@ class TestFindPythonNeedsRangeAndEnsurepip:
 
 class TestNoBaseThatAnUpdateDeletes:
     """A venv keeps pointing at its base interpreter. One built on a python
-    that a KiroCrew or Toolbox update deletes dangles after that update."""
+    that a KiroCrew or tool-installer update deletes dangles after that update."""
 
     @staticmethod
     def _bundle(tmp_path: Path) -> Path:
@@ -1051,7 +1050,7 @@ class TestNoBaseThatAnUpdateDeletes:
     def test_the_bundle_python_reached_through_path_is_never_a_base(self, tmp_path, monkeypatch):
         """The bundle's bin is on PATH in agent shells (measured), so its
         python3.12 is also a PATH candidate. A by-name gateway check missed
-        it (AutoSDE run-7552bbcc736e)."""
+        it."""
         gateway = _fake_python(self._bundle(tmp_path) / "python3.12", 3, 12)
         _only_these_on_path(monkeypatch, tmp_path / "bin", gateway=str(gateway))
         os.symlink(gateway, tmp_path / "bin" / "python3.12")
@@ -1170,7 +1169,7 @@ class TestEnsureVenvRepairsWhatAFailedRunLeftBehind:
     def test_a_failed_in_place_repair_never_wipes_the_venv(self, tmp_path, pip_installs):
         """Its python is valid and carries ensurepip, so a rebuild would not fix
         what failed, and --clear would wipe a working (uv) environment.
-        AutoSDE run-666789a5e637. The fake's ``-m ensurepip`` really exits 1:
+        The fake's ``-m ensurepip`` really exits 1:
         the shared fake's probe branch matched it and exited 0, so the test
         only covered a repair that left no pip."""
         venv = tmp_path / "co" / ".venv"
@@ -1239,7 +1238,7 @@ class TestEnsureVenvRepairsWhatAFailedRunLeftBehind:
         assert not pip_installs
 
     def test_a_dir_that_is_not_a_venv_is_never_repaired_in_place(self, tmp_path, pip_installs):
-        """AutoSDE second report: no pyvenv.cfg, so its python is
+        """No pyvenv.cfg, so its python is
         some other interpreter, and ensurepip would install pip into that
         interpreter's own environment."""
         venv = tmp_path / "co" / ".venv"
@@ -1317,11 +1316,11 @@ class TestPreflight:
     def _rows(report):
         return {c["name"]: c for c in report["checks"]}
 
-    def test_a_store_clone_needs_git_not_brazil(self, host, monkeypatch):
+    def test_a_store_clone_needs_only_git(self, host, monkeypatch):
         monkeypatch.setattr(admin, "store_source_clone", lambda: "/store/clone")
         host["pythons"] = [("/p/python3.12", dict(HEALTHY))]
         rows = self._rows(admin.preflight("checkout", {}))
-        assert "brazil" not in rows and rows["git"]["blocking"]
+        assert rows["git"]["blocking"]
         assert rows["git"]["fix"] == "xcode-select --install"
 
     def test_a_ready_venv_needs_no_base_interpreter(self, host, tmp_path, monkeypatch):
@@ -1345,7 +1344,6 @@ class TestPreflight:
         target = tmp_path / "mine"
         target.mkdir()
         (target / "notes.txt").write_text("x", encoding="utf-8")
-        host["bins"] = {"brazil": "/x/brazil"}
         host["pythons"] = [("/p/python3.12", dict(HEALTHY))]
         rows = self._rows(admin.preflight("checkout", {"install_path": str(target)}))
         assert rows["install_path"]["blocking"]
@@ -1353,7 +1351,6 @@ class TestPreflight:
 
     def test_an_empty_or_new_install_path_passes(self, host, tmp_path):
         (tmp_path / "empty").mkdir()
-        host["bins"] = {"brazil": "/x/brazil"}
         host["pythons"] = [("/p/python3.12", dict(HEALTHY))]
         for target in (tmp_path / "empty", tmp_path / "new"):
             assert "install_path" not in self._rows(admin.preflight("checkout", {"install_path": str(target)}))
@@ -1392,7 +1389,7 @@ class TestPreflight:
         assert self._rows(admin.preflight("update", {"install_path": str(root)}))["python"]["blocking"]
 
     def test_no_python_on_path_but_uv_passes_and_says_it_downloads(self, host):
-        host["bins"] = {"brazil": "/x/brazil", "uv": "/x/uv"}
+        host["bins"] = {"uv": "/x/uv"}
         rows = self._rows(admin.preflight("checkout", {}))
         assert rows["python"]["ok"] is True
         assert "uv-managed CPython 3.12" in rows["python"]["detail"]
@@ -1412,8 +1409,8 @@ class TestPreflight:
 
 
 class TestJobsStartWithThePreflight:
-    """The user-visible half of D555929034: a Fresh install on a bare host
-    used to stop at the first gap (``ada not found``), so the next one turned
+    """A Fresh install on a bare host used to stop at the first missing tool
+    (the credential helper), so the next one turned
     up only after that was fixed and the job retried."""
 
     def _wait(self):

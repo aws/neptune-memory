@@ -178,8 +178,8 @@ def _install_worker(args):
 
 
 def test_concurrent_installs_never_raise_and_leave_one_lib(setup_mod, tmp_path):
-    # Every window launch runs setup: several can install at once
-    # (AutoSDE run-97eefe0dc725). No worker may raise; one complete lib and
+    # Every window launch runs setup: several can install at once. No
+    # worker may raise; one complete lib and
     # no temp dirs remain.
     from multiprocessing import Pool
     hooks = tmp_path / ".kiro" / "hooks"
@@ -196,7 +196,7 @@ def test_concurrent_installs_never_raise_and_leave_one_lib(setup_mod, tmp_path):
 
 
 def test_unreadable_source_module_costs_the_bridge_not_setup(setup_mod, tmp_path, capsys):
-    # AutoSDE run-f1c450215f51: a copy error must not abort bin/setup.
+    # A copy error must not abort bin/setup.
     hooks = tmp_path / "hooks"
     hooks.mkdir()
     hooks.chmod(0o700)
@@ -211,7 +211,7 @@ def test_unreadable_source_module_costs_the_bridge_not_setup(setup_mod, tmp_path
 
 @pytest.mark.parametrize("bad", ["group_writable", "symlink"])
 def test_unsafe_hooks_dir_gets_no_scripts_either(setup_mod, tmp_path, monkeypatch, bad):
-    # AutoSDE run-1bc87403e67b: the scripts run with the Slack token too.
+    # The scripts run with the Slack token too.
     monkeypatch.setenv("HOME", str(tmp_path))
     hooks = _hooks(tmp_path)
     if bad == "symlink":

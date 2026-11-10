@@ -1455,18 +1455,6 @@ embedding_source = "bedrock-titan-v2"
 baseline = "fargate"
 
 [[file]]
-path = "test/test_autosde_fixes.py"
-lane = "H"
-shard = "nm-shard-8b"
-harness = "none"
-kiro_auth = false
-supervisor = false
-needs_claude = false
-needs_kirocrew = true
-needs_neptune = true
-baseline = "fargate"
-
-[[file]]
 path = "test/test_await_backoff.py"
 lane = "H"
 shard = "nm-shard-8b"
@@ -1821,6 +1809,19 @@ baseline = "static"
 
 [[file]]
 path = "test/test_episode_index_client.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+baseline = "fargate"
+
+[[file]]
+path = "test/test_episode_index_daemon_fixes.py"
+moved_from = "test/test_autosde_fixes.py"
 lane = "H"
 shard = "nm-shard-8b"
 harness = "none"

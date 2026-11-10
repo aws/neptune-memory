@@ -104,7 +104,7 @@ class TestTransientDetection:
             '{"errorType":"X","retryErrorType": "TRANSIENT"}')) is True
 
     def test_an_agent_quoting_the_label_is_not_transient(self, wl, tmp_path):
-        """The bug-catcher for AutoSDE's finding, and the reason the envelope
+        """The bug-catcher for the review finding, and the reason the envelope
         is required.
 
         output.log is the child's MERGED stdout+stderr, so the agent's own
@@ -237,7 +237,7 @@ class TestBoundedTail:
         crash -- the contamination the offset exists to prevent. The tail
         bound does not save it, because the trailing window is read
         regardless and a short second attempt leaves the old marker inside
-        it (AutoSDE).
+        it.
 
         The log must exceed _TRANSIENT_TAIL_BYTES for this to bite: below
         that, a negative sentinel makes the seek raise and the OSError path
@@ -269,7 +269,7 @@ class TestBoundedTail:
 
         Read-then-slice (`fh.read()[-4000:]`) and a bounded seek return the
         SAME verdict for every input, so every other test here passes against
-        both and none of them catches the defect AutoSDE found. What differs
+        both and none of them catches the defect review found. What differs
         is how much is pulled into memory: the motivating worker ran 15.7
         minutes and its output.log can be many MB, all of it materialized to
         keep the last few KB. So this measures the read itself.

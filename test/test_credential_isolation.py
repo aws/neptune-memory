@@ -258,7 +258,7 @@ def test_sanitize_error_strips_arns():
     sanitized = _sanitize_error(msg)
     assert "123456789012" not in sanitized
     assert "[REDACTED_ARN]" in sanitized
-    # Regional ARN (AutoSDE finding: region contains hyphens)
+    # Regional ARN (region contains hyphens)
     msg2 = "arn:aws:iam:us-east-1:987654321098:role/Admin denied"
     assert "987654321098" not in _sanitize_error(msg2)
 

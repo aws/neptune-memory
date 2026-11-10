@@ -455,7 +455,7 @@ def run_contract_via_supervisor(backend: str, select: str = "flag",
             time.sleep(5)
         # The worker runs detached from the supervisor, so its exit code is
         # not observable here. C1's rc is the SUPERVISOR's (it must exit 0);
-        # task status is checked on its own (AutoSDE run-98e117b72b66).
+        # task status is checked on its own.
         assert sup.returncode == 0, f"supervisor rc={sup.returncode}{diag}"
         fake = subprocess.CompletedProcess(cmd, sup.returncode,
                                            stdout=diag, stderr="")

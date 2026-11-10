@@ -316,7 +316,7 @@ const SERVERS = {
         wired_agents: 0, seen_in: [] },
     ],
     detected: [
-      { key: 'xwiki-mcp', display_name: 'xwiki-mcp', category: '', auth_kind: '',
+      { key: 'wiki-docs-mcp', display_name: 'wiki-docs-mcp', category: '', auth_kind: '',
         resolves: true, auth_ok: null, verified: null, human_steps: [], roles: [],
         read_tools: [], tier: 'detected', attached: false, wired_agents: 0, seen_in: ['crew-registry'] },
     ],

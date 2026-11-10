@@ -247,7 +247,7 @@ def test_rebuild_reader_skips_oversized_line_and_reads_the_rest(tmp_path, monkey
 
 
 def test_episode_get_does_not_follow_symlinked_parent_dir(tmp_path, monkeypatch):
-    """AutoSDE run-9f439f1dbbe0: a symlinked graph/user/host component is not followed."""
+    """A symlinked graph/user/host component is not followed."""
     episodes, host = _store(tmp_path, monkeypatch)
     elsewhere = tmp_path / "attacker" / "host"
     _put(elsewhere / "2026-10-01" / "a_s-1.jsonl",
@@ -382,7 +382,7 @@ def test_daemon_index_413_is_counted(tmp_path, monkeypatch):
 
 
 def test_413_log_does_not_follow_a_symlinked_parent(tmp_path, monkeypatch):
-    """AutoSDE (r7): the 413 log walks its parents O_NOFOLLOW."""
+    """The 413 log walks its parents O_NOFOLLOW."""
     from neptune_memory.episode_index import client
     monkeypatch.setenv("HOME", str(tmp_path))
     elsewhere = tmp_path / "elsewhere"

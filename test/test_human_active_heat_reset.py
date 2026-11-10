@@ -11,7 +11,7 @@ tmux, verifying bell state file I/O:
 - Non-numeric bell_epoch rejected (sanitization)
 
 Security patterns (chmod, flock, mkstemp, symlink guard) are verified
-by AutoSDE on every CR. Integration tests (KLD-05..11 in
+in code review. Integration tests (KLD-05..11 in
 test-human-active.sh) cover coloration and F12 toggle with real tmux.
 """
 import importlib

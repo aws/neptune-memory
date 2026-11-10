@@ -221,7 +221,7 @@ SUITES = [
     ("test_display_name.py",             "Display-name resolver",      "PYTEST"),
     ("test_episode_index_query.py",      "Lexical arm query/scope/size", "PYTEST"),
     ("test_episode_index_normalize.py",  "Episode index normalize",    "PYTEST"),
-    ("test_autosde_fixes.py",            "AutoSDE fixes",              "PYTEST"),
+    ("test_episode_index_daemon_fixes.py", "Episode-index daemon fixes", "PYTEST"),
     ("test_bin_setup_daemon.py",         "bin/setup daemon",           "PYTEST"),
     ("test_graphquery_audit.py",         "GraphQuery mutation audit",  "PYTEST"),
     ("test_procinfo.py",                 "Process ancestry (procfs/ps)", "PYTEST"),

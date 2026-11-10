@@ -143,7 +143,7 @@ class TestDualBackendRouting:
             assert "E-daemon1" in ids
 
     def test_tag_filter_applies_even_in_local_storage_mode(self):
-        """AutoSDE r3p4: the scope and tag gates need different treatment under
+        """The scope and tag gates need different treatment under
         EPISODE_STORAGE=local. Scope must be skipped (the graph-derived set is
         empty by construction), but tags must NOT be: a tag is a dcterms:subject
         edge from a graph node, so a local-only episode cannot carry one and
@@ -186,7 +186,7 @@ class TestDualBackendRouting:
             "an empty graph-derived scope set silently discarded the lexical arm")
 
     def test_per_node_graph_lag_does_not_drop_a_daemon_hit(self):
-        """AutoSDE: the previous gate only guarded the FULLY-empty scope set. With a
+        """The previous gate only guarded the FULLY-empty scope set. With a
         NON-empty scope_ids that simply does not yet contain this hit — write lag, or
         an episode written while the mode was "local" before switching to "both" —
         the hit was still discarded, even though the daemon had already applied the

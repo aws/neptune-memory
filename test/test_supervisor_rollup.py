@@ -1178,7 +1178,7 @@ def test_poll_runs_once_per_interval_and_on_new_files():
 
 def test_unclaimable_future_file_of_missing_task_is_dropped():
     """A deleted task's future file can never become claimable: drop it
-    (AutoSDE finding; otherwise it holds a MAX_PENDING slot forever)."""
+    (otherwise it holds a MAX_PENDING slot forever)."""
     iri = "task/T-00000000"
     _, (_k, _c, counts) = _dispatch_with(
         ['{"error": "not_found"}'], statuses={iri: None}, gens=[2],
@@ -1253,7 +1253,7 @@ def test_rollup_reports_queue_cost_fields():
 
 @_with_test_env
 def test_tick_oldest_age_covers_files_the_scan_did_not_see(monkeypatch):
-    """AutoSDE r5: a file renamed after the scan (bare migration) or a failed
+    """A file renamed after the scan (bare migration) or a failed
     scan must not report a stalled queue's oldest age as 0."""
     root = sup._dispatch_root()
     assert str(root).startswith(_TMP)

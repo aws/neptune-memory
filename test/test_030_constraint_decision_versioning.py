@@ -125,7 +125,7 @@ def _():
         constraint_id=cid, status="deprecated", expected_version=0))
     assert "version_id" not in r, "Metadata-only should not create version"
     # Verify the metadata actually LANDED (not a silent no-op success): the
-    # status edge must now point at status-deprecated (AutoSDE test_030:116).
+    # status edge must now point at status-deprecated.
     rows = _query_read(
         f"MATCH (c {{id: $cid}})-[:`{MEMORY_STATUS}`]->(s) RETURN s.id AS sid",
         {"cid": cid})
@@ -238,7 +238,7 @@ def _():
         expected_version=0))
     assert "version_id" not in r, "outcome-only should not create version"
     # Verify the metadata actually LANDED (not a silent no-op success):
-    # outcome property on the concept node + status edge (AutoSDE test_030:116).
+    # outcome property on the concept node + status edge.
     rows = _query_read(
         f"MATCH (d {{id: $did}}) RETURN d.`{MEMORY_OUTCOME}` AS o", {"did": did})
     assert rows and rows[0]["o"] == "worked great", \
@@ -280,7 +280,7 @@ def _():
     assert rows[0]["a"] == "No, use pessimistic locking"
 
 
-@test("DU-08: DecisionUpdate content on non-active decision → actionable error (AutoSDE 3809)")
+@test("DU-08: DecisionUpdate content on non-active decision → actionable error")
 def _():
     # A decision set to a non-active, non-terminal status (upheld/revised) must
     # not surface the engine's misleading "version_conflict: CAS guard failed
@@ -312,7 +312,7 @@ def _():
 
 @test("DU-10: DecisionUpdate on a non-Decision id returns not-found (label-constrained)")
 def _():
-    # Regression for AutoSDE server.py ERROR_HANDLING: the metadata-only path
+    # Regression: the metadata-only path
     # existence check was unlabeled (_read_versioned_state matches ANY id), so
     # a non-Decision id would mutate a wrong-typed node instead of erroring.
     from neptune_memory.graph import _query_write
@@ -346,7 +346,7 @@ def _():
 
 @test("DU-09: DecisionUpdate surfaces embedding_failed warning (not silent swallow)")
 def _():
-    # Regression for AutoSDE server.py:1221 ERROR_HANDLING: a post-swap embed
+    # Regression for A post-swap embed
     # failure must surface as warning=embedding_failed (parity with
     # Procedure/ResourceUpdate), not be swallowed by `except Exception: pass`.
     import neptune_memory.server as _srv
@@ -408,7 +408,7 @@ def _():
     for ok in ("revised", "superseded", STATUS_REVISED, "active"):
         r = json.loads(DecisionUpdate(decision_id=did, expected_version=cv(did), status=ok))
         assert "error" not in r, f"{ok}: must be accepted, got: {r}"
-    # AutoSDE: empty strings are not parameters — no silent no-op success.
+    # Empty strings are not parameters — no silent no-op success.
     for kw in ({"status": ""}, {"outcome": ""}):
         r = json.loads(DecisionUpdate(decision_id=did, expected_version=cv(did), **kw))
         assert "error" in r, f"{kw}: must be rejected, got: {r}"
@@ -430,7 +430,7 @@ def _():
             f"{bad}: expected domain rejection, got: {r}"
     r = json.loads(ConstraintUpdate(constraint_id=cid, expected_version=cv(cid), status=_DEP))
     assert "error" not in r, f"full vocab IRI in domain must be accepted: {r}"
-    # AutoSDE: status="" is an invalid value, not a silent no-op success.
+    # Status="" is an invalid value, not a silent no-op success.
     r = json.loads(ConstraintUpdate(constraint_id=cid, expected_version=cv(cid), status=""))
     assert "error" in r, f'status="" must be rejected: {r}'
 

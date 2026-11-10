@@ -481,7 +481,7 @@ class TestNoInstanceMetadata(unittest.TestCase):
 
     def test_hook_env_without_a_source_resolves_no_credentials(self):
         """No sanctioned source + a real [default] file: botocore under the
-        hook env must find nothing (AutoSDE r6p27)."""
+        hook env must find nothing."""
         import botocore.session
         with tempfile.TemporaryDirectory() as d:
             creds = Path(d, "credentials")
@@ -516,7 +516,7 @@ class TestTransientModelErrors(unittest.TestCase):
             self.assertFalse(_sw._is_transient_model_error(self._client_error(code)), code)
 
     def test_transient_cause_under_a_non_transient_wrapper(self):
-        """AutoSDE: the walk must not stop at the first ClientError."""
+        """The walk must not stop at the first ClientError."""
         from botocore.exceptions import ReadTimeoutError
         outer = self._client_error("ValidationException")
         outer.__cause__ = ReadTimeoutError(endpoint_url="https://bedrock")

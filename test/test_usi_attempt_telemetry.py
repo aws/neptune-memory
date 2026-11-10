@@ -385,7 +385,7 @@ def test_attempt_marker_api_removed():
     ("launched", "success"), ("agent_busy", "success"), ("no_slot", "success"),
     ("launch_failed", "error"), ("lock_lost", "error")])
 def test_attempt_status_backpressure_is_not_error(outcome, status):
-    """AutoSDE r11: agent_busy / no_slot are backpressure (success), matching
+    """agent_busy / no_slot are backpressure (success), matching
     WorkerEnd; only launch_failed and lock_lost are Status=error."""
     from neptune_memory import attempt_telemetry as at
     seen = []

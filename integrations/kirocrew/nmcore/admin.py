@@ -343,7 +343,7 @@ def _run(argv: list[str], cwd: str = "", env_extra: dict | None = None,
     """Run an allowlisted command, streaming a bounded tail into the job log.
 
     ``quiet`` suppresses the output tail for steps whose stdout/stderr can
-    carry credential material (ada): the job log is user-visible and persisted
+    carry credential material (a credential helper's output): the job log is user-visible and persisted
     on disk, so those steps log only their exit status.
 
     ``stdout_only`` returns stdout alone, for a step whose result is parsed
@@ -630,7 +630,7 @@ def _replaced_on_update(py: str) -> bool:
 
     A venv keeps pointing at its base interpreter, so one built on such a
     python dangles after the next update. Two places, judged by real path so
-    an alias on PATH counts too (AutoSDE run-7552bbcc736e):
+    an alias on PATH counts too:
 
     * KiroCrew's desktop bundle. KiroCrew's own sentinel for it is a
       ``backend-dist`` path component (``platform_compat.BUNDLED_BACKEND_DIST_DIRNAME``).
@@ -830,7 +830,7 @@ def _create_venv(root: str) -> str:
         if code != 0 or state != "ok":
             # The venv's python is valid and carries ensurepip, so a rebuild
             # would not fix what failed, and --clear would wipe a working
-            # (uv) environment. Stop and say so (AutoSDE run-666789a5e637).
+            # (uv) environment. Stop and say so.
             _say(f"✗ could not add pip to .venv in place ({detail}); it was left as it is — "
                  "retry, or remove .venv to have it rebuilt")
             return ""

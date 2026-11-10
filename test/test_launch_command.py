@@ -534,7 +534,7 @@ read_entry_session_id '{ws_path}' 'TestAgent'
 
 
 class TestEnsureEntrySessionIdFailure:
-    """AutoSDE r9: a mint failure is reported, releases the lock and does not
+    """A mint failure is reported, releases the lock and does not
     abort a set -e caller; write_launch_state stays the launch gate."""
 
     @requires_flock
@@ -557,7 +557,7 @@ echo AFTER
 
 
 class TestAgentNameRuleBeforeSideEffects:
-    """AutoSDE r10: tmux-window-create and tmux-agent-start apply the launch
+    """Tmux-window-create and tmux-agent-start apply the launch
     builder's agent-name rule (valid_agent_name) before any window or
     workspace.json write. A '/' name that the old callers accepted is now
     refused up front, leaving workspace.json byte-identical."""
@@ -631,7 +631,7 @@ class TestAgentNameRuleBeforeSideEffects:
 
 
 class TestEnsureEntrySessionIdBoundedLock:
-    """AutoSDE r11: a held workspace lock does not stall the launch forever;
+    """A held workspace lock does not stall the launch forever;
     the mint is skipped with a warning and fd 8 is closed."""
 
     @requires_flock
@@ -757,7 +757,7 @@ class TestDeployCommandFromTemplate:
 
     def test_quoted_setup_mention_is_refused_not_cut(self):
         # A quoted "bin/setup" before the real step must not become the cut
-        # (it used to return the echo and drop the setup step; AutoSDE).
+        # (it used to return the echo and drop the setup step).
         ok, err = self._refused('echo "see bin/setup notes" && python3 /x/bin/setup && kiro-cli chat')
         assert ok and "quoted" in err
 

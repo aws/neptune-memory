@@ -265,7 +265,7 @@ WORKER_TERM_GRACE_S = 75
 # pid -> (starttime, SIGKILL deadline). A kill is a state machine advanced
 # once per tick, never a wait inside one: a hung worker — or an inherited one
 # after a restart, which waitpid cannot reap — would otherwise stall dispatch
-# and every other reconcile for the whole grace (AutoSDE run-02b6eb2142e3).
+# and every other reconcile for the whole grace.
 _pending_kills: dict[int, tuple[int, float]] = {}
 
 
@@ -1805,8 +1805,9 @@ FORK_ENV_KEYS = (
     "NEPTUNE_ANALYTICS_ENDPOINT_URL", "NEPTUNE_WORKER_MAX",
     "NEPTUNE_MEMORY_S3_BUCKET", "NEPTUNE_MEMORY_EPISODE_STORAGE",
     # Credential resolution. The profile serves an unsandboxed worker; the
-    # account/role/provider are the get_aws_creds hint a SANDBOXED worker
-    # needs, because it cannot read ~/.aws and so cannot use the profile.
+    # account/role/provider are what a worker with an edition-managed
+    # credentials file needs to refresh it, because it cannot read ~/.aws and
+    # so cannot use the profile.
     "NEPTUNE_MEMORY_AWS_PROFILE", "NEPTUNE_MEMORY_AWS_ACCOUNT_ID",
     "NEPTUNE_MEMORY_AWS_ROLE", "NEPTUNE_MEMORY_AWS_PROVIDER",
     "AWS_PROFILE", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",

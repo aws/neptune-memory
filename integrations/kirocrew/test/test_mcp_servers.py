@@ -372,7 +372,7 @@ def _row(body: dict, tier: str, key: str) -> dict:
 
 class TestTheReadSurface:
     def test_the_envelope_carries_every_tier_the_selection_and_the_deep_link(self, env):
-        _seed_host(env, crew={"xwiki-mcp": {"command": "/usr/bin/xwiki-mcp"}})
+        _seed_host(env, crew={"wiki-docs-mcp": {"command": "/usr/bin/wiki-docs-mcp"}})
         body = _get()
         assert body["ok"] is True
         assert set(body) >= {
@@ -395,7 +395,7 @@ class TestTheReadSurface:
 
     @pytest.mark.parametrize("tier", ["catalog", "detected"])
     def test_every_row_carries_exactly_the_promised_fields(self, env, tier):
-        _seed_host(env, crew={"xwiki-mcp": {"command": "/usr/bin/xwiki-mcp"}})
+        _seed_host(env, crew={"wiki-docs-mcp": {"command": "/usr/bin/wiki-docs-mcp"}})
         rows = _get()["tiers"][tier]
         assert rows
         for row in rows:
@@ -465,12 +465,12 @@ class TestTierTwoDetection:
     def test_both_host_stores_are_read_and_the_source_is_named(self, env):
         _seed_host(
             env,
-            crew={"xwiki-mcp": {"command": "/bin/sh"}},
-            agent={"xwiki-mcp": {"command": "/bin/sh"}, "setools-mcp": {"command": "/bin/sh"}},
+            crew={"wiki-docs-mcp": {"command": "/bin/sh"}},
+            agent={"wiki-docs-mcp": {"command": "/bin/sh"}, "setools-mcp": {"command": "/bin/sh"}},
         )
         body = _get()
-        assert [r["key"] for r in body["tiers"]["detected"]] == ["setools-mcp", "xwiki-mcp"]
-        assert _row(body, "detected", "xwiki-mcp")["seen_in"] == ["crew-registry", "primary-agent"]
+        assert [r["key"] for r in body["tiers"]["detected"]] == ["setools-mcp", "wiki-docs-mcp"]
+        assert _row(body, "detected", "wiki-docs-mcp")["seen_in"] == ["crew-registry", "primary-agent"]
         assert _row(body, "detected", "setools-mcp")["seen_in"] == ["primary-agent"]
 
     def test_a_catalog_server_the_host_also_declares_is_not_reported_twice(self, env):
@@ -488,10 +488,10 @@ class TestTierTwoDetection:
             crew={
                 "neptune-memory": {"command": "/bin/sh"},
                 "neptune-memory:bootstrap": {"command": "/bin/sh"},
-                "xwiki-mcp": {"command": "/bin/sh"},
+                "wiki-docs-mcp": {"command": "/bin/sh"},
             },
         )
-        assert [r["key"] for r in _get()["tiers"]["detected"]] == ["xwiki-mcp"]
+        assert [r["key"] for r in _get()["tiers"]["detected"]] == ["wiki-docs-mcp"]
 
     def test_a_name_that_could_not_be_mounted_is_skipped(self, env):
         """These names become an ``mcpServers`` key and an ``@ref``. A name that
@@ -504,8 +504,8 @@ class TestTierTwoDetection:
     def test_an_unknown_auth_model_reports_null_and_never_false(self, env):
         """"we have enumerated no auth model for this server" must not render as
         "this server is broken"."""
-        _seed_host(env, crew={"xwiki-mcp": {"command": "/usr/bin/xwiki-mcp"}})
-        row = _row(_get(), "detected", "xwiki-mcp")
+        _seed_host(env, crew={"wiki-docs-mcp": {"command": "/usr/bin/wiki-docs-mcp"}})
+        row = _row(_get(), "detected", "wiki-docs-mcp")
         assert row["auth_ok"] is None
         assert row["verified"] is None
         assert row["human_steps"] == []
@@ -516,9 +516,9 @@ class TestTierTwoDetection:
     def test_a_detected_key_is_never_handed_to_probe_auth(self, env):
         """``probe_auth`` answers an unknown key ``ok: False`` with a ``known``
         check — a working server would render blocked with a bogus sign-in step."""
-        _seed_host(env, crew={"xwiki-mcp": {"command": "/usr/bin/xwiki-mcp"}})
+        _seed_host(env, crew={"wiki-docs-mcp": {"command": "/usr/bin/wiki-docs-mcp"}})
         _get()
-        assert "xwiki-mcp" not in env.catalog.probed
+        assert "wiki-docs-mcp" not in env.catalog.probed
 
     def test_a_server_declared_only_by_another_agent_is_offered(self, env):
         """The agent packages a host installs each carry their own servers, and a
@@ -527,10 +527,10 @@ class TestTierTwoDetection:
         them on the live host."""
         nmcore.write_json(
             env.home / ".kiro" / "agents" / "SomePackage-some-agent.json",
-            {"mcpServers": {"xwiki-mcp": {"command": "/bin/sh"}}},
+            {"mcpServers": {"wiki-docs-mcp": {"command": "/bin/sh"}}},
         )
         body = _get()
-        row = _row(body, "detected", "xwiki-mcp")
+        row = _row(body, "detected", "wiki-docs-mcp")
         assert row["seen_in"] == ["SomePackage-some-agent"]
 
     def test_the_neptune_memory_configs_are_not_a_detection_source(self, env):
@@ -625,14 +625,14 @@ class TestSelectingServers:
     def test_a_selected_detected_server_is_adopted_and_wired(self, env):
         """The live bug this surface replaces: a detected attachment used to
         record the selection and touch no config, so the agents saw nothing."""
-        _seed_host(env, crew={"xwiki-mcp": {"command": "/bin/sh", "args": ["--stdio"]}})
-        status, body = _post(select=["xwiki-mcp"])
+        _seed_host(env, crew={"wiki-docs-mcp": {"command": "/bin/sh", "args": ["--stdio"]}})
+        status, body = _post(select=["wiki-docs-mcp"])
         assert status == 200
-        assert body["selected"] == ["xwiki-mcp"]
-        assert body["wired"] == ["xwiki-mcp"]
-        assert env.calls.installed == [["xwiki-mcp"]]
-        assert env.catalog.adopted == [("xwiki-mcp", tuple(hooks.CUSTOM_SERVER_AGENTS))]
-        assert _row(_get(), "detected", "xwiki-mcp")["attached"] is True
+        assert body["selected"] == ["wiki-docs-mcp"]
+        assert body["wired"] == ["wiki-docs-mcp"]
+        assert env.calls.installed == [["wiki-docs-mcp"]]
+        assert env.catalog.adopted == [("wiki-docs-mcp", tuple(hooks.CUSTOM_SERVER_AGENTS))]
+        assert _row(_get(), "detected", "wiki-docs-mcp")["attached"] is True
 
     def test_an_adopted_entry_is_the_hosts_own(self, env, monkeypatch):
         """Command, args and env come from the host's config, never invented —
@@ -642,14 +642,14 @@ class TestSelectingServers:
             wiring, "install_agent_mcp_servers",
             lambda specs: captured.extend(specs) or {"added": ["NeptuneMemory"]},
         )
-        _seed_host(env, crew={"xwiki-mcp": {"command": "/bin/sh", "args": ["--stdio"],
-                                            "env": {"XWIKI_ALIAS": "team"}}})
-        _post(select=["xwiki-mcp"])
+        _seed_host(env, crew={"wiki-docs-mcp": {"command": "/bin/sh", "args": ["--stdio"],
+                                            "env": {"WIKI_DOCS_ALIAS": "team"}}})
+        _post(select=["wiki-docs-mcp"])
         (spec,) = captured
-        assert spec["name"] == "xwiki-mcp"
+        assert spec["name"] == "wiki-docs-mcp"
         assert spec["entry"]["command"] == "/bin/sh"
         assert spec["entry"]["args"] == ["--stdio"]
-        assert spec["entry"]["env"] == {"XWIKI_ALIAS": "team"}
+        assert spec["entry"]["env"] == {"WIKI_DOCS_ALIAS": "team"}
         assert spec["read_tools"] == []  # nothing auto-approved, ever
         assert tuple(spec["agents"]) == tuple(hooks.CUSTOM_SERVER_AGENTS)
 
@@ -851,8 +851,8 @@ class TestBlockingSteps:
         assert _get()["blocking"] == []
 
     def test_a_detected_server_never_invents_a_gate(self, env):
-        _seed_host(env, crew={"xwiki-mcp": {"command": "/bin/sh"}})
-        _post(select=["xwiki-mcp"])
+        _seed_host(env, crew={"wiki-docs-mcp": {"command": "/bin/sh"}})
+        _post(select=["wiki-docs-mcp"])
         assert _get()["blocking"] == []
 
 
@@ -881,8 +881,8 @@ class TestPruning:
     def test_only_catalog_keys_reach_prune_unresolvable(self, env):
         """It reports an unknown name as removable, and a detected server's
         health is not the catalog's to judge."""
-        _seed_host(env, crew={"xwiki-mcp": {"command": "/bin/sh"}})
-        _post(select=["xwiki-mcp", "example-chat-mcp"])
+        _seed_host(env, crew={"wiki-docs-mcp": {"command": "/bin/sh"}})
+        _post(select=["wiki-docs-mcp", "example-chat-mcp"])
         assert env.catalog.pruned == [["example-chat-mcp"]]
         assert env.calls.removed == []
 
@@ -899,19 +899,19 @@ class TestPruning:
         nmcore.write_json(
             agents / "SomeoneElse.json",
             {
-                "mcpServers": {"xwiki-mcp": {"command": "/usr/bin/xwiki-mcp", "args": []}},
-                "tools": ["@xwiki-mcp"],
-                "allowedTools": ["@xwiki-mcp/read_page"],
+                "mcpServers": {"wiki-docs-mcp": {"command": "/usr/bin/wiki-docs-mcp", "args": []}},
+                "tools": ["@wiki-docs-mcp"],
+                "allowedTools": ["@wiki-docs-mcp/read_page"],
             },
         )
-        _seed_host(env, crew={"xwiki-mcp": {"command": "/usr/bin/xwiki-mcp"}})
-        _post(select=["xwiki-mcp"])
+        _seed_host(env, crew={"wiki-docs-mcp": {"command": "/usr/bin/wiki-docs-mcp"}})
+        _post(select=["wiki-docs-mcp"])
         _status, body = _post(select=[])
-        assert body["pruned"] == ["xwiki-mcp"]
+        assert body["pruned"] == ["wiki-docs-mcp"]
         doc = json.loads((agents / "SomeoneElse.json").read_text())
-        assert "xwiki-mcp" in doc["mcpServers"]
-        assert doc["tools"] == ["@xwiki-mcp"]
-        assert doc["allowedTools"] == ["@xwiki-mcp/read_page"]
+        assert "wiki-docs-mcp" in doc["mcpServers"]
+        assert doc["tools"] == ["@wiki-docs-mcp"]
+        assert doc["allowedTools"] == ["@wiki-docs-mcp/read_page"]
 
 
 def _custom(**body) -> tuple[int, dict]:
@@ -951,7 +951,7 @@ class TestTheCustomServerRoute:
 
     def test_the_happy_path_registers_probes_wires_and_reports(self, env):
         cmd = _stub_server(env)
-        status, body = _custom(name="xwiki-mcp", command=cmd, args=["--stdio"])
+        status, body = _custom(name="wiki-docs-mcp", command=cmd, args=["--stdio"])
         assert status == 200, body
         assert body["ok"] is True and body["registered"] is True
         assert body["probe"] == {"started": True, "tools": ["read_thing"], "error": ""}
@@ -960,15 +960,15 @@ class TestTheCustomServerRoute:
         # Wired into the agent configs in the same request — the old shape left
         # this to the next turn's repair, so the server the operator just
         # registered was invisible to the agents they went straight to.
-        assert env.calls.installed == [["xwiki-mcp"]]
+        assert env.calls.installed == [["wiki-docs-mcp"]]
         assert body["configs"] == 1
 
     def test_the_entry_lands_in_the_crew_registry_and_not_the_kiro_global(self, env):
         """``~/.kiro/crew/mcp.json`` is KiroCrew's app-merge point. The kiro
         global is user-owned and is deliberately not written."""
         cmd = _stub_server(env)
-        _custom(name="xwiki-mcp", command=cmd, args=["--stdio"])
-        entry = _crew_servers(env)["xwiki-mcp"]
+        _custom(name="wiki-docs-mcp", command=cmd, args=["--stdio"])
+        entry = _crew_servers(env)["wiki-docs-mcp"]
         assert entry["command"] == cmd
         assert entry["args"] == ["--stdio"]
         assert entry["disabled"] is False
@@ -977,28 +977,28 @@ class TestTheCustomServerRoute:
 
     def test_the_new_server_is_reported_by_the_next_read(self, env):
         cmd = _stub_server(env)
-        _custom(name="xwiki-mcp", command=cmd)
+        _custom(name="wiki-docs-mcp", command=cmd)
         body = _get()
-        assert _row(body, "detected", "xwiki-mcp")["attached"] is True
-        assert "xwiki-mcp" in body["selected"]
+        assert _row(body, "detected", "wiki-docs-mcp")["attached"] is True
+        assert "wiki-docs-mcp" in body["selected"]
 
     def test_nothing_about_the_new_server_is_auto_approved(self, env):
         """The probe just listed its tools; that is not evidence any of them only
         reads, and an auto-approved write is the one mistake a later config pass
         cannot undo."""
         cmd = _stub_server(env)
-        _status, body = _custom(name="xwiki-mcp", command=cmd)
+        _status, body = _custom(name="wiki-docs-mcp", command=cmd)
         assert body["read_tools"] == []
-        assert _row(_get(), "detected", "xwiki-mcp")["read_tools"] == []
+        assert _row(_get(), "detected", "wiki-docs-mcp")["read_tools"] == []
 
     def test_the_fan_out_is_pinned_to_named_agents(self, env):
         """Never open. ``repair_agent_mcp`` re-asserts the recorded inventory
         across every config in ``~/.kiro/agents`` on every turn, so an unpinned
         spec fans a user-supplied server out to all ~105 of them."""
         cmd = _stub_server(env)
-        _custom(name="xwiki-mcp", command=cmd)
+        _custom(name="wiki-docs-mcp", command=cmd)
         recorded = nmcore.read_json(nmcore.data_dir() / "mcp-servers.json", {})["servers"]
-        agents = recorded["xwiki-mcp"]["agents"]
+        agents = recorded["wiki-docs-mcp"]["agents"]
         assert agents, "an empty agents tuple means EVERY agent config on the host"
         assert agents == list(hooks.CUSTOM_SERVER_AGENTS)
 
@@ -1011,22 +1011,22 @@ class TestTheCustomServerRoute:
 
     def test_the_effect_is_recorded_on_the_kirocrew_plane(self, env):
         cmd = _stub_server(env)
-        _status, body = _custom(name="xwiki-mcp", command=cmd)
+        _status, body = _custom(name="wiki-docs-mcp", command=cmd)
         assert body["effect"]["plane"] == "kirocrew"
         assert body["effect"]["kind"] == "mcp-entry"
-        assert body["effect"]["id"] == "xwiki-mcp"
+        assert body["effect"]["id"] == "wiki-docs-mcp"
         assert body["effect"]["recorded"] is True
 
     def test_the_ledger_can_be_read_back(self, env):
         """Read in-process: the inventory is what uninstall reads to take this
         entry back out. An effect nobody can read back is one uninstall leaves."""
         cmd = _stub_server(env)
-        _custom(name="xwiki-mcp", command=cmd, env_keys=["XWIKI_ALIAS"])
+        _custom(name="wiki-docs-mcp", command=cmd, env_keys=["WIKI_DOCS_ALIAS"])
         rows = ledger.inventory(routes._LEDGER_KEY)["planes"]["kirocrew"]
-        assert [(r["kind"], r["id"]) for r in rows] == [("mcp-entry", "xwiki-mcp")]
+        assert [(r["kind"], r["id"]) for r in rows] == [("mcp-entry", "wiki-docs-mcp")]
         # The detail is what a teardown reader gets, so it carries the probe
         # verdict and the declared names — never a value, because there is none.
-        assert "XWIKI_ALIAS" in rows[0]["detail"]
+        assert "WIKI_DOCS_ALIAS" in rows[0]["detail"]
         assert "answered initialize" in rows[0]["detail"]
 
     def test_a_rejected_server_name_is_a_field_level_refusal(self, env):
@@ -1040,19 +1040,19 @@ class TestTheCustomServerRoute:
     def test_a_relative_command_is_refused_and_says_why(self, env):
         """A bare name resolves against whatever ``$PATH`` the gateway holds,
         which is not the same program on two hosts."""
-        status, body = _custom(name="xwiki-mcp", command="xwiki-mcp")
+        status, body = _custom(name="wiki-docs-mcp", command="wiki-docs-mcp")
         assert status == 400
         assert body["rejected"][0]["field"] == "command"
         assert "ABSOLUTE" in body["rejected"][0]["reason"]
         assert env.catalog.spawned == []
 
     def test_a_dot_relative_command_is_refused_too(self, env):
-        status, body = _custom(name="xwiki-mcp", command="./bin/xwiki-mcp")
+        status, body = _custom(name="wiki-docs-mcp", command="./bin/wiki-docs-mcp")
         assert status == 400
         assert body["rejected"][0]["field"] == "command"
 
     def test_an_empty_arg_is_refused_by_the_field_that_owns_it(self, env):
-        status, body = _custom(name="xwiki-mcp", command=_stub_server(env), args=[""])
+        status, body = _custom(name="wiki-docs-mcp", command=_stub_server(env), args=[""])
         assert status == 400
         assert body["rejected"][0]["field"] == "args[0]"
 
@@ -1060,7 +1060,7 @@ class TestTheCustomServerRoute:
         """Not dropped. A caller who thinks their token was honoured has a secret
         in a file they are not looking at."""
         status, body = _custom(
-            name="xwiki-mcp", command=_stub_server(env), env={"XWIKI_TOKEN": "hunter2"}
+            name="wiki-docs-mcp", command=_stub_server(env), env={"WIKI_DOCS_TOKEN": "hunter2"}
         )
         assert status == 400
         assert body["registered"] is False
@@ -1072,36 +1072,36 @@ class TestTheCustomServerRoute:
 
     @pytest.mark.parametrize("key", ["env", "url", "headers"])
     def test_every_value_bearing_key_is_refused(self, env, key):
-        status, body = _custom(name="xwiki-mcp", command=_stub_server(env), **{key: "x"})
+        status, body = _custom(name="wiki-docs-mcp", command=_stub_server(env), **{key: "x"})
         assert status == 400
         assert body["rejected"][0]["field"] == key
 
     def test_a_nested_env_map_is_found_too(self, env):
         status, body = _custom(
-            name="xwiki-mcp", command=_stub_server(env), extra=[{"env": {"T": "s3cret"}}]
+            name="wiki-docs-mcp", command=_stub_server(env), extra=[{"env": {"T": "s3cret"}}]
         )
         assert status == 400
         assert body["rejected"][0]["field"] == "env"
 
     def test_the_refused_secret_is_never_echoed_back(self, env):
         _status, body = _custom(
-            name="xwiki-mcp", command=_stub_server(env), env={"XWIKI_TOKEN": "hunter2"}
+            name="wiki-docs-mcp", command=_stub_server(env), env={"WIKI_DOCS_TOKEN": "hunter2"}
         )
         assert "hunter2" not in json.dumps(body)
 
     def test_env_key_names_are_accepted_and_echoed(self, env):
         cmd = _stub_server(env)
         status, body = _custom(
-            name="xwiki-mcp", command=cmd, env_keys=["XWIKI_ALIAS", "XWIKI_ALIAS", "AWS_REGION"]
+            name="wiki-docs-mcp", command=cmd, env_keys=["WIKI_DOCS_ALIAS", "WIKI_DOCS_ALIAS", "AWS_REGION"]
         )
         assert status == 200, body
-        assert body["env_keys"] == ["XWIKI_ALIAS", "AWS_REGION"]
+        assert body["env_keys"] == ["WIKI_DOCS_ALIAS", "AWS_REGION"]
         # And still no value anywhere: the names are a declaration, not a copy.
-        assert "env" not in _crew_servers(env)["xwiki-mcp"]
+        assert "env" not in _crew_servers(env)["wiki-docs-mcp"]
 
     def test_an_env_key_that_is_not_a_variable_name_is_refused(self, env):
         status, body = _custom(
-            name="xwiki-mcp", command=_stub_server(env), env_keys=["not-a-var"]
+            name="wiki-docs-mcp", command=_stub_server(env), env_keys=["not-a-var"]
         )
         assert status == 400
         assert body["rejected"][0]["field"] == "env_keys"
@@ -1116,18 +1116,18 @@ class TestTheCustomServerRoute:
             "error": "no answer to initialize within 8s; stderr: boom",
         }
         cmd = _stub_server(env)
-        status, body = _custom(name="xwiki-mcp", command=cmd)
+        status, body = _custom(name="wiki-docs-mcp", command=cmd)
         assert status == 200
         assert body["registered"] is True
         assert body["probe"]["started"] is False
         assert body["probe"]["error"] == "no answer to initialize within 8s; stderr: boom"
-        assert "xwiki-mcp" in _crew_servers(env)
+        assert "wiki-docs-mcp" in _crew_servers(env)
         assert "did not answer initialize" in body["effect"]["detail"]
 
     def test_a_command_that_does_not_resolve_is_not_registered(self, env):
         """``wiring.install_mcp_servers`` refuses it on its own: a declared server
         that cannot start makes kiro-cli report a failed MCP at every launch."""
-        status, body = _custom(name="xwiki-mcp", command="/nope/not-a-real-binary")
+        status, body = _custom(name="wiki-docs-mcp", command="/nope/not-a-real-binary")
         assert status == 409
         assert body["ok"] is False and body["registered"] is False
         assert body["effect"] is None
@@ -1135,11 +1135,11 @@ class TestTheCustomServerRoute:
         assert env.calls.installed == []
 
     def test_an_entry_owned_by_another_installer_is_left_alone(self, env):
-        _seed_host(env, crew={"xwiki-mcp": {"command": "/usr/bin/someone-elses", "args": []}})
-        status, body = _custom(name="xwiki-mcp", command=_stub_server(env))
+        _seed_host(env, crew={"wiki-docs-mcp": {"command": "/usr/bin/someone-elses", "args": []}})
+        status, body = _custom(name="wiki-docs-mcp", command=_stub_server(env))
         assert status == 409
         assert body["registered"] is False
-        assert _crew_servers(env)["xwiki-mcp"]["command"] == "/usr/bin/someone-elses"
+        assert _crew_servers(env)["wiki-docs-mcp"]["command"] == "/usr/bin/someone-elses"
         assert env.calls.installed == []
 
     @pytest.mark.parametrize("name", ["neptune-memory", "kirocrew-core"])
@@ -1151,14 +1151,14 @@ class TestTheCustomServerRoute:
 
     def test_a_write_is_refused_once_a_disable_is_signalled(self, env):
         hooks.signal_stop("app neptune-memory disabled")
-        status, body = _custom(name="xwiki-mcp", command=_stub_server(env))
+        status, body = _custom(name="wiki-docs-mcp", command=_stub_server(env))
         assert status == 403
         assert "stopped" in body["error"]
         assert env.catalog.spawned == []
 
     def test_an_unavailable_probe_is_a_503_rather_than_an_unprobed_register(self, env, monkeypatch):
         monkeypatch.setattr(routes, "_catalog", types.SimpleNamespace())
-        status, body = _custom(name="xwiki-mcp", command=_stub_server(env))
+        status, body = _custom(name="wiki-docs-mcp", command=_stub_server(env))
         assert status == 503
         assert "probe_command" in body["error"]
         assert not (env.crew / "mcp.json").exists()
@@ -1172,7 +1172,7 @@ class TestTheCustomServerRoute:
 
     def test_too_many_args_fails_the_request(self, env):
         status, body = _custom(
-            name="xwiki-mcp", command=_stub_server(env), args=[f"-{i}" for i in range(40)]
+            name="wiki-docs-mcp", command=_stub_server(env), args=[f"-{i}" for i in range(40)]
         )
         assert status == 400
         assert "at most" in body["error"]
@@ -1194,7 +1194,7 @@ class TestTheCustomServerRoute:
 
         monkeypatch.setattr(env.catalog, "probe_command", _probe)
         monkeypatch.setattr(wiring, "install_mcp_servers", _install)
-        _custom(name="xwiki-mcp", command=cmd)
+        _custom(name="wiki-docs-mcp", command=cmd)
         assert order == ["probe", "install"]
 
 
@@ -1258,11 +1258,11 @@ for line in sys.stdin:
 class TestDegradingHonestly:
     def test_an_unavailable_catalog_costs_tier_1_and_says_so(self, env, monkeypatch):
         monkeypatch.setattr(routes, "_catalog", None)
-        _seed_host(env, crew={"xwiki-mcp": {"command": "/bin/sh"}})
+        _seed_host(env, crew={"wiki-docs-mcp": {"command": "/bin/sh"}})
         body = _get()
         assert body["ok"] is True
         assert body["tiers"]["catalog"] == []
-        assert [r["key"] for r in body["tiers"]["detected"]] == ["xwiki-mcp"]
+        assert [r["key"] for r in body["tiers"]["detected"]] == ["wiki-docs-mcp"]
         assert body["degraded"] == [
             "nmcore.mcp_catalog is unavailable — the known servers cannot be listed"
         ]
@@ -1364,14 +1364,14 @@ class TestApplySelectionAtStartup:
     Without it an app update silently costs the agents every selected server."""
 
     def test_the_recorded_selection_is_rewired(self, env):
-        _seed_host(env, crew={"xwiki-mcp": {"command": "/bin/sh"}})
-        _post(select=["example-chat-mcp", "xwiki-mcp"])
+        _seed_host(env, crew={"wiki-docs-mcp": {"command": "/bin/sh"}})
+        _post(select=["example-chat-mcp", "wiki-docs-mcp"])
         env.calls.installed.clear()
         res = routes.apply_selection()
-        assert sorted(res["wired"]) == ["example-chat-mcp", "xwiki-mcp"]
+        assert sorted(res["wired"]) == ["example-chat-mcp", "wiki-docs-mcp"]
         assert res["configs"] == 1
         assert res["skipped"] == []
-        assert env.calls.installed == [["example-chat-mcp", "xwiki-mcp"]]
+        assert env.calls.installed == [["example-chat-mcp", "wiki-docs-mcp"]]
 
     def test_an_empty_selection_wires_nothing(self, env):
         assert routes.apply_selection() == {"wired": [], "configs": 0, "skipped": []}
@@ -1380,13 +1380,13 @@ class TestApplySelectionAtStartup:
     def test_a_vanished_detected_server_is_skipped_and_said(self, env):
         """The host entry it would adopt is gone; the selection survives so the
         next read still shows it attached, but nothing broken is declared."""
-        _seed_host(env, crew={"xwiki-mcp": {"command": "/bin/sh"}})
-        _post(select=["xwiki-mcp"])
+        _seed_host(env, crew={"wiki-docs-mcp": {"command": "/bin/sh"}})
+        _post(select=["wiki-docs-mcp"])
         _seed_host(env, crew={})  # the host entry disappears
         env.calls.installed.clear()
         res = routes.apply_selection()
         assert res["wired"] == []
-        assert res["skipped"] == ["xwiki-mcp"]
+        assert res["skipped"] == ["wiki-docs-mcp"]
         assert env.calls.installed == []
 
     def test_an_unavailable_catalog_degrades_to_skipped(self, env, monkeypatch):
@@ -1403,13 +1403,13 @@ class TestDetectedAdoption:
 
     def test_a_bare_command_is_resolved_before_the_spec_is_built(self, env, monkeypatch):
         monkeypatch.setattr(
-            real_catalog.shutil, "which", lambda n: "/usr/bin/xwiki-mcp" if n == "xwiki-mcp" else None
+            real_catalog.shutil, "which", lambda n: "/usr/bin/wiki-docs-mcp" if n == "wiki-docs-mcp" else None
         )
         spec, why = real_catalog.detected_spec(
-            "xwiki-mcp", {"command": "xwiki-mcp"}, ("NeptuneMemory",)
+            "wiki-docs-mcp", {"command": "wiki-docs-mcp"}, ("NeptuneMemory",)
         )
         assert why == ""
-        assert spec["entry"]["command"] == "/usr/bin/xwiki-mcp"
+        assert spec["entry"]["command"] == "/usr/bin/wiki-docs-mcp"
 
     def test_an_unresolvable_bare_command_is_refused_with_the_reason(self, env, monkeypatch):
         monkeypatch.setattr(real_catalog.shutil, "which", lambda n: None)
@@ -1428,8 +1428,8 @@ class TestDetectedAdoption:
         """Dropping just the env would register a server that starts
         unconfigured — worse than saying why it cannot be adopted."""
         spec, why = real_catalog.detected_spec(
-            "xwiki-mcp",
-            {"command": "/bin/sh", "env": {"XWIKI_TOKEN": "has\nnewline"}},
+            "wiki-docs-mcp",
+            {"command": "/bin/sh", "env": {"WIKI_DOCS_TOKEN": "has\nnewline"}},
             ("NeptuneMemory",),
         )
         assert spec is None
@@ -1437,7 +1437,7 @@ class TestDetectedAdoption:
 
     def test_an_empty_agent_pin_is_refused(self, env):
         """An empty pin fans the server out to every config on the host."""
-        spec, why = real_catalog.detected_spec("xwiki-mcp", {"command": "/bin/sh"}, ())
+        spec, why = real_catalog.detected_spec("wiki-docs-mcp", {"command": "/bin/sh"}, ())
         assert spec is None
         assert "every config" in why
 

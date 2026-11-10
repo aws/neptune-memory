@@ -552,7 +552,7 @@ async def put_config(request: web.Request, ctx) -> web.Response:
                                               _RESTART_STOP_TIMEOUT_S)
                 if not res.get("ok", True):
                     # A live supervisor that could not be signalled still
-                    # holds the lock; a launch now would no-op (AutoSDE).
+                    # holds the lock; a launch now would no-op.
                     restart_note = ("supervisor restart pending: the old supervisor "
                                     f"could not be stopped ({res.get('detail', '')}) — "
                                     "stop it, then save the settings again")
@@ -581,7 +581,7 @@ async def put_config(request: web.Request, ctx) -> web.Response:
                 # the partition lock, so the recovery launch no-ops too. Only a
                 # manual stop flips _supervisor_running and lets the re-save
                 # relaunch — which is why the sibling note above says the same
-                # thing (AutoSDE).
+                # thing.
                 restart_note = ("supervisor restart pending: stopping the old "
                                 f"supervisor failed ({type(exc).__name__}) — "
                                 "stop it, then save the settings again")
@@ -598,7 +598,7 @@ async def put_config(request: web.Request, ctx) -> web.Response:
         # The last clause makes "save the settings again" a real recovery
         # after a "restart pending": the saved env already matches, so
         # env_changed is False, but the old supervisor has since exited and
-        # nothing is serving the graph (AutoSDE).
+        # nothing is serving the graph.
         try:
             res = await asyncio.to_thread(nmcore.start_supervisor, new_graph, "", cfg)
             nmcore.log(f"put_config: supervisor {res}")
@@ -1173,9 +1173,9 @@ def _detected(known: tuple) -> dict:
     Three source groups, in the order a host would trust them: the crew
     registry (what this app and KiroCrew's Add-custom modal write), the
     rendered primary agent config (the merged truth kiro-cli starts servers
-    from), and then EVERY other agent config in ``~/.kiro/agents`` — the AIM
+    from), and then EVERY other agent config in ``~/.kiro/agents`` — the agent
     packages a host has installed each carry their own servers, and a user who
-    can see ``xwiki-mcp`` working in another agent expects to be able to give
+    can see ``example-docs-mcp`` working in another agent expects to be able to give
     it to the NeptuneMemory agents too. The NeptuneMemory configs themselves
     are skipped: a server this app adopted would otherwise re-offer itself
     with its own wiring as the evidence.

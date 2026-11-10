@@ -413,7 +413,6 @@
       "files": [
         "test/test_150_telemetry_unit.py",
         "test/test_152_telemetry_upload.py",
-        "test/test_autosde_fixes.py",
         "test/test_await_backoff.py",
         "test/test_bin_setup_bridge_hooks.py",
         "test/test_bin_setup_global_agents.py",
@@ -430,6 +429,7 @@
         "test/test_episode_create_storage_mode.py",
         "test/test_episode_fulltext.py",
         "test/test_episode_index_client.py",
+        "test/test_episode_index_daemon_fixes.py",
         "test/test_episode_index_integration.py",
         "test/test_episode_index_lifecycle.py",
         "test/test_episode_index_normalize.py",

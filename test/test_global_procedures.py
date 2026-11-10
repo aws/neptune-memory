@@ -283,7 +283,7 @@ def test_symlinked_group_dir_is_refused_untouched(tmp_path):
 
 
 def test_dir_fsync_failure_after_rename_is_installed_not_error(tmp_path, monkeypatch):
-    """AutoSDE r25: once the rename lands the file is in place; a failing
+    """Once the rename lands the file is in place; a failing
     directory fsync is reported with the result, not as a failed install."""
     proj = _src(tmp_path, {"mca": {"A.md": "new\n"}})
     dst = str(tmp_path / "g")
@@ -303,7 +303,7 @@ def test_setup_warns_on_any_non_clean_install_action():
 
 
 def test_stop_hook_resolves_injected_ids_per_id():
-    """AutoSDE r25: one unresolvable id drops only itself from the local
+    """One unresolvable id drops only itself from the local
     episode's prov:used, as in the graph path and the prompt hook."""
     hook = open(os.path.join(PROJECT, "hooks", "stop"), encoding="utf-8").read()
     assert "injected_paths = [_rid(i) for i in injected_ids]" not in hook

@@ -570,14 +570,14 @@ class TestSpecFieldError:
     """
 
     def test_a_good_description_has_no_error(self):
-        assert mcp_catalog.spec_field_error("xwiki-mcp", "/bin/true", ["--stdio"]) == ("", "")
+        assert mcp_catalog.spec_field_error("wiki-docs-mcp", "/bin/true", ["--stdio"]) == ("", "")
 
     @pytest.mark.parametrize(
         ("args", "field"),
         [
             (("Not A Name", "/bin/true"), "name"),
-            (("xwiki-mcp", "relative"), "command"),
-            (("xwiki-mcp", "/bin/true", [""]), "args"),
+            (("wiki-docs-mcp", "relative"), "command"),
+            (("wiki-docs-mcp", "/bin/true", [""]), "args"),
         ],
     )
     def test_the_refused_field_is_named(self, args, field):
@@ -587,13 +587,13 @@ class TestSpecFieldError:
 
     def test_an_env_key_that_is_not_a_variable_name_is_named(self):
         field, reason = mcp_catalog.spec_field_error(
-            "xwiki-mcp", "/bin/true", (), ["lowercase"]
+            "wiki-docs-mcp", "/bin/true", (), ["lowercase"]
         )
         assert field == "env_keys"
         assert "lowercase" in reason
 
     def test_a_legal_env_name_passes(self):
-        assert mcp_catalog.spec_field_error("xwiki-mcp", "/bin/true", (), ["XWIKI_ALIAS"]) == (
+        assert mcp_catalog.spec_field_error("wiki-docs-mcp", "/bin/true", (), ["WIKI_DOCS_ALIAS"]) == (
             "",
             "",
         )

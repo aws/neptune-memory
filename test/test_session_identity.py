@@ -826,7 +826,7 @@ class TestEnsureGitignore:
         assert "neptune-memory-state/" in patterns
 
     def test_honors_core_excludesfile(self, tmp_path, monkeypatch):
-        """AutoSDE r11: write the excludes file git reads (core.excludesfile),
+        """Write the excludes file git reads (core.excludesfile),
         as _ensure_state_gitignore does, not the XDG default."""
         import shutil
         if not shutil.which("git"):  # package build fleet: no git, XDG fallback
@@ -940,7 +940,7 @@ class TestEnsureSession:
         return ws
 
     def test_unreadable_workspace_never_mints(self, tmp_path, monkeypatch):
-        """AutoSDE r11: workspace.json present but unreadable and no disk file:
+        """Workspace.json present but unreadable and no disk file:
         refuse (the dir may be an entry with a filled-in id), write nothing."""
         setup = _load_setup()
         d = tmp_path / "agent"
@@ -1023,7 +1023,7 @@ class TestEnsureSession:
         assert _cfg_env(sib) == {"KEEP": "1"}
 
     def test_unwritable_sibling_config_does_not_stop_setup(self, tmp_path, monkeypatch):
-        """AutoSDE r11: a sibling config that cannot be rewritten is warned
+        """A sibling config that cannot be rewritten is warned
         about and skipped; the session is still ensured."""
         setup = _load_setup()
         path = _agent_config(tmp_path)

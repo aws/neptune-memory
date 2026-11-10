@@ -207,7 +207,7 @@ def _():
 
 # ══════════════════════════════════════════════════════════════════════
 #  Explicit NON-ACTIVE status edge  →  reject with a CLEAR reason
-#  (no spurious version_conflict / "unknown reason" — AutoSDE :1021)
+#  (no spurious version_conflict / "unknown reason")
 # ══════════════════════════════════════════════════════════════════════
 
 @test("Resource with explicit deprecated EDGE -> first update rejected with clear reason")
@@ -564,9 +564,9 @@ def _():
 def _():
     from neptune_memory.server import _embed_failure_fields
     f = _embed_failure_fields(RuntimeError(
-        "Credential retry failed: ExpiredTokenException\nRun:\n  get_aws_creds(...)"))
+        "Credential retry failed: ExpiredTokenException\nRun:\n  refresh-creds --profile p"))
     assert f == {"warning": "embedding_failed: credentials",
-                 "credential_hint": "get_aws_creds(...)"}, f
+                 "credential_hint": "refresh-creds --profile p"}, f
     f = _embed_failure_fields(RuntimeError(
         "Credential retry failed: AccessDeniedException: not authorized\nRun:\n  x"))
     assert f == {"warning": "embedding_failed"}, f
@@ -602,7 +602,7 @@ def _():
             assert False, "second failure must raise"
         except RuntimeError as e:
             assert str(e).startswith("Credential retry failed"), e
-        # _s3v_put (tiering path) shares the same helper (AutoSDE fc54478f).
+        # _s3v_put (tiering path) shares the same helper.
         calls.update(put=0, refresh=0)
         s3v = _S3V(1); g._get_s3v = lambda: s3v
         g._s3v_put("resource/R-y", "t", {"field": "content"})
@@ -725,7 +725,7 @@ def _():
         if "error" in r:
             assert "version_conflict" in r["error"], r
     _assert_s3_bytes_are_winners(rid, res, start=1)
-    # AutoSDE r16p2: promotion is ONE transaction — v/1 (the original) and v/2
+    # Promotion is ONE transaction — v/1 (the original) and v/2
     # exist exactly once, and a losing promotion committed nothing (no extra
     # version, no extra Interaction).
     rows = _query_read(
@@ -885,7 +885,7 @@ def _():
     assert "no DecisionGet" in r["error"] and "IBISGetIssue" in r["error"], r
 
 
-@test("Rejected *Update calls mint no Interaction node (AutoSDE r13p2/r14p1)")
+@test("Rejected *Update calls mint no Interaction node")
 def _():
     from neptune_memory.vocab import MEMORY_INTERACTION, DCTERMS_DESC as _D
     def n_inter(tool):

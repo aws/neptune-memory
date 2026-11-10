@@ -428,7 +428,7 @@ def _hook_env(session_id: str) -> dict:
         # No sanctioned source (only reachable in local-storage tests):
         # give the hooks no AWS credentials at all.
         # Every provider off, including credential files and the container
-        # role, or boto3's default chain could still answer (AutoSDE r6p27).
+        # role, or boto3's default chain could still answer.
         env = {k: os.environ[k] for k in allow if k in os.environ}
         for var in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
                     "AWS_SESSION_TOKEN") + _CONTAINER_VARS:

@@ -1500,7 +1500,7 @@ def ConstraintUpdate(
         if len(verification_method) > _MAX_CONSTRAINT_FIELD:
             raise GraphError(f"verification_method must not exceed {_MAX_CONSTRAINT_FIELD} characters")
         verification_method, _ = _redact_secrets(verification_method)
-    if status is not None:  # "" is invalid, not "absent" (AutoSDE)
+    if status is not None:  # "" is invalid, not "absent"
         _status_iri = _resolve_status(status)
         if _status_iri not in CONSTRAINT_STATES:
             raise GraphError(
@@ -1616,7 +1616,7 @@ def ConstraintUpdate(
         # raise RuntimeError on credential expiry that graph.py deliberately
         # propagates. Mirror Procedure/ResourceUpdate — capture
         # into a warning so the caller knows the node won't appear in vector
-        # search (AutoSDE server.py:1221 ERROR_HANDLING).
+        # search.
         try:
             _embed_node(cid, cur_text[:S3V_EMBED_LENGTH])
         except Exception as _emb_e:
@@ -4371,7 +4371,7 @@ def RoomPost(
 
     # Resolve room to full IRI (and its canonical/short forms).  Any
     # failure (unrecognized prefix, malformed id) is not_a_room, never
-    # the raw resolver message (AutoSDE round 11).
+    # the raw resolver message.
     try:
         room_iri = _resolve_id(room)
         canonical_room = _canonical_audience(room)
@@ -4971,7 +4971,7 @@ def DecisionUpdate(
     if not has_content and outcome is None and status is None and tags is None:
         raise GraphError("At least one parameter must be provided")
 
-    if status is not None:  # "" is invalid, not "absent" (AutoSDE)
+    if status is not None:  # "" is invalid, not "absent"
         _status_iri = _resolve_status(status)
         if _status_iri not in DECISION_STATES:
             raise GraphError(
@@ -5023,7 +5023,7 @@ def DecisionUpdate(
         # admit only absent-or-active status; a decision with an explicit
         # non-active status (upheld|revised|superseded) would be refused by
         # the engine too, but this gives the Decision-specific, actionable
-        # message (AutoSDE server.py:3809). The status is the STORED one: a
+        # message. The status is the STORED one: a
         # status='active' passed in this same call is applied after the
         # content guard, so reactivation must be a separate call.
         # deprecated is left to the engine's own message.
@@ -5113,8 +5113,8 @@ def DecisionUpdate(
             raise GraphError(f"DecisionUpdate failed: {e}")
 
         # Non-fatal, but surface rather than swallow (parity with
-        # Procedure/Resource/ConstraintUpdate; AutoSDE server.py:1221
-        # ERROR_HANDLING; credential-expiry RuntimeError).
+        # Procedure/Resource/ConstraintUpdate; credential-expiry
+        # RuntimeError).
         try:
             _embed_node(decision_id, f"{cur_q} {cur_a}"[:S3V_EMBED_LENGTH])
         except Exception as _emb_e:
@@ -5125,16 +5125,15 @@ def DecisionUpdate(
         # as ConstraintUpdate does. This gives us: (1) an existence check
         # (a nonexistent id → clean GraphError, not a silent no-op success),
         # and (2) expected_version conflict detection via a caller-side CAS
-        # check (a stale expected_version → version_conflict). Fixes AutoSDE
-        # findings on server.py:3817/3828/3839 — the prior bare _query_write
+        # check (a stale expected_version → version_conflict). The prior
+        # bare _query_write
         # path had neither guard, contradicting this tool's own docstring
         # and diverging from ConstraintUpdate's sibling behavior.
         # Existence check MUST be label-constrained to memory:Decision so a
         # non-Decision id returns "not found" instead of silently mutating a
         # wrong-typed node. The content path above uses a labeled MATCH;
         # _read_versioned_state matches ANY id (no label), so use it only to
-        # read version state AFTER confirming the node is a Decision
-        # (AutoSDE server.py:3888 ERROR_HANDLING).
+        # read version state AFTER confirming the node is a Decision.
         _drows = _query_read(
             f"MATCH (n:`{MEMORY_DECISION}` {{id: $id}}) RETURN n.id AS id",
             {"id": decision_id})
@@ -5487,7 +5486,7 @@ def ProcedureUpdate(
     # Validate status early — before S3 upload and Bedrock calls. Domain-
     # restricted like Constraint/Decision: a Task/Issue status
     # must not land on a Procedure.
-    if status is not None:  # "" is invalid, not "absent" (AutoSDE)
+    if status is not None:  # "" is invalid, not "absent"
         if _resolve_status(status) not in PROCEDURE_STATES:
             raise GraphError(
                 f"Invalid procedure status '{status}'. Allowed: active, deprecated.")
@@ -6034,7 +6033,7 @@ def _resume_keyed_run(run_scope_iri: str, run_key: str, run_hex: str,
                 # evidence rather than evidence of success. Reporting
                 # either as a benign SPIRAL-BACK contradicted the
                 # first-call path, which answers "Decomposition
-                # failed" for exactly these states (AutoSDE) — so a
+                # failed" for exactly these states — so a
                 # keyed retry of that advice denied the failure it
                 # was retrying.
                 return _jsonld({
@@ -7208,7 +7207,7 @@ def ResourceUpdate(
             # a single transaction — the engine's snapshot-first path
             # (TLA SnapshotMode in both models), exactly as
             # Constraint/DecisionUpdate do. A lost race writes nothing and
-            # reports version_conflict honestly (AutoSDE r16p2: the former
+            # reports version_conflict honestly (the former
             # two-call promotion could commit v/1 and then report a conflict).
             promo_src = r_source[0].get("src") if r_source else None
             promo_fmt = r_source[0].get("fmt") if r_source else None
@@ -7899,7 +7898,7 @@ def TagCreate(
             {"sid": scheme, "title": facet, "cid": cid, "label": norm, "alts": alts, "ts": ts},
             retry_on_conflict=True)
         # Re-read to determine if WE created it (handles same-millisecond race).
-        # NOTE (AutoSDE, non-blocking): is_new is reconstructed from a
+        # NOTE: is_new is reconstructed from a
         # timestamp-prefix match — fragile because Neptune's datetime()
         # serialization need not byte-match the original ts, and two
         # same-millisecond creators can both read is_new=True. This value is
@@ -8385,7 +8384,7 @@ def _submit(task_id: str, await_completion: bool = False, timeout: int = 300,
         if not cur:
             # Left backlog since the check above (claimed or completed by a
             # concurrent run): answer from its current status, as that check
-            # would have (AutoSDE r4).
+            # would have.
             now = _query_read(
                 f"MATCH (t {{id: $id}})-[:`{MEMORY_STATUS}`]->(s) WHERE {_task_label_match()} "
                 f"RETURN s.id AS status", {"id": task_id})

@@ -108,7 +108,7 @@ def test_symlinked_log_refused(home, tmp_path):
 
 def test_symlinked_session_dir_is_not_followed(home, tmp_path):
     # A link at <digest>/<session_id> must not redirect the reader to another
-    # session's log (AutoSDE run-0c4a8fe59bac).
+    # session's log.
     cwd = str(tmp_path / "proj")
     other = str(tmp_path / "other")
     _write_log(home, other, _turn("a", "p", ["someone else's text"], end=False))
@@ -132,14 +132,13 @@ def test_symlinked_digest_dir_is_not_followed(home, tmp_path):
 
 def test_reader_module_missing_returns_none(home, tmp_path, monkeypatch):
     # hooks/stop imports the reader lazily: without it the V3 response is
-    # unavailable, the hook itself still runs (AutoSDE run-7fbf534d11d3).
+    # unavailable, the hook itself still runs.
     monkeypatch.setitem(sys.modules, "neptune_memory.kiro_v3_turn", None)
     assert hook._v3_turn_response(str(tmp_path / "proj"), SID) is None
 
 
 def test_reader_error_returns_none(home, tmp_path, monkeypatch):
-    # Any failure in the reader costs the V3 response, never the hook
-    # (AutoSDE run-39a2d05b4381).
+    # Any failure in the reader costs the V3 response, never the hook.
     def boom(*a, **k):
         raise OSError("disk gone")
     monkeypatch.setattr(kiro_v3_turn, "turn_response", boom)

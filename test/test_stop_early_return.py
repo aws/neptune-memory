@@ -103,8 +103,7 @@ def test_no_prompt(home, tmp_path, monkeypatch, records):
 
 
 def test_no_prompt_empty_record(home, tmp_path, monkeypatch, records):
-    """A prompt file that held no prompt is told apart from no file (AutoSDE
-    run-3a888119cf26: the file is consumed before the early return)."""
+    """A prompt file that held no prompt is told apart from no file (The file is consumed before the early return)."""
     cwd = str(tmp_path / "proj")
     v3t._prompt_file(cwd, "")
     v3t._owner(monkeypatch, True)

@@ -145,7 +145,7 @@ def test_supervisor_provided_session_used_instead_of_minting(wl, tmp_path, monke
 
 def test_unwritable_session_file_blocks_task_without_spawn(wl, tmp_path, monkeypatch):
     """An unsafe path or I/O error is retryable once fixed: blocked, not
-    failed (AutoSDE r9); nothing is spawned."""
+    failed; nothing is spawned."""
     run = tmp_path / "run"
     run.mkdir()
     (run / "neptune-memory-state").symlink_to(tmp_path)        # unsafe: refused

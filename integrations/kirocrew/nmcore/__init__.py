@@ -3030,7 +3030,7 @@ def skill_source_root(cfg: dict, app_root: Path) -> Path:
 
 
 #: What a skill's agents actually read. Anything else in the tree (a macOS
-#: .DS_Store, an editor swap file) must not read as drift (AutoSDE).
+#: .DS_Store, an editor swap file) must not read as drift.
 _SKILL_CONTENT_SUFFIXES = (".md", ".json", ".yaml", ".yml")
 
 
@@ -3074,9 +3074,9 @@ def _skill_drift_check(cfg: dict, crew_dir: Path | None = None) -> dict:
     """Do the skills agents load match the checkout the package came from?
 
     Pure diagnosis, never raises: doctor() is a UI poll, so a walk error
-    (ELOOP on a symlink cycle, a permission error) degrades to a row
-    (AutoSDE). A missing checkout or link is not this row's failure — the
-    checkout and launcher rows already report those.
+    (ELOOP on a symlink cycle, a permission error) degrades to a row. A
+    missing checkout or link is not this row's failure — the checkout and
+    launcher rows already report those.
     """
     try:
         return _skill_drift_check_inner(cfg, crew_dir)

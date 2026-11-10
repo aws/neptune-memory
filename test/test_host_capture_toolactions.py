@@ -906,7 +906,7 @@ class TestEpisodeLinkFailure:
         monkeypatch.setenv("NEPTUNE_MEMORY_EPISODE_STORAGE", "graph")
         monkeypatch.setenv("NEPTUNE_MEMORY_TOOL_ACTIONS_SYNC", "1")
         # The CLI sets this from session_key via os.environ; delenv makes
-        # monkeypatch restore it at teardown so it cannot leak (AutoSDE r5p1).
+        # monkeypatch restore it at teardown so it cannot leak.
         monkeypatch.delenv("NEPTUNE_MEMORY_SESSION_ID", raising=False)
         import neptune_memory.graph as _graph
         # USI: capture pins the payload session; _iri needs an endpoint (F9).

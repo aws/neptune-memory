@@ -210,7 +210,7 @@ def test_concurrent_submits_two_records_one_pending_file():
     (server.STATUS_BLOCKED, {"error": "not_ready"}),
 ])
 def test_file_first_task_left_backlog_answers_from_status(monkeypatch, status, want):
-    """AutoSDE r4 / NMC r6: Submit's backlog check passes, then the task is
+    """Submit's backlog check passes, then the task is
     claimed (or finished) before the file-first gen read. Submit answers as
     the check would for the new status, and writes nothing."""
     monkeypatch.setattr(dispatch, "supervisor_keeps_future_gen", lambda: True)

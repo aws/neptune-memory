@@ -540,7 +540,7 @@ _TRANSIENT_CRASH_MARKERS = (
 #: worker logs, including one investigating this very bug — and then exits
 #: nonzero for an unrelated deterministic reason would be retried three times,
 #: the exact "turn one wasted worker into three" outcome the narrowness is
-#: supposed to prevent (AutoSDE).
+#: supposed to prevent.
 #:
 #: The host wraps its classification in a JSON-RPC error envelope, e.g.
 #: "... (code -32000): {"errorType":"ClientNetworkError","retryErrorType":"TRANSIENT"}".
@@ -1058,7 +1058,7 @@ def execute_task(task_id: str, agent: str, cli_options: str = "", task_data: dic
                        outcome=f"Worker session file unwritable: {e}")
             _dispatch_result = "failed"
             return
-        except OSError as e:      # unsafe path or I/O: retryable (AutoSDE r9)
+        except OSError as e:      # unsafe path or I/O: retryable
             print(f"[worker] cannot write session file: {e}", file=sys.stderr)
             TaskUpdate(task_id=task_id, status="blocked",
                        outcome=f"Worker session file unwritable: {e}")
@@ -1240,7 +1240,7 @@ def execute_task(task_id: str, agent: str, cli_options: str = "", task_data: dic
         # attempt's label decide this crash -- the exact contamination the
         # offset exists to prevent. The tail bound does not save it: the
         # trailing window is read regardless, so on a short second attempt
-        # the earlier marker falls inside it (AutoSDE). _UNKNOWN_LOG_OFFSET
+        # the earlier marker falls inside it. _UNKNOWN_LOG_OFFSET
         # makes the classification decline instead of guessing.
         try:
             _attempt_log_offset = log_path.stat().st_size

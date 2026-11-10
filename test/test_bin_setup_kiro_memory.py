@@ -212,7 +212,7 @@ def test_write_failure_warns(kiro, capsys):
 
 
 def test_silent_write_failure_is_not_success(kiro, capsys):
-    """AutoSDE: rc!=0 with empty output must warn, not report success."""
+    """Rc!=0 with empty output must warn, not report success."""
     with patch.object(_mod.subprocess, "run",
                       return_value=subprocess.CompletedProcess(["kiro-cli"], 3, "", "")):
         _mod._ensure_kiro_memory_disabled({})
@@ -244,7 +244,7 @@ def test_check_never_writes(kiro, capsys, content, warned, calls):
 
 
 def test_check_kiro_without_memory_mode_no_warning(kiro, capsys):
-    """AutoSDE: unset in cli.json + kiro-cli that has no memory.mode → no false warning."""
+    """Unset in cli.json + kiro-cli that has no memory.mode → no false warning."""
     kiro.unsupported = True
     with patch("neptune_memory.config.load_config", return_value={}):
         _mod._check_kiro_memory()
@@ -310,7 +310,7 @@ def test_check_runs_the_step(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("mode", ["read_write", "{not json"])
 def test_leftover_settings_without_kiro_no_warning(kiro, capsys, mode):
-    """AutoSDE: kiro-cli uninstalled but cli.json left behind → nothing to do."""
+    """Kiro-cli uninstalled but cli.json left behind → nothing to do."""
     _write(kiro, {"memory.mode": mode} if mode == "read_write" else mode)
     with patch.object(_mod.shutil, "which", return_value=None), \
          patch("neptune_memory.config.load_config", return_value={}):

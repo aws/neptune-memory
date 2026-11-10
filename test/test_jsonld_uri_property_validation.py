@@ -86,7 +86,7 @@ class TestPrefixedUriPropertiesAreNotEdges:
         assert _unknown_edge(errs) == []
 
     def test_the_two_spellings_diverge_on_a_FORBIDDING_type_by_design(self):
-        """AutoSDE flagged this divergence as unpinned. It is deliberate, and
+        """Review flagged this divergence as unpinned. It is deliberate, and
         making the two symmetric would be a regression.
 
         On a type that forbids the property the prefixed spelling errors while

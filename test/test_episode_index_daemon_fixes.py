@@ -1,7 +1,8 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for AutoSDE findings #3, #4, #5 on episode_index __main__ and bin/setup."""
+"""Episode-index daemon fixes: umask after create_app, shutdown handler, and
+the health-check socket path (episode_index __main__ and bin/setup)."""
 import ast
 import importlib
 import os

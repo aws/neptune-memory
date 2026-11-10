@@ -204,7 +204,7 @@ def test_override_honored_only_on_local_endpoint(tmp_path):
 
 
 def test_override_does_not_need_a_valid_backend(tmp_path):
-    # AutoSDE: with the override active, backend selection is not consulted.
+    # With the override active, backend selection is not consulted.
     cmd = _cmd(tmp_path, None, "task/T-00008000", "do it", "NeptuneMemory", "",
                override="fake-agent")
     assert cmd == ["fake-agent", "do it"]

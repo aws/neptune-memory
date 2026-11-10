@@ -450,7 +450,7 @@ class TestSameTurnDedup:
 
 
 class TestRollbackKeepsOutputFires:
-    """AutoSDE ses-a61d2ec3f72e: the prompt matcher's cooldown rollback must
+    """The prompt matcher's cooldown rollback must
     not undo an output-matched fire the start hook committed this turn."""
 
     def test_parse_failure_rollback_keeps_output_rules(self):
@@ -732,7 +732,7 @@ class TestDiagHardening:
     def test_foreign_symlinked_parent_refused_before_makedirs(
             self, monkeypatch, tmp_path):
         """A parent component the validator rejects (foreign-owned symlink)
-        stops _diag before makedirs follows it (AutoSDE eab6651c)."""
+        stops _diag before makedirs follows it."""
         import neptune_memory.steering as st
         import neptune_memory.mca as mca
         base = self._hook(monkeypatch, tmp_path)
@@ -829,7 +829,7 @@ class TestInjectionTelemetry:
 
 class TestInjRepeatSessionReset:
     """A session change clears the PERSISTED seen list even on a turn with no
-    graph IRIs (AutoSDE r22): ids never count as repeats across sessions."""
+    graph IRIs: ids never count as repeats across sessions."""
 
     @staticmethod
     def _hook():
@@ -858,7 +858,7 @@ class TestInjRepeatSessionReset:
 
 
 class TestRecordInjectionPerIdResolve:
-    """One id that fails to resolve drops only itself (AutoSDE r23)."""
+    """One id that fails to resolve drops only itself."""
 
     def test_bad_id_keeps_others_aligned(self, monkeypatch, tmp_path):
         mod = TestInjRepeatSessionReset._hook()

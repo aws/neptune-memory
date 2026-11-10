@@ -762,8 +762,8 @@ class TestPermissionsMatchTheCode:
 
     ``network`` is the install-time disclosure "outbound HTTP access". The
     backend's own subprocesses reach the network: ``git ls-remote`` and
-    ``git pull`` on the checkout, ``brazil`` for Fresh install, ``ada`` for
-    credentials. When the pattern below stops finding any of them, drop it.
+    ``git pull`` on the checkout. When the pattern below stops finding any of
+    them, drop it.
     """
 
     PERMS = MANIFEST.get("permissions", {})
@@ -786,7 +786,7 @@ class TestPermissionsMatchTheCode:
 
     def test_network_is_declared_while_the_backend_reaches_the_network(self):
         reachers = self._files_matching(
-            r"[\"'](ls-remote|pull)[\"']|_which\(\s*[\"'](ada|brazil)[\"']\s*\)")
+            r"[\"'](ls-remote|pull)[\"']")
         assert reachers, "the backend no longer reaches the network: drop permissions.network"
         assert self.PERMS.get("network") is True, f"outbound calls in {reachers}"
 

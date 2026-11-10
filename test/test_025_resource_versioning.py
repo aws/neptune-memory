@@ -620,7 +620,7 @@ def _():
     assert resolved[0]["is_new"] == False, f"Should find existing: {resolved}"
 
 
-# ── Metadata-only on a promoted resource (was AutoSDE server.py:5857) ──
+# ── Metadata-only on a promoted resource ──
 
 @test("ResourceUpdate: metadata-only with stale expected_version=0 after promotion conflicts; current lands")
 def _():

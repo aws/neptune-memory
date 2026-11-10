@@ -421,7 +421,7 @@ def t18b_unreadable_session():
         os.symlink(sid + ".real", sid)
         r = w.turn(f["a_cwd"])
         assert_ok(r, "turn 2")
-        # AutoSDE ses-ad80dcd435ed: an unreadable id is not a new session.
+        # An unreadable id is not a new session.
         assert shown_ids(r.stdout, [p]) == {p}, r.stdout
     finally:
         w.close()
@@ -672,7 +672,7 @@ def t23_corrupt():
 
 @test("T23 valid-JSON non-dict state (array; non-dict cursors): first turn, exit 0", preamble=False)
 def t23_non_dict_state():
-    # AutoSDE round 11: a JSON array (or a dict whose cursors is not a dict)
+    # A JSON array (or a dict whose cursors is not a dict)
     # is corrupt state and MUST be treated as a first turn, not an error.
     w = World()
     try:

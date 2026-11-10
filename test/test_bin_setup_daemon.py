@@ -642,7 +642,7 @@ class TestLaunchdAgent:
         assert "could not recover" not in msgs
 
     def test_failed_bootstrap_recovers_when_no_prior_plist(self, tmp_path, monkeypatch):
-        """AutoSDE follow-up: the loaded-but-plist-absent case. The agent is
+        """The loaded-but-plist-absent case. The agent is
         loaded but no plist exists on disk (existing is None), so there is no
         prior content to restore. A failed bootstrap must still recover by
         re-bootstrapping the just-written plist — not leave the formerly-healthy
@@ -711,7 +711,7 @@ class TestLaunchdAgent:
         assert "still broken" in msgs, "the recovery bootstrap's stderr is surfaced"
 
     def test_timed_out_recovery_is_reported_as_stranded(self, tmp_path, monkeypatch):
-        """AutoSDE: a recovery bootstrap that raises TimeoutExpired escaped the
+        """A recovery bootstrap that raises TimeoutExpired escaped the
         inner `except OSError` and surfaced as the generic 'Could not install'
         — losing the 'nothing is loaded, manual intervention' diagnostic."""
         monkeypatch.setattr(_mod, "_launchd_available", lambda: True)
@@ -742,7 +742,7 @@ class TestLaunchdAgent:
         assert "Could not install" not in msgs, "must not fall through to the generic catch"
 
     def test_primary_bootstrap_timeout_reaches_recovery(self, tmp_path, monkeypatch):
-        """AutoSDE: a TimeoutExpired from the PRIMARY bootstrap (after bootout
+        """A TimeoutExpired from the PRIMARY bootstrap (after bootout
         has already removed the healthy agent) escaped to the generic catch,
         skipping the restore-prior-definition recovery entirely."""
         monkeypatch.setattr(_mod, "_launchd_available", lambda: True)
@@ -807,7 +807,7 @@ class TestLaunchdAgent:
         assert agent_path.read_text(encoding="utf-8") == "PRIOR-PLIST"
 
     def test_daemon_ps_fallback_uses_ww_to_avoid_truncation(self):
-        """AutoSDE (daemon.py): macOS ps truncates the command column to ~80
+        """daemon.py: macOS ps truncates the command column to ~80
         cols under capture_output, cutting a long .venv path off before
         'neptune_memory.episode_index'. The ps fallback must pass -ww."""
         from neptune_memory.episode_index import daemon as _daemon
@@ -979,7 +979,7 @@ esac
         return tmp_path / "home" / ".local" / "share" / "neptune-memory" / "dispatch" / graph
 
     def test_status_reports_active_workers_from_dispatch_pids(self, tmp_path):
-        """AutoSDE: status read runstate.json, which nothing writes any more
+        """Status read runstate.json, which nothing writes any more
         (CHANGELOG: replaced by dispatch queue PID files) — the count could
         never appear in real use. It now counts the dispatch queue's pids/."""
         fb, _ = self._fakebin(tmp_path, loaded=True)

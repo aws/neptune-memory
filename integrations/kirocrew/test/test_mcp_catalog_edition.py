@@ -165,20 +165,20 @@ class TestThePublicEdition:
         catalog_fixture.public(monkeypatch)
 
     def test_only_detected_servers_are_listed(self, env):
-        servers._seed_host(env, crew={"xwiki-mcp": {"command": "/bin/sh"}})
+        servers._seed_host(env, crew={"wiki-docs-mcp": {"command": "/bin/sh"}})
         body = servers._get()
         assert body["tiers"]["catalog"] == []
-        assert [r["key"] for r in body["tiers"]["detected"]] == ["xwiki-mcp"]
+        assert [r["key"] for r in body["tiers"]["detected"]] == ["wiki-docs-mcp"]
         assert body["blocking"] == [] and body["advisory"] == []
 
     def test_a_detected_server_is_selected_and_wired_with_no_read_tool(self, env):
-        servers._seed_host(env, crew={"xwiki-mcp": {"command": "/bin/sh"}})
-        status, body = servers._post(select=["xwiki-mcp"])
+        servers._seed_host(env, crew={"wiki-docs-mcp": {"command": "/bin/sh"}})
+        status, body = servers._post(select=["wiki-docs-mcp"])
         assert status == 200, body
-        assert body["selected"] == ["xwiki-mcp"]
-        assert body["wired"] == ["xwiki-mcp"]
-        assert env.calls.installed == [["xwiki-mcp"]]
-        row = servers._row(servers._get(), "detected", "xwiki-mcp")
+        assert body["selected"] == ["wiki-docs-mcp"]
+        assert body["wired"] == ["wiki-docs-mcp"]
+        assert env.calls.installed == [["wiki-docs-mcp"]]
+        row = servers._row(servers._get(), "detected", "wiki-docs-mcp")
         assert row["read_tools"] == [] and row["attached"] is True
 
     def test_a_name_no_one_declares_is_rejected_not_invented(self, env):

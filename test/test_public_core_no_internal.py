@@ -99,7 +99,7 @@ EXTRA_MODULES = {"neptune_memory.web": ("web", "fastapi")}
 #: Whole files and directories the coupling inventory
 #: (features/github-oss/research/coupling-inventory.md) marks KEEP-INTERNAL
 #: and that stay internal. Three of its KEEP-INTERNAL rows were scrubbed and
-#: exported instead, so they are not here: setup.cfg (Brazil keys dropped,
+#: exported instead, so they are not here: setup.cfg (internal build keys dropped,
 #: 3a1de945), integrations/kirocrew/test/test_admin.py (internal names
 #: removed, 190013a8) and designs/ (its row allows a scrub).
 KEEP_INTERNAL_FILES = (

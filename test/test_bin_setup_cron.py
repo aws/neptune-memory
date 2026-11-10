@@ -216,7 +216,7 @@ class TestEnsureSupervisorCron:
     def test_bare_python3_not_treated_as_stale(self, mock_isfile, mock_access, mock_run):
         """Bare 'python3' (relative) in cron must NOT be flagged as stale.
 
-        Regression test for AutoSDE r2p2: os.path.isfile('python3') resolves
+        Regression test for Os.path.isfile('python3') resolves
         relative to cwd which is almost always False, so without the
         os.path.isabs() guard, every bin/setup run would needlessly rewrite
         the crontab.
@@ -245,7 +245,7 @@ class TestEnsureSupervisorCron:
     def test_crontab_transient_error_skips(self, mock_isfile, mock_run):
         """Real crontab -l error (not 'no crontab') must skip, not reinstall.
 
-        Regression test for AutoSDE r2p5: transient permission failures
+        Regression test for Transient permission failures
         should not trigger a needless cron reinstall.
         """
         mock_isfile.return_value = True  # worker-install exists
@@ -267,7 +267,7 @@ class TestEnsureSupervisorCron:
     def test_crontab_called_with_lc_all_c(self, mock_isfile, mock_run):
         """crontab -l must be called with LC_ALL=C to avoid locale issues.
 
-        Regression test for AutoSDE r2p9: without LC_ALL=C, the
+        Regression test for Without LC_ALL=C, the
         'no crontab for user' message may be translated and the
         substring match would miss on non-English locales.
         """

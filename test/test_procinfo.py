@@ -173,7 +173,7 @@ def test_create_pid_records_the_live_process(monkeypatch, tmp_path):
 
 
 def test_transient_ps_failure_does_not_reap_a_live_macos_worker(monkeypatch):
-    """AutoSDE: existence confirmed, then `ps` fails transiently (timeout, fork
+    """Existence confirmed, then `ps` fails transiently (timeout, fork
     pressure) → starttime 0. Off Linux that must degrade to "alive" for this
     tick, not mark a running task worker_crashed. On Linux an unreadable
     /proc/<pid>/stat right after /proc/<pid> existed IS death."""

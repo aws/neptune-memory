@@ -191,7 +191,7 @@ class Agent:
             if "Switch to V3 today" in full:
                 # kiro-cli V2's V3 ease-in prompt (options: Switch, Remind me
                 # later, Don't ask again). It blocks the launch until answered;
-                # "Don't ask again" persists in HOME (hydra-20261015-233515 K1).
+                # "Don't ask again" persists in HOME.
                 for k in ("Down", "Down", "Enter"):
                     tmux("send-keys", "-t", f"{SESSION}:={self.label}", k)
                     time.sleep(0.5)

@@ -1,4 +1,4 @@
-# Docker build context exclusions (keep in step with ci/hydra/orchestrator.py _EXCLUDE_*)
+# Docker build context exclusions (keep in step with the CI build context's exclude lists)
 .git
 .venv
 __pycache__

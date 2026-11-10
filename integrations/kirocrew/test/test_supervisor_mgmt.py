@@ -893,7 +893,7 @@ class TestMaintenanceChangesRestartTheSupervisor:
 
     def test_slow_shutdown_reports_instead_of_a_silent_noop_launch(self, cfg_dir, lifecycle,
                                                                    monkeypatch):
-        """AutoSDE on this change: an ensure-running launched while the old
+        """An ensure-running launched while the old
         supervisor still holds the lock is a no-op, leaving the OLD account
         live with nothing to say so. Report it and skip the launch."""
         monkeypatch.setattr(nmcore, "stop_supervisor",
@@ -1038,7 +1038,7 @@ class TestReviewFixesOnTheSaveRoute:
 
     def test_the_final_attempt_does_not_launch_while_the_app_stops(
             self, cfg_dir, lifecycle, monkeypatch):
-        """AutoSDE on 259bc278: the deadline path skipped the stop check the
+        """The deadline path skipped the stop check the
         poll loop makes, so a shutdown that began during the final sleep
         still launched a detached supervisor during teardown."""
         import asyncio
@@ -1057,7 +1057,7 @@ class TestReviewFixesOnTheSaveRoute:
     @pytest.mark.parametrize("released", [True, False])
     def test_config_reads_run_off_the_event_loop(self, cfg_dir, lifecycle,
                                                  monkeypatch, released):
-        """AutoSDE on 259bc278: load_config and _supervisor_env read disk on
+        """load_config and _supervisor_env read disk on
         the gateway loop in both the poll path and the deadline path."""
         import asyncio
         monkeypatch.setattr(routes, "_RELAUNCH_POLL_S", 0.01)

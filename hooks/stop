@@ -979,7 +979,7 @@ def _main():
         # Update episode head pointer — only if the episode was persisted.
         # In local and both mode it was written with the local copy (above);
         # in graph-only mode, writing on batch failure would create a phantom
-        # head pointer (AutoSDE finding #2).
+        # head pointer.
         if episode_created and mode == "graph":
             _safe_write(ep_head_file, eid)
 

@@ -85,7 +85,7 @@ def test_worker_loop_passes_config_engine():
 
 
 def test_parked_dispatch_without_session_refuses_before_side_effects(tmp_path):
-    """AutoSDE r11: with a valid engine but no NEPTUNE_DISPATCH_SESSION_ID the
+    """With a valid engine but no NEPTUNE_DISPATCH_SESSION_ID the
     parked dispatch is refused up front: no staging slot, no run-dir state."""
     r = _run_parked(tmp_path, "v2")
     assert r.returncode == 1, r.stderr

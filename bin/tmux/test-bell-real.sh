@@ -126,7 +126,7 @@ rm -f "$BELL_STATE/win-SEQ-TEST" "$BELL_STATE/win-SEQ-TEST.lock" "$BELL_STATE/wi
 
 # --- Test 9: userPromptSubmit reset — real hook against the isolated server ---
 # Exercises the reset a human prompt performs: resolves @nm_id, falls back to
-# legacy win-{idx} inside the lock, and (AutoSDE run-555ef6d4) creates no lock
+# legacy win-{idx} inside the lock, and creates no lock
 # file when there is no bell state to reset.
 echo ""
 echo "=== Test: userPromptSubmit bell reset (hook) ==="

@@ -429,7 +429,7 @@ class TestResolveSessionId(unittest.TestCase):
 
     @patch.dict(os.environ, {}, clear=True)
     def test_group_writable_file_refused(self):
-        """AutoSDE r13: the shared resolver's owner-only rule applies here too."""
+        """The shared resolver's owner-only rule applies here too."""
         self._write(SID)
         os.chmod(Path(self.cwd) / "neptune-memory-state" / "session-id", 0o620)
         with self.assertRaises(RuntimeError):
@@ -512,8 +512,8 @@ class TestWorkerLoopSessionFile(unittest.TestCase):
 
 class TestTooltrapStrictDrops(unittest.TestCase):
     """Every tooltrap path that drops the record exits 1 under
-    NEPTUNE_MEMORY_HOOK_STRICT=1 (strands-worker) and 0 without it (kiro-cli)
-    — AutoSDE CR r2p2. Real hook process, real files."""
+    NEPTUNE_MEMORY_HOOK_STRICT=1 (strands-worker) and 0 without it (kiro-cli).
+    Real hook process, real files."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

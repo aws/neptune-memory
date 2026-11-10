@@ -2334,7 +2334,7 @@ class TestPerAgentMcpRegistration:
     def test_the_interpreter_is_pinned_so_contexts_agree(self, data_dir, agents):
         """Unpinned, the gateway and the per-turn repair rewrite all 95 forever.
 
-        `_python()` is `sys.executable`: a Brazil 3.12 in the gateway, and
+        `_python()` is `sys.executable`: a build-tool 3.12 in the gateway, and
         whatever ran the hook in a subprocess — 3.7 on some hosts.
         """
         wiring.record_interpreter()
@@ -2504,7 +2504,7 @@ class TestGraphEnvCredentialSandbox:
     ProfileNotFound before it consults the sandbox credentials file. That turns a
     recoverable "Unable to locate credentials" (with the edition's vend hint)
     into a hard failure with no remedy stated. Observed live: the gateway's own subprocesses
-    resolved the ada-managed profile while every agent MCP call failed.
+    resolved the helper-managed profile while every agent MCP call failed.
     """
 
     CFG = {"aws_profile": "neptune-memory", "graph_id": "g-x", "aws_region": "us-east-1"}

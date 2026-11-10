@@ -844,7 +844,7 @@ def _():
     assert rows[0]["t"] == "Before", f"Concept must be untouched: {rows}"
 
 
-@test("VE-P05: empty properties rejected before any write (AutoSDE)")
+@test("VE-P05: empty properties rejected before any write")
 def _():
     eid, vid = _create_procedure(title="P05")
     for exp, cur in ((1, vid), (0, None)):
@@ -1052,7 +1052,7 @@ def _():
 
 @test("VE-V01: _append_embedding rejects bool / inf / nan vectors")
 def _():
-    # Regression for AutoSDE INPUT_VALIDATION: vector values are interpolated
+    # Regression: vector values are interpolated
     # into Cypher, so bool (an int subclass) and non-finite floats would emit
     # invalid literals (True/False/inf/nan) and fail the whole batch at parse.
     for bad in ([1.0, True, 0.2], [0.1, float("inf")], [float("nan"), 0.3],

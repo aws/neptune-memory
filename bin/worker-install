@@ -127,7 +127,7 @@ LOCK_FILE="$LOCK_DIR/crontab.lock"
 # manager is writing RIGHT NOW: refuse and let the caller retry, since
 # proceeding would be worse than having no lock at all.
 #
-# (History: an mkdir/rename directory lock lived here through several AutoSDE
+# (History: an mkdir/rename directory lock lived here through several review
 # rounds — pid-less dir, TOCTOU on reclaim, give-back nesting into a fresh
 # dir. Each fix exposed the next hole because a lock that must be RECLAIMED is
 # a lock that can be reclaimed wrongly. A kernel lock has no reclaim.)

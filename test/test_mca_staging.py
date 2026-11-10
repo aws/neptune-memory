@@ -565,7 +565,7 @@ class TestEdgeCases:
 # ---------------------------------------------------------------------------
 
 class TestSymlinkedAncestors:
-    """AutoSDE ses-a61d2ec3f72e: rejecting every symlinked ancestor broke
+    """Rejecting every symlinked ancestor broke
     hosts with symlinked /tmp or home. Only foreign-owned links are refused."""
 
     def test_own_symlinked_ancestor_allowed(self, tmp_path):
@@ -682,7 +682,7 @@ class TestSteeringQueryText:
 
 
 class TestPruneConversationReadNoFollow:
-    """prune_staged_episodes reads conversation_id with O_NOFOLLOW (AutoSDE)."""
+    """prune_staged_episodes reads conversation_id with O_NOFOLLOW."""
 
     def test_symlinked_episode_is_not_read_or_followed(self, tmp_path):
         mca_dir = tmp_path / "mca-recent"

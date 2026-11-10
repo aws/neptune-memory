@@ -315,7 +315,7 @@ def test_client_fails_open_on_non_200(monkeypatch):
     monkeypatch.setattr(c, "_UDSConnection", _FakeConn)
     assert c.daemon_search(query=":::") == []
 
-# ── AutoSDE r2p5: the transport must not silently truncate ─────────────────
+# ── The transport must not silently truncate ─────────────────
 # Route-level tests for the scope-OR and filter-only-degradation behaviour live
 # in test_episode_index_integration.py, which has the daemon fixtures; a
 # source-scraping test here was brittle and never exercised either path.
@@ -345,7 +345,7 @@ def test_client_reads_the_whole_body(monkeypatch):
     assert len(got) == 200, f"body was truncated: got {len(got)} hits"
 
 
-# ── AutoSDE r3p5: daemon_index must honour its best-effort contract ────────
+# ── Daemon_index must honour its best-effort contract ────────
 
 def _fake_conn(status, body):
     class _Resp:

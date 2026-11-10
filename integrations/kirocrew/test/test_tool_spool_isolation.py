@@ -5,7 +5,7 @@
 
 the tool spool is append-only and was only cleared at
 Stop, so when a turn's Stop never fired (its kiro-cli was killed mid-turn),
-the next turn's episode picked up the dead turn's tool calls. AutoSDE
+the next turn's episode picked up the dead turn's tool calls. And
 the spool append must not follow a symlink planted at its path.
 """
 
@@ -79,7 +79,7 @@ class TestToolSpoolIsolation:
 
     @pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="no O_NOFOLLOW")
     def test_take_does_not_read_through_a_symlink(self, data_dir, tmp_path):
-        """AutoSDE read side: a symlink planted at the spool path
+        """Read side: a symlink planted at the spool path
         between write and Stop must not fold an arbitrary file into the turn."""
         planted = tmp_path / "planted.jsonl"
         planted.write_text(json.dumps({"phase": "post", "tool": "planted",

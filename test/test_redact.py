@@ -59,7 +59,7 @@ def test_long_line_without_newline_is_flushed_not_held():
 
 def test_secret_straddling_the_no_newline_flush_is_redacted():
     """A long line with no newline is flushed in pieces; a secret across the
-    cut must still be matched (AutoSDE run-0ea0cfbda355)."""
+    cut must still be matched."""
     red = LineRedactor(max_pending=1000)
     blob = b"x" * 990 + f"aws_session_token={TOKEN} rest".encode()
     out = b""
@@ -126,7 +126,7 @@ def test_inline_pem_in_one_long_line():
 
 
 def test_named_secret_in_an_unbreakable_run_is_dropped_across_feeds():
-    """AutoSDE: name + value + more value chars with no break anywhere, longer
+    """Name + value + more value chars with no break anywhere, longer
     than the held tail — the cut must not leave the value's tail in the clear."""
     long_value = ("Qk9PTV" * 2000)            # 12000 value chars, no separators
     blob = ("x_" * 10 + "aws_session_token=" + long_value + " after\n").encode()
@@ -151,7 +151,7 @@ def test_pem_header_in_newline_free_stream_stops_hiding_after_a_bound():
 
 @pytest.mark.parametrize("shift", range(0, 24))
 def test_key_id_inside_an_unbreakable_run_across_a_forced_cut(shift):
-    """AutoSDE: a bare key id in a value-char run (no safe cut) must not be
+    """A bare key id in a value-char run (no safe cut) must not be
     split by the forced cut."""
     run = ("ab/" * 3000)                      # value chars only: no safe cut
     # With 1024-byte feeds and max_pending 6000, forced cuts land at absolute
@@ -207,7 +207,7 @@ def _assert_no_kiro_fragment(out: bytes):
 
 @pytest.mark.parametrize("shift", range(0, len(KIRO_KEY) + 4))
 def test_kiro_key_inside_an_unbreakable_run_across_a_forced_cut(shift):
-    """AutoSDE: the forced-cut fallback must not split a ksk_ key, whose
+    """The forced-cut fallback must not split a ksk_ key, whose
     mixed-case body the key-id no-split rule does not cover."""
     run = "ab/" * 3000                         # value chars only: no safe cut
     blob = (run[:6216 - len(KIRO_KEY) + shift] + KIRO_KEY + "/" + run).encode() + b"\n"
@@ -253,7 +253,7 @@ def test_slack_token_split_across_feeds_is_redacted():
                                  "ghp_" + "a1B2c3D4" * 5])
 @pytest.mark.parametrize("shift", range(-40, 41, 8))
 def test_token_inside_an_unbreakable_run_across_a_forced_cut(tok, shift):
-    # AutoSDE run-918d192fc81c: the forced-cut fallback must not split a
+    # The forced-cut fallback must not split a
     # Slack or GitHub token any more than a Kiro key.
     run = "ab/" * 3000                         # value chars only: no safe cut
     blob = (run[:6216 - len(tok) + shift] + "/" + tok + "/" + run).encode() + b"\n"   # "/": word boundary

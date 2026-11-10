@@ -562,7 +562,7 @@ def process_alive(pid: int, expected_starttime: Optional[int] = None) -> bool:
         # gone — same procfs, so the process just exited: dead. macOS: the
         # read is a `ps` subprocess that can fail transiently (timeout, fork
         # pressure); reaping a live worker on a hiccup would mark a running
-        # task worker_crashed (AutoSDE). Degrade to the existence answer
+        # task worker_crashed. Degrade to the existence answer
         # instead — this tick loses recycling protection, the next tick
         # re-checks.
         return not _IS_LINUX

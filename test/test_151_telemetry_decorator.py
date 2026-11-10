@@ -437,7 +437,7 @@ def _():
     )
 
 
-@test("T-DEC-ConstraintUpdate: the new versioned write tool emits EMF (AutoSDE NS-042)", preamble=True)
+@test("T-DEC-ConstraintUpdate: the new versioned write tool emits EMF", preamble=True)
 def _():
     from neptune_memory.server import ConstraintAdd, ConstraintUpdate
     cid = json.loads(ConstraintAdd(text="emf", source_decision=_quick_decision()))["id"]

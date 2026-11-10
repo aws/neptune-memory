@@ -280,7 +280,7 @@ unset NEPTUNE_KIRO_CMD NEPTUNE_DISPATCH_ENGINE NEPTUNE_DISPATCH_SESSION_ID
 check "STG17: --parked with --agent-dir accepted (rc=$rc, not 1)" "$(( rc != 1 ? 1 : 0 ))"
 
 # ===========================================================================
-# STG18: unacked-bell guard (fail closed), incl. lock timeout (AutoSDE run-5102a1cd)
+# STG18: unacked-bell guard (fail closed), incl. lock timeout
 # Isolated XDG_STATE_HOME per call — never touches the real bell state dir.
 # Only blocking cases are exercised: each must exit 6 before any pane move.
 # ===========================================================================

@@ -962,7 +962,7 @@ class TestMultiplePendingProcedures:
 
 
 class TestRealResourceGetShape:
-    """AutoSDE ses-a61d2ec3f72e: _mca_inject read ``content_body``, a key
+    """_mca_inject read ``content_body``, a key
     ResourceGet never returns, so real reflections fell back to the title."""
 
     def test_server_uses_content_and_version_body(self):
@@ -1092,7 +1092,7 @@ class TestProvenanceGate:
 # ---------------------------------------------------------------------------
 # Stored tag form: the server lowercases tag labels (server._resolve_tags),
 # so a Resource created with tags ["mca-injection", "mca-P"] reads back as
-# ["mca-injection", "mca-p"]. AutoSDE run-6cb77baeac11.
+# ["mca-injection", "mca-p"].
 # ---------------------------------------------------------------------------
 
 class TestStoredTagCase:
@@ -1138,7 +1138,7 @@ class TestStoredTagCase:
 
 class TestCriticOutcomeReportedOnce:
     """A done task re-polled while a ResourceGet retries reports its outcome
-    telemetry once, not on every poll (AutoSDE r22)."""
+    telemetry once, not on every poll."""
 
     def test_report_once_across_retries(self, tmp_path):
         agent_dir = tmp_path / "agent"

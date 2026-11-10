@@ -120,7 +120,7 @@ def test_link_returns_edge_presence():
 
 
 def test_named_dispatch_fails_closed_when_link_writes_nothing():
-    """M2 (AutoSDE r10): the named-dispatch arm of worker-loop treats a False
+    """M2: the named-dispatch arm of worker-loop treats a False
     _link_session_to_task (no Task matched, no edge) like an exception: it
     blocks the task instead of dispatching unlinked. Static check of the
     _dispatch_named_worker body (it has no unit harness)."""

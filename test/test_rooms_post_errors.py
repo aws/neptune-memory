@@ -395,7 +395,7 @@ def t8_unknown_identity():
         "symlink-dir": _symdir,
         # T8: "a world-writable neptune-memory-state directory"
         "world-writable-dir": lambda sd: _w(sd, _short(S["A"]) + "\n", dmode=0o707),
-        # AutoSDE ses-5cb7756c989f: a FIFO agent-iri must not block (O_NONBLOCK).
+        # A FIFO agent-iri must not block (O_NONBLOCK).
         "fifo-file": _fifo,
     }
     for label, build in cases.items():

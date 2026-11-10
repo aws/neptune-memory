@@ -422,7 +422,7 @@ def _version_swap(request: VersionSwapRequest) -> SwapResult:
         raise VersionedEntityError("interaction_id is required (atomic provenance)")
     if not request.properties:
         # Both paths interpolate _build_prop_assignments() into SET / ON CREATE
-        # SET; empty properties would emit malformed openCypher (AutoSDE).
+        # SET; empty properties would emit malformed openCypher.
         raise VersionedEntityError("properties must be non-empty (version node content)")
     _check_edge_cardinality(request.entity_id)
     if request.snapshot_properties is not None:
@@ -1040,7 +1040,7 @@ def _append_embedding(
     # Validate: embedding values are interpolated directly into the Cypher
     # string, so a non-finite or wrong-typed element produces malformed
     # openCypher that fails the WHOLE batch (version swap included) at parse
-    # time (AutoSDE versioned_entity.py:817 INPUT_VALIDATION).
+    # time.
     #   - bool is a subclass of int → True/False would serialize as
     #     `True`/`False` tokens, which are not valid numeric literals.
     #   - float('inf'|'-inf'|'nan') serialize to `inf`/`nan`, invalid literals.
@@ -1302,8 +1302,7 @@ def _raise_swap_failure(request: VersionSwapRequest) -> None:
     # that is upheld/revised/superseded). The first-version guard admits only
     # absent-or-active status, so such an entity cannot be versioned until it
     # is reactivated. (Normal swaps admit absent-or-active too.)
-    # Report the real reason, not a spurious version_conflict
-    # (AutoSDE versioned_entity.py:1021).
+    # Report the real reason, not a spurious version_conflict.
     if current.status not in ("active", "none"):
         raise VersionedEntityError(
             f"entity status is '{current.status}', not active: "

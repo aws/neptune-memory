@@ -828,7 +828,7 @@ def _ensure_gitignore(target_dir):
         warn(f"global gitignore {gitignore} is a dangling symlink; "
              f"{', '.join(missing)} not added")
         return
-    try:   # cosmetic: never fatal (AutoSDE r16)
+    try:   # cosmetic: never fatal
         os.makedirs(os.path.dirname(gitignore), exist_ok=True)
         with open(gitignore, "a") as f:
             if text and not text.endswith("\n"):
@@ -4241,7 +4241,7 @@ def _install_daemon_agent(python: str) -> bool:
                 except (OSError, subprocess.SubprocessError) as e:
                     # SubprocessError covers TimeoutExpired: a hung recovery
                     # bootstrap must report THIS stranded state, not fall to the
-                    # generic "Could not install" catch below (AutoSDE f-…1515).
+                    # generic "Could not install" catch below.
                     warn(f"could not recover the LaunchAgent after a failed reconcile ({which}): {e}; "
                          f"nothing is loaded — manual intervention needed: "
                          f"launchctl bootstrap {_launchd_domain()} {path}")
