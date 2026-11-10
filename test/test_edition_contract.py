@@ -438,6 +438,23 @@ def test_v4_companion_is_refused_by_the_v5_core():
         load_edition_context(edition_name="amazon", entry_points=_eps(4))
 
 
+def test_contract_mismatch_says_how_to_fix(monkeypatch):
+    """Review wave7 (v5 reconcile, info): the refusal names the fix, not
+    only the versions. An older companion is told to update to the core's
+    contract; a companion newer than the core is told the core is behind."""
+    with pytest.raises(EditionLoadError) as old:
+        load_edition_context(edition_name="amazon", entry_points=_eps(4))
+    msg = str(old.value)
+    assert "update the companion to contract 5" in msg, msg
+    assert "bin/setup" in msg, msg
+    monkeypatch.setattr(plugins, "CONTRACT_VERSION", 3)
+    with pytest.raises(EditionLoadError) as new:
+        load_edition_context(edition_name="amazon", entry_points=_eps(4))
+    msg = str(new.value)
+    assert "update the core to contract 4" in msg, msg
+    assert "update the companion to contract 3" in msg, msg
+
+
 def test_v4_shaped_companion_declaring_5_cannot_start():
     """Declaring 5 without host_session leaves it abstract."""
     v4_methods = {name: fn for name, fn in vars(DefaultEditionContext).items()

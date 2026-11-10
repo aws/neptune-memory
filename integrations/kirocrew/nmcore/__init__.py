@@ -358,19 +358,50 @@ def save_config(cfg: dict) -> bool:
     return write_json(data_dir() / _CONFIG_FILE, merged)
 
 
-#: The agent credential sandbox's variables the scope shim's MCP ``env`` block
-#: forwards as ``${VAR}`` (``wiring.SANDBOX_PASSTHROUGH_ENV`` is this tuple).
+#: The agent credential sandbox's AWS file variables the scope shim's MCP
+#: ``env`` block forwards as ``${VAR}`` (``wiring.SANDBOX_PASSTHROUGH_ENV`` is
+#: this tuple). The sandbox broker's own variables are the edition's data
+#: (``EditionContext.credential_session["child_env"]``, T181), added by
+#: :func:`passthrough_env`; the public edition has none.
 SANDBOX_PASSTHROUGH_ENV = (
     "AWS_SHARED_CREDENTIALS_FILE",
     "AWS_CONFIG_FILE",
-    "AIM_CREDS_AGENT_URL",
 )
+
+#: Set once passthrough_env has logged an edition that cannot load.
+_passthrough_error_logged = False
+
+
+def passthrough_env() -> tuple:
+    """Every variable the scope shim forwards as ``${VAR}``.
+
+    :data:`SANDBOX_PASSTHROUGH_ENV` plus the app tree's edition's
+    ``credential_session.child_env`` (T181), in that order, without
+    duplicates. Read at install time and by the shim at startup, so the app
+    names no edition's broker variable itself. Never raises (never fail an
+    install or a turn): an edition that cannot load adds nothing, and the
+    server's own startup check then refuses to serve. The error is logged once.
+    """
+    global _passthrough_error_logged
+    keys = list(SANDBOX_PASSTHROUGH_ENV)
+    try:
+        from .edition import tree_context  # noqa: PLC0415
+
+        session = getattr(tree_context(), "credential_session", None) or {}
+        for key in session.get("child_env") or ():
+            if isinstance(key, str) and key not in keys:
+                keys.append(key)
+    except Exception as exc:  # noqa: BLE001 — never fail a turn
+        if not _passthrough_error_logged:
+            _passthrough_error_logged = True
+            log(f"credential pass-through: edition unavailable ({type(exc).__name__}: {exc})")
+    return tuple(keys)
 
 
 def drop_unexpanded_sandbox_env(environ) -> list[str]:
     """Remove sandbox pass-through vars that carry no real value, in place.
 
-    The scope shim's ``env`` block sets each of :data:`SANDBOX_PASSTHROUGH_ENV`
+    The scope shim's ``env`` block sets each of :func:`passthrough_env`
     to ``${VAR}``. Outside a sandbox the host has nothing to expand, so the
     server would receive ``""`` or the literal ``${VAR}`` — and botocore given
     ``AWS_SHARED_CREDENTIALS_FILE=""`` stops looking at ``~/.aws/credentials``.
@@ -380,7 +411,7 @@ def drop_unexpanded_sandbox_env(environ) -> list[str]:
     @returns The keys removed, for the shim's log line
     """
     dropped = []
-    for key in SANDBOX_PASSTHROUGH_ENV:
+    for key in passthrough_env():
         val = environ.get(key)
         if val is not None and (not val.strip() or "${" in val):
             del environ[key]
@@ -388,14 +419,33 @@ def drop_unexpanded_sandbox_env(environ) -> list[str]:
     return dropped
 
 
+#: Set once _in_credential_sandbox has logged an edition that cannot load: it
+#: runs on every graph_env call, so the error is logged once per process.
+_session_check_error_logged = False
+
+
 def _in_credential_sandbox() -> bool:
     """True when credentials are vended into a per-session sandbox file.
 
-    Mirrors ``neptune_memory.graph``'s own probe: the sandbox points
-    ``AWS_SHARED_CREDENTIALS_FILE`` at a per-session file under
-    ``~/.sbox-session/<uuid>/``, and masks ``~/.aws`` entirely.
+    The same probe as ``neptune_memory.graph``'s (T148): the sandbox points
+    ``AWS_SHARED_CREDENTIALS_FILE`` at a per-session file and masks
+    ``~/.aws`` entirely. Which file that is belongs to the app tree's edition
+    (``EditionContext.credential_session``), asked through
+    :func:`nmcore.edition.credential_session_in_use`; the public edition has
+    none. Never raises (never fail a turn): an edition that cannot load is
+    False, as in graph.py, where the server's startup check then refuses to
+    serve. The error is logged once.
     """
-    return ".sbox-session" in os.environ.get("AWS_SHARED_CREDENTIALS_FILE", "")
+    global _session_check_error_logged
+    try:
+        from .edition import credential_session_in_use
+
+        return credential_session_in_use(os.environ)
+    except Exception as exc:  # noqa: BLE001 — never fail a turn
+        if not _session_check_error_logged:
+            _session_check_error_logged = True
+            log(f"credential session check: edition unavailable ({type(exc).__name__}: {exc})")
+        return False
 
 
 def graph_env(cfg: dict | None = None) -> dict:
@@ -416,24 +466,24 @@ def graph_env(cfg: dict | None = None) -> dict:
         # Only outside a credential sandbox. Inside one, ~/.aws is unreadable, so
         # naming a profile cannot help and actively hurts: botocore raises
         # ProfileNotFound before it ever consults the sandbox credentials file,
-        # turning a recoverable "Unable to locate credentials — call
-        # get_aws_creds" into a hard failure with no stated remedy.
+        # turning a recoverable "Unable to locate credentials" (with the
+        # edition's credential hint) into a hard failure with no stated remedy.
         #
         # Measured: the gateway's own subprocesses resolve the configured
         # profile fine (that is where it is needed), while an agent's MCP server
         # runs inside kiro-cli's sandbox and cannot read ~/.aws at all.
         env["AWS_PROFILE"] = str(cfg["aws_profile"])
-    # Named in the credential-sandbox hint, so an agent can call get_aws_creds
-    # itself instead of being told to run list_profiles and then ask the user.
-    # graph.py falls back to that generic wording when either is absent, which is
-    # a dead end in exactly the case the hint exists for: list_profiles is empty
-    # inside a sandbox.
+    # Named in the edition's credential-sandbox hint, so an agent can vend
+    # credentials itself instead of being told to list profiles and then ask
+    # the user. The hint falls back to that generic wording when either is
+    # absent, which is a dead end in exactly the case the hint exists for: the
+    # profile list is empty inside a sandbox.
     if cfg.get("account_id"):
         env["NEPTUNE_MEMORY_AWS_ACCOUNT_ID"] = str(cfg["account_id"])
     if cfg.get("iam_role"):
         env["NEPTUNE_MEMORY_AWS_ROLE"] = str(cfg["iam_role"])
     if cfg.get("aws_provider"):
-        # Serves NeptuneMemory's own get_aws_creds self-vend inside the
+        # Serves the edition's own credential self-vend inside the
         # credential sandbox, where auto-detect fails for users of a
         # non-default provider ("Account not found" — see the README). Emitted only when the
         # user actually chose a provider, so an unset value leaves the CLI's
@@ -2831,8 +2881,16 @@ def supervisor_status(graph_id: str, endpoint: str = "") -> dict:
     return status
 
 
-#: The checkout's on-demand credential helper (credential_process + installer).
-CRED_SCRIPT_REL = Path("bin") / "ada-credential-process"
+def credential_helper() -> str:
+    """The checkout's on-demand credential helper (credential_process +
+    installer), relative to the checkout: the edition's
+    ``host_tooling()["credential_helper"]``, ``""`` on the public tree (no
+    helper; the doctor row is not checked). The helper's name is the
+    edition's data, so the public app names none (T266)."""
+    rel = _tooling_or_public().get("credential_helper") or ""
+    return rel if isinstance(rel, str) else ""
+
+
 #: Helper status() states under which the profile works as configured. A
 #: ``failing`` source (its sign-in expired) is fixed by signing in, not by a repair, and a
 #: ``static`` profile is the pre-on-demand setup: both are reported, not failed.
@@ -2849,7 +2907,7 @@ def _load_cred_script(path: str):
     hit = _cred_module.get(path)
     if hit and hit[0] == mtime:
         return hit[1]
-    loader = importlib.machinery.SourceFileLoader("nm_ada_credential_process", path)
+    loader = importlib.machinery.SourceFileLoader("nm_credential_helper", path)
     spec = importlib.util.spec_from_loader(loader.name, loader)
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
@@ -2860,8 +2918,8 @@ def _load_cred_script(path: str):
 def _credentials_check(cfg: dict) -> dict:
     """Doctor row: does the profile fetch credentials on demand?
 
-    Delegates to ``status()`` of the checkout's ``bin/ada-credential-process``,
-    loaded in-process. It only reads files -- no subprocess, no network -- so
+    Delegates to ``status()`` of the checkout's credential helper (the
+    edition's, :func:`credential_helper`), loaded in-process. It only reads files -- no subprocess, no network -- so
     the gateway's startup path can afford it.
 
     A row that checked nothing has ``ok: None`` (neutral), not ``True``: the
@@ -2874,11 +2932,14 @@ def _credentials_check(cfg: dict) -> dict:
         return {"name": name, "ok": None, "detail": "not checked (no AWS profile configured)"}
     if _in_credential_sandbox():
         return {"name": name, "ok": None, "detail": "not checked inside the credential sandbox"}
+    helper = credential_helper()
+    if not helper:
+        return {"name": name, "ok": None, "detail": "not checked (this edition has no credential helper)"}
     root = _checkout_root(cfg)
-    script = os.path.join(root, CRED_SCRIPT_REL) if root else ""
+    script = os.path.join(root, helper) if root else ""
     if not script or not os.path.isfile(script):
         return {"name": name, "ok": None,
-                "detail": "not checked (no checkout with bin/ada-credential-process yet)"}
+                "detail": f"not checked (no checkout with {helper} yet)"}
     try:
         report = _load_cred_script(script).status(profile)
     except Exception as exc:  # noqa: BLE001 -- a diagnosis must not raise

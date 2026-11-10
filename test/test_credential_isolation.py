@@ -42,13 +42,32 @@ def test(name, fn):
 
 # --- Tests ---
 
+def _outside_the_sandbox():
+    """Context: AWS_SHARED_CREDENTIALS_FILE cleared for the block. The
+    profile cases test the non-sandbox path; inside an agent credential
+    sandbox (a session credentials file, graph._in_credential_sandbox)
+    _get_profile deliberately ignores the pinned profile, so on such a host
+    these cases failed with an empty message (T162). The sandbox path has
+    its own cases (test_credential_seam.py)."""
+    import contextlib
+    @contextlib.contextmanager
+    def _cm():
+        old = os.environ.pop("AWS_SHARED_CREDENTIALS_FILE", None)
+        try:
+            yield
+        finally:
+            if old is not None:
+                os.environ["AWS_SHARED_CREDENTIALS_FILE"] = old
+    return _cm()
+
 def test_get_profile_reads_env():
     """_get_profile() returns NEPTUNE_MEMORY_AWS_PROFILE when set."""
     from neptune_memory.graph import _get_profile
     old = os.environ.get("NEPTUNE_MEMORY_AWS_PROFILE")
     try:
         os.environ["NEPTUNE_MEMORY_AWS_PROFILE"] = "test-profile"
-        assert _get_profile() == "test-profile"
+        with _outside_the_sandbox():
+            assert _get_profile() == "test-profile"
     finally:
         if old: os.environ["NEPTUNE_MEMORY_AWS_PROFILE"] = old
         else: os.environ.pop("NEPTUNE_MEMORY_AWS_PROFILE", None)
@@ -88,7 +107,8 @@ def test_credential_hint_with_profile():
     old = os.environ.get("NEPTUNE_MEMORY_AWS_PROFILE")
     try:
         os.environ["NEPTUNE_MEMORY_AWS_PROFILE"] = "neptune-memory"
-        hint = _credential_hint()
+        with _outside_the_sandbox():
+            hint = _credential_hint()
         assert "--profile neptune-memory" in hint
         # no hardcoded account IDs. Any 12-digit run, not one
         # named id, so the check holds for every account (and names none).

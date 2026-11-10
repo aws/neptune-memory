@@ -7,8 +7,8 @@ The success path is the backend contract (test_worker_contract_strands.py).
 These run the real strands-worker / worker-loop processes against a real
 graph, the real MCP server and real Bedrock, and drive each failure with a
 real cause: an invalid task id, a model id Bedrock rejects, SIGTERM to the
-live process, no credential source at all, an agent credential sandbox whose creds agent
-is unreachable. Child-process cleanup is checked from /proc, not by asserting
+live process, no credential source at all, an empty session credentials file whose
+refresh broker is unreachable. Child-process cleanup is checked from /proc, not by asserting
 that a mocked stop() was called.
 
 Requires NEPTUNE_GRAPH_ID (+ NEPTUNE_ANALYTICS_ENDPOINT_URL for the Fargate
@@ -589,12 +589,16 @@ def test_no_credential_source_refused():
         shutil.rmtree(home, ignore_errors=True)
 
 
-def test_sandbox_with_unreachable_creds_agent_fails_closed():
-    """Credential sandbox, empty session file, creds agent unreachable: the worker
-    must refuse rather than fall back to any other credentials."""
+def test_empty_session_file_with_unreachable_refresh_fails_closed():
+    """An empty session credentials file and a credential refresh that cannot
+    reach its broker: the worker must refuse rather than fall back to any
+    other credentials. In the public build the file is no credential source
+    at all (T148); with an edition that names it, its refresh fails. Either
+    way the worker stops at setup. The internal edition's own session file is
+    covered by edition/test/test_companion_credentials.py."""
     marker = secrets.token_hex(6)
-    home = Path(tempfile.mkdtemp(prefix="nm-sbox-"))
-    sess = home / ".sbox-session" / secrets.token_hex(4)
+    home = Path(tempfile.mkdtemp(prefix="nm-session-file-"))
+    sess = home / ".example-session" / secrets.token_hex(4)
     sess.mkdir(parents=True)
     (sess / "credentials").write_text("")
     keep = {"PATH", "LANG", "NEPTUNE_GRAPH_ID"}
@@ -602,7 +606,7 @@ def test_sandbox_with_unreachable_creds_agent_fails_closed():
     env.update(HOME=str(home), NM_INTEG_MARKER=marker, PYTHONPATH=str(PROJECT_DIR),
                AWS_SHARED_CREDENTIALS_FILE=str(sess / "credentials"),
                AWS_CONFIG_FILE=str(home / "none"),
-               AIM_CREDS_AGENT_URL="http://127.0.0.1:9/mcp",  # discard port: refused
+               EXAMPLE_BROKER_URL="http://127.0.0.1:9/mcp",  # discard port: refused
                NEPTUNE_MEMORY_AWS_ACCOUNT_ID="000000000000",
                NEPTUNE_MEMORY_AWS_ROLE="NeptuneMemory")
     _launcher_writes(home, _mint_session())   # cwd=home is the run dir
@@ -613,7 +617,8 @@ def test_sandbox_with_unreachable_creds_agent_fails_closed():
         assert proc.returncode == 1, proc.stderr[-2000:]
         out = json.loads(proc.stdout.strip().splitlines()[-1])
         assert out["status"] == "error"
-        assert "self-vend failed" in out["error"], out
+        assert re.search(r"credential refresh failed|no scoped graph credentials",
+                         out["error"]), out
         _assert_no_survivors(marker, grace=2)
     finally:
         shutil.rmtree(home, ignore_errors=True)

@@ -35,7 +35,30 @@ import pytest
 APP_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(APP_ROOT))
 
-import conftest  # noqa: E402  (the suite's isolation fixture, asserted below)
+def _app_conftest():
+    """The suite's isolation fixture module (asserted below), by path.
+
+    A bare ``import conftest`` binds whichever ``conftest`` module is first in
+    ``sys.modules``: run after ``test/`` (as T181's verify command does), that
+    is the repo's ``test/conftest.py``, and 37 cases failed on its missing
+    ``REAL_HOME``. The module pytest already imported from this directory is
+    reused, never a second copy, because its guards are process-wide.
+    """
+    import importlib.util
+
+    path = (APP_ROOT / "test" / "conftest.py").resolve()
+    for mod in list(sys.modules.values()):
+        f = getattr(mod, "__file__", None)
+        if f and Path(f).resolve() == path:
+            return mod
+    spec = importlib.util.spec_from_file_location("nm_kirocrew_test_conftest", path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["nm_kirocrew_test_conftest"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+conftest = _app_conftest()
 import nmcore  # noqa: E402
 from nmcore import wiring  # noqa: E402
 
@@ -2479,22 +2502,35 @@ class TestGraphEnvCredentialSandbox:
 
     Inside kiro-cli's sandbox ``~/.aws`` is unreadable, so botocore raises
     ProfileNotFound before it consults the sandbox credentials file. That turns a
-    recoverable "Unable to locate credentials — call get_aws_creds" into a hard
-    failure with no remedy stated. Observed live: the gateway's own subprocesses
+    recoverable "Unable to locate credentials" (with the edition's vend hint)
+    into a hard failure with no remedy stated. Observed live: the gateway's own subprocesses
     resolved the ada-managed profile while every agent MCP call failed.
     """
 
     CFG = {"aws_profile": "neptune-memory", "graph_id": "g-x", "aws_region": "us-east-1"}
+    #: A neutral credential session file (T148): which directory names the
+    #: sandbox's session file is the edition's data
+    #: (``EditionContext.credential_session``), so the public tests use an
+    #: example one and the internal half (edition/test) the real one.
+    SESSION = {"path_part": ".example-session", "child_env": (),
+               "refresh_needs": "an example broker"}
+    IN_SESSION = "/home/u/.example-session/4f2c/credentials"
+
+    @pytest.fixture(autouse=True)
+    def example_session(self, monkeypatch):
+        """The app tree's edition context, with the example session file."""
+        from nmcore import edition as nm_edition
+
+        ctx = types.SimpleNamespace(credential_session=dict(self.SESSION))
+        monkeypatch.setattr(nm_edition, "tree_context", lambda root=None, edition=None: ctx)
+        return ctx
 
     def test_profile_is_exported_outside_a_sandbox(self, monkeypatch):
         monkeypatch.delenv("AWS_SHARED_CREDENTIALS_FILE", raising=False)
         assert nmcore.graph_env(self.CFG).get("AWS_PROFILE") == "neptune-memory"
 
     def test_profile_is_withheld_inside_a_sandbox(self, monkeypatch):
-        monkeypatch.setenv(
-            "AWS_SHARED_CREDENTIALS_FILE",
-            "/home/u/.sbox-session/4f2c/credentials",
-        )
+        monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", self.IN_SESSION)
         env = nmcore.graph_env(self.CFG)
         assert "AWS_PROFILE" not in env
         # Everything else still travels — only the profile is situational.
@@ -2507,13 +2543,56 @@ class TestGraphEnvCredentialSandbox:
         monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", "/home/u/.aws/credentials")
         assert nmcore.graph_env(self.CFG).get("AWS_PROFILE") == "neptune-memory"
 
+    @pytest.mark.parametrize("path", [
+        "/home/u/.example-sessionX/4f2c/credentials",
+        "/home/u/notes.example-session.bak",
+        "/home/u/.example-session",
+    ])
+    def test_only_a_directory_named_by_the_edition_is_a_sandbox(self, monkeypatch, path):
+        """Wave 7 review L7: the probe is the edition's matcher
+        (``plugins.session_file_in_use``): the session part must be a
+        directory component of the path, not a substring of it or the file
+        name, so these keep the profile."""
+        monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", path)
+        assert nmcore._in_credential_sandbox() is False
+        assert nmcore.graph_env(self.CFG).get("AWS_PROFILE") == "neptune-memory"
+
+    def test_the_session_file_is_the_edition_s_not_the_app_s(self, monkeypatch, example_session):
+        """Wave 7 review L7: the app asks the tree's edition which file is
+        the session file (T148). A tree whose edition has none (the public
+        build) treats every path as an ordinary credentials file."""
+        monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", self.IN_SESSION)
+        assert nmcore._in_credential_sandbox() is True
+        example_session.credential_session = None
+        assert nmcore._in_credential_sandbox() is False
+        assert nmcore.graph_env(self.CFG).get("AWS_PROFILE") == "neptune-memory"
+
+    def test_an_edition_that_cannot_load_never_fails_graph_env(self, monkeypatch):
+        """nmcore never fails a turn: a companion that cannot load makes the
+        probe False (the server's own startup check refuses to serve, as
+        graph.py's probe does), and the error is logged once."""
+        from nmcore import edition as nm_edition
+
+        def broken(root=None, edition=None):
+            raise nm_edition.EditionUnavailable("companion missing")
+
+        logged = []
+        monkeypatch.setattr(nm_edition, "tree_context", broken)
+        monkeypatch.setattr(nmcore, "log", logged.append)
+        monkeypatch.setattr(nmcore, "_session_check_error_logged", False, raising=False)
+        monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", self.IN_SESSION)
+        for _ in range(3):
+            assert nmcore._in_credential_sandbox() is False
+            assert nmcore.graph_env(self.CFG).get("AWS_PROFILE") == "neptune-memory"
+        assert len(logged) == 1 and "companion missing" in logged[0], logged
+
     def test_region_never_sets_aws_default_region(self, monkeypatch):
         monkeypatch.delenv("AWS_SHARED_CREDENTIALS_FILE", raising=False)
         assert "AWS_DEFAULT_REGION" not in nmcore.graph_env(self.CFG)
 
     def test_a_configured_provider_is_exported_for_the_sandbox_self_vend(self, monkeypatch):
         """A user whose credential provider is not the sandbox's default fails
-        get_aws_creds auto-detect with "Account not found";
+        the broker's provider auto-detect with "Account not found";
         NEPTUNE_MEMORY_AWS_PROVIDER is the documented fix (README), and the
         app's setting is where it comes from."""
         monkeypatch.delenv("AWS_SHARED_CREDENTIALS_FILE", raising=False)
@@ -2529,16 +2608,14 @@ class TestGraphEnvCredentialSandbox:
             dict(self.CFG, aws_provider="")
         )
 
-    def test_account_and_role_are_named_for_the_sandbox_hint(self, monkeypatch):
+    def test_account_and_role_are_named_for_the_sandbox_credential_hint(self, monkeypatch):
         """Without these, graph.py tells the agent to ask the user — a dead end.
 
-        The generic fallback sends the agent to `configure_aws_access
-        list_profiles`, which is empty inside a sandbox, so the turn ends in a
-        question instead of a `get_aws_creds` call it could have made itself.
+        The generic fallback sends the agent to list the broker's profiles,
+        which is empty inside a sandbox, so the turn ends in a question
+        instead of a vend call it could have made itself.
         """
-        monkeypatch.setenv(
-            "AWS_SHARED_CREDENTIALS_FILE", "/home/u/.sbox-session/4f2c/credentials"
-        )
+        monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", self.IN_SESSION)
         cfg = dict(self.CFG, account_id="111122223333", iam_role="Admin")
         env = nmcore.graph_env(cfg)
         assert env["NEPTUNE_MEMORY_AWS_ACCOUNT_ID"] == "111122223333"
@@ -2983,9 +3060,9 @@ class TestTheSuiteSkipsWholesaleInTheCiImage:
     the force switch wins."""
 
     def _conftest(self):
-        import importlib
-
-        return importlib.import_module("conftest")
+        # The app suite's conftest by path (see _app_conftest): the bare
+        # module name may be the repo's test/conftest.py in a mixed run.
+        return conftest
 
     def test_dev_host_runs(self):
         assert self._conftest().ci_image_reason({}) == ""
@@ -2999,10 +3076,31 @@ class TestTheSuiteSkipsWholesaleInTheCiImage:
         c = self._conftest()
         assert c.ci_image_reason({"NM_SHARD_ID": "nm-shard-8", "NM_KIROCREW_SUITE_FORCE": "1"}) == ""
 
+    @staticmethod
+    def _tree_edition(root: Path) -> str:
+        """The edition of the tree at ``root``, as its own core reads it
+        (``plugins.tree_edition``): ``"oss"`` for a public export."""
+        from nmcore import edition as nm_edition
+
+        return nm_edition._plugins_of(root).tree_edition(str(root))
+
     def test_markers_match_the_shard_runner_and_image(self):
         """The two names come from ci/fargate/run-shard.py and
-        docker/build-nm-test-image.sh; a rename there must fail here."""
+        docker/build-nm-test-image.sh; a rename there must fail here.
+
+        Both files are internal (``ci/**`` and ``docker/**`` in edition/PATHS),
+        so a public export ships neither and has no Fargate image to match
+        (T182): the case skips only in a tree whose edition is ``oss``. In
+        the internal tree it always runs, and a missing file fails it."""
         root = Path(__file__).resolve().parents[3]
+        edition = self._tree_edition(root)
+        # The internal overlay's own marker file: where it exists, this tree
+        # is the internal one and the skip below must never apply.
+        assert not ((root / "edition" / "PATHS").is_file() and edition == "oss"), (
+            "an internal tree read as oss would skip this case silently")
+        if edition == "oss":
+            pytest.skip("public export: the Fargate shard runner and test image "
+                        "are internal (edition/PATHS ci/**, docker/**)")
         runner = (root / "ci" / "fargate" / "run-shard.py").read_text(encoding="utf-8")
         image = (root / "docker" / "build-nm-test-image.sh").read_text(encoding="utf-8")
         assert 'os.environ.get("NM_SHARD_ID"' in runner

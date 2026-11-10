@@ -55,8 +55,10 @@ ENTRY_POINT_GROUP = "neptune_memory.plugins"
 #: 4: tool_catalog, host_tooling, agent_instructions and app_extensions
 #:    (edition hooks v4, E1), validated at load.
 #: 5: host_session, the host thread a server serves when its launcher wrote
-#:    no session file. The core used to import an edition-only host module
-#:    for it, so the public server could not start.
+#:    no session file (the core used to import an edition-only host module
+#:    for it, so the public server could not start), and the
+#:    credential_session attribute, the host's credential session file
+#:    (T148), validated at load.
 CONTRACT_VERSION = 5
 
 
@@ -69,6 +71,26 @@ class EditionContext(abc.ABC):
 
     #: Contract version the implementation was written against.
     contract_version: int = CONTRACT_VERSION
+
+    #: The edition's credential session file, or None (T148). Some hosts run
+    #: an agent with AWS_SHARED_CREDENTIALS_FILE pointing at a per-session
+    #: file that a process outside NeptuneMemory fills, after start, in its
+    #: default profile. An edition that supports such a host names it here,
+    #: as a dict with exactly the keys of :data:`CREDENTIAL_SESSION_KEYS`:
+    #: ``path_part`` (a directory name: the file is in use when it is a
+    #: directory component of AWS_SHARED_CREDENTIALS_FILE), ``child_env``
+    #: (variables a child process needs for refresh_credentials to work in
+    #: it) and ``refresh_needs`` (one line naming what a refresh needs, for
+    #: the error when none works). While the file is in use the core takes
+    #: the default profile (NEPTUNE_MEMORY_AWS_PROFILE is ignored), serves
+    #: when its startup credential check fails, and calls
+    #: refresh_credentials before its first graph call while the file holds
+    #: no keys and before a credential retry (:func:`session_file_in_use`).
+    #: Data with a default, not a method: the public default and a companion
+    #: for a host without such a file inherit None. Part of contract 5,
+    #: together with :meth:`host_session`. Validated at load
+    #: (:func:`validate_credential_session`).
+    credential_session: Optional[dict[str, Any]] = None
 
     @abc.abstractmethod
     def credential_source(self) -> str:
@@ -144,7 +166,10 @@ class EditionContext(abc.ABC):
         ``PATH``; ``providers`` [{value, label, help}] and
         ``default_provider`` (one of the providers' values);
         ``checkout_layouts`` [relative path] where a checkout's package dir
-        may sit inside a workspace; ``text`` {key: str}; and the callables
+        may sit inside a workspace; ``credential_helper`` [relative path]
+        the checkout's on-demand credential helper, a Python file whose
+        ``status(profile)`` the app's doctor reads (absent: the row is not
+        checked); ``text`` {key: str}; and the callables
         ``discover_profile() -> str``, ``preflight(mode, cfg) -> list[dict]``
         (rows ``{name, ok, blocking, detail, fix}``),
         ``ensure_credentials(cfg, io) -> bool`` and
@@ -304,7 +329,7 @@ _STEP_KEYS = ("tool", "command", "why")
 
 #: host_tooling data keys and their element type checks.
 HOST_TOOLING_DATA_KEYS = ("bin_dirs", "providers", "default_provider",
-                          "checkout_layouts", "text")
+                          "checkout_layouts", "credential_helper", "text")
 #: host_tooling callables and the positional parameters each is called with.
 HOST_TOOLING_CALLABLES = {
     "discover_profile": (),
@@ -457,6 +482,11 @@ def validate_host_tooling(value: Any) -> list[str]:
             and all(_relative_path(p) for p in value["checkout_layouts"])):
         problems.append("host_tooling.checkout_layouts: must be relative "
                         "paths")
+    if "credential_helper" in value and not (
+            isinstance(value["credential_helper"], str)
+            and _relative_path(value["credential_helper"])):
+        problems.append("host_tooling.credential_helper: must be a relative "
+                        "path")
     if "text" in value and not (
             isinstance(value["text"], dict)
             and all(isinstance(k, str) and _TEXT_KEY_RE.match(k)
@@ -521,6 +551,56 @@ def validate_app_extensions(value: Any) -> list[str]:
     return problems
 
 
+#: Keys of EditionContext.credential_session, and only these.
+CREDENTIAL_SESSION_KEYS = ("path_part", "child_env", "refresh_needs")
+_PATH_PART_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def validate_credential_session(value: Any) -> list[str]:
+    """Problems with an :attr:`EditionContext.credential_session` value."""
+    if value is None:
+        return []
+    if not isinstance(value, dict):
+        return [f"credential_session: not a dict ({type(value).__name__})"]
+    got = set(value)
+    if got != set(CREDENTIAL_SESSION_KEYS):
+        return [f"credential_session: keys must be exactly "
+                f"{CREDENTIAL_SESSION_KEYS}, got {sorted(got, key=str)}"]
+    problems = []
+    part = value["path_part"]
+    if not (isinstance(part, str) and _PATH_PART_RE.match(part)
+            and part not in (".", "..")):
+        problems.append("credential_session.path_part: must be one directory "
+                        "name")
+    env = value["child_env"]
+    if not (_str_seq(env) and all(_ENV_NAME_RE.match(k) for k in env)):
+        problems.append("credential_session.child_env: must be a list of "
+                        "variable names")
+    needs = value["refresh_needs"]
+    if not (_nonempty_str(needs) and "\n" not in needs):
+        problems.append("credential_session.refresh_needs: must be a "
+                        "one-line string")
+    return problems
+
+
+def credential_session(ctx: EditionContext) -> dict[str, Any]:
+    """``ctx``'s credential session file description, or ``{}`` for none."""
+    value = getattr(ctx, "credential_session", None)
+    return dict(value) if value else {}
+
+
+def session_file_in_use(environ: Any, session: dict[str, Any]) -> bool:
+    """Whether ``environ``'s AWS_SHARED_CREDENTIALS_FILE is the session file
+    ``session`` describes: its ``path_part`` is a directory component of the
+    path (not a substring, and not the file name)."""
+    part = (session or {}).get("path_part")
+    path = environ.get("AWS_SHARED_CREDENTIALS_FILE", "") if environ else ""
+    if not (part and path):
+        return False
+    from pathlib import PurePosixPath
+    return part in PurePosixPath(os.path.expanduser(path)).parts[:-1]
+
+
 #: Contract-4 data methods and their validators, in call order.
 VALIDATORS = {
     "tool_catalog": validate_tool_catalog,
@@ -531,7 +611,8 @@ VALIDATORS = {
 
 
 def context_problems(ctx: EditionContext) -> list[str]:
-    """Shape problems in ``ctx``'s contract-4 data methods.
+    """Shape problems in ``ctx``'s contract-4 data methods and its
+    ``credential_session``.
 
     Calls each method once; an exception counts as a problem, so a broken
     companion is refused at load instead of failing in a later job.
@@ -544,6 +625,8 @@ def context_problems(ctx: EditionContext) -> list[str]:
             problems.append(f"{name}: raised {type(exc).__name__}: {exc}")
             continue
         problems += validate(value)
+    problems += validate_credential_session(
+        getattr(ctx, "credential_session", None))
     return problems
 
 
@@ -663,9 +746,21 @@ def load_edition_context(edition_name: Optional[str] = None,
             f"(core contract_version is {CONTRACT_VERSION})")
     version = declaring.__dict__["contract_version"]
     if version != CONTRACT_VERSION:
+        # Say how to fix it, not only which versions differ. bin/setup
+        # deploys the core and its companion from one checkout, so a
+        # mismatch is a mixed deploy: re-running setup from a checkout
+        # whose two halves agree fixes either direction.
+        rerun = ("re-run bin/setup from a checkout whose core and companion "
+                 "match; it deploys both together")
+        if isinstance(version, int) and version > CONTRACT_VERSION:
+            fix = (f"the companion is newer than this core: update the core "
+                   f"to contract {version}, or update the companion to "
+                   f"contract {CONTRACT_VERSION} ({rerun})")
+        else:
+            fix = f"update the companion to contract {CONTRACT_VERSION} ({rerun})"
         raise EditionLoadError(
             f"companion {ep.name!r} contract_version {version!r} != "
-            f"core contract_version {CONTRACT_VERSION}")
+            f"core contract_version {CONTRACT_VERSION}: {fix}")
     try:
         ctx = obj()
     except TypeError as exc:  # abstract methods left unimplemented

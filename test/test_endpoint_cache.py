@@ -22,6 +22,8 @@ import sys
 import time
 from unittest import mock
 
+import pytest
+
 # Add project root to path (same as harness.py)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -29,19 +31,17 @@ os.environ.setdefault("NEPTUNE_GRAPH_ID", "local")
 
 from neptune_memory import graph as g  # noqa: E402
 
-passed = 0
-failed = 0
+# Each test(name, fn) call registers one case; test_case at the end of the
+# file runs every registered case as one pytest case, in registration order.
+# A script run goes through pytest.main, so every lane counts the same cases.
+_CASES = []
 
 
 def test(name, fn):
-    global passed, failed
-    try:
-        fn()
-        print(f"  ✓ {name}")
-        passed += 1
-    except Exception as e:
-        print(f"  ✗ {name}: {e}")
-        failed += 1
+    _CASES.append((name, fn))
+
+
+test.__test__ = False  # the registering helper, not a case
 
 
 EP = "https://g-testgraph01.us-east-1.neptune-graph.amazonaws.com"
@@ -314,7 +314,7 @@ def _run_get_client(env, get_graph_fn):
     boto3m = _fake_boto3(get_graph_fn)
     with mock.patch.dict(os.environ, env, clear=True):
         with mock.patch.dict(sys.modules, {"boto3": boto3m}):
-            with mock.patch.object(g, "_in_credential_sandbox", lambda: False):
+            with mock.patch.object(g, "_credential_session_in_use", lambda: False):
                 g._get_client()
                 return boto3m.Session.return_value.client.return_value
 
@@ -597,5 +597,12 @@ test("discovery failure drops cache and client", t_discovery_failure_drops_cache
 test("fresh entry is not revalidated (TTL is the backstop)", t_fresh_entry_is_not_revalidated)
 test("local override bypasses the cache entirely", t_local_override_bypasses_cache_entirely)
 
-print(f"\n{passed} passed, {failed} failed")
-sys.exit(1 if failed else 0)
+
+
+@pytest.mark.parametrize("fn", [fn for _, fn in _CASES], ids=[name for name, _ in _CASES])
+def test_case(fn):
+    fn()
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))

@@ -40,9 +40,12 @@ sys.path.insert(0, ROOT)
 from neptune_memory.plugins import (  # noqa: E402
     DefaultEditionContext,
     EditionContext,
+    CREDENTIAL_SESSION_KEYS,
     context_problems,
+    credential_session,
     validate_agent_instructions,
     validate_app_extensions,
+    validate_credential_session,
     validate_host_session,
     validate_host_tooling,
     validate_tool_catalog,
@@ -471,6 +474,35 @@ def test_host_session():
 ])
 def test_host_session_validator_rejects_bad_answers(answer, problem):
     problems = validate_host_session(answer)
+    assert problems and any(problem in p for p in problems), problems
+
+
+# Contract 5: the credential session file, a data attribute with a None
+# default, validated at load (context_problems).
+
+
+def test_credential_session():
+    stub = _load_stub()()
+    assert set(stub.credential_session) == set(CREDENTIAL_SESSION_KEYS)
+    assert validate_credential_session(stub.credential_session) == []
+    assert credential_session(stub) == stub.credential_session
+    # Public default: no credential session file.
+    assert DefaultEditionContext().credential_session is None
+    assert credential_session(DefaultEditionContext()) == {}
+
+
+@pytest.mark.parametrize("value, problem", [
+    ("stub-session", "not a dict"),
+    ({"path_part": "x", "child_env": []}, "keys must be exactly"),
+    ({"path_part": "a/b", "child_env": [], "refresh_needs": "x"},
+     "credential_session.path_part"),
+    ({"path_part": "x", "child_env": ["1BAD"], "refresh_needs": "x"},
+     "credential_session.child_env"),
+    ({"path_part": "x", "child_env": [], "refresh_needs": "a\nb"},
+     "credential_session.refresh_needs"),
+])
+def test_credential_session_validator_rejects_bad_values(value, problem):
+    problems = validate_credential_session(value)
     assert problems and any(problem in p for p in problems), problems
 
 

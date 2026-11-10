@@ -164,6 +164,41 @@ def _snapshot() -> dict:
     }
 
 
+def _listing(base: Path) -> list:
+    try:
+        return sorted(p.name for p in base.iterdir())
+    except OSError:
+        return []
+
+
+def produced_names(home: Path, crew: Path) -> dict:
+    """What a run wrote into its isolated home, in ``_snapshot``'s shape: the
+    names a leaking run would write into the real home."""
+    return {
+        "crew": set(_listing(crew)),
+        "agents": set(_listing(home / ".kiro" / "agents")),
+        "app": set(_listing(crew / "apps" / "neptune-memory")),
+    }
+
+
+def real_home_leaks(before: dict, after: dict, produced: dict) -> list:
+    """Changes to the real home that the run could have made (T170).
+
+    The real ``~/.kiro/crew`` and ``~/.kiro/agents`` belong to a live KiroCrew
+    gateway, which writes there while the tests run, so a plain before/after
+    comparison fails on its writes. Only a name that appeared or vanished AND
+    that the run itself writes in its isolated home (``produced``) counts. The
+    crontab has no other writer under test and must be byte-identical.
+    """
+    leaks = []
+    for key in ("crew", "agents", "app"):
+        changed = set(after.get(key, ())) ^ set(before.get(key, ()))
+        leaks += [f"{key}/{name}" for name in sorted(changed & set(produced.get(key, ())))]
+    if after.get("crontab") != before.get("crontab"):
+        leaks.append("crontab")
+    return leaks
+
+
 # ============================================================================
 # Driver: the install → trust → enable → arm → run chain, plus the gateway probe
 # ============================================================================

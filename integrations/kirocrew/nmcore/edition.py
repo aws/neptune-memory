@@ -165,3 +165,25 @@ def tree_context(root: str | os.PathLike | None = None,
             raise EditionUnavailable(str(exc)) from exc
         _cache[key] = ctx
         return ctx
+
+
+def credential_session_in_use(environ=None, root: str | os.PathLike | None = None) -> bool:
+    """Whether ``environ``'s ``AWS_SHARED_CREDENTIALS_FILE`` is the app
+    tree's credential session file (T148; wave 7 review L7).
+
+    Which file that is belongs to the edition
+    (``EditionContext.credential_session``), and the match is the core's own
+    (``plugins.session_file_in_use``: a directory component of the path, not
+    a substring), so the app, the graph client and the companion agree on
+    every path. The public edition has no session file: always False there.
+
+    @param environ mapping to read; defaults to ``os.environ``
+    @param root tree to ask; defaults to :func:`app_root`
+    @raises EditionUnavailable the tree's edition context cannot be built
+    """
+    base = Path(os.path.realpath(root)) if root else app_root()
+    ctx = tree_context(base)
+    plugins = _plugins_of(base)
+    return bool(plugins.session_file_in_use(
+        os.environ if environ is None else environ,
+        plugins.credential_session(ctx)))

@@ -24,6 +24,12 @@ class StubEditionContext(EditionContext):
     # one that inherits the core's value).
     contract_version = 5
 
+    # Contract 5 data attribute: a credential session file under a
+    # directory named "stub-session" (fixed value, validated at load).
+    credential_session = {"path_part": "stub-session",
+                          "child_env": ["STUB_BROKER_URL"],
+                          "refresh_needs": "the stub broker"}
+
     def credential_source(self) -> str:
         return "stub-credential-source"
 
@@ -67,6 +73,7 @@ class StubEditionContext(EditionContext):
                            "help": "the stub's provider"}],
             "default_provider": "example-idp",
             "checkout_layouts": ["src/Example"],
+            "credential_helper": "bin/example-credential-helper",
             "text": {"login_fix": "run example-login"},
             "discover_profile": lambda: "",
             "preflight": lambda mode, cfg: [],

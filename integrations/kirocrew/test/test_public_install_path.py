@@ -282,4 +282,75 @@ def test_update_credentials_checks_the_plain_profile_and_writes_nothing(install)
 
 
 def test_the_real_home_is_untouched(install):
-    assert _e2e._snapshot() == install["before"]
+    # Scoped to what this run writes (T170): the live gateway's own writes to
+    # the real crew home are not a failure; an installer artifact there is.
+    produced = _e2e.produced_names(install["home"], install["crew"])
+    assert produced["crew"], "the isolated crew home is empty: the scope would check nothing"
+    assert _e2e.real_home_leaks(install["before"], _e2e._snapshot(), produced) == []
+
+
+# --- T170: the real-home check under a concurrent writer ---------------------
+
+
+@pytest.fixture
+def fake_real_home(tmp_path, monkeypatch):
+    crew, agents = tmp_path / "real" / ".kiro" / "crew", tmp_path / "real" / ".kiro" / "agents"
+    (crew / "apps" / "neptune-memory").mkdir(parents=True)
+    agents.mkdir(parents=True)
+    (crew / "config.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(_e2e, "REAL_CREW", crew)
+    monkeypatch.setattr(_e2e, "REAL_AGENTS", agents)
+    return crew, agents
+
+
+def _isolated(tmp_path, *crew_names, agents=()):
+    home, crew = tmp_path / "iso", tmp_path / "iso" / "crew"
+    (crew / "apps" / "neptune-memory").mkdir(parents=True)
+    (home / ".kiro" / "agents").mkdir(parents=True)
+    for name in crew_names:
+        (crew / name).write_text("x", encoding="utf-8")
+    for name in agents:
+        (home / ".kiro" / "agents" / name).write_text("x", encoding="utf-8")
+    return _e2e.produced_names(home, crew)
+
+
+def test_a_concurrent_write_by_another_process_does_not_fail_the_check(fake_real_home, tmp_path):
+    crew, agents = fake_real_home
+    produced = _isolated(tmp_path, "crons.json", "config.json", agents=("nm-agent.json",))
+    before = _e2e._snapshot()
+    # The live gateway writes and removes its own files meanwhile.
+    writer = subprocess.run(  # noqa: S603
+        [sys.executable, "-c",
+         "import pathlib, sys; c = pathlib.Path(sys.argv[1]); "
+         "(c / 'session-7f3a.jsonl').write_text('{}'); (c / 'gateway.pid').write_text('1'); "
+         "(pathlib.Path(sys.argv[2]) / 'kirocrew-default.json').write_text('{}')",
+         str(crew), str(agents)], check=True, capture_output=True, timeout=60)
+    assert writer.returncode == 0
+    after = _e2e._snapshot()
+    assert after != before, "the concurrent write did not happen"
+    assert _e2e.real_home_leaks(before, after, produced) == []
+
+
+@pytest.mark.parametrize("where, name, want", [
+    ("crew", "crons.json", "crew/crons.json"),
+    ("agents", "nm-agent.json", "agents/nm-agent.json"),
+    ("app", "app-crons.json", "app/app-crons.json"),
+])
+def test_an_installer_artifact_in_the_real_home_still_fails(fake_real_home, tmp_path,
+                                                             where, name, want):
+    crew, agents = fake_real_home
+    produced = _isolated(tmp_path, "crons.json", agents=("nm-agent.json",))
+    produced["app"].add("app-crons.json")
+    before = _e2e._snapshot()
+    target = {"crew": crew, "agents": agents, "app": crew / "apps" / "neptune-memory"}[where]
+    (target / name).write_text("{}", encoding="utf-8")
+    assert _e2e.real_home_leaks(before, _e2e._snapshot(), produced) == [want]
+
+
+def test_a_removed_installer_name_is_a_leak_and_crontab_must_match():
+    produced = {"crew": {"config.json"}, "agents": set(), "app": set()}
+    before = {"crew": ["config.json"], "agents": [], "app": [], "crontab": "a\n"}
+    gone = {"crew": [], "agents": [], "app": [], "crontab": "a\n"}
+    assert _e2e.real_home_leaks(before, gone, produced) == ["crew/config.json"]
+    cron = {**before, "crontab": "a\n@reboot x\n"}
+    assert _e2e.real_home_leaks(before, cron, produced) == ["crontab"]
