@@ -100,10 +100,6 @@ _SCP = re.compile(r"(?<![\w./-])[A-Za-z0-9._-]+@(" + _LABEL + r"(?:\." + _LABEL 
 _EMAIL = re.compile(r"(?<![\w.+-])[A-Za-z0-9._%+-]+@(" + _LABEL + r"(?:\." + _LABEL + r")+)")
 _BARE = re.compile(r"(?<![\w@/.-])((?:" + _LABEL + r"\.)+([A-Za-z]{2,24}))(?![\w-])")
 _USER_PATH = re.compile(r"(?:/home/|/Users/|pytest-of-)([A-Za-z0-9._-]+)")
-# The copyright holder's legal name in the source license headers. Only this
-# exact, case-sensitive bare-name form is exempt from the host rule; a URL,
-# an e-mail domain or any other spelling of the domain is still a finding.
-_LEGAL_NAME = "Amazon.com, Inc."
 
 PATTERNS = {
     "account-id": re.compile(r"(?<![0-9A-Za-z_.-])\d{12}(?![0-9A-Za-z_])"),
@@ -229,6 +225,22 @@ def _alias_re(aliases):
                       re.IGNORECASE)
 
 
+# Company legal names that contain a dotted name but are not a host: the
+# copyright holder in NOTICE ("Copyright <company>, Inc. or its
+# affiliates."). Matched case-sensitively as the whole bare name followed by
+# the exact suffix, so a URL, an e-mail address, a bare mention of the
+# domain or any subdomain is still a finding. The name is assembled so this
+# file does not name the domain itself.
+LEGAL_NAMES = {"Amazon" + ".com": ", Inc."}
+
+
+def _is_legal_name(line, m):
+    """Whether the bare-name match ``m`` in ``line`` is a ``LEGAL_NAMES``
+    company name rather than a host."""
+    suffix = LEGAL_NAMES.get(m.group(1))
+    return suffix is not None and line.startswith(suffix, m.end())
+
+
 def scan_text(path, text, allow, aliases=(), first_line=1):
     """Findings in one text: a file's content, or (``first_line=0``) its
     name or link target."""
@@ -253,7 +265,9 @@ def scan_text(path, text, allow, aliases=(), first_line=1):
                 emails.add((domain, m.group(0).lower()))
         for m in _BARE.finditer(line):
             # A bare name preceded by ``@`` is an address domain (email rule).
-            if m.group(2).lower() in TLDS and not line.startswith(_LEGAL_NAME, m.start()):
+            if _is_legal_name(line, m):
+                continue
+            if m.group(2).lower() in TLDS:
                 hosts.add(m.group(1).lower())
         for host in sorted(hosts):
             if host not in allow.values and not allow.host_ok(host):

@@ -706,6 +706,10 @@
         "min_executed": 19
       },
       {
+        "path": "test/ci/test_license_headers.py",
+        "min_executed": 24
+      },
+      {
         "path": "test/ci/test_generated_up_to_date.py",
         "min_executed": 8
       },
@@ -723,7 +727,7 @@
       },
       {
         "path": "test/ci/test_public_lint.py",
-        "min_executed": 41
+        "min_executed": 44
       },
       {
         "path": "test/ci/test_public_account_ids.py",

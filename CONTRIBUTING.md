@@ -145,8 +145,6 @@ it by hand.
 <!-- BEGIN GENERATED: reserved-paths -->
 - `CHANGELOG.md`
 - `Config`
-- `LICENSE`
-- `NOTICE`
 - `agent-bridge-for-slack/**`
 - `bin/migrations/migrate_source_registration.py`
 - `bin/neptune-memory-bootstrap`
