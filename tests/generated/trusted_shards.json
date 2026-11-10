@@ -398,7 +398,6 @@
         "bin/tmux/test-staging-dispatch.sh",
         "bin/tmux/test-template.sh",
         "bin/tmux/test-window.sh",
-        "bin/tmux/test-workspace-trust-live.sh",
         "bin/tmux/test-workspace-trust.sh"
       ]
     },

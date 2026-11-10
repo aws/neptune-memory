@@ -239,19 +239,19 @@ for i in $(seq 1 10); do
 done
 wait
 
-# The state file should be parseable (no corruption)
-if [ -f "$BELL_STATE/win-$STATE_KEY" ]; then
-  epoch=$(grep '^bell_epoch=' "$BELL_STATE/win-$STATE_KEY" | cut -d= -f2)
-  acked=$(grep '^acked=' "$BELL_STATE/win-$STATE_KEY" | cut -d= -f2)
-  mins=$(grep '^active_mins=' "$BELL_STATE/win-$STATE_KEY" | cut -d= -f2)
-  valid=0
-  [[ "$epoch" =~ ^[0-9]+$ ]] && [[ "$acked" =~ ^[01]$ ]] && [[ "$mins" =~ ^[0-9]+$ ]] && valid=1
-  check "KLD-10: concurrent bell+toggle produces valid state file" \
-    "$valid" \
-    "epoch=$epoch acked=$acked mins=$mins"
-else
-  check "KLD-10: concurrent bell+toggle produces valid state file" 0 "state file missing"
-fi
+# The state file should exist and be parseable (no corruption). Two checks,
+# each run once on every path: a missing file fails both.
+_kld10="$BELL_STATE/win-$STATE_KEY"
+check "KLD-10: concurrent bell+toggle leaves a state file" \
+  "$([ -f "$_kld10" ] && echo 1 || echo 0)" "state file missing"
+epoch=$(grep -s '^bell_epoch=' "$_kld10" | cut -d= -f2) || true
+acked=$(grep -s '^acked=' "$_kld10" | cut -d= -f2) || true
+mins=$(grep -s '^active_mins=' "$_kld10" | cut -d= -f2) || true
+valid=0
+[[ "$epoch" =~ ^[0-9]+$ ]] && [[ "$acked" =~ ^[01]$ ]] && [[ "$mins" =~ ^[0-9]+$ ]] && valid=1
+check "KLD-10: concurrent bell+toggle produces valid state file" \
+  "$valid" \
+  "epoch=$epoch acked=$acked mins=$mins"
 
 # ── KLD-11: F12 toggle during human-active ──────────────────────────
 echo ""

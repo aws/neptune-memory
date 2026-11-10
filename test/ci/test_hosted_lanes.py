@@ -124,6 +124,12 @@ def test_tmux_sections_sum_a_script_run_twice():
     assert hl.tmux_sections(out) == {"bin/tmux/test-heat.sh": 3}
 
 
+def test_tmux_sections_count_a_coloured_mark():
+    # test-bell.sh, test-bell-color.sh and test-human-active.sh colour the mark.
+    out = "=== Running bell test ===\n  \x1b[32m✓\x1b[0m a\n  \x1b[31m✗\x1b[0m b\n"
+    assert hl.tmux_sections(out) == {"bin/tmux/test-bell.sh": 2}
+
+
 def test_tmux_sections_refuse_a_header_with_path_characters():
     with pytest.raises(hl.LaneError):
         hl.tmux_sections("=== Running ../evil test ===\n  ✓ a\n")
@@ -135,8 +141,8 @@ class _Runner:
     def __init__(self, table):
         self.table, self.calls = table, []
 
-    def __call__(self, kind, path):
-        self.calls.append((kind, path))
+    def __call__(self, kind, path, args=()):
+        self.calls.append((kind, path, tuple(args)))
         return self.table[path]
 
 
@@ -159,10 +165,10 @@ def test_entry_counts_run_each_pytest_file_and_each_via_harness_once():
                       "bin/tmux/test-heat.sh": 3, "bin/tmux/test-park.sh": 1}
     assert failures == []
     # A pytest file runs itself even when the registry names a via harness;
-    # the tmux harness runs once for both scripts.
-    assert run.calls == [("pytest", "test/test_a.py"),
-                         ("pytest", "integrations/kirocrew/test/test_b.py"),
-                         ("script", "test/test_tmux_shell.py")]
+    # the tmux harness runs once for both scripts, given only those suites.
+    assert run.calls == [("pytest", "test/test_a.py", ()),
+                         ("pytest", "integrations/kirocrew/test/test_b.py", ()),
+                         ("script", "test/test_tmux_shell.py", ("heat", "park"))]
 
 
 def test_entry_counts_report_failures_and_missing_attribution():
@@ -181,7 +187,31 @@ def test_entry_counts_report_failures_and_missing_attribution():
     assert any("test/test_a.py: exit 1" in f for f in failures), failures
     assert any("test/test_tmux_shell.py" in f and "SKIP" in f for f in failures), failures
     assert any("bin/x.sh" in f and "no per-file attribution" in f for f in failures), failures
-    assert ("script", "test/test_other.py") not in run.calls
+    assert not any(c[1] == "test/test_other.py" for c in run.calls)
+
+
+def test_via_args_name_the_group_tmux_suites_only():
+    assert hl.via_args("tmux", ["bin/tmux/test-heat.sh", "bin/tmux/test-bell-age.sh"]) == [
+        "heat", "bell-age"]
+    # An unparsed harness gets no argv; a path that is not a suite fails closed.
+    assert hl.via_args(None, ["bin/x.sh"]) == []
+    for bad in ("bin/tmux/run-tests-safe.sh", "bin/tmux/test-../x.sh", "bin/tmux/test-a.sh;x"):
+        with pytest.raises(hl.LaneError):
+            hl.via_args("tmux", [bad])
+
+
+def test_hosted_tmux_group_runs_no_graph_suite():
+    """The hosted bin/tmux group lists no suite that needs the graph: those
+    suites are lane T (the hosted runner has no engine; test-lane-map.md)."""
+    from tests import registry_lib
+
+    matrix = json.loads(hl.UNIT_H_MATRIX.read_text(encoding="utf-8"))
+    hosted = {e["path"] for e in matrix["groups"].get("bin/tmux", [])}
+    by_path = {e["path"]: e for e in registry_lib.entries(registry_lib.load())}
+    graph_suites = {f"bin/tmux/test-{n}.sh" for n in (
+        "agent-iri", "agent-scope", "lifecycle", "park", "template", "window")}
+    assert hosted and not hosted & graph_suites, sorted(hosted & graph_suites)
+    assert {by_path[p]["lane"] for p in graph_suites} == {"T"}
 
 
 def test_group_entries_reads_the_generated_matrix():

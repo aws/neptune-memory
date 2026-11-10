@@ -48,8 +48,11 @@ def main():
 
     # The harness runs ~20 suites serially. 900 s: agent registration in the local graph takes ~3 min on
     # Fargate; the in-pane hook tests add ~10 s. Still catches a hang.
+    # Suite names on the command line run only those suites (the hosted
+    # unit-h lane passes its registry group's hosted suites); none runs all.
+    suites = sys.argv[1:] or ["all"]
     result = subprocess.run(
-        ["bash", harness, "all"],
+        ["bash", harness, *suites],
         cwd=os.path.join(project_root, "bin", "tmux"),
         env={**os.environ, "_TMUX_TEST_ISOLATED": "1"},
         timeout=900,  # the suites now register agents in the local graph: ~3 min on Fargate

@@ -19,16 +19,6 @@
   "groups": {
     "bin/tmux": [
       {
-        "path": "bin/tmux/test-agent-iri.sh",
-        "min_executed": 63,
-        "via": "test/test_tmux_shell.py"
-      },
-      {
-        "path": "bin/tmux/test-agent-scope.sh",
-        "min_executed": 48,
-        "via": "test/test_tmux_shell.py"
-      },
-      {
         "path": "bin/tmux/test-bell-age.sh",
         "min_executed": 20,
         "via": "test/test_tmux_shell.py"
@@ -89,18 +79,8 @@
         "via": "test/test_tmux_shell.py"
       },
       {
-        "path": "bin/tmux/test-lifecycle.sh",
-        "min_executed": 22,
-        "via": "test/test_tmux_shell.py"
-      },
-      {
         "path": "bin/tmux/test-pane-idle.sh",
         "min_executed": 28,
-        "via": "test/test_tmux_shell.py"
-      },
-      {
-        "path": "bin/tmux/test-park.sh",
-        "min_executed": 49,
         "via": "test/test_tmux_shell.py"
       },
       {
@@ -111,21 +91,6 @@
       {
         "path": "bin/tmux/test-staging-dispatch.sh",
         "min_executed": 28,
-        "via": "test/test_tmux_shell.py"
-      },
-      {
-        "path": "bin/tmux/test-template.sh",
-        "min_executed": 11,
-        "via": "test/test_tmux_shell.py"
-      },
-      {
-        "path": "bin/tmux/test-window.sh",
-        "min_executed": 39,
-        "via": "test/test_tmux_shell.py"
-      },
-      {
-        "path": "bin/tmux/test-workspace-trust-live.sh",
-        "min_executed": 5,
         "via": "test/test_tmux_shell.py"
       },
       {
@@ -735,7 +700,7 @@
       },
       {
         "path": "test/ci/test_hosted_lanes.py",
-        "min_executed": 40
+        "min_executed": 43
       },
       {
         "path": "test/ci/test_public_index_only.py",

@@ -26,7 +26,8 @@ if ROOT not in sys.path:
 
 from tests import registry_lib  # noqa: E402
 
-DISPOSED = {"test/test_procedure_run_integ.py", "test/test_worker_contract_kiro_v3.py"}
+DISPOSED = {"test/test_procedure_run_integ.py", "test/test_worker_contract_kiro_v3.py",
+            "bin/tmux/test-workspace-trust-live.sh"}
 
 
 @pytest.fixture(scope="module")
@@ -357,6 +358,7 @@ def test_dispositions_name_only_procedure_run_integ_and_worker_contract_kiro_v3(
     assert len(split["superseded_by"]) == 6
     assert set(split["superseded_by"]) <= listed
     assert disposed["test/test_worker_contract_kiro_v3.py"]["kind"] == "parked"
+    assert disposed["bin/tmux/test-workspace-trust-live.sh"]["kind"] == "parked"
 
 
 def test_undisposed_files_outside_lane_i_are_scheduled(registry):

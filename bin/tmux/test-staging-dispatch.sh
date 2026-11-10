@@ -94,14 +94,13 @@ for _ss in $(tmux list-sessions -F '#{session_name}' 2>/dev/null | grep "^${SESS
 done
 check "STG07: staging session has pane(s) after dispatch" "$(( STAGING_PANES > 0 ? 1 : 0 ))"
 
-# STG08: Work session should have a placeholder window (if dispatch succeeded)
-if [ "$rc" -eq 0 ]; then
-  WORK_OUTPUT=$(tmux capture-pane -t "${SESSION}:=${AGENT_WIN}" -p 2>/dev/null || true)
-  HAS_PLACEHOLDER=$(echo "$WORK_OUTPUT" | grep -c '\[dispatch\]\|ESC to cancel\|executing task\|running task' || true)
-  check "STG08: placeholder visible in work session" "$(( HAS_PLACEHOLDER > 0 ? 1 : 0 ))"
-else
-  check "STG08: placeholder visible (SKIPPED — dispatch rc=$rc)" 1
-fi
+# STG08: the agent is idle and the pool has a free slot, so the dispatch
+# succeeds, and the work session then shows the placeholder window. Both are
+# asserted on every run: a failed dispatch fails both.
+check "STG08: dispatch to the idle test agent exits 0 (rc=$rc)" "$(( rc == 0 ? 1 : 0 ))"
+WORK_OUTPUT=$(tmux capture-pane -t "${SESSION}:=${AGENT_WIN}" -p 2>/dev/null || true)
+HAS_PLACEHOLDER=$(echo "$WORK_OUTPUT" | grep -c '\[dispatch\]\|ESC to cancel\|executing task\|running task' || true)
+check "STG08: placeholder visible in work session" "$(( HAS_PLACEHOLDER > 0 ? 1 : 0 ))"
 
 # ===========================================================================
 # Cleanup staging artifacts, then verify no leftovers
@@ -143,31 +142,24 @@ sleep 0.5
 
 ESC_OUT=$("$DISPATCH" --label esc-test --task T-00008015 --session "$SESSION" 2>/dev/null) && ESC_RC=0 || ESC_RC=$?
 
-if [ "$ESC_RC" -eq 0 ]; then
-  # Parse staging pane ID
-  ESC_STAGING_PANE=$(echo "$ESC_OUT" | grep 'STAGING_PANE_ID=' | cut -d= -f2)
-
-  if [ -n "$ESC_STAGING_PANE" ]; then
-    # Send ESC to the placeholder (which should forward to staging pane)
-    PLACEHOLDER_PANE=$(tmux list-windows -t "$SESSION" -F '#{window_name} #{pane_id}' \
-      | grep 'esc-test' | awk '{print $2}' | head -1)
-
-    if [ -n "$PLACEHOLDER_PANE" ]; then
-      tmux send-keys -t "$PLACEHOLDER_PANE" Escape
-      sleep 2
-      # Check that the placeholder echoed the cancellation message
-      PH_OUTPUT=$(tmux capture-pane -t "$PLACEHOLDER_PANE" -p 2>/dev/null || true)
-      HAS_ESC=$(echo "$PH_OUTPUT" | grep -c 'Cancelling task' || true)
-      check "STG11: ESC triggers task cancellation" "$(( HAS_ESC > 0 ? 1 : 0 ))"
-    else
-      check "STG11: ESC triggers task cancellation (SKIP — no placeholder pane)" 1
-    fi
-  else
-    check "STG11: ESC triggers task cancellation (SKIP — no staging pane)" 1
-  fi
-else
-  check "STG11: ESC triggers task cancellation (SKIP — dispatch rc=$ESC_RC)" 1
+# Each step of the ESC path is asserted on every run; a failed step fails
+# its own check and every later one (empty pane ids match nothing).
+check "STG11a: dispatch to the idle ESC agent exits 0 (rc=$ESC_RC)" "$(( ESC_RC == 0 ? 1 : 0 ))"
+ESC_STAGING_PANE=$(echo "$ESC_OUT" | grep 'STAGING_PANE_ID=' | cut -d= -f2 || true)
+check "STG11b: dispatch reports the staging pane id" "$([[ "$ESC_STAGING_PANE" =~ ^%[0-9]+$ ]] && echo 1 || echo 0)"
+# The placeholder (which forwards ESC to the staging pane) holds the window.
+PLACEHOLDER_PANE=$(tmux list-windows -t "$SESSION" -F '#{window_name} #{pane_id}' \
+  | grep 'esc-test' | awk '{print $2}' | head -1 || true)
+check "STG11c: placeholder pane holds the esc-test window" "$([[ "$PLACEHOLDER_PANE" =~ ^%[0-9]+$ ]] && echo 1 || echo 0)"
+HAS_ESC=0
+if [ -n "$PLACEHOLDER_PANE" ]; then
+  tmux send-keys -t "$PLACEHOLDER_PANE" Escape
+  sleep 2
+  # Check that the placeholder echoed the cancellation message
+  PH_OUTPUT=$(tmux capture-pane -t "$PLACEHOLDER_PANE" -p 2>/dev/null || true)
+  HAS_ESC=$(echo "$PH_OUTPUT" | grep -c 'Cancelling task' || true)
 fi
+check "STG11: ESC triggers task cancellation" "$(( HAS_ESC > 0 ? 1 : 0 ))"
 
 # Cleanup ESC test
 tmux kill-session -t "${SESSION}-staging-0" 2>/dev/null || true
@@ -245,19 +237,22 @@ _STG_AGENT_DIR=$(mktemp -d)
 # Parked launches write a kiro trust record under HOME
 # (v3-workspace-trust.md): give them a private HOME, never the real ~/.kiro.
 _STG_HOME=$(mktemp -d)
-EVIL_RESUME='$(echo pwned > /tmp/stg16-pwned)'
-export NEPTUNE_DISPATCH_RESUME_ID="$EVIL_RESUME"
+# Two substitution forms, one dispatch each; neither may run. The markers are
+# removed first, so a leftover from an earlier run cannot decide the result.
+rm -f /tmp/stg16-pwned /tmp/stg16-pwned-bt
 export NEPTUNE_DISPATCH_AGENT="NeptuneMemory"
 export NEPTUNE_KIRO_CMD="exec -a kiro-cli $_FAKE_KIRO"
-rc=$(rc_of env HOME="$_STG_HOME" "$DISPATCH" --label test-parked --task T-00001600 --session "$SESSION" --parked --agent-dir "$_STG_AGENT_DIR")
+for _evil in '$(echo pwned > /tmp/stg16-pwned)' '`echo pwned > /tmp/stg16-pwned-bt`'; do
+  export NEPTUNE_DISPATCH_RESUME_ID="$_evil"
+  rc=$(rc_of env HOME="$_STG_HOME" "$DISPATCH" --label test-parked --task T-00001600 --session "$SESSION" --parked --agent-dir "$_STG_AGENT_DIR")
+  tmux kill-window -t "${SESSION}:=test-parked" 2>/dev/null || true
+  tmux kill-session -t "${SESSION}-staging-0" 2>/dev/null || true
+  find "$_STG_HOME/.local/share/neptune-memory/dispatch" -path '*/staging/slot-*' -type d -exec rm -rf {} + 2>/dev/null || true
+done
 unset NEPTUNE_DISPATCH_RESUME_ID NEPTUNE_DISPATCH_AGENT NEPTUNE_KIRO_CMD
-# The dispatch will fail (no staging session etc) but should NOT create /tmp/stg16-pwned
-if [ -f /tmp/stg16-pwned ]; then
-  check "STG16: shell injection via resume_id blocked" "0"
-  rm -f /tmp/stg16-pwned
-else
-  check "STG16: shell injection via resume_id blocked" "1"
-fi
+check "STG16: \$(...) injection via resume_id blocked" "$([ ! -e /tmp/stg16-pwned ] && echo 1 || echo 0)"
+check "STG16: backtick injection via resume_id blocked" "$([ ! -e /tmp/stg16-pwned-bt ] && echo 1 || echo 0)"
+rm -f /tmp/stg16-pwned /tmp/stg16-pwned-bt
 
 # STG17: --parked passes NEPTUNE_GRAPH_ID to kiro command
 # Verify --parked + --agent-dir is accepted (doesn't exit 1 for bad args)

@@ -75,12 +75,10 @@ TMPWS=$(mktemp)
 printf '{"$schema":"neptune-memory-workspace-v2","windows":[{"index":2,"id":"test-win","label":"test","directory":"/tmp"}]}\n' > "$TMPWS"
 tmux set-option -w -t work:2 @nm_id "test-win"
 NEPTUNE_MEMORY_WORKSPACE="$TMPWS" bash "$SCRIPT_DIR/tmux-bell" 2
-if [ -f "$BELL_STATE/heat.log" ]; then
-  entry=$(cat "$BELL_STATE/heat.log")
-  check "heat.log has entry" "$(echo "$entry" | grep -q 'test-win' && echo 1 || echo 0)"
-else
-  check "heat.log has entry" "0"
-fi
+# Two checks, each run once on every path: a missing log fails the first and
+# leaves the second nothing to match.
+check "heat.log written" "$([[ -f "$BELL_STATE/heat.log" ]] && echo 1 || echo 0)"
+check "heat.log has entry" "$(grep -qs 'test-win' "$BELL_STATE/heat.log" && echo 1 || echo 0)"
 rm -f "$TMPWS"
 
 # Cleanup

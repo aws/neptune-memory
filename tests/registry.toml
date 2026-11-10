@@ -32,7 +32,7 @@ hosted = ["test/ci", "test/edition_contract"]
 
 [[file]]
 path = "bin/tmux/test-agent-iri.sh"
-lane = "H/T"
+lane = "T"
 shard = "nm-shard-8a"
 via = "test/test_tmux_shell.py"
 harness = "tmux"
@@ -48,7 +48,7 @@ baseline = "static"
 
 [[file]]
 path = "bin/tmux/test-agent-scope.sh"
-lane = "H/T"
+lane = "T"
 shard = "nm-shard-8a"
 via = "test/test_tmux_shell.py"
 harness = "tmux"
@@ -232,7 +232,7 @@ baseline = "static"
 
 [[file]]
 path = "bin/tmux/test-lifecycle.sh"
-lane = "H"
+lane = "T"
 shard = "nm-shard-8a"
 via = "test/test_tmux_shell.py"
 harness = "tmux"
@@ -241,6 +241,8 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
 min_executed = 22
 baseline = "static"
 
@@ -260,7 +262,7 @@ baseline = "static"
 
 [[file]]
 path = "bin/tmux/test-park.sh"
-lane = "H"
+lane = "T"
 shard = "nm-shard-8a"
 via = "test/test_tmux_shell.py"
 harness = "tmux"
@@ -269,6 +271,8 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
 min_executed = 49
 baseline = "static"
 
@@ -302,7 +306,7 @@ baseline = "static"
 
 [[file]]
 path = "bin/tmux/test-template.sh"
-lane = "H"
+lane = "T"
 shard = "nm-shard-8a"
 via = "test/test_tmux_shell.py"
 harness = "tmux"
@@ -311,12 +315,14 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
 min_executed = 11
 baseline = "static"
 
 [[file]]
 path = "bin/tmux/test-window.sh"
-lane = "H"
+lane = "T"
 shard = "nm-shard-8a"
 via = "test/test_tmux_shell.py"
 harness = "tmux"
@@ -325,22 +331,28 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
 min_executed = 39
 baseline = "static"
 
 [[file]]
 path = "bin/tmux/test-workspace-trust-live.sh"
-lane = "H"
-shard = "nm-shard-8a"
-via = "test/test_tmux_shell.py"
+lane = "T"
 harness = "tmux"
 kiro_auth = false
 supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
 min_executed = 5
 baseline = "static"
+
+[file.disposition]
+kind = "parked"
+reason = "host-only: needs real HOME and kiro-cli (see file header)"
 
 [[file]]
 path = "bin/tmux/test-workspace-trust.sh"
@@ -4140,7 +4152,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 40
+min_executed = 43
 baseline = "new"
 
 [[file]]

@@ -90,8 +90,11 @@ _PYTEST_PART = re.compile(
 _TMUX_HEADER = re.compile(r"^=== Running (.+) test ===\s*$")
 _TMUX_NAME = re.compile(r"[a-z0-9]+(?:[ -][a-z0-9]+)*")
 _CHECK = re.compile(r"^\s*[✓✗] ")
+# Colour codes (SGR) some suites print around the mark, as in "\x1b[32m✓\x1b[0m".
+_SGR = re.compile(r"\x1b\[[0-9;]*m")
 # The via harnesses whose output says which script each case belongs to.
 VIA_PARSERS = {"test/test_tmux_shell.py": "tmux"}
+_TMUX_SCRIPT = re.compile(r"bin/tmux/test-([a-z0-9]+(?:-[a-z0-9]+)*)\.sh")
 
 
 class LaneError(AssertionError):
@@ -180,7 +183,8 @@ def pytest_executed(output, returncode):
 def tmux_sections(output):
     """``{bin/tmux/test-<name>.sh: checks}`` from run-tests-safe.sh output:
     each ``✓``/``✗`` line counts for the ``=== Running <name> test ===``
-    header above it (a name with a blank maps to a hyphen). Lines before the
+    header above it (a name with a blank maps to a hyphen; colour codes
+    around the mark are ignored). Lines before the
     first header (the isolation checks) belong to no script."""
     counts, current = {}, None
     for line in output.splitlines():
@@ -191,18 +195,34 @@ def tmux_sections(output):
                 raise LaneError(f"tmux header {name!r} is not a script name")
             current = f"bin/tmux/test-{name.replace(' ', '-')}.sh"
             counts.setdefault(current, 0)
-        elif current and _CHECK.match(line):
+        elif current and _CHECK.match(_SGR.sub("", line)):
             counts[current] += 1
     return counts
 
 
-def child_run(kind, path, root=ROOT, timeout=CHILD_TIMEOUT):
+def via_args(parser, paths):
+    """The argv a *parser* harness gets to run only *paths*: the tmux runner
+    takes suite names, so the hosted lane runs the suites its registry group
+    lists and no trusted-only suite (run-tests-safe.sh with no name runs all)."""
+    if parser != "tmux":
+        return []
+    names = []
+    for p in paths:
+        m = _TMUX_SCRIPT.fullmatch(p)
+        if not m:
+            raise LaneError(f"{p!r} is not a bin/tmux/test-<name>.sh suite")
+        names.append(m.group(1))
+    return names
+
+
+def child_run(kind, path, args=(), root=ROOT, timeout=CHILD_TIMEOUT):
     """``(output, returncode)`` of one child: ``pytest`` runs the file with
-    ``python -P -m pytest`` from *root*, ``script`` runs it as a script."""
+    ``python -P -m pytest`` from *root*, ``script`` runs it as a script with
+    *args*."""
     if kind == "pytest":
         argv = [sys.executable, "-P", "-m", "pytest", "-q", "-p", "no:cacheprovider", path]
     elif kind == "script":
-        argv = [sys.executable, path]
+        argv = [sys.executable, path, *args]
     else:
         raise ValueError(kind)
     try:
@@ -220,8 +240,8 @@ def entry_counts(entries, run=child_run):
 
     A pytest file runs on its own (its ``via``, when set, names the
     trusted-lane wrapper that collects it; the file's cases are the same).
-    Any other file runs through its ``via`` harness, once per harness, and
-    its count is attributed from the harness's output by ``VIA_PARSERS``; a
+    Any other file runs through its ``via`` harness, once per harness, given
+    the group's files of that harness (``via_args``), and its count is attributed from the harness's output by ``VIA_PARSERS``; a
     harness with no parser gives no count. A file with no count is left out
     of *counts*, which the count gate reads as a loss."""
     counts, failures, via_out = {}, [], {}
@@ -241,7 +261,9 @@ def entry_counts(entries, run=child_run):
             failures.append(f"{path}: via {via!r} has no per-file attribution on unit-h")
             continue
         if via not in via_out:
-            out, rc = run("script", via)
+            out, rc = run("script", via, via_args(
+                parser, [x["path"] for x in entries if x.get("via") == via
+                         and not x["path"].endswith(".py")]))
             via_out[via] = tmux_sections(out)
             if rc != 0 or re.search(r"(?m)^\s*(?:SKIP|FAIL):", out):
                 failures.append(f"{via}: exit {rc}, SKIP:/FAIL: lines count as a failure\n"
