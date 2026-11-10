@@ -211,6 +211,9 @@ def _isolated_home(tmp_path_factory, monkeypatch):
     monkeypatch.delenv("NEPTUNE_MEMORY_HOME", raising=False)
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    # bin/setup run from this checkout must not change its git config (an
+    # internal tree's install sets core.hooksPath otherwise).
+    monkeypatch.setenv("NEPTUNE_MEMORY_SETUP_GIT_CONFIG", "off")
     cfg = _sys.modules.get("neptune_memory.config")
     if cfg is not None:  # module-level paths were computed from the real HOME
         monkeypatch.setattr(cfg, "CONFIG_DIR", home / ".neptune-memory")
@@ -249,9 +252,48 @@ def _real_supervisors():
     return out
 
 
+def _checkout_git_hooks():
+    """This checkout's core.hooksPath ("" when unset)."""
+    r = _subprocess.run(["git", "-C", _os.path.dirname(_os.path.dirname(
+        _os.path.abspath(__file__))), "config", "--get", "core.hooksPath"],
+        capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode in (0, 1) else f"<rc={r.returncode}>"
+
+
+#: The real XDG config dir, captured before any fixture clears it: git reads
+#: $XDG_CONFIG_HOME/git/config (default ~/.config/git/config) as global too.
+_REAL_XDG_CONFIG_HOME = _os.environ.get("XDG_CONFIG_HOME") or ""
+
+
+def _real_global_git_config():
+    """The real HOME's global git config, as `git config --global --list`
+    reads it (~/.gitconfig and the XDG file, or $GIT_CONFIG_GLOBAL).
+
+    Every test runs with a temp HOME, so a --global write by code under
+    test lands in that temp HOME and every `git config --get` read back
+    looks fine (review wave7 L1). This catches a write that got past the
+    temp HOME to the real one. "" when there is none."""
+    env = {k: v for k, v in _os.environ.items()
+           if k not in ("XDG_CONFIG_HOME", "GIT_DIR", "GIT_COMMON_DIR",
+                        "GIT_WORK_TREE")}
+    env["HOME"] = _REAL_HOME
+    if _REAL_XDG_CONFIG_HOME:
+        env["XDG_CONFIG_HOME"] = _REAL_XDG_CONFIG_HOME
+    try:
+        r = _subprocess.run(["git", "config", "--global", "--list", "--show-origin"],
+                            capture_output=True, text=True, env=env, cwd=_REAL_HOME,
+                            timeout=30)
+    except (OSError, _subprocess.SubprocessError) as exc:
+        return f"<error {exc}>"
+    # rc 1 with no output: no global config file at all.
+    return r.stdout if r.returncode in (0, 1) else f"<rc={r.returncode}>"
+
+
 def pytest_sessionstart(session):
     session.config._real_crontab_before = _read_real_crontab()
     session.config._real_sup_before = _real_supervisors()
+    session.config._git_hooks_before = _checkout_git_hooks()
+    session.config._real_gitconfig_before = _real_global_git_config()
 
 
 def pytest_sessionfinish(session, exitstatus):
@@ -267,6 +309,18 @@ def pytest_sessionfinish(session, exitstatus):
         session.exitstatus = 1
         print("\nFATAL: the real crontab changed during this test session.\n"
               f"before:\n{before}\nafter:\n{after}")
+    hooks_before = getattr(session.config, "_git_hooks_before", None)
+    hooks_after = _checkout_git_hooks()
+    if hooks_before is not None and hooks_before != hooks_after:
+        session.exitstatus = 1
+        print("\nFATAL: this checkout's git core.hooksPath changed during this "
+              f"test session: before={hooks_before!r} after={hooks_after!r}")
+    gc_before = getattr(session.config, "_real_gitconfig_before", None)
+    gc_after = _real_global_git_config()
+    if gc_before is not None and gc_before != gc_after:
+        session.exitstatus = 1
+        print("\nFATAL: the real HOME's global git config changed during this "
+              f"test session.\nbefore:\n{gc_before}\nafter:\n{gc_after}")
     sb = getattr(session.config, "_real_sup_before", {})
     sa = _real_supervisors()
     # A supervisor that was running and is now gone was killed (a test
@@ -360,7 +414,9 @@ def _keep_the_sigterm_handler():
 #: - ~/.neptune-memory/config.yaml (neptune_memory.config fixes the path when
 #:   it is first imported, so a temp HOME set later does not move it);
 #: - the supervisor's crontab entry and the worker supervisor;
-#: - the `claude mcp add-json` registration.
+#: - the `claude mcp add-json` registration;
+#: - the deploy overlay's host setup (an internal tree's: its git hooks
+#:   setting in the checkout, files under HOME).
 SETUP_HOST_STEPS = (
     "_bootstrap_graph_and_s3",
     "_ensure_cloudwatch_logs",
@@ -369,6 +425,7 @@ SETUP_HOST_STEPS = (
     "_ensure_supervisor_cron",
     "_ensure_supervisor",
     "_register_claude_mcp",
+    "_edition_host_setup",
 )
 
 

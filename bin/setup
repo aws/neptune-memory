@@ -420,6 +420,36 @@ def _edition_overlay(src_dir):
     return mod
 
 
+def _edition_host_setup(src_dir, edition):
+    """Run the deploy overlay's host setup for ``edition`` (install_host).
+
+    What an install of the tree's edition sets up outside the target
+    folder, from the overlay at ``src_dir`` (an internal tree's edition/
+    directory). A tree without an overlay, the public export, has none, and
+    an overlay without the hook does nothing. Prints the overlay's notes; a
+    failure is a warning, not a stop (the deploy is already in place).
+
+    NEPTUNE_MEMORY_SETUP_GIT_CONFIG=off keeps setup from changing the
+    checkout's git configuration (the test suites set it, so no test run
+    changes a developer's checkout).
+    """
+    overlay = _edition_overlay(src_dir)
+    host_setup = getattr(overlay, "install_host", None) if overlay else None
+    if host_setup is None:
+        return []
+    git_config = os.environ.get("NEPTUNE_MEMORY_SETUP_GIT_CONFIG", "").strip().lower() \
+        not in ("off", "0", "false", "no")
+    try:
+        notes = list(host_setup(src_dir, edition, os.path.expanduser("~"),
+                                git_config=git_config))
+    except Exception as exc:  # noqa: BLE001 - reported; the deploy stands
+        warn(f"the deploy overlay's host setup failed for the {edition} edition: {exc}")
+        return []
+    for level, msg in notes:
+        (warn if level == "warn" else info)(msg)
+    return notes
+
+
 def _default_build_edition(src_dir, environ=None):
     """Set NEPTUNE_MEMORY_BUILD_EDITION to the overlay's default when unset.
 
@@ -550,7 +580,9 @@ def _deploy_package(src_dir, dst_dir):
     try:
         dst_dir = os.path.realpath(dst_dir)
         DEPLOY_DIRS = ["bin", "neptune_memory", "hooks", "resources"]
-        DEPLOY_FILES = ["CRITICAL-THINKING.md", "AWS-CREDENTIALS.md", "ARCHITECTURE.md", "OPERATIONS.md", "pyproject.toml"]
+        # Edition docs (an internal tree's credential guidance, say) are not
+        # listed here: the overlay stages them for its own edition (T149).
+        DEPLOY_FILES = ["CRITICAL-THINKING.md", "ARCHITECTURE.md", "OPERATIONS.md", "pyproject.toml"]
         overlay_parts = list(overlay.parts(src_dir, dst_dir)) if overlay else []
         parts = DEPLOY_DIRS + DEPLOY_FILES + [
             p for p in overlay_parts if p not in DEPLOY_DIRS + DEPLOY_FILES]
@@ -1256,14 +1288,17 @@ def _hooks_by_event(hooks, deployed_hooks=None):
     return out
 
 
-def _bootstrap_graph_and_s3(graph_id, region="us-east-1"):
+def _bootstrap_graph_and_s3(graph_id, region="us-east-1", check=True):
     """Verify graph, bootstrap schema, create S3 bucket + S3Vectors index.
 
     Called by install(), which runs for every target type, so the Claude
-    Code target (install_claude) does not repeat it.
+    Code target (install_claude) does not repeat it. ``check=False`` skips
+    the graph check when the caller already ran it (the CLI does, before
+    any write).
     """
     ep = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL")
-    _check_graph(graph_id, region=region, endpoint=ep)
+    if check:
+        _check_graph(graph_id, region=region, endpoint=ep)
     try:
         import boto3
         from botocore.config import Config
@@ -2464,7 +2499,7 @@ def _read_json_or_none(path):
 
 
 def install(target_dir, graph_id=None, region="us-east-1", slack_bridge=False, no_supervisor=False, global_steering=False,
-            print_launch=True):
+            print_launch=True, graph_checked=False):
     """Deploy NeptuneMemory and create agent configs.
 
     Copies the NeptuneMemory package into <target_dir>/neptune-memory/
@@ -2899,9 +2934,15 @@ def install(target_dir, graph_id=None, region="us-east-1", slack_bridge=False, n
                       "message routing. Load when messages arrive with thread prefixes "
                       "or when posting to Slack."))
 
+    # 2b. The edition's own host setup, from the tree's deploy overlay (an
+    # internal tree's; the public export has none): see _edition_host_setup.
+    _edition_host_setup(PROJECT_DIR, _deployed_edition_of(deploy_dir))
+
     # 3. Verify graph, bootstrap schema, create S3 bucket, create S3Vectors index
+    # (the CLI checked the graph before any write; graph_checked skips the
+    # second query)
     if graph_id:
-        _bootstrap_graph_and_s3(graph_id, region=region)
+        _bootstrap_graph_and_s3(graph_id, region=region, check=not graph_checked)
 
     # MCA critic procedures ship as files, installed host-globally to
     # ~/.neptune-memory/procedures/<group>/ one file at a time (temp file,
@@ -3562,6 +3603,75 @@ def _deploy_skill(src_path, skills_dir, skill_name, description):
     return skill_name
 
 
+#: Error codes that mean the request's credentials are the problem (missing,
+#: expired or not accepted), not the graph id: a credential refresh fixes them.
+_CREDENTIAL_ERROR_CODES = frozenset({
+    "ExpiredToken", "ExpiredTokenException", "UnrecognizedClientException",
+    "InvalidClientTokenId", "InvalidSignatureException", "SignatureDoesNotMatch",
+    "IncompleteSignature", "MissingAuthenticationToken",
+    "MissingAuthenticationTokenException",
+})
+
+
+def _is_local_container(graph_id, endpoint):
+    """Whether setup talks to the local container (docs/DEPLOYMENT_TARGETS.md):
+    graph id ``local`` behind a loopback endpoint. A real graph id behind a
+    loopback endpoint is a tunnel to the service (or a test stub), where
+    the real credentials matter."""
+    if graph_id != "local" or not endpoint:
+        return False
+    import ipaddress
+    from urllib.parse import urlparse
+    host = (urlparse(endpoint).hostname or "").lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _graph_check_failure(graph_id, region, exc, endpoint=None):
+    """The one-line reason ``_check_graph`` stops with, for ``exc``.
+
+    Three causes read differently, because each has its own fix (T41):
+    the graph id is unknown in this region, the AWS credentials cannot be
+    used (none found, expired, rejected, or a credential command that
+    failed), or the endpoint did not answer. Anything else keeps the
+    service's own message.
+
+    For the local container (review wave7 N8) a credential problem does
+    not send the user to STS: requests are still SigV4-signed, so some
+    credentials must be set, but the container accepts any values.
+    """
+    profile = os.environ.get("NEPTUNE_MEMORY_AWS_PROFILE") or None
+    check = "aws sts get-caller-identity" + (f" --profile {profile}" if profile else "")
+    name = type(exc).__name__
+    code = ""
+    response = getattr(exc, "response", None)
+    if isinstance(response, dict):
+        code = response.get("Error", {}).get("Code", "") or ""
+    if code == "ResourceNotFoundException":
+        return (f"Graph {graph_id} not found in {region}: check the graph id "
+                f"(--graph-id or NEPTUNE_GRAPH_ID) and the region (--region)")
+    if (name in ("NoCredentialsError", "PartialCredentialsError",
+                 "CredentialRetrievalError", "ProfileNotFound",
+                 "TokenRetrievalError", "SSOTokenLoadError")
+            or code in _CREDENTIAL_ERROR_CODES):
+        if _is_local_container(graph_id, endpoint):
+            return (f"AWS credentials are not usable ({code or name}: {exc}); "
+                    f"the local endpoint {endpoint} still needs signed "
+                    f"requests, but any values work for the local container: "
+                    f"set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY to "
+                    f"placeholder values (or use any AWS profile)")
+        return (f"AWS credentials are not usable ({code or name}: {exc}); "
+                f"nothing was checked against graph {graph_id}. Run: {check}")
+    if name in ("EndpointConnectionError", "ConnectTimeoutError",
+                "ReadTimeoutError", "ConnectionClosedError"):
+        return f"Graph endpoint not reachable for {graph_id}: {exc}"
+    return f"Graph not reachable: {exc}"
+
+
 def _check_graph(graph_id, region="us-east-1", endpoint=None):
     try:
         import boto3
@@ -3581,7 +3691,7 @@ def _check_graph(graph_id, region="us-east-1", endpoint=None):
     except SystemExit:
         raise
     except Exception as e:
-        fatal(f"Graph not reachable: {e}")
+        fatal(_graph_check_failure(graph_id, region, e, endpoint=endpoint))
     return False
 
 
@@ -4821,6 +4931,9 @@ if __name__ == "__main__":
                    help="AWS region of the graph (default: AWS_DEFAULT_REGION, else us-east-1)")
     p.add_argument("--target", default=os.getcwd(), help="Project directory (default: cwd)")
     p.add_argument("--check", action="store_true")
+    p.add_argument("--check-only", action="store_true",
+                   help="Check that the graph answers with these AWS credentials, "
+                        "then exit without writing any file (0: setup can proceed)")
     p.add_argument("--slack-bridge", action="store_true", default=None,
                    help="Install the Slack bridge hooks when this tree includes agent-bridge-for-slack/ "
                         "(auto-detected from ~/.neptune-memory/slack-bridge/.env)")
@@ -4892,6 +5005,15 @@ if __name__ == "__main__":
         if not graph_id:
             fail("Set NEPTUNE_GRAPH_ID or pass --graph-id")
             sys.exit(1)
+        # The graph check comes before anything is written (T41): a bad
+        # graph id or unusable credentials stop setup with the target and
+        # HOME untouched, instead of after the deploy and the agent configs.
+        # _check_graph exits on a failure.
+        _check_graph(graph_id, region=args.region,
+                     endpoint=os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL"))
+        if args.check_only:
+            info("Checks passed; nothing was written (--check-only)")
+            sys.exit(0)
         # Auto-detect Slack bridge: enabled if .env exists, unless --no-slack-bridge
         if args.no_slack_bridge:
             slack_bridge = False
@@ -4918,6 +5040,7 @@ if __name__ == "__main__":
         # names one (edition/deploy_overlay.py; the public export has none).
         _default_build_edition(PROJECT_DIR)
         kiro_written = install(args.target, graph_id=graph_id, region=args.region,
+                               graph_checked=True,
                                slack_bridge=slack_bridge,
                                no_supervisor=args.no_supervisor,
                                global_steering=args.global_agents,

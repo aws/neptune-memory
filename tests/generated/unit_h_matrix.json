@@ -444,6 +444,10 @@
         "min_executed": 146
       },
       {
+        "path": "test/test_setup_check_only.py",
+        "min_executed": 5
+      },
+      {
         "path": "test/test_setup_prompt_notes.py",
         "min_executed": 16
       },
