@@ -11,7 +11,9 @@ the action and dependency lockfiles, the build and test configuration
 registry and everything that reads or enforces it (``tests/``: the count
 gate, the registry library, generator and schema, the generated lane
 selections, the tool locks and installers; ``test/ci/``: the CI policy
-tests; ``test/test_all.py``), ``RESERVED_PATHS``, and the governance files
+tests; ``test/test_all.py``), ``RESERVED_PATHS``, the public-tree marker
+``.nm-public-export`` (its manifest decides what setup.py ships from an
+export), and the governance files
 (LICENSE, NOTICE, ``.license-hashes``, SECURITY.md, CODE_OF_CONDUCT.md,
 CONTRIBUTING.md and CODEOWNERS itself).
 
@@ -93,6 +95,17 @@ PROTECTED_PATHS = (
     "pytest.ini",
     "test/pytest.ini",
     "a/new/dir/pytest.ini",
+    # every other file pytest reads configuration from, at any depth (T258)
+    ".pytest.ini",
+    "test/.pytest.ini",
+    "pytest.toml",
+    "test/pytest.toml",
+    ".pytest.toml",
+    "a/new/dir/.pytest.toml",
+    "tox.ini",
+    "test/tox.ini",
+    "test/setup.cfg",
+    "integrations/kirocrew/test/pyproject.toml",
     # a module named like the trusted shard's counting plugin, at any depth
     "nm_exec_proof.py",
     "test/nm_exec_proof.py",
@@ -102,10 +115,12 @@ PROTECTED_PATHS = (
     "hooks/stop",
     "hooks/userPromptSubmit",
     "hooks/new/nested/hook.py",
-    # registry, tools lock, reserved paths
+    # registry, tools lock, reserved paths, and the public-tree marker whose
+    # manifest decides what setup.py ships
     "tests/registry.toml",
     "tests/tools.lock",
     "RESERVED_PATHS",
+    ".nm-public-export",
     # what reads and enforces the registry and its floors
     "tests/count_gate.py",
     "tests/registry_lib.py",
@@ -140,6 +155,8 @@ PROTECTED_TREE_RES = tuple(re.compile(p) for p in (
     r"^\.github/",
     r"(^|/)conftest\.py$",
     r"(^|/)pytest\.ini$",
+    r"(^|/)\.?pytest\.(ini|toml)$",
+    r"(^|/)(tox\.ini|setup\.cfg|pyproject\.toml)$",
     r"(^|/)nm_exec_proof\.py$",
     r"^hooks/",
     r"^setup\.[^/]+$",

@@ -9,26 +9,29 @@ Pure Python — no graph, no container needed.
 
 import sys
 import os
+
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from neptune_memory.validate_procedure_summary import _validate_procedure_summary, validate_and_report
 
 # ─── Test infrastructure ─────────────────────────────────────────────────
 
-passed = 0
-failed = 0
+
+# Each @test case is registered here and runs as one pytest case
+# (test_case at the end of the file), in definition order. A script run goes
+# through pytest.main, so every lane runs and counts the same cases.
+_CASES = []
+
 
 def test(name):
     def decorator(fn):
-        global passed, failed
-        try:
-            fn()
-            passed += 1
-            print(f"  ✓ {name}")
-        except AssertionError as e:
-            failed += 1
-            print(f"  ✗ {name}: {e}")
+        _CASES.append((name, fn))
     return decorator
+
+
+test.__test__ = False  # the registering decorator, not a case
 
 
 # ─── Valid summaries ─────────────────────────────────────────────────────
@@ -364,9 +367,10 @@ def _():
     assert r2['violation_count'] >= 1
 
 
-# ─── Summary ─────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("fn", [fn for _, fn in _CASES], ids=[name for name, _ in _CASES])
+def test_case(fn):
+    fn()
 
-print(f"\n{'='*50}")
-print(f"Results: {passed} passed, {failed} failed")
-if failed:
-    sys.exit(1)
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))

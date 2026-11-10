@@ -1,0 +1,412 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Hosted lane drivers: one test function per ci.yml / changelog.yml job
+(T56, T165; design 5.5 "pull_request" row).
+
+The hosted install policy (``test/ci/test_hosted_install_pinned.py``) lets a
+workflow ``run:`` step call only allowlisted programs with literal
+arguments: ``python -P -m pip`` in the hashed forms and ``python -P -m
+pytest``, no script, no expansion, no substitution. So every hosted check is
+a test function in this file, and each job runs exactly one of them by node
+id::
+
+    python -P -m pytest -q -p no:cacheprovider tests/hosted_lanes.py::test_lint
+
+``test/ci/test_workflow_policy.py`` checks that each job names one function
+that exists here, and ``test/ci/test_hosted_lanes.py`` tests the helpers.
+``tests/`` is not a test root, so test-roots never collects this file, and
+these functions are not registry entries: each is a whole job, and a skip
+would hide it, so every one fails (never skips) when its input is missing.
+
+The inputs come from what GitHub sets in every job, never from an
+expression in a ``run:`` step: ``GITHUB_EVENT_NAME`` and the event payload
+at ``GITHUB_EVENT_PATH``; the unit-h matrix group arrives as
+``NM_UNIT_H_GROUP`` (a step ``env:`` mapped from ``matrix.group``), the
+CHANGELOG job token as ``GITHUB_TOKEN``.
+
+Lanes:
+
+- ``test_lint``: the pinned tools of ``tests/tools.lock`` (installed by
+  checksum with ``tests/install_tools.py``): actionlint and ``zizmor
+  --offline`` over ``.github/workflows``, ruff for syntax errors on the whole
+  tree plus undefined names on the CI code (``RUFF_*`` below); the registry
+  schema; no gitlinks at HEAD.
+- ``test_reserved_paths``: ``.github/scripts/reserved_paths.py`` over the
+  event's range (``diff_base`` ... HEAD).
+- ``test_generated_up_to_date``: ``tests/check_generated.py`` in hosted mode.
+- ``test_unit_h_group``: every hosted file of one registry root (the
+  generated ``unit_h_matrix.json`` group), each in its own child, then the
+  per-file count gate (``tests/count_gate.py``) over that group's floors.
+- ``test_install_smoke``: the installed (not the checkout's) package starts
+  with ``NEPTUNE_GRAPH_ID=local`` and no AWS identity, and registers tools.
+- ``test_kirocrew_install_path``: the KiroCrew app's public install path test
+  (T38) in a child, held to its registry floor.
+- ``test_changelog_field``: ``.github/scripts/changelog_field.py`` on the
+  pull_request event.
+"""
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    # Repository code is imported on purpose: every lane runs after the
+    # job's installs, and running the tree's checks is what the lane is for.
+    sys.path.insert(0, str(ROOT))
+
+UNIT_H_MATRIX = ROOT / "tests" / "generated" / "unit_h_matrix.json"
+WORKFLOWS = ROOT / ".github" / "workflows"
+SCRIPTS = ROOT / ".github" / "scripts"
+KIROCREW_INSTALL_PATH = "integrations/kirocrew/test/test_public_install_path.py"
+# ruff: syntax errors and undefined names (F82) on the whole tree. F82 was
+# scoped to the CI code until the product tree's F821 findings were fixed
+# (T174, T185); it now gates every path, so a new undefined name is red here.
+RUFF_SYNTAX = ("--select", "E9,F63,F7")
+RUFF_CI = ("--select", "E9,F63,F7,F82")
+RUFF_CI_PATHS = (".",)
+# actionlint's shellcheck and pyflakes integrations run only when those tools
+# happen to be on PATH, so a local and a hosted run would differ; they are
+# off, and the hosted allowlist already bounds what a run: step may hold.
+ACTIONLINT_FLAGS = ("-shellcheck=", "-pyflakes=")
+CHILD_TIMEOUT = 1200
+_SHA = re.compile(r"[0-9a-f]{40}")
+_GROUP = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]*")
+# pytest 9's builtin subtests plugin adds "N subtests passed" (and skipped,
+# xfailed) parts to the summary. A subtest is not a case: those parts are
+# matched so the line still parses, and not counted.
+_PYTEST_SUMMARY = re.compile(
+    r"^=*\s*(?P<body>(?:\d+ (?:subtests )?(?:passed|failed|errors?|skipped|xfailed|xpassed|"
+    r"deselected|warnings?)(?:, )?)+) in [\d.]+s", re.M)
+_PYTEST_NONE = re.compile(r"^=*\s*no tests ran in [\d.]+s", re.M)
+_PYTEST_PART = re.compile(
+    r"(\d+) (subtests )?(passed|failed|errors?|skipped|xfailed|xpassed|deselected|warnings?)")
+_TMUX_HEADER = re.compile(r"^=== Running (.+) test ===\s*$")
+_TMUX_NAME = re.compile(r"[a-z0-9]+(?:[ -][a-z0-9]+)*")
+_CHECK = re.compile(r"^\s*[✓✗] ")
+# The via harnesses whose output says which script each case belongs to.
+VIA_PARSERS = {"test/test_tmux_shell.py": "tmux"}
+
+
+class LaneError(AssertionError):
+    """A lane cannot decide: an input is missing or malformed (fail closed)."""
+
+
+# --- inputs ----------------------------------------------------------------------
+
+
+def event():
+    """``(event name, payload)`` from GitHub's own job environment."""
+    name = os.environ.get("GITHUB_EVENT_NAME", "")
+    path = os.environ.get("GITHUB_EVENT_PATH", "")
+    if not name or not path:
+        raise LaneError("GITHUB_EVENT_NAME and GITHUB_EVENT_PATH must be set (a GitHub job)")
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise LaneError(f"cannot read the event payload: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise LaneError("the event payload is not an object")
+    return name, payload
+
+
+def diff_base(name, payload):
+    """The base of the range a PR-like event changes; HEAD is the head.
+
+    pull_request: the PR's base commit (HEAD is the merge commit, so
+    base...HEAD is the PR's change). merge_group: the queue entry's base.
+    push: ``before`` (a new branch has none: refused). workflow_dispatch:
+    the parent of HEAD. Any other event, or a value that is not a commit id,
+    fails closed."""
+    def sha(value, what):
+        if not (isinstance(value, str) and _SHA.fullmatch(value) and value != "0" * 40):
+            raise LaneError(f"{name}: {what} is not a commit id: {value!r}")
+        return value
+
+    if name == "pull_request":
+        pr = payload.get("pull_request") or {}
+        return sha((pr.get("base") or {}).get("sha"), "pull_request.base.sha")
+    if name == "merge_group":
+        return sha((payload.get("merge_group") or {}).get("base_sha"), "merge_group.base_sha")
+    if name == "push":
+        return sha(payload.get("before"), "before")
+    if name == "workflow_dispatch":
+        return "HEAD^"
+    raise LaneError(f"event {name!r} has no diff range")
+
+
+def git(*args):
+    proc = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise LaneError(f"git {' '.join(args)}: {proc.stderr.strip()}")
+    return proc.stdout.strip()
+
+
+def _script(name):
+    """Import one ``.github/scripts`` module by path."""
+    spec = importlib.util.spec_from_file_location(f"hosted_{name}", SCRIPTS / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# --- per-file counts -------------------------------------------------------------
+
+
+def pytest_executed(output, returncode):
+    """Executed cases (passed + failed + errors, as the count line defines)
+    from a child pytest's final summary; None when the file failed to
+    collect or the output has no summary."""
+    if returncode not in (0, 1, 5):
+        return None  # interrupted (a collection error), internal or usage error
+    found = list(_PYTEST_SUMMARY.finditer(output))
+    if not found:
+        return 0 if returncode == 5 and _PYTEST_NONE.search(output) else None
+    parts = {}
+    for n, subtests, word in _PYTEST_PART.findall(found[-1].group("body")):
+        if subtests:
+            continue
+        word = "error" if word.startswith("error") else word
+        parts[word] = parts.get(word, 0) + int(n)
+    return parts.get("passed", 0) + parts.get("failed", 0) + parts.get("error", 0)
+
+
+def tmux_sections(output):
+    """``{bin/tmux/test-<name>.sh: checks}`` from run-tests-safe.sh output:
+    each ``✓``/``✗`` line counts for the ``=== Running <name> test ===``
+    header above it (a name with a blank maps to a hyphen). Lines before the
+    first header (the isolation checks) belong to no script."""
+    counts, current = {}, None
+    for line in output.splitlines():
+        m = _TMUX_HEADER.match(line)
+        if m:
+            name = m.group(1)
+            if not _TMUX_NAME.fullmatch(name):
+                raise LaneError(f"tmux header {name!r} is not a script name")
+            current = f"bin/tmux/test-{name.replace(' ', '-')}.sh"
+            counts.setdefault(current, 0)
+        elif current and _CHECK.match(line):
+            counts[current] += 1
+    return counts
+
+
+def child_run(kind, path, root=ROOT, timeout=CHILD_TIMEOUT):
+    """``(output, returncode)`` of one child: ``pytest`` runs the file with
+    ``python -P -m pytest`` from *root*, ``script`` runs it as a script."""
+    if kind == "pytest":
+        argv = [sys.executable, "-P", "-m", "pytest", "-q", "-p", "no:cacheprovider", path]
+    elif kind == "script":
+        argv = [sys.executable, path]
+    else:
+        raise ValueError(kind)
+    try:
+        proc = subprocess.run(argv, cwd=root, capture_output=True, text=True, timeout=timeout,
+                              check=False)
+    except subprocess.TimeoutExpired as exc:
+        out = exc.stdout or ""
+        out = out.decode("utf-8", "replace") if isinstance(out, bytes) else out
+        return out + f"\ntimed out after {timeout}s\n", 124
+    return proc.stdout + proc.stderr, proc.returncode
+
+
+def entry_counts(entries, run=child_run):
+    """``(counts, failures)`` for registry *entries* of the unit-h matrix.
+
+    A pytest file runs on its own (its ``via``, when set, names the
+    trusted-lane wrapper that collects it; the file's cases are the same).
+    Any other file runs through its ``via`` harness, once per harness, and
+    its count is attributed from the harness's output by ``VIA_PARSERS``; a
+    harness with no parser gives no count. A file with no count is left out
+    of *counts*, which the count gate reads as a loss."""
+    counts, failures, via_out = {}, [], {}
+    for e in entries:
+        path = e["path"]
+        if path.endswith(".py"):
+            out, rc = run("pytest", path)
+            n = pytest_executed(out, rc)
+            if n is not None:
+                counts[path] = n
+            if rc != 0:
+                failures.append(f"{path}: exit {rc}\n{out[-3000:]}")
+            continue
+        via = e.get("via")
+        parser = VIA_PARSERS.get(via)
+        if parser is None:
+            failures.append(f"{path}: via {via!r} has no per-file attribution on unit-h")
+            continue
+        if via not in via_out:
+            out, rc = run("script", via)
+            via_out[via] = tmux_sections(out)
+            if rc != 0 or re.search(r"(?m)^\s*(?:SKIP|FAIL):", out):
+                failures.append(f"{via}: exit {rc}, SKIP:/FAIL: lines count as a failure\n"
+                                f"{out[-3000:]}")
+        if path in via_out[via]:
+            counts[path] = via_out[via][path]
+    return counts, failures
+
+
+def group_entries(group, matrix):
+    """The hosted entries of one unit-h matrix group."""
+    if not (isinstance(group, str) and _GROUP.fullmatch(group) and ".." not in group):
+        raise LaneError(f"NM_UNIT_H_GROUP {group!r} is not a group name")
+    if group not in (matrix.get("matrix") or {}).get("group", []):
+        raise LaneError(f"group {group!r} is not in {UNIT_H_MATRIX.name}")
+    return matrix["groups"][group]
+
+
+# --- install smoke ---------------------------------------------------------------
+
+# Run in a child from a scratch directory, so neither the checkout nor this
+# file is on sys.path; prints one JSON line the verdict reads.
+SMOKE_SCRIPT = r"""
+import asyncio, hashlib, json, os
+import neptune_memory
+from neptune_memory import server
+server._startup_credential_check()
+tools = asyncio.run(server.mcp.list_tools())
+print(json.dumps({"module": neptune_memory.__file__, "tools": len(tools),
+                  "instructions": len(server.mcp.instructions or ""),
+                  "instructions_sha256": hashlib.sha256(
+                      (server.mcp.instructions or "").encode()).hexdigest(),
+                  "graph_id": os.environ.get("NEPTUNE_GRAPH_ID")}))
+"""
+
+
+def smoke_env(home, environ):
+    """The child's environment: local graph mode, a scratch HOME, and no AWS
+    or Neptune endpoint setting, the way a fresh hosted runner looks."""
+    keep = {k: v for k, v in environ.items()
+            if not k.startswith(("AWS_", "NEPTUNE_", "NM_")) and k not in ("HOME",)}
+    keep.update({"HOME": str(home), "NEPTUNE_GRAPH_ID": "local"})
+    return keep
+
+
+def smoke_problems(report, root):
+    """Why the smoke report does not show a working install, or []."""
+    problems = []
+    module = report.get("module")
+    if not isinstance(module, str):
+        return ["no module path reported"]
+    if Path(module).resolve().is_relative_to(Path(root).resolve()):
+        problems.append(f"neptune_memory was imported from the checkout ({module}), "
+                        "not from the installed package")
+    if not (isinstance(report.get("tools"), int) and report["tools"] > 0):
+        problems.append(f"no MCP tools registered ({report.get('tools')!r})")
+    # The MCP instructions are package data (neptune_memory/MCP_API_GUIDE.md):
+    # an install that drops them serves no guide to its clients.
+    if not (isinstance(report.get("instructions"), int) and report["instructions"] > 0):
+        problems.append(f"no MCP instructions loaded ({report.get('instructions')!r})")
+    # Not just non-empty: the served text must be the guide this checkout
+    # packages, so a stale, truncated or substituted copy fails too.
+    guide = Path(root) / "neptune_memory" / "MCP_API_GUIDE.md"
+    expected = hashlib.sha256(guide.read_text(encoding="utf-8").encode()).hexdigest()
+    if report.get("instructions_sha256") != expected:
+        problems.append(f"MCP instructions are not {guide.relative_to(root)} "
+                        f"(sha256 {report.get('instructions_sha256')!r}, expected {expected})")
+    if report.get("graph_id") != "local":
+        problems.append(f"NEPTUNE_GRAPH_ID is {report.get('graph_id')!r}, not local")
+    return problems
+
+
+def ruff_runs(ruff):
+    """The lint lane's ruff argv lists, run from ROOT with ``ruff`` the binary."""
+    return [
+        [ruff, "check", "--isolated", *RUFF_SYNTAX,
+         "--extend-exclude", "**/fixtures/**", "."],
+        [ruff, "check", "--isolated", *RUFF_CI,
+         "--extend-exclude", "**/fixtures/**", *RUFF_CI_PATHS],
+    ]
+
+
+# --- the lanes (one per job) -------------------------------------------------------
+
+
+def test_lint():
+    from tests import install_tools, registry_lib
+
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp) / "bin"
+        assert install_tools.main(["--dest", str(dest), "actionlint", "zizmor", "ruff"]) == 0
+        workflows = sorted(str(p.relative_to(ROOT)) for p in WORKFLOWS.iterdir()
+                           if p.suffix in (".yml", ".yaml"))
+        assert workflows, "no workflow to lint"
+        runs = [
+            [str(dest / "actionlint"), *ACTIONLINT_FLAGS, *workflows],
+            [str(dest / "zizmor"), "--offline", ".github/workflows/"],
+            *ruff_runs(str(dest / "ruff")),
+        ]
+        failed = []
+        for argv in runs:
+            proc = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, check=False)
+            if proc.returncode != 0:
+                failed.append(f"{Path(argv[0]).name} exit {proc.returncode}:\n"
+                              f"{proc.stdout[-4000:]}{proc.stderr[-2000:]}")
+        assert not failed, "\n".join(failed)
+    problems = registry_lib.validate(registry_lib.load())
+    assert problems == [], problems
+    head = git("rev-parse", "HEAD")
+    assert _script("no_gitlinks").main(["--git-dir", git("rev-parse", "--absolute-git-dir"),
+                                        "--commit", head]) == 0
+
+
+def test_reserved_paths():
+    name, payload = event()
+    base = git("rev-parse", "--verify", f"{diff_base(name, payload)}^{{commit}}")
+    head = git("rev-parse", "HEAD")
+    rc = _script("reserved_paths").main(["--git-dir", git("rev-parse", "--absolute-git-dir"),
+                                         "--base", base, "--head", head])
+    assert rc == 0, f"reserved-paths exit {rc}"
+
+
+def test_generated_up_to_date():
+    from tests import check_generated
+
+    assert check_generated.main(["--mode", "hosted", "--root", str(ROOT)]) == 0
+
+
+def test_unit_h_group():
+    from tests import count_gate, registry_lib
+
+    group = os.environ.get("NM_UNIT_H_GROUP", "")
+    entries = group_entries(group, json.loads(UNIT_H_MATRIX.read_text(encoding="utf-8")))
+    counts, failures = entry_counts(entries)
+    result = count_gate.gate(registry_lib.load(), counts, files={e["path"] for e in entries})
+    for w in result.warnings:
+        print(f"count gate: {w}")
+    assert not failures, "\n\n".join(failures)
+    assert result.ok, "\n".join(result.problems)
+
+
+def test_install_smoke():
+    with tempfile.TemporaryDirectory() as tmp:
+        proc = subprocess.run([sys.executable, "-P", "-c", SMOKE_SCRIPT], cwd=tmp,
+                              env=smoke_env(tmp, os.environ), capture_output=True, text=True,
+                              timeout=300, check=False)
+    assert proc.returncode == 0, proc.stderr[-4000:]
+    report = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert smoke_problems(report, ROOT) == []
+
+
+def test_kirocrew_install_path():
+    from tests import registry_lib
+
+    floor = next(e["min_executed"] for e in registry_lib.entries(registry_lib.load())
+                 if e["path"] == KIROCREW_INSTALL_PATH)
+    out, rc = child_run("pytest", KIROCREW_INSTALL_PATH)
+    assert rc == 0, out[-4000:]
+    executed = pytest_executed(out, rc)
+    assert executed is not None and executed >= floor, (executed, floor, out[-2000:])
+
+
+def test_changelog_field():
+    name, _ = event()
+    if name != "pull_request":
+        raise LaneError(f"the CHANGELOG check reads a pull_request event, not {name!r}")
+    rc = _script("changelog_field").main(["--event", os.environ["GITHUB_EVENT_PATH"]])
+    assert rc == 0, f"changelog-field exit {rc}"

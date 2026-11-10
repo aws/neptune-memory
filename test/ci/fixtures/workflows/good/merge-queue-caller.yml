@@ -1,0 +1,11 @@
+# Synthetic good fixture: the M2 merge_group caller (T145). Its @main ref is the one unpinned call the policy admits: the nm-gh-queue trust pins job_workflow_ref to refs/heads/main.
+name: merge-queue-caller
+on:
+  merge_group:
+    types: [checks_requested]
+permissions: {}
+jobs:
+  trusted-dispatch:
+    permissions:
+      id-token: write
+    uses: aws/neptune-memory/.github/workflows/trusted-dispatch.yml@main

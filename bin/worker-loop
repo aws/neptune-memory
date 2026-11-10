@@ -24,6 +24,15 @@ decomposition is the orchestrator's responsibility.
 
 On SIGTERM: kills child, marks task blocked with outcome.
 """
+import sys
+# Run as a file (``python _files/bin/worker-loop``, how the supervisor starts
+# the loop), Python puts the script's own directory first on sys.path. For an
+# installed package's copy that is _files/bin/, outside the hashed package:
+# drop it before any other import (T42 A6). sys is built in, so it cannot be
+# shadowed from there.
+if sys.path and sys.path[0].replace("\\", "/").rstrip("/").endswith(
+        "/neptune_memory/_files/bin"):
+    del sys.path[0]
 import argparse
 import dataclasses
 import enum
@@ -43,7 +52,13 @@ from pathlib import Path
 # Set agent name BEFORE importing server (controls provenance attribution)
 os.environ.setdefault("NEPTUNE_MEMORY_AGENT_NAME", "worker")
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# An installed package's copy of bin/ (neptune_memory/_files/bin/, setup.py)
+# imports the installed package: its _files/ and _files/bin/ never go on
+# sys.path, so nothing outside the hashed package is imported (T42 A6).
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if not (os.path.basename(_ROOT) == "_files"
+        and os.path.isfile(os.path.join(os.path.dirname(_ROOT), "__init__.py"))):
+    sys.path.insert(0, _ROOT)
 
 # Refuse to start on a malformed graph id (F7): a cron line once delivered
 # NEPTUNE_GRAPH_ID='g-... NEPTUNE_MEMORY_AWS_PROFILE=neptune-memory ' and every

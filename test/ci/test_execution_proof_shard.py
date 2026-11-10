@@ -303,9 +303,9 @@ def test_skip_printed_on_stderr_is_checked_too(run_fixture, tmp_path, monkeypatc
 # is the KLD happy-path and ESC-cancel cases. The executed count on a lane that
 # provides the preconditions is T01's per-lane check, not this one.
 #
-# Two of the 6 Fargate-silent files (5 cases each) are internal-edition files that
+# Three of the 6 Fargate-silent files (5 cases each) are internal-edition files that
 # moved out of test/; their static count is checked with the internal
-# inventory, so the public tree's share is 29 - 10.
+# inventory, so the public tree's share is 29 - 15.
 #
 # test_slack_bridge_kiro_integration.py (5 cases) stays in test/ but is
 # governed by open decision OD-9, so whether it is exported follows the
@@ -317,7 +317,6 @@ HOLE_FILE_CASES = {
     "test_episode_index_normalize.py": 5,
     "test_setup_retired_roles.py": 4,
     "test_setup_tool_grants.py": 5,
-    "test_tla_view_sink.py": 5,
     "test_120_web.py": 42,
     "test_kiro_live_dispatch.py": 2,
 }
@@ -344,7 +343,7 @@ def test_hole_files_collect_static_count():
     paths = [ROOT / "test" / n for n in HOLE_FILE_CASES]
     counts = _collected_per_file(paths)
     assert {n: counts.get(n, 0) for n in HOLE_FILE_CASES} == HOLE_FILE_CASES
-    assert sum(HOLE_FILE_CASES.values()) == (29 - 10) + (47 - 5) + 2
+    assert sum(HOLE_FILE_CASES.values()) == (29 - 15) + (47 - 5) + 2
 
 
 def test_hole_file_list_names_no_open_decision_file():

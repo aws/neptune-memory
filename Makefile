@@ -62,7 +62,7 @@ install: $(VENV)/.installed
 $(VENV)/.installed: pyproject.toml
 	python3 -m venv $(VENV)
 	$(PIP) install -q --upgrade pip
-	$(PIP) install -q -e ".[web,episode-index,dev,ontology]"
+	$(PIP) install -q -e ".[web,dev,ontology]"
 	@touch $@
 
 container:

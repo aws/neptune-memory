@@ -19,18 +19,22 @@ import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-_counts = {"pass": 0, "fail": 0}
+import pytest
+
+
+# Each @test case is registered here and runs as one pytest case
+# (test_case at the end of the file), in definition order. A script run goes
+# through pytest.main, so every lane runs and counts the same cases.
+_CASES = []
+
 
 def test(name):
     def decorator(fn):
-        try:
-            fn()
-            print(f"  ✓ {name}")
-            _counts["pass"] += 1
-        except Exception as e:
-            print(f"  ✗ {name}: {e}")
-            _counts["fail"] += 1
+        _CASES.append((name, fn))
     return decorator
+
+
+test.__test__ = False  # the registering decorator, not a case
 
 
 # ---------------------------------------------------------------------------
@@ -531,8 +535,10 @@ def _():
         f"swap-back should receive parked=True, got: {swap_calls[0]}"
 
 
-# ===========================================================================
-# Results
-# ===========================================================================
-print(f"\nResults: {_counts['pass']} passed, {_counts['fail']} failed")
-sys.exit(1 if _counts["fail"] > 0 else 0)
+@pytest.mark.parametrize("fn", [fn for _, fn in _CASES], ids=[name for name, _ in _CASES])
+def test_case(fn):
+    fn()
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))

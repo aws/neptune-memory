@@ -1,0 +1,22 @@
+# Synthetic good fixture: the M2 queue step shape (T145): workflow_call only, environment nm-queue, AWS CLI limited to the two queue calls.
+name: queue-dispatch
+on:
+  workflow_call:
+permissions: {}
+defaults:
+  run:
+    shell: bash
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    environment: nm-queue
+    permissions:
+      id-token: write
+    steps:
+      - env:
+          ROLE: ${{ secrets.EXAMPLE_ROLE }}
+        run: |
+          umask 022
+          token=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
+          creds=$(aws sts assume-role-with-web-identity --role-arn "$ROLE" --role-session-name s --web-identity-token "$token" --duration-seconds 900 --query Credentials --output text)
+          AWS_ACCESS_KEY_ID=a AWS_SECRET_ACCESS_KEY=b AWS_SESSION_TOKEN=c aws lambda invoke --function-name example-fn:queue out.json

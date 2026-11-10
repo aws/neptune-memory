@@ -67,7 +67,8 @@ from tests import registry_gen, registry_lib  # noqa: E402
 PROMOTION = {
     "test/test_credential_isolation.py": {
         "why": "sim exported a dummy AWS_ACCESS_KEY_ID; expected H with no AWS env",
-        "output": "checks", "timeout": 300, "heavy": False,
+        # A script run goes through pytest.main since T190.
+        "output": "pytest", "timeout": 300, "heavy": False,
     },
     "test/test_kirocrew_suite.py": {
         "why": "needs a public kirodotdev/KiroCrew checkout",

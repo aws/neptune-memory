@@ -118,6 +118,20 @@ def test_shard_scope_checks_only_that_shards_files():
     assert not _gate(reg, {"test/test_a.py": 2}, shard="nm-shard-1").ok
 
 
+def test_files_scope_checks_only_those_files():
+    """unit-h (T56) checks one registry root's hosted files per matrix job."""
+    reg = _doc(_entry("test/test_a.py", 3), _entry("test/test_b.py", 2))
+    assert _gate(reg, {"test/test_a.py": 3}, files={"test/test_a.py"}).ok
+    assert not _gate(reg, {"test/test_a.py": 2}, files={"test/test_a.py"}).ok
+    # A listed file with no count is still a loss, and a count for a file
+    # outside the scope but in the registry is not a problem.
+    assert not _gate(reg, {}, files={"test/test_a.py"}).ok
+    assert _gate(reg, {"test/test_a.py": 3, "test/test_b.py": 0}, files={"test/test_a.py"}).ok
+    # Combined with a shard, both must hold.
+    reg = _doc(_entry("test/test_a.py", 3, shard="nm-shard-1"), _entry("test/test_b.py", 2, shard="nm-shard-1"))
+    assert _gate(reg, {"test/test_a.py": 3}, shard="nm-shard-1", files={"test/test_a.py"}).ok
+
+
 def test_negative_or_non_integer_counts_are_rejected():
     reg = _doc(_entry("test/test_a.py", 3))
     for bad in (-1, 3.5, "3", True):

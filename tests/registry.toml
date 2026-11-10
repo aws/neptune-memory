@@ -7,7 +7,9 @@
 # baseline = "new". Raising a floor is a reviewed change; lowering one needs a
 # new floor_reason. A registered file leaves only with a [[removed]] record
 # (path, reason) added in the same change; a rename is a removal plus a new
-# registration. A file no lane runs yet says why in unscheduled.
+# registration. A file that no trusted shard runs and that is outside every
+# hosted root says why in unscheduled (a lane may still run it, such as the
+# hosted unit-h job for a file that needs the internet).
 # Schema: tests/registry.schema.json. Checks: tests/registry_lib.py.
 
 schema_version = 1
@@ -365,7 +367,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 113
+min_executed = 114
 floor_reason = "60 internal sign-in, install-tool, build-tool and provider cases moved to the internal edition (19 R19b, 41 E3 host_tooling)"
 baseline = "static"
 
@@ -830,7 +832,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 44
+min_executed = 45
 baseline = "new"
 
 [[file]]
@@ -922,7 +924,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 12
+min_executed = 33
 baseline = "new"
 
 [[file]]
@@ -974,7 +976,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 84
+min_executed = 259
 baseline = "new"
 
 [[file]]
@@ -1577,7 +1579,8 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 24
+min_executed = 22
+floor_reason = "2 bridge-lib install cases moved to test/test_slack_bridge_lib_install.py (agent-bridge-for-slack is governed by OD-9)"
 baseline = "fargate"
 
 [[file]]
@@ -2419,7 +2422,8 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 2
+min_executed = 1
+floor_reason = "1 committed-model case moved to the internal edition (features/tlaplus and features/TOOLTRAP are not exported)"
 baseline = "fargate"
 
 [[file]]
@@ -2514,6 +2518,32 @@ needs_kirocrew = false
 needs_neptune = true
 min_executed = 40
 baseline = "fargate"
+
+[[file]]
+path = "test/test_packaging_entry_points.py"
+lane = "H"
+unscheduled = "No trusted shard: it installs a wheel and its dependencies from pypi.org into a fresh venv, and trusted-lane tasks have no internet. The hosted unit-h job runs it."
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 23
+baseline = "new"
+
+[[file]]
+path = "test/test_public_core_no_internal.py"
+lane = "H"
+unscheduled = "No trusted shard: it installs an export tree and its dependencies from pypi.org into fresh venvs, and trusted-lane tasks have no internet. The hosted unit-h job runs it."
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 5
+baseline = "new"
 
 [[file]]
 path = "test/test_placeholder.py"
@@ -2764,6 +2794,19 @@ needs_kirocrew = true
 needs_neptune = true
 min_executed = 150
 baseline = "fargate"
+
+[[file]]
+path = "test/test_readme_fresh_install.py"
+lane = "H"
+unscheduled = "No trusted shard: it runs the README install steps, which pip install the package and its dependencies from pypi.org into a fresh venv, and trusted-lane tasks have no internet. The hosted unit-h job runs it."
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 6
+baseline = "new"
 
 [[file]]
 path = "test/test_ring_bell.py"
@@ -3151,19 +3194,6 @@ min_executed = 11
 baseline = "fargate"
 
 [[file]]
-path = "test/test_starter_kit_summaries.py"
-lane = "H"
-shard = "nm-shard-8b"
-harness = "none"
-kiro_auth = false
-supervisor = false
-needs_claude = false
-needs_kirocrew = true
-needs_neptune = true
-min_executed = 9
-baseline = "fargate"
-
-[[file]]
 path = "test/test_steering.py"
 lane = "H"
 shard = "nm-shard-8b"
@@ -3193,7 +3223,7 @@ baseline = "fargate"
 
 [[file]]
 path = "test/test_steering_hook_subprocess.py"
-lane = "H"
+lane = "T"
 shard = "nm-shard-4"
 harness = "none"
 kiro_auth = false
@@ -3201,6 +3231,8 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
 min_executed = 25
 baseline = "fargate"
 
@@ -3419,7 +3451,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 34
+min_executed = 56
 baseline = "fargate"
 
 [[file]]
@@ -3463,19 +3495,6 @@ needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
 min_executed = 1
-baseline = "fargate"
-
-[[file]]
-path = "test/test_tla_view_sink.py"
-lane = "H"
-shard = "nm-shard-8d"
-harness = "none"
-kiro_auth = false
-supervisor = false
-needs_claude = false
-needs_kirocrew = false
-needs_neptune = true
-min_executed = 5
 baseline = "fargate"
 
 [[file]]
@@ -3938,7 +3957,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 14
+min_executed = 16
 baseline = "new"
 
 [[file]]
@@ -3977,7 +3996,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 1029
+min_executed = 1093
 baseline = "new"
 
 [[file]]
@@ -4068,7 +4087,21 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 20
+min_executed = 19
+floor_reason = "1 nm-suite.json case moved to the internal edition (ci/fargate/nm-suite.json is not exported)"
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_docs_commands.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 7
 baseline = "new"
 
 [[file]]
@@ -4098,6 +4131,31 @@ min_executed = 66
 baseline = "new"
 
 [[file]]
+path = "test/ci/test_hosted_lanes.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 40
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_public_index_only.py"
+lane = "H"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 3
+baseline = "new"
+
+[[file]]
 path = "test/ci/test_public_lint.py"
 lane = "H"
 shard = "nm-shard-14"
@@ -4124,6 +4182,32 @@ min_executed = 29
 baseline = "new"
 
 [[file]]
+path = "test/ci/test_ruleset_never_public.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 66
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_key_scoping.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 77
+baseline = "new"
+
+[[file]]
 path = "test/ci/test_hosted_scripts.py"
 lane = "H"
 shard = "nm-shard-14"
@@ -4133,5 +4217,15 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 134
+min_executed = 158
 baseline = "new"
+
+# Removed files: a registered file that left this registry, with the reason.
+
+[[removed]]
+path = "test/test_starter_kit_summaries.py"
+reason = "moved to the internal edition (needs content the public export does not ship)"
+
+[[removed]]
+path = "test/test_tla_view_sink.py"
+reason = "moved to the internal edition (needs content the public export does not ship)"

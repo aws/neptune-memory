@@ -1,0 +1,193 @@
+# Hosted pull_request lane (T56; design 5.5, R10a): lint, reserved-paths,
+# generated-up-to-date, unit-h (the generated matrix, with the per-file count
+# check), install smoke and the KiroCrew app install-path test. public-lint
+# and test-roots keep their own workflow files: ruleset 26510117 requires
+# those two check names, so each stays produced by exactly one job
+# (test/ci/test_workflow_policy.py). The CHANGELOG check is changelog.yml,
+# which also runs when the PR body or labels change.
+#
+# Every job runs one test function of tests/hosted_lanes.py by node id: the
+# hosted install policy (test/ci/test_hosted_install_pinned.py) allows only
+# `python -P -m pip` in the hashed forms and `python -P -m pytest` with
+# literal arguments in a run: step. No job sees a secret or an OIDC token,
+# and none names an environment.
+name: ci
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions: {}
+# Plain bash (bash --noprofile --norc -eo pipefail {0}): the only shell the
+# hosted allowlist accepts. Each run step starts with umask 022 instead.
+defaults:
+  run:
+    shell: bash
+jobs:
+  lint:
+    # actionlint and zizmor over .github/workflows, ruff, the registry schema
+    # and no gitlinks. The tools come from tests/tools.lock by checksum.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          umask 022
+          python -P -m pip install --require-hashes --no-deps --only-binary :all: -r tests/hosted-dev.lock
+      - name: Lint
+        timeout-minutes: 10
+        run: |
+          umask 022
+          python -P -m pytest -q -p no:cacheprovider tests/hosted_lanes.py::test_lint
+
+  reserved-paths:
+    # Paths the PR adds, read against RESERVED_PATHS at the base commit, so
+    # the checkout needs the base: full history.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          umask 022
+          python -P -m pip install --require-hashes --no-deps --only-binary :all: -r tests/hosted-dev.lock
+      - name: Reserved paths
+        timeout-minutes: 5
+        run: |
+          umask 022
+          python -P -m pytest -q -p no:cacheprovider tests/hosted_lanes.py::test_reserved_paths
+
+  generated-up-to-date:
+    # tests/check_generated.py in hosted mode: the unit-h matrix and the
+    # trusted shard lists equal what tests/registry.toml generates.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          umask 022
+          python -P -m pip install --require-hashes --no-deps --only-binary :all: -r tests/hosted-dev.lock
+      - name: Generated outputs are current
+        timeout-minutes: 5
+        run: |
+          umask 022
+          python -P -m pytest -q -p no:cacheprovider tests/hosted_lanes.py::test_generated_up_to_date
+
+  unit-h:
+    # One job per public root with hosted files: the matrix is
+    # tests/generated/unit_h_matrix.json's, copied verbatim and checked by
+    # test_unit_h_matrix_equals_generated_matrix. runs-on and python-version
+    # are literals equal to the matrix's only os and python values (the
+    # allowlist takes literal runner labels and inputs). Each file runs in
+    # its own child, then the per-file count gate checks the group's floors.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python: ["3.12"]
+        group: [bin/tmux, integrations/kirocrew/test, test, test/ci, test/edition_contract]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Install
+        # The same hashed install as test-roots.yml, then the project itself
+        # with nothing resolved or fetched.
+        run: |
+          umask 022
+          python -P -m pip install --require-hashes --no-deps --only-binary :all: -r tests/hosted-dev.lock
+          python -P -m pip install --no-deps --no-build-isolation -e .
+      - name: Run the group with the per-file count check
+        timeout-minutes: 110
+        env:
+          NM_UNIT_H_GROUP: ${{ matrix.group }}
+        run: |
+          umask 022
+          python -P -m pytest -q -p no:cacheprovider tests/hosted_lanes.py::test_unit_h_group
+
+  install-smoke:
+    # A non-editable install of the project; the installed package (not the
+    # checkout) starts with NEPTUNE_GRAPH_ID=local and no AWS identity.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          umask 022
+          python -P -m pip install --require-hashes --no-deps --only-binary :all: -r tests/hosted-dev.lock
+          python -P -m pip install --no-deps --no-build-isolation .
+      - name: Smoke
+        timeout-minutes: 10
+        run: |
+          umask 022
+          python -P -m pytest -q -p no:cacheprovider tests/hosted_lanes.py::test_install_smoke
+
+  kirocrew-install-path:
+    # The KiroCrew app's public install path (T38) in a throwaway home, held
+    # to its registry floor.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          umask 022
+          python -P -m pip install --require-hashes --no-deps --only-binary :all: -r tests/hosted-dev.lock
+          python -P -m pip install --no-deps --no-build-isolation -e .
+      - name: KiroCrew app install path
+        timeout-minutes: 25
+        run: |
+          umask 022
+          python -P -m pytest -q -p no:cacheprovider tests/hosted_lanes.py::test_kirocrew_install_path

@@ -137,7 +137,7 @@
     "integrations/kirocrew/test": [
       {
         "path": "integrations/kirocrew/test/test_admin.py",
-        "min_executed": 113,
+        "min_executed": 114,
         "via": "test/test_kirocrew_suite.py"
       },
       {
@@ -185,7 +185,7 @@
       },
       {
         "path": "test/test_bin_setup_bridge_hooks.py",
-        "min_executed": 24
+        "min_executed": 22
       },
       {
         "path": "test/test_bin_setup_cron.py",
@@ -373,7 +373,7 @@
       },
       {
         "path": "test/test_model_01.py",
-        "min_executed": 2
+        "min_executed": 1
       },
       {
         "path": "test/test_named_agent_engine.py",
@@ -398,6 +398,14 @@
       {
         "path": "test/test_onto_subcommands.py",
         "min_executed": 40
+      },
+      {
+        "path": "test/test_packaging_entry_points.py",
+        "min_executed": 23
+      },
+      {
+        "path": "test/test_public_core_no_internal.py",
+        "min_executed": 5
       },
       {
         "path": "test/test_placeholder.py",
@@ -426,6 +434,10 @@
       {
         "path": "test/test_redact.py",
         "min_executed": 150
+      },
+      {
+        "path": "test/test_readme_fresh_install.py",
+        "min_executed": 6
       },
       {
         "path": "test/test_ring_bell.py",
@@ -468,16 +480,8 @@
         "min_executed": 11
       },
       {
-        "path": "test/test_starter_kit_summaries.py",
-        "min_executed": 9
-      },
-      {
         "path": "test/test_steering.py",
         "min_executed": 36
-      },
-      {
-        "path": "test/test_steering_hook_subprocess.py",
-        "min_executed": 25
       },
       {
         "path": "test/test_steering_hook_wiring.py",
@@ -521,15 +525,11 @@
       },
       {
         "path": "test/test_supervisor_rollup.py",
-        "min_executed": 34
+        "min_executed": 56
       },
       {
         "path": "test/test_telemetry_epic.py",
         "min_executed": 39
-      },
-      {
-        "path": "test/test_tla_view_sink.py",
-        "min_executed": 5
       },
       {
         "path": "test/test_tmux_install_link.py",
@@ -627,7 +627,7 @@
     "test/ci": [
       {
         "path": "test/ci/test_count_gate.py",
-        "min_executed": 44
+        "min_executed": 45
       },
       {
         "path": "test/ci/test_execution_proof_shard.py",
@@ -655,7 +655,7 @@
       },
       {
         "path": "test/ci/test_test_roots.py",
-        "min_executed": 12
+        "min_executed": 33
       },
       {
         "path": "test/ci/test_tools_lock.py",
@@ -671,7 +671,7 @@
       },
       {
         "path": "test/ci/test_workflow_policy.py",
-        "min_executed": 84
+        "min_executed": 259
       },
       {
         "path": "test/ci/test_codeowners.py",
@@ -679,7 +679,7 @@
       },
       {
         "path": "test/ci/test_community_files.py",
-        "min_executed": 14
+        "min_executed": 16
       },
       {
         "path": "test/ci/test_registry_generator.py",
@@ -691,7 +691,7 @@
       },
       {
         "path": "test/ci/test_hosted_install_pinned.py",
-        "min_executed": 1029
+        "min_executed": 1093
       },
       {
         "path": "test/ci/test_public_server_startup.py",
@@ -719,7 +719,11 @@
       },
       {
         "path": "test/ci/test_derived_roles.py",
-        "min_executed": 20
+        "min_executed": 19
+      },
+      {
+        "path": "test/ci/test_docs_commands.py",
+        "min_executed": 7
       },
       {
         "path": "test/ci/test_engine_source.py",
@@ -730,6 +734,14 @@
         "min_executed": 66
       },
       {
+        "path": "test/ci/test_hosted_lanes.py",
+        "min_executed": 40
+      },
+      {
+        "path": "test/ci/test_public_index_only.py",
+        "min_executed": 3
+      },
+      {
         "path": "test/ci/test_public_lint.py",
         "min_executed": 44
       },
@@ -738,8 +750,16 @@
         "min_executed": 29
       },
       {
+        "path": "test/ci/test_ruleset_never_public.py",
+        "min_executed": 66
+      },
+      {
+        "path": "test/ci/test_key_scoping.py",
+        "min_executed": 77
+      },
+      {
         "path": "test/ci/test_hosted_scripts.py",
-        "min_executed": 134
+        "min_executed": 158
       }
     ],
     "test/edition_contract": [

@@ -59,9 +59,15 @@ from neptune_memory.graph import (  # noqa: F401
 logger = logging.getLogger(__name__)
 
 def _load_instructions():
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "resources", "MCP_API_GUIDE.md")
-    with open(path) as f:
-        return f.read()
+    """The MCP instructions: neptune_memory/MCP_API_GUIDE.md.
+
+    The guide is package data (pyproject.toml [tool.setuptools.package-data]),
+    so a wheel or non-editable install carries it. It is read through
+    importlib.resources rather than a path beside the checkout, which an
+    installed package does not have.
+    """
+    from importlib.resources import files
+    return files("neptune_memory").joinpath("MCP_API_GUIDE.md").read_text(encoding="utf-8")
 
 mcp = FastMCP("neptune-memory", instructions=_load_instructions())
 
@@ -320,21 +326,17 @@ def _audited(fn):
 
 # Cached server version — resolved once at import, included in every EMF record.
 # Call-site line numbers are meaningless without knowing the code version.
-_SERVER_VERSION = "unknown"
-try:
-    _pyproject = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pyproject.toml")
-    try:
-        import tomllib as _tomllib
-    except ModuleNotFoundError:
-        import tomli as _tomllib
-    with open(_pyproject, "rb") as _f:
-        _SERVER_VERSION = _tomllib.load(_f)["project"]["version"]
-except Exception:
-    try:
-        from importlib.metadata import version as _pkg_version
-        _SERVER_VERSION = _pkg_version("neptune-memory")
-    except Exception:
-        pass
+# _identity.package_version reads pyproject.toml only when it names this
+# project, else the installed metadata (shared with telemetry.py).
+from neptune_memory._identity import package_version as _package_version
+_SERVER_VERSION = _package_version()
+# MCP initialize sends the low-level server's version as serverInfo.version.
+# FastMCP takes no version argument and leaves it None (checked 1.3.0 and
+# 1.30.0), so the initialize reply would carry the mcp library's own version
+# instead. lowlevel Server.version exists from mcp 1.2.0, and its
+# create_initialization_options falls back to the mcp version when unset;
+# recheck both on an mcp bump.
+mcp._mcp_server.version = _SERVER_VERSION
 
 # Map tool names → entity type for content property enrichment.
 # Includes all tools that operate on a single well-known entity type
@@ -733,7 +735,9 @@ def _code_identity() -> dict:
 def ServerVersion() -> str:
     """Return the NeptuneMemory MCP server version and code identity.
 
-    Reports the installed package version (from pyproject.toml at install time).
+    Reports the package version: from pyproject.toml when it sits beside the
+    package and names neptune-memory (a checkout or export), else from the
+    installed distribution metadata (a wheel install).
     Use to verify server compatibility before relying on specific features.
     No arguments, no graph interaction, no side effects.
 
@@ -747,22 +751,9 @@ def ServerVersion() -> str:
     when missing). Computed once per process, so it describes the code
     loaded at start.
     """
-    # Prefer pyproject.toml (always current in source tree and deployed copies)
-    _pyproject = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pyproject.toml")
-    try:
-        try:
-            import tomllib
-        except ModuleNotFoundError:
-            import tomli as tomllib  # Python 3.10 fallback
-        with open(_pyproject, "rb") as f:
-            v = tomllib.load(f)["project"]["version"]
-    except (FileNotFoundError, KeyError, Exception):
-        # Deployed without pyproject.toml — use installed metadata
-        from importlib.metadata import version as _pkg_version, PackageNotFoundError
-        try:
-            v = _pkg_version("neptune-memory")
-        except PackageNotFoundError:
-            v = "unknown"
+    # Prefer pyproject.toml (always current in source tree and deployed
+    # copies) when it names this project; else the installed metadata.
+    v = _package_version()
     return json.dumps({"server": "neptune-memory", "version": v,
                        "identity": _code_identity()})
 

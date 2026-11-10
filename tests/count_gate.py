@@ -82,14 +82,16 @@ def _valid_count(n):
     return isinstance(n, int) and not isinstance(n, bool) and n >= 0
 
 
-def gate(registry, counts, *, base=None, today=None, shard=None):
+def gate(registry, counts, *, base=None, today=None, shard=None, files=None):
     """Check one run's executed ``counts`` against ``registry``.
 
     ``counts`` maps path -> executed count (None: failed to collect).
     ``base`` is the base revision's registry for the change rules (None skips
     them). ``today`` decides quarantine expiry (default: today, UTC).
-    ``shard`` restricts the floors checked to that shard's files; the
-    quarantine caps are always registry-wide.
+    ``shard`` restricts the floors checked to that shard's files, and
+    ``files`` (a set of paths) to those files, as the hosted unit-h job does
+    for one registry root (T56); a file in scope with no count is still a
+    loss. The quarantine caps are always registry-wide.
     """
     today = today or datetime.datetime.now(datetime.timezone.utc).date()
     problems = list(registry_lib.validate(registry, today=today))
@@ -97,6 +99,7 @@ def gate(registry, counts, *, base=None, today=None, shard=None):
         return GateResult(problems, [], {})
     problems += registry_lib.history_problems(base, registry)
     warnings, ratchet = new_disposition_warnings(base, registry), {}
+    scope = None if files is None else set(files)
     files = registry_lib.entries(registry)
     listed = {e["path"] for e in files}
 
@@ -106,6 +109,8 @@ def gate(registry, counts, *, base=None, today=None, shard=None):
     for e in files:
         path, floor = e["path"], e["min_executed"]
         if shard is not None and e.get("shard") != shard:
+            continue
+        if scope is not None and path not in scope:
             continue
         if "disposition" in e:
             continue

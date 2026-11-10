@@ -15,7 +15,11 @@ each trusted shard's task role from them and writes it as ``task_role`` in
 KiroCrew HEAD is never installed in an ``nm-ci-kiro`` task (design 5.6), so a
 ``needs_kirocrew`` shard must never derive ``nm-ci-kiro``; today the only such
 shard is ``nm-shard-8b``. The Fargate ``nm-suite.json`` is not changed: the
-role is a trusted-lane column only.
+role is a trusted-lane column only. That check reads ``ci/fargate/nm-suite.json``,
+which the public export does not ship, so it lives in the internal edition,
+edition/test/test_derived_roles_fargate.py (registry ``split_from``). Keeping
+it out of this file gives it the same case count in the internal tree and in
+the export, so its registry floor holds in both.
 """
 import json
 import sys
@@ -131,15 +135,6 @@ def test_no_needs_kirocrew_shard_maps_to_nm_ci_kiro():
         if e.get("shard") and e["needs_kirocrew"]:
             assert registry_gen.task_role({f: e[f] for f in registry_gen.SHARD_FLAGS}) \
                 != "nm-ci-kiro", e["path"]
-
-
-def test_fargate_suite_has_no_role_column():
-    # The role is a trusted-lane column; nm-suite.json stays byte-identical.
-    path = ROOT / registry_gen.SUITE
-    if not path.is_file():
-        pytest.skip("nm-suite.json exists only in the internal tree")
-    suite = json.loads(path.read_text("utf-8"))
-    assert all("task_role" not in s for s in suite["shards"])
 
 
 if __name__ == "__main__":

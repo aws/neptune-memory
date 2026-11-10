@@ -199,7 +199,9 @@ def test_edition_is_build_constant_not_env_at_runtime(monkeypatch, tmp_path):
 # from sys.executable (--no-build-isolation keeps them offline).
 # ---------------------------------------------------------------------------
 
-_BUILD_FILES = ("setup.py", "pyproject.toml", "setup.cfg")
+#: RESERVED_PATHS: every public tree ships it, and setup.py refuses a
+#: marked tree without it.
+_BUILD_FILES = ("setup.py", "pyproject.toml", "setup.cfg", "RESERVED_PATHS")
 _SRC_EDITION = os.path.join(ROOT, "neptune_memory", "edition.py")
 
 
@@ -209,10 +211,31 @@ def _copy_tree(dest):
 
     dest.mkdir()
     for name in _BUILD_FILES:
+        (dest / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(os.path.join(ROOT, name), dest / name)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "_nm_setup_marker", os.path.join(ROOT, "setup.py"))
+    nm_setup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(nm_setup)
+    # A public tree holds nothing RESERVED_PATHS reserves (kiroom.py in the
+    # internal tree), and setup.py's public path refuses it.
+    with open(os.path.join(ROOT, "RESERVED_PATHS"), encoding="utf-8") as f:
+        globs = nm_setup.parse_reserved(f.read())
+    skip = shutil.ignore_patterns("__pycache__", "*.pyc")
+
+    def ignore(d, names):
+        rel = os.path.relpath(d, ROOT).replace(os.sep, "/")
+        return set(skip(d, names)) | {
+            n for n in names if nm_setup.reserved_matching(f"{rel}/{n}", globs)}
     shutil.copytree(
-        os.path.join(ROOT, "neptune_memory"), dest / "neptune_memory",
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        os.path.join(ROOT, "neptune_memory"), dest / "neptune_memory", ignore=ignore)
+    # The copy is a public tree (no edition/, no ci/); setup.py builds one
+    # only when it carries the marker a public export has.
+    # Its manifest lists every file the copy holds (setup.write_public_marker).
+    nm_setup.write_public_marker(str(dest), [
+        p.relative_to(dest).as_posix() for p in dest.rglob("*")
+        if p.is_file() and not p.is_symlink()])
     return dest
 
 
@@ -516,6 +539,8 @@ def _boom():
     ({"host_tooling": {"providers": [], "default_provider": "x"}},
      "default_provider"),
     ({"host_tooling": {"checkout_layouts": ["/abs"]}}, "checkout_layouts"),
+    ({"host_tooling": {"credential_helper": "/abs"}}, "credential_helper"),
+    ({"host_tooling": {"credential_helper": ["bin/x"]}}, "credential_helper"),
     ({"agent_instructions": {"create-graph#credentials": "x" * 4097}},
      "4096 bytes"),
     ({"agent_instructions": {"create-graph": "no section"}}, "<doc>#<section>"),

@@ -193,25 +193,11 @@ _USER = os.environ.get(
 ) or "unknown"
 
 # Server version — cached at module load (same pattern as server.py)
-_SERVICE_VERSION = "unknown"
-try:
-    if sys.version_info >= (3, 11):
-        import tomllib as _tomllib
-    else:
-        try:
-            import tomllib as _tomllib  # type: ignore[import]
-        except ImportError:
-            import tomli as _tomllib  # type: ignore[import]
-    _pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"
-    if _pyproject.exists():
-        with open(_pyproject, "rb") as _f:
-            _SERVICE_VERSION = _tomllib.load(_f)["project"]["version"]
-except Exception:
-    try:
-        from importlib.metadata import version as _pkg_version
-        _SERVICE_VERSION = _pkg_version("neptune-memory")
-    except Exception:
-        pass
+# An installed package (wheel, non-editable) has no pyproject.toml of its
+# own beside it, so the installed metadata answers; a pyproject.toml of
+# another project there is ignored. The reader is shared with server.py.
+from neptune_memory._identity import package_version as _package_version
+_SERVICE_VERSION = _package_version()
 
 # ── Reserved keys (module-level frozenset) ───────────────────────────────
 #

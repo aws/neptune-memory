@@ -566,6 +566,28 @@ def test_empty_changelog_field_fails_unless_no_changelog_label(field, tmp_path, 
     "CHANGELOG: None, docs only\n",
     "CHANGELOG: n/a\n",
     "CHANGELOG: -\n",
+    # A placeholder word followed by a separator is still a placeholder
+    # (T166 keeps these rejected while it accepts real lines below).
+    "CHANGELOG: N/A: docs only\n",
+    "CHANGELOG: none (docs)\n",
+    "CHANGELOG: NA.\n",
+    "CHANGELOG: None - docs only\n",
+    "CHANGELOG: n/a; tests only\n",
+    "CHANGELOG: None\u2014docs only\n",
+    # Wave 7 review L2: any other non-word continuation is a placeholder too.
+    # Pre-T166 these were rejected; T166's first regex let them through.
+    "CHANGELOG: none!\n",
+    "CHANGELOG: N/A?\n",
+    "CHANGELOG: n/a!\n",
+    "CHANGELOG: None-\n",
+    "CHANGELOG: none\u2026\n",
+    "CHANGELOG: none...\n",
+    "CHANGELOG: NA!!\n",
+    "CHANGELOG: None?!\n",
+    "CHANGELOG: n/a*\n",
+    "CHANGELOG: none -docs\n",
+    "CHANGELOG: None--\n",
+    "CHANGELOG: n/a/\n",
     "<!-- CHANGELOG: hidden in a comment -->\n",
     "CHANGELOG: one\nCHANGELOG: two\n",
     "CHANGELOG: " + "x" * 400 + "\n",
@@ -583,6 +605,14 @@ def test_unfilled_or_ambiguous_field_fails(field, tmp_path, capsys, body):
     ("CHANGELOG: Add Y\r\n\r\n", "Add Y"),
     ("CHANGELOG: - Fix X\n", "Fix X"),
     ("CHANGELOG:\n* Nonexistent scope no longer crashes\n", "Nonexistent scope no longer crashes"),
+    # T166: real lines that start with a placeholder word are not placeholders.
+    ("CHANGELOG: None of the APIs changed; fix ordering\n", "None of the APIs changed; fix ordering"),
+    ("CHANGELOG: NA-compatible build\n", "NA-compatible build"),
+    ("CHANGELOG: Nonexistent scope no longer crashes\n", "Nonexistent scope no longer crashes"),
+    # Wave 7 review L2 keeps T166's real lines accepted.
+    ("CHANGELOG: None of the hooks fire twice now\n", "None of the hooks fire twice now"),
+    ("CHANGELOG: N/A-safe parsing of dates\n", "N/A-safe parsing of dates"),
+    ("CHANGELOG: NAT gateway support for the CI VPC\n", "NAT gateway support for the CI VPC"),
 ])
 def test_field_value_is_parsed(field, body, want):
     assert field.field_value(body) == want

@@ -37,7 +37,7 @@ Questions, bug reports and feature requests: [GitHub issues](https://github.com/
 - [Local Durability & Recovery](#local-durability--recovery)
 - [Telemetry](#telemetry)
 - [Testing](#testing)
-- [Cleanup](#cleanup)
+- [Uninstall](#uninstall)
 - [Host Integrations](#host-integrations)
 - [kiro-cli Built-in Memory](#kiro-cli-built-in-memory)
 - [Troubleshooting](#troubleshooting)
@@ -50,10 +50,11 @@ Questions, bug reports and feature requests: [GitHub issues](https://github.com/
 ### Prerequisites
 
 - Python 3.10 to 3.13 (`pyproject.toml`: `>=3.10,<3.14`; Homebrew's default
-  `python3` is 3.14 and does not work, see [Troubleshooting](#troubleshooting))
-- An AWS account. The Neptune Analytics graph bills while it runs (see
-  [Cleanup](#cleanup)).
-- An Amazon Neptune Analytics graph (instructions below)
+  `python3` is 3.14 and does not work, see [Troubleshooting](docs/troubleshooting.md))
+- An AWS account. The Neptune Analytics graph bills while it runs, about
+  $0.48 an hour for the smallest size (see [docs/getting-a-graph.md](docs/getting-a-graph.md)).
+- An Amazon Neptune Analytics graph, an S3 bucket and an S3 Vectors index
+  ([docs/getting-a-graph.md](docs/getting-a-graph.md) creates them)
 - An agent host that speaks MCP: kiro-cli or Claude Code (2.1.119 or
   later). The async worker supervisor runs its workers with kiro-cli.
 - Amazon Bedrock model access, enabled in the graph's region, for the models
@@ -66,15 +67,13 @@ Questions, bug reports and feature requests: [GitHub issues](https://github.com/
     over 4 KB;
   - for PDF resources only, the model `NEPTUNE_MEMORY_PDF_MODEL` names
     (default `anthropic.claude-sonnet-4-20250514`).
-- AWS credentials (an IAM user or role) with the following access:
-  - **Neptune Analytics** — `neptune-graph:*` (or scoped to your graph)
-  - **Amazon Bedrock** — `bedrock:InvokeModel` on the models above
-  - **Amazon S3** — `s3:CreateBucket`, `s3:PutObject`, `s3:GetObject` (content tiering)
-  - **S3Vectors** — `s3vectors:*` (cold-tier vector search)
-  - **CloudWatch Logs** *(optional)* — `logs:CreateLogGroup`, `logs:CreateLogStream`, `logs:PutLogEvents`, `logs:DescribeLogGroups` (telemetry delivery to CloudWatch; without these, telemetry accumulates locally in JSONL files and remains usable for offline analysis)
+- AWS credentials (an IAM user or role) from the standard boto3 chain, with
+  access to Neptune Analytics, Bedrock, S3 and S3 Vectors. The actions are
+  listed in [docs/getting-a-graph.md](docs/getting-a-graph.md#permissions-iam).
 - Optional, for the tmux multi-agent tooling (`bin/tmux/`): `tmux` and the
-  util-linux `flock(1)` command, which the launch scripts use. Stock macOS has
-  no `flock`; install one (for example `brew install flock`).
+  util-linux `flock(1)` command, a runtime dependency of the tmux launch
+  scripts. Stock macOS has no `flock`; install one (for example
+  `brew install flock`).
 
 > ℹ️ **Sandboxed agent runtimes**
 >
@@ -86,12 +85,34 @@ Questions, bug reports and feature requests: [GitHub issues](https://github.com/
 
 ### Install
 
-```bash
+From a clone of this repository:
+
+```bash fresh-install
 python3 -m venv .venv && source .venv/bin/activate
 pip install .
 ```
 
-For the web UI (optional): `pip install -e ".[web]"`
+For the web UI (optional): `pip install ".[web]"`
+
+The install puts these commands in the venv's `bin/`: `neptune-memory-mcp`
+(the MCP server over stdio), `neptune-memory-capture`,
+`neptune-memory-context`, `neptune-memory-episode-index` (the local search
+daemon) and `neptune-memory-worker-supervisor`. They run under the venv's
+Python, from any directory, so a host can start the server with the venv's
+`neptune-memory-mcp` instead of a path into the clone. `bin/setup` (below)
+copies the clone into each project it sets up and runs that copy with the
+Python that runs `bin/setup`, so run it with this venv active.
+
+Check the install:
+
+```bash fresh-install
+NEPTUNE_GRAPH_ID=local python3 -c "import asyncio; from neptune_memory import server; print(len(asyncio.run(server.mcp.list_tools())), 'tools')"
+```
+
+With `NEPTUNE_GRAPH_ID=local` the server runs with no graph and no AWS
+credentials: this check loads the installed server and lists its tools, which
+shows that the install works. Storing memories needs a graph: see
+[docs/getting-a-graph.md](docs/getting-a-graph.md).
 
 Or with [uv](https://docs.astral.sh/uv/) for faster dependency resolution
 (`pip install uv` to install):
@@ -103,41 +124,15 @@ uv sync --all-extras              # includes web UI (fastapi, uvicorn)
 
 ### Create a Graph
 
-```bash
-aws neptune-graph create-graph \
-  --graph-name neptune-memory \
-  --provisioned-memory 16 \
-  --public-connectivity \
-  --replica-count 0 \
-  --vector-search-configuration dimension=1024 \
-  --region us-east-1
-```
+Follow [docs/getting-a-graph.md](docs/getting-a-graph.md). It creates the
+graph (16 m-NCU, the smallest size, about $0.48 an hour while it runs), the S3
+bucket and the S3 Vectors index; checks Bedrock model access; shows how to
+stop paying without losing your memories; and removes everything when you are
+done. Note the graph id it prints (for example `g-example010`).
 
-Note the graph ID from the output (e.g., `g-example010`). 16 m-NCUs
-(memory-optimized Neptune Capacity Units) is the service minimum.
-Vector dimension must be 1024.
-`--public-connectivity` makes the endpoint DNS-resolvable — all requests
-still require IAM SigV4 authentication regardless of connectivity mode.
-Public connectivity simplifies development by avoiding VPC/private
-endpoint setup.
-
-Wait for the graph to become available (~3 minutes):
-
-```bash
-aws neptune-graph get-graph \
-  --graph-identifier g-example010 \
-  --region us-east-1 \
-  --query status
-```
-
-If you are just exploring NeptuneMemory, you can start and stop the
-graph to reduce costs:
-
-- **Stop a graph**: aws neptune-graph stop-graph --graph-identifier g-example010
-- **Restart a graph**: aws neptune-graph start-graph --graph-identifier g-example010
-
-Note: the graph test suites run in the project's CI against a local Neptune
-Analytics container, never a hosted graph. See [Testing](#testing).
+The hosted-graph path (`bin/setup` against a Neptune Analytics graph in your
+account) is not CI-tested: CI runs the graph tests against a local Neptune
+Analytics engine only. See [Testing](#testing).
 
 ### Setup and Launch
 
@@ -171,7 +166,7 @@ instead (`~/Library/LaunchAgents/com.amazon.neptune-memory.episode-index.plist`,
 `~/Library/Logs/neptune-memory/episode-index.log`). launchd has no
 `StartLimitBurst`, so the daemon bounds itself: after 5 starts in 300s it
 stays stopped with the reason in that log; fix the cause (usually a missing
-`episode-index` extra — `pip install ".[episode-index]"`) and re-run
+dependency in the venv — re-run `pip install .`) and re-run
 `bin/setup`, which clears the record and restarts the stopped agent. Inspect it with
 `launchctl print gui/$(id -u)/com.amazon.neptune-memory.episode-index`; remove
 it with `launchctl bootout gui/$(id -u)/com.amazon.neptune-memory.episode-index`.
@@ -209,7 +204,8 @@ On Linux the supervisor is kept alive by a cron job installed by
 it has exited. On macOS the keepalive is the LaunchAgent that
 `bin/worker-install install` adds (see above). Use
 `bin/worker-install status` to verify, and `bin/worker-install uninstall`
-to remove the keepalive if needed.
+to remove the keepalive if needed. `bin/worker-install` needs
+`NEPTUNE_GRAPH_ID` set for every action.
 
 **Claude Code** (2.1.119 or later; checked on 2.1.287 to 2.1.308). `--target-type claude` sets up
 Claude Code from the same install: the `neptune-memory` MCP server, and the
@@ -222,7 +218,38 @@ The hooks run only while that agent is active, so plain `claude` sessions get
 none of them. `--target "$HOME"` installs for every project; a project path
 installs for that project only, and Claude Code runs a project agent's hooks
 only once the folder is trusted. Details:
-[`docs/DEPLOYMENT_TARGETS.md`](docs/DEPLOYMENT_TARGETS.md).
+[`docs/DEPLOYMENT_TARGETS.md`](docs/DEPLOYMENT_TARGETS.md) and
+[`docs/harnesses.md`](docs/harnesses.md).
+
+### What `bin/setup` changes on this host
+
+`<project>` is the `--target` directory (default: the current directory).
+Re-running setup updates these in place.
+
+| Where | What |
+|---|---|
+| `<project>/neptune-memory/` | a copy of the code, which the agents run (so editing the clone does not change running agents) |
+| `<project>/neptune-memory-state/session-id` | the session file the MCP server needs to start in `<project>` |
+| `<project>/.kiro/agents/NeptuneMemory*.json` | the `NeptuneMemory` agent and its role subagents, with the MCP server and the hooks |
+| `<project>/.kiro/steering/neptune-memory/` | steering and skills |
+| `~/.kiro/agents/`, `~/.kiro/skills/`, `~/.kiro/steering/neptune-memory/` | copies of the above, only with `--global-agents` |
+| Claude Code files (`--target-type claude` only) | the agents in `<project>/.claude/agents/` (or the user folder for `--target "$HOME"`) and the `neptune-memory` MCP server in `<project>/.mcp.json` or Claude Code's user config |
+| `~/.kiro/settings/cli.json` | kiro-cli's `memory.mode` set to `disabled`, only when you have not set it (see [kiro-cli Built-in Memory](#kiro-cli-built-in-memory)) |
+| `~/.neptune-memory/config.yaml` | local settings; missing keys are added, existing values are kept |
+| `~/.neptune-memory/procedures/` | the critical-thinking procedures |
+| `~/.local/share/neptune-memory/` | local episodes, audit log and dispatch queue (your local memories) |
+| your global git ignore file (`core.excludesfile`, else `~/.config/git/ignore`) | `neptune-memory-state/` and `neptune-memory/` added |
+| Linux: `~/.config/systemd/user/neptune-memory-episode-index.service` | the episode-index daemon, as a `systemd --user` unit |
+| macOS: `~/Library/LaunchAgents/com.amazon.neptune-memory.episode-index.plist` | the episode-index daemon, as a LaunchAgent |
+| Linux: your crontab | a line marked `# neptune-memory-supervisor` that restarts the worker supervisor every minute |
+| running processes | the episode-index daemon and the worker supervisor |
+
+In your AWS account setup also bootstraps the graph's schema, creates the
+S3 bucket and S3 Vectors index if they are missing, and creates the
+`/neptune-memory/mcp-server` and `/neptune-memory/worker` CloudWatch log
+groups if your credentials allow it. `NEPTUNE_MEMORY_NO_SYSTEMD=1`,
+`NEPTUNE_MEMORY_NO_LAUNCHD=1` and `--no-supervisor` skip the daemon unit, the
+LaunchAgents and the supervisor. [Uninstall](#uninstall) removes all of it.
 
 ### Environment Variables
 
@@ -848,13 +875,13 @@ Agents delegate tasks for background execution via `Submit()`. The
 worker supervisor dispatches tasks to workers, manages the dispatch
 queue, and handles crash recovery. On Linux `bin/setup` installs the
 supervisor cron automatically; on macOS run `bin/worker-install install`.
-`resources/MCP_API_GUIDE.md` documents the task tools (`Submit`, `Claim`,
+`neptune_memory/MCP_API_GUIDE.md` documents the task tools (`Submit`, `Claim`,
 `TaskAwait`, `TaskCancel`) and the task states.
 
 Operational commands:
 
 ```bash
-bin/worker-install status     # check supervisor cron
+NEPTUNE_GRAPH_ID=g-example010 bin/worker-install status   # check supervisor cron
 bin/dispatch-status            # show dispatch queue state
 ```
 
@@ -878,19 +905,64 @@ Two lanes of tests run on every pull request:
   run only in the project's CI. `CONTRIBUTING.md` explains how to get a
   result for your pull request.
 
-## Cleanup
+## Uninstall
 
-Neptune Analytics graphs run continuously and incur charges. You can
-put them to sleep (see above) or delete when not in use:
+This removes what `bin/setup` put on this machine (see
+[What `bin/setup` changes on this host](#what-binsetup-changes-on-this-host)).
+It does not touch the graph, bucket or index in your AWS account: to stop
+paying for those, or to delete them, follow
+[docs/getting-a-graph.md](docs/getting-a-graph.md). Deleting
+`~/.local/share/neptune-memory/` deletes your local episodes; keep it if you
+may come back.
 
-```bash
-aws neptune-graph delete-graph \
-  --graph-identifier g-example010 \
-  --region us-east-1
-```
+1. Stop the worker supervisor and remove its keepalive (the crontab line, or
+   the macOS LaunchAgent), from the clone:
 
-Setup also creates an S3 bucket (`neptune-memory-{graph-id}`) and an
-S3Vectors index. Remove these separately if no longer needed.
+   ```bash
+   NEPTUNE_GRAPH_ID=g-example010 bin/worker-install uninstall
+   pkill -f bin/worker-supervisor
+   ```
+
+2. Remove the episode-index daemon. Linux:
+
+   ```bash
+   systemctl --user disable --now neptune-memory-episode-index
+   rm ~/.config/systemd/user/neptune-memory-episode-index.service
+   systemctl --user daemon-reload
+   ```
+
+   macOS:
+
+   ```bash
+   launchctl bootout gui/$(id -u)/com.amazon.neptune-memory.episode-index
+   rm ~/Library/LaunchAgents/com.amazon.neptune-memory.episode-index.plist
+   ```
+
+3. Remove the files in each project you set up (`<project>` is the
+   `--target` you used):
+
+   ```bash
+   rm -r <project>/neptune-memory <project>/neptune-memory-state
+   rm -r <project>/.kiro/steering/neptune-memory
+   rm <project>/.kiro/agents/NeptuneMemory*.json
+   ```
+
+   If you used `--global-agents`, also remove `~/.kiro/agents/NeptuneMemory*.json`,
+   the NeptuneMemory skills in `~/.kiro/skills/` and
+   `~/.kiro/steering/neptune-memory/`. For Claude Code, see
+   [Removing the Claude Code target](docs/DEPLOYMENT_TARGETS.md#removing-the-claude-code-target).
+
+4. Remove the local data and settings:
+
+   ```bash
+   rm -r ~/.neptune-memory ~/.local/share/neptune-memory
+   ```
+
+5. Optional: delete the `neptune-memory-state/` and `neptune-memory/` lines
+   from your global git ignore file, and turn kiro-cli's own memory back on
+   with `kiro-cli settings memory.mode read_write`.
+
+6. Delete the clone, including its `.venv`.
 
 ## Host Integrations
 
@@ -957,17 +1029,8 @@ tool, but kiro-cli still injects the stored memories into the prompt. Only
 
 ## Troubleshooting
 
-| Symptom | Cause | Fix |
-|---|---|---|
-| `bin/setup` fails with credential error | Missing or expired AWS credentials | Run `aws sts get-caller-identity` to verify |
-| Graph not reachable after create | Graph still provisioning (~3 min) | Poll with `aws neptune-graph get-graph --graph-identifier ID --query status` |
-| `AccessDeniedException` on Bedrock calls | Missing `bedrock:InvokeModel` permission | Add Bedrock access to your IAM role/policy |
-| Vector search returns no results | Embedding model mismatch or graph has no vectors yet | Verify model with `bin/setup --check`; ensure content has been written |
-| `bin/setup --check` reports issues | Partial previous setup | Re-run `bin/setup` (idempotent — safe to repeat) |
-| `externally-managed-environment` error | PEP 668 on modern Python (brew 3.12+) | `bin/setup` handles this automatically via its managed venv |
-| `NeptuneMemory requires Python 3.10+` | No Python ≥ 3.10 found anywhere | Install one: `brew install python@3.12` (macOS) or `apt install python3.12` (Linux) |
-| `requires a different Python: 3.14.x not in '<3.14,>=3.10'` | The venv was built on Python 3.14 or newer (Homebrew's `python3` is) | Install 3.12 as above and rebuild the venv on it; the KiroCrew app's Update code does this itself |
-| `Failed to activate the Neptune Memory venv` | Corrupted or stale venv | Remove `~/.neptune-memory/.venv` and re-run `bin/setup` |
+See [docs/troubleshooting.md](docs/troubleshooting.md) for install,
+credential, graph and runtime problems and their fixes.
 
 ## Documentation
 
@@ -976,9 +1039,12 @@ tool, but kiro-cli still injects the stored memories into the prompt. Only
 | `ARCHITECTURE.md` | Information architecture — node types, edge types, properties, provenance model, design guidelines |
 | `CONSTRAINTS.md` | Design constraints and invariants (CN-001 through CN-034) |
 | `CONTRIBUTORS.md` | The pre-push review checklist the project's agents follow |
+| `docs/getting-a-graph.md` | Create, price, pause and delete the graph, bucket and S3 Vectors index; Bedrock access; IAM |
+| `docs/harnesses.md` | kiro-cli, Claude Code, KiroCrew and other MCP hosts |
+| `docs/troubleshooting.md` | Symptoms, causes and fixes |
 | `docs/DEPLOYMENT_TARGETS.md` | kiro-cli and Claude Code targets — setup and what gets rendered |
 | `bin/tmux/README.md` | Tmux bell system — install, config, key bindings |
 | `bin/tmux/DESIGN.md` | Bell system design — architecture, state files, installer |
-| `resources/MCP_API_GUIDE.md` | Agent-facing tool reference (deployed as steering skill by `bin/setup`) |
+| `neptune_memory/MCP_API_GUIDE.md` | Agent-facing tool reference; the MCP server sends it to clients as its instructions (package data) |
 | `test/TEST_PLAN.md` | Scenario-based test plan (AuthService build, 8 phases) |
 | `test/README.md` | Test layout and run commands (graph tests run in the project's CI) |

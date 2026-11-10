@@ -32,6 +32,10 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tests.pyproject_version import pyproject_version  # noqa: E402
 
 #: Seconds a startup reply may take; the import of the server is the slow
 #: part (a cold import is a few seconds on a hosted runner).
@@ -77,9 +81,11 @@ def _public_server_tree(dest: Path) -> list[str]:
     """
     globs = _reserved_globs()
     skipped = []
-    # The package and the agent-facing guide the server loads as its MCP
-    # instructions (resources/MCP_API_GUIDE.md).
-    for top in ("neptune_memory", "resources"):
+    # The package alone: the agent-facing guide the server loads as its MCP
+    # instructions is package data (neptune_memory/MCP_API_GUIDE.md), so the
+    # server must start with no resources/ directory beside it, as an
+    # installed package does.
+    for top in ("neptune_memory",):
         for src in sorted((ROOT / top).rglob("*")):
             rel = src.relative_to(ROOT).as_posix()
             if "__pycache__" in rel or not src.is_file():
@@ -236,6 +242,11 @@ def test_public_server_starts_and_lists_tools(public_server):
     init = rpc.reply(1)
     assert "result" in init, init
     assert init["result"]["serverInfo"]["name"], init
+    # serverInfo.version is NeptuneMemory's version (pyproject's
+    # project.version), not the mcp library's, which FastMCP sends when the
+    # low-level server has no version of its own.
+    assert init["result"]["serverInfo"].get("version") == pyproject_version(
+        str(tree)), init
     rpc.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
     rpc.send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
@@ -250,6 +261,9 @@ def test_public_server_starts_and_lists_tools(public_server):
     assert not res.get("isError"), res
     version = json.loads(res["content"][0]["text"])
     assert version["identity"]["edition"] == "oss", version
+    # initialize and ServerVersion report the same version.
+    assert version["version"] == init["result"]["serverInfo"]["version"], (
+        version, init)
 
 
 def test_public_server_without_session_file_fails_with_setup_hint(tmp_path):

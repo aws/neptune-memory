@@ -7,6 +7,12 @@ Regression: a legacy (trigger/action) notify-idle.sh entry has no
 description; _hooks_by_event converted it, the description-only dedup kept
 it, and setup appended its own copy -> notify-idle.sh ran twice per turn and
 every Slack reply was posted twice.
+
+The two cases that install the bridge lib from agent-bridge-for-slack/ live
+in test/test_slack_bridge_lib_install.py (registry ``split_from``): that
+directory and that file are both governed by open decision OD-9, so they are
+exported together, and this file keeps the same case count in the internal
+tree and in the export.
 """
 import importlib.machinery
 import importlib.util
@@ -142,31 +148,6 @@ def _import_deployed(hooks):
                            "print(nm.tmux_pane.__file__); nm.redact.redact_text('x');"
                            "nm.kiro_v3_turn.turn_response",
                            str(hooks)], capture_output=True, text=True, cwd="/")
-
-
-def test_install_slack_bridge_ships_the_modules(setup_mod, tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    setup_mod._install_slack_bridge(str(SETUP.parent.parent))
-    pkg = _hooks(tmp_path) / "nm-bridge-lib" / "neptune_memory"
-    assert (pkg / "__init__.py").read_text() == ""
-    assert sorted(p.name for p in pkg.iterdir()) == sorted(
-        ["__init__.py", *setup_mod.BRIDGE_NM_MODULES])
-    assert (_hooks(tmp_path) / "bridge_guard.py").is_file()
-    r = _import_deployed(_hooks(tmp_path))
-    assert r.returncode == 0, r.stderr
-    assert r.stdout.strip().startswith(str(pkg)), r.stdout   # the deployed copy, not the repo's
-
-
-def test_reinstall_replaces_the_lib_whole(setup_mod, tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    setup_mod._install_slack_bridge(str(SETUP.parent.parent))
-    pkg = _hooks(tmp_path) / "nm-bridge-lib" / "neptune_memory"
-    (pkg / "stale.py").write_text("raise SystemExit('stale')\n")
-    (pkg / "tmux_pane.py").write_text("raise SystemExit('stale')\n")
-    setup_mod._install_slack_bridge(str(SETUP.parent.parent))
-    assert not (pkg / "stale.py").exists()
-    assert _import_deployed(_hooks(tmp_path)).returncode == 0
-    assert not [p for p in _hooks(tmp_path).iterdir() if p.name.startswith(".nm-bridge-lib")]
 
 
 @pytest.mark.parametrize("bad", ["group_writable", "symlink"])

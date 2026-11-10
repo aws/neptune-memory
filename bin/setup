@@ -26,7 +26,7 @@ if sys.version_info < MIN_VERSION:
 SELF_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.path.dirname(SELF_DIR)
 MCP_SERVER = os.path.join(SELF_DIR, "mcp-server")
-API_GUIDE = os.path.join(PROJECT_DIR, "resources", "MCP_API_GUIDE.md")
+API_GUIDE = os.path.join(PROJECT_DIR, "neptune_memory", "MCP_API_GUIDE.md")
 SERVER_NAME = "neptune-memory"
 AGENT_NAME = "NeptuneMemory"
 

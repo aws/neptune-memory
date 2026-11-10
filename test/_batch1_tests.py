@@ -7,24 +7,27 @@ import gzip, json, os, sys, tempfile, threading
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
+import pytest
+
 _dir = os.path.dirname(os.path.abspath(__file__))
 _project = os.path.dirname(_dir)
 sys.path.insert(0, _project)
 
-_counts = {"pass": 0, "fail": 0}
+
+# Each @test case is registered here and runs as one pytest case
+# (test_case at the end of the file), in definition order. A script run goes
+# through pytest.main, so every lane runs and counts the same cases.
+_CASES = []
+
 
 def test(name):
     def decorator(fn):
-        try:
-            fn()
-            print(f"  ✓ {name}")
-            _counts["pass"] += 1
-        except Exception as e:
-            import traceback
-            print(f"  ✗ {name}: {e}")
-            traceback.print_exc()
-            _counts["fail"] += 1
+        _CASES.append((name, fn))
     return decorator
+
+
+test.__test__ = False  # the registering decorator, not a case
+
 
 def _fresh_audit_env(tmpdir):
     return {
@@ -314,8 +317,11 @@ def _():
             finally:
                 aud._ROTATION_THRESHOLD = old_thresh
 
-print(f"\n{'═' * 60}")
-print(f"  Results: {_counts['pass']} passed, {_counts['fail']} failed")
-print(f"{'═' * 60}")
-if _counts["fail"]:
-    sys.exit(1)
+
+@pytest.mark.parametrize("fn", [fn for _, fn in _CASES], ids=[name for name, _ in _CASES])
+def test_case(fn):
+    fn()
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))

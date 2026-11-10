@@ -1,0 +1,61 @@
+# Fork-workflow guard (T171; R14, design 5.9): a pull request from a fork
+# that changes anything under .github/ fails this check. Workflows, the
+# scripts they run and CODEOWNERS decide what CI does with which token, so
+# an outside contributor proposes such a change in an issue and a
+# maintainer makes it from a branch of this repository.
+#
+# pull_request, never pull_request_target or workflow_run: the job runs
+# with no credential and a read-only token on the PR's merge commit. A fork
+# can edit this file in its own PR, and the edited copy is what runs, so
+# this check gives a fast red, not the control: the control is the
+# .github/** CODEOWNERS rule with required code-owner review. For a PR
+# from this repository the job is skipped, which a required check counts
+# as passing. A deleted fork (head.repo null) compares unequal, so its PR
+# is treated as a fork.
+#
+# On merge_group the job is skipped, which a required check counts as
+# passing: the PR's own run already decided it, and a merge-group commit is
+# not a two-parent refs/pull merge. The event_name test comes first because
+# github.event.pull_request is null on merge_group, so the fork test alone
+# would be true there.
+#
+# edited is listed with the default types because retargeting the PR's base
+# is an edited event and changes the merge ref, so the guard re-runs on it.
+name: fork-workflow-guard
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  merge_group:
+permissions: {}
+defaults:
+  run:
+    shell: bash
+jobs:
+  fork-workflow-guard:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # The default ref of a pull_request run is refs/pull/N/merge; depth 2
+      # brings its two parents, the base tip and the PR head.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: No change under .github
+        # HEAD^1 is the base tip, so the diff is the PR's own change, not
+        # what the base gained since the PR branched. --no-renames lists
+        # both sides of a rename, so a file moved out of .github is caught.
+        # A HEAD that is not a merge commit fails rev-parse (fail closed).
+        # The pathspec is case-insensitive, so .GitHub/ or .GITHUB/ (which a
+        # case-insensitive checkout lands in .github/) is caught too.
+        # Only the hosted allowlist's programs (git, echo; no if/fi):
+        # the last line lists the changed paths and exits 1 when any exist.
+        timeout-minutes: 2
+        run: |
+          umask 022
+          git rev-parse --verify HEAD^2
+          git diff --quiet --no-renames HEAD^1 HEAD -- ':(icase).github' || echo "::error::A pull request from a fork may not change files under .github/. Open an issue and a maintainer will make the change."
+          git diff --exit-code --name-only --no-renames HEAD^1 HEAD -- ':(icase).github'

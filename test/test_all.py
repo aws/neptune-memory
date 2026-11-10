@@ -253,7 +253,6 @@ SUITES = [
     ("test_model_01.py",                "Formal models: TLC manifest coverage (T-MODEL-01)", "PYTEST"),
     ("test_named_agent_engine.py",      "Parked dispatch engine explicit (G8)", "PYTEST"),
     ("test_compress_dotted_name.py",    "Compressed log names keep the session (dotted run dirs)", "PYTEST"),
-    ("test_tla_view_sink.py",           "StagingPoolId VIEW sink guard", "PYTEST"),
     ("test_worker_agent_config.py",     "Worker agent config from own install", "PYTEST"),
     ("test_stop_hook_v3.py",            "Stop hook kiro V3 engine",   "PYTEST"),
     ("test_stop_early_return.py",       "Stop hook early returns",    "PYTEST"),

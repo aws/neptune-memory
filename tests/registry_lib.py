@@ -66,7 +66,9 @@ BASE_REFS = ("github-oss", "origin/github-oss", "origin/main", "main")
 QUARANTINE_MAX_DAYS = 14
 
 # Collection runs with no graph and no AWS identity (see count_cases).
-_SCRUBBED_ENV = ("NEPTUNE_", "AWS_", "KIRO_API_KEY", "ANTHROPIC_")
+# NM_OSS_GATE_: the private ruleset inputs decide which cases
+# edition/test/test_ruleset_never_public_trusted.py collects.
+_SCRUBBED_ENV = ("NEPTUNE_", "AWS_", "KIRO_API_KEY", "ANTHROPIC_", "NM_OSS_GATE_")
 # A tmux assertion: a call of the suites' shared check() helper.
 _TMUX_CHECK = re.compile(r"^\s*check\s")
 # pytest exit codes of a clean collection: 0, and 5 "no tests collected".
@@ -455,8 +457,9 @@ def baseline_problems(registry, baseline_files):
     ``baseline_files`` is a list of ``{"file", "source", "count", "floor"}``
     mappings. For each one the registry entry must have ``min_executed`` plus
     the cases split out of it (``split_out``) minus the cases split into it
-    (``split_in``) equal to ``floor``, a floor above zero, and ``baseline``
-    equal to ``source``. Subtracting what a baselined receiver got keeps a
+    (``split_in``) at least ``floor``, a floor above zero, and ``baseline``
+    equal to ``source``. The baseline floor is a lower bound: a floor raised
+    above it (the ratchet) is accepted (T247). Subtracting what a baselined receiver got keeps a
     split from hiding a lost case: the split cases are counted once, on the
     donor, and the receiver must still hold its own floor (wave5-t18 N2).
     """
@@ -474,7 +477,7 @@ def baseline_problems(registry, baseline_files):
             continue
         if e.get("min_executed", 0) <= 0:
             problems.append(f"{b['file']}: min_executed {e.get('min_executed')} is a zero floor")
-        elif e["min_executed"] + split.get(e["path"], 0) - got.get(e["path"], 0) != b["floor"]:
+        elif e["min_executed"] + split.get(e["path"], 0) - got.get(e["path"], 0) < b["floor"]:
             # Cases split into another file (split_from on the receiver) still
             # count toward this file's baseline floor; cases this file received
             # count toward the donor's, not this one's. Nothing else does.
@@ -484,7 +487,7 @@ def baseline_problems(registry, baseline_files):
                 shown += f" + {out} split out"
             if inn:
                 shown += f" - {inn} split in"
-            problems.append(f"{b['file']}: min_executed {shown} != baseline floor {b['floor']}")
+            problems.append(f"{b['file']}: min_executed {shown} < baseline floor {b['floor']}")
         if e.get("baseline") != b["source"]:
             problems.append(f"{b['file']}: baseline {e.get('baseline')!r} != fixture source {b['source']!r}")
     return problems

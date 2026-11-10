@@ -145,7 +145,7 @@ CN-029: Design and code changes MUST be reviewed by a subagent prompted as a dom
 
 CN-030: Changes to the information architecture (node types, edge types, properties,
         status vocabularies, ID patterns) MUST be synchronized across: (1) neptune_memory/server.py
-        tool docstrings, (2) ARCHITECTURE.md, (3) resources/MCP_API_GUIDE.md,
+        tool docstrings, (2) ARCHITECTURE.md, (3) neptune_memory/MCP_API_GUIDE.md,
         (4) test assertions. A change to any one requires updating all four.
 
 CN-031: Test output MUST NOT be filtered, truncated, or summarized (e.g., no

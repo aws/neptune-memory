@@ -1480,10 +1480,10 @@ No special tool — use `CreateEntity` with both labels. Both `name`
 
 ```json
 {"@type": ["org:Organization", "memory:Room"],
- "name": "P8 Vertical Scaling",
- "description": "Vertical scaling of P8 engine — cache tuning, partition sizing, and mid-tier optimization.",
- "org:subOrganizationOf": "actor/ORG-ed826725",
- "org:hasMember": ["actor/AG-5623e392", "actor/AG-b70cf9b0"]}
+ "name": "Vertical Scaling",
+ "description": "Vertical scaling of the order service: cache sizing, partition sizing, and worker-pool tuning.",
+ "org:subOrganizationOf": "actor/ORG-00008001",
+ "org:hasMember": ["actor/AG-00008001", "actor/AG-00008002"]}
 ```
 
 The room is created with an opening episode as its chain head (genesis
@@ -1539,8 +1539,8 @@ Write the minimum information that keeps the other members aware: what
 changed, and the IDs to drill into (Decision, Task, Evidence, Episode).
 It is an awareness signal, not a summary of your work. For example:
 
-    materialized-cache eviction settled (LRU per partition).
-    A task opened: mid-tier must stop pinning.
+    cache eviction settled (LRU per partition).
+    A task opened: the worker pool must shrink before the resize.
 
 Readers drill down by ID only when it touches their responsibility.
 
@@ -1561,7 +1561,7 @@ quiet turn or a failed read never replays old posts.
 
 Use `GraphSearch` with the `audience` parameter to search a room's posts:
 
-    GraphSearch("", types=["Episode"], audience="actor/ORG-0b3da281")
+    GraphSearch("", types=["Episode"], audience="actor/ORG-00008002")
 
 The `audience` parameter accepts a room IRI, short path (`actor/ORG-…`),
 or bare id (`ORG-…`). Combine with `since`/`until` for time-scoped

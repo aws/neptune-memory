@@ -154,8 +154,9 @@ def test_check_owner_text_flags_placeholder_fixture_and_passes_filled_fixture(tm
     empty.mkdir()
     assert _run_checker(empty).returncode == 2
 
-    # The default targets are the real owner-text files; they still hold
-    # placeholders, so the checker (and the export) refuses today.
+    # The default targets are the real owner-text files. The checker refuses
+    # while any of them holds a placeholder and passes once all are filled;
+    # test_real_tree_has_no_owner_text_placeholder pins the filled state.
     real = _run_checker()
     from tests import check_owner_text
 
@@ -163,6 +164,34 @@ def test_check_owner_text_flags_placeholder_fixture_and_passes_filled_fixture(tm
     unfilled = any("OWNER-TEXT-REQUIRED" in (ROOT / f).read_text(encoding="utf-8")
                    for f in check_owner_text.DEFAULT_TARGETS)
     assert real.returncode == (1 if unfilled else 0), real.stdout + real.stderr
+
+
+def test_real_tree_has_no_owner_text_placeholder():
+    # The owner texts are filled (owner decision 2026-11-03), so the real
+    # tree must stay that way: no default target holds a placeholder and the
+    # checker that gates the export exits 0. Unlike the conditional checks
+    # above, a placeholder put back into any target fails here.
+    from tests import check_owner_text
+
+    for rel in check_owner_text.DEFAULT_TARGETS:
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        assert not check_owner_text.TOKEN_RE.search(text), f"{rel} holds an owner placeholder"
+    real = _run_checker()
+    assert real.returncode == 0, real.stdout + real.stderr
+
+
+def test_texts_equal_supplied_owner_texts_verbatim():
+    # Each filled file holds exactly the owner-supplied text (the standard
+    # AWS open-source texts), whitespace collapsed, with no placeholder
+    # fallback: the PR template's Licensing section, and the bodies of
+    # SECURITY.md and CODE_OF_CONDUCT.md below their headings.
+    licensing = _section(PR_TEMPLATE.read_text(encoding="utf-8"), "Licensing")
+    assert licensing is not None, "PR template has no '## Licensing' section"
+    assert _collapse(_strip_comments(licensing)) == OSPO_FILLED
+    for path, filled in ((SECURITY, SECURITY_FILLED), (COC, COC_FILLED)):
+        body = _strip_comments(path.read_text(encoding="utf-8"))
+        rest = re.sub(r"(?m)^#.*$", "", body)
+        assert _collapse(rest) == filled, f"{path.name} is not the owner text: {rest!r}"
 
 
 def test_check_owner_text_fails_closed_on_non_utf8_file(tmp_path):

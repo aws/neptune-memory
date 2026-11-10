@@ -27,20 +27,12 @@ if gid.startswith("g-") and len(gid) == 12:
 os.environ.setdefault("NEPTUNE_GRAPH_ID", "local")
 os.environ.setdefault("NEPTUNE_ANALYTICS_ENDPOINT_URL", "http://localhost:9876")
 
-passed = 0
-failed = 0
-
-def test(name, fn):
-    global passed, failed
-    try:
-        fn()
-        print(f"  ✓ {name}")
-        passed += 1
-    except Exception as e:
-        print(f"  ✗ {name}: {e}")
-        failed += 1
+import pytest  # noqa: E402
 
 # --- Tests ---
+# Each test_* function is one pytest case, run in definition order. A script
+# run goes through pytest.main, so every lane runs and counts the same cases
+# (T190).
 
 def _outside_the_sandbox():
     """Context: AWS_SHARED_CREDENTIALS_FILE cleared for the block. The
@@ -331,29 +323,5 @@ def test_invalidate_preserves_graph_id():
     assert graph._graph_id == old_gid
     assert graph._endpoint == old_ep
 
-# --- Run ---
-
-print("Credential Isolation Tests")
-print("=" * 40)
-test("_get_profile reads NEPTUNE_MEMORY_AWS_PROFILE", test_get_profile_reads_env)
-test("_get_profile returns None when unset", test_get_profile_returns_none_when_unset)
-test("_get_profile ignores AWS_PROFILE", test_get_profile_ignores_aws_profile)
-test("isolation after _invalidate_clients()", test_isolation_after_invalidate)
-test("credential hint includes profile", test_credential_hint_with_profile)
-test("credential hint omits --profile when None", test_credential_hint_without_profile)
-test("validate_credentials skips local", test_validate_credentials_skips_local)
-test("validate_credentials startup budget does not hang",
-     test_validate_credentials_startup_budget_does_not_hang)
-test("validate_credentials budget covers a slow credential_process",
-     test_validate_credentials_budget_covers_credential_process)
-test("validate_credentials budget=0 runs unbounded",
-     test_validate_credentials_budget_zero_runs_unbounded)
-test("_sanitize_error strips access keys", test_sanitize_error_strips_access_keys)
-test("_sanitize_error strips ARNs", test_sanitize_error_strips_arns)
-test("_sanitize_error passthrough clean messages", test_sanitize_error_passthrough_clean)
-test("_embed retry succeeds on second attempt", test_embed_retry_success)
-test("_embed retry raises RuntimeError on double failure", test_embed_retry_failure_raises)
-test("_invalidate_clients preserves _graph_id/_endpoint", test_invalidate_preserves_graph_id)
-print("=" * 40)
-print(f"{passed} passed, {failed} failed")
-sys.exit(1 if failed else 0)
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))
