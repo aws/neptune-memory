@@ -22,6 +22,8 @@
 # Test configuration and harness, at any depth
 **/conftest.py              @aws/neptune-memory
 **/pytest.ini               @aws/neptune-memory
+# A module named like the trusted shard's counting plugin
+**/nm_exec_proof.py         @aws/neptune-memory
 /test/harness.py            @aws/neptune-memory
 /bin/setup                  @aws/neptune-memory
 /hooks/                     @aws/neptune-memory

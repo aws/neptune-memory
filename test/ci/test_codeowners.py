@@ -93,6 +93,9 @@ PROTECTED_PATHS = (
     "pytest.ini",
     "test/pytest.ini",
     "a/new/dir/pytest.ini",
+    # a module named like the trusted shard's counting plugin, at any depth
+    "nm_exec_proof.py",
+    "test/nm_exec_proof.py",
     # harness, setup and hooks
     "test/harness.py",
     "bin/setup",
@@ -137,6 +140,7 @@ PROTECTED_TREE_RES = tuple(re.compile(p) for p in (
     r"^\.github/",
     r"(^|/)conftest\.py$",
     r"(^|/)pytest\.ini$",
+    r"(^|/)nm_exec_proof\.py$",
     r"^hooks/",
     r"^setup\.[^/]+$",
     r"^tests/",

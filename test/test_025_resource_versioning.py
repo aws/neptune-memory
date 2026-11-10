@@ -30,9 +30,14 @@ _mock.start()
 # Patch Bedrock-dependent functions (moto doesn't mock Bedrock)
 import unittest.mock as _um
 _embed_patch = _um.patch("neptune_memory.graph._embed", return_value=[0.1] * 1024)
+# server imports _embed into its own namespace, so patch that binding too:
+# with graph._embed alone, server._embed stays real when another file in the
+# same shard imported server first (test_031 lines 36-39; T167).
+_server_embed_patch = _um.patch("neptune_memory.server._embed", return_value=[0.1] * 1024)
 _abstract_patch = _um.patch("neptune_memory.graph._generate_abstract",
                             side_effect=lambda content, *a, **kw: content[:200] + "...")
 _embed_patch.start()
+_server_embed_patch.start()
 _abstract_patch.start()
 
 # Create mock S3 bucket

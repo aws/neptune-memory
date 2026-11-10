@@ -71,8 +71,9 @@ def test_secret_straddling_the_no_newline_flush_is_redacted():
 
 # ── review findings (CR security review) ─────────────────────────
 
-def _stream(data: bytes, chunk: int, max_pending: int = 65536) -> bytes:
-    red = LineRedactor(max_pending=max_pending)
+def _stream(data: bytes, chunk: int, max_pending: int = 65536, extra_values=()) -> bytes:
+    red = (LineRedactor(max_pending=max_pending, extra_values=extra_values) if extra_values
+           else LineRedactor(max_pending=max_pending))
     out = b"".join(red.feed(data[i:i + chunk]) for i in range(0, len(data), chunk))
     return out + red.flush()
 
@@ -259,3 +260,66 @@ def test_token_inside_an_unbreakable_run_across_a_forced_cut(tok, shift):
     out = _stream(blob, chunk=1024, max_pending=6000)
     for i in range(0, len(tok) - 12):
         assert tok[i:i + 12].encode() not in out, (shift, tok[i:i + 12])
+
+
+# ── Exact known values (the trusted shard redacts the key it holds) ──────
+# A key value that has no self-identifying shape (not ksk_, not a key id):
+# the shard entrypoint passes the exact value it holds, and the redactor
+# removes it wherever it appears. Built at runtime; no literal key here.
+EXACT_KEY = "Qm7" + "-not-a-ksk-shape-" + "Zx41Vb8Np2Lw6Hc"
+
+
+@pytest.mark.parametrize("line", [
+    f"KIRO_API_KEY={EXACT_KEY}",
+    f"bare {EXACT_KEY} in a message",
+    f'{{"key": "{EXACT_KEY}"}}',
+    f"prefix{EXACT_KEY}suffix",
+])
+def test_exact_non_ksk_key_value_redacted(line):
+    r = LineRedactor(extra_values=(EXACT_KEY,))
+    out = (r.feed((line + "\n").encode()) + r.flush()).decode()
+    assert EXACT_KEY not in out and "[REDACTED]" in out, out
+
+
+def test_exact_value_is_not_redacted_without_being_named():
+    # Without the value the shape-based rules leave it alone: this is why
+    # the shard must pass the exact value.
+    assert EXACT_KEY in redact_text(f"bare {EXACT_KEY} in a message\n")
+
+
+@pytest.mark.parametrize("chunk", [1, 3, 7, 64])
+def test_exact_value_split_across_feeds_is_redacted(chunk):
+    out = _stream(f"say {EXACT_KEY} done\n".encode(), chunk=chunk,
+                  extra_values=(EXACT_KEY,))
+    assert EXACT_KEY.encode() not in out and b"[REDACTED]" in out
+
+
+def _assert_no_exact_fragment(out: bytes, value: str = EXACT_KEY, width: int = 8):
+    for k in range(0, len(value) - width + 1):
+        assert value[k:k + width].encode() not in out, (k, out[-200:])
+
+
+@pytest.mark.parametrize("shift", range(0, len(EXACT_KEY) + 4))
+def test_exact_value_across_a_forced_cut_never_leaks_a_fragment(shift):
+    # No newline and no safe cut nearby: the forced cut must not release
+    # any prefix of the value.
+    run = "ab/" * 3000
+    blob = (run[:6216 - len(EXACT_KEY) + shift] + EXACT_KEY + "/" + run).encode() + b"\n"
+    _assert_no_exact_fragment(_stream(blob, chunk=1024, max_pending=6000,
+                                      extra_values=(EXACT_KEY,)))
+
+
+@pytest.mark.parametrize("shift", range(-24, 25, 3))
+def test_exact_value_with_spaces_across_a_safe_cut_never_leaks_a_fragment(shift):
+    # A value can hold characters a safe cut may land on (here a space).
+    value = "Lp3 Wq8 Er5 Ty1 Ui9 Op2"
+    filler = "word " * 2000
+    blob = (filler[:3000 + shift] + value + " " + filler).encode() + b"\n"
+    _assert_no_exact_fragment(_stream(blob, chunk=512, max_pending=1000, extra_values=(value,)),
+                              value=value, width=7)
+
+
+@pytest.mark.parametrize("bad", ["", "short", None, 123])
+def test_extra_values_must_be_long_strings(bad):
+    with pytest.raises((ValueError, TypeError)):
+        LineRedactor(extra_values=(bad,))

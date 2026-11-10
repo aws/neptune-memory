@@ -8,7 +8,9 @@ passes through ``LineRedactor``) and by ci/fargate/worker_logs.py before
 worker logs leave the container. Covered: AWS key ids; Kiro API keys (ksk_);
 AWS secret, session and container-authorization values next to their names
 (plain, quoted, JSON-escaped or URL-encoded); Authorization / Bearer tokens; PEM private
-keys, as lines or inline; Slack and GitHub tokens. Also used by the Slack
+keys, as lines or inline; Slack and GitHub tokens; and exact values the
+caller names (``LineRedactor(extra_values=...)``: a key with no
+self-identifying shape, used by the trusted shard entrypoint). Also used by the Slack
 bridge on every message it posts. Graph content is redacted separately at the upload
 boundary (graph._redact_secrets).
 """
@@ -55,8 +57,36 @@ _KEEP_TAIL = 4096             # held back when a no-newline line is flushed
 _RESULT_LINE = re.compile(rb'^\s*\{"task_id":')   # a worker's result line always passes
 
 
-def redact_line(line: bytes) -> bytes:
-    """Redact one complete chunk of text (a line, or a whole file)."""
+#: Shortest exact value a caller may name; a shorter one would redact
+#: ordinary words.
+MIN_EXACT_VALUE = 8
+
+
+def _exact_pattern(values) -> "re.Pattern[bytes] | None":
+    """One regex matching any of ``values`` (longest first), or None."""
+    encoded = []
+    for v in values:
+        if not isinstance(v, str):
+            raise TypeError("extra_values holds strings only")
+        if len(v) < MIN_EXACT_VALUE:
+            raise ValueError(f"an exact value must be at least {MIN_EXACT_VALUE} characters")
+        encoded.append(v.encode("utf-8"))
+    if not encoded:
+        return None
+    encoded = sorted(set(encoded), key=len, reverse=True)
+    return re.compile(b"|".join(re.escape(v) for v in encoded))
+
+
+def redact_line(line: bytes, exact: "re.Pattern[bytes] | None" = None) -> bytes:
+    """Redact one complete chunk of text (a line, or a whole file).
+
+    ``exact`` (from ``LineRedactor(extra_values=...)``) also removes known
+    secret values that have no self-identifying shape, e.g. a model key
+    that is not ``ksk_``-shaped. It runs first, so a
+    shape rule can never rewrite part of a known value and leave the rest.
+    """
+    if exact is not None:
+        line = exact.sub(_R, line)
     line = _KEY_ID.sub(_R, line)
     line = _KIRO_KEY.sub(_R, line)
     line = _TOKEN.sub(_R, line)
@@ -87,13 +117,34 @@ class LineRedactor:
     _PEM_MAX_LINES lines. A worker's JSON result line is never dropped.
     """
 
-    def __init__(self, max_pending: int = 65536):
+    def __init__(self, max_pending: int = 65536, extra_values=()):
         self._pending = b""
         self._dropping_value = False   # inside a named secret's value run
         self._in_pem = False
         self._pem_lines = 0
         self._pem_bytes = 0
         self._max = max_pending
+        # Exact secret values the caller holds: redacted wherever they
+        # appear, and never split by a forced or safe cut.
+        self._exact = _exact_pattern(extra_values)
+        self._exact_values = tuple(sorted({v.encode("utf-8") for v in extra_values},
+                                          key=len, reverse=True))
+
+    def _exact_safe(self, buf: bytes, cut: int) -> int:
+        """``cut`` moved back so the emitted part never ends with a prefix
+        (or a straddled part) of an exact value; 0 when there is no such cut."""
+        changed = True
+        while changed and cut > 0:
+            changed = False
+            for v in self._exact_values:
+                for k in range(min(len(v) - 1, cut), 0, -1):
+                    if buf[cut - k:cut] == v[:k]:
+                        cut -= k
+                        changed = True
+                        break
+                if changed:
+                    break
+        return cut
 
     def _text(self, chunk: bytes) -> bytes:
         """Redact a chunk that may start or end a PEM block mid-chunk."""
@@ -116,9 +167,9 @@ class LineRedactor:
                 continue
             m = _PEM_BEGIN.search(chunk)
             if not m:
-                out.append(redact_line(chunk))
+                out.append(redact_line(chunk, self._exact))
                 break
-            out.append(redact_line(chunk[:m.start()]) + _R + b" (private key)")
+            out.append(redact_line(chunk[:m.start()], self._exact) + _R + b" (private key)")
             self._in_pem, self._pem_lines, self._pem_bytes = True, 0, 0
             chunk = chunk[m.end():]
         return b"".join(out)
@@ -147,6 +198,8 @@ class LineRedactor:
         if len(self._pending) > self._max:
             limit = len(self._pending) - min(_KEEP_TAIL, self._max // 2)
             cut = _safe_cut(self._pending, limit)
+            if cut and self._exact_values:
+                cut = self._exact_safe(self._pending, cut)
             if cut:
                 out.append(self._text(self._pending[:cut]))
                 self._pending = self._pending[cut:]
@@ -181,6 +234,15 @@ class LineRedactor:
                             limit = m.end()
                             ksk_runs_on = m.end() == len(buf)
                         break
+                if self._exact_values:
+                    # Never release part of an exact value. A value that
+                    # starts the buffer and is complete is emitted whole
+                    # (redacted); an incomplete one waits for more input.
+                    safe = self._exact_safe(buf, limit)
+                    if safe == 0:
+                        m = self._exact.match(buf)
+                        safe = m.end() if m is not None else 0
+                    limit = safe
                 head = self._pending[:limit]
                 last = None
                 for m in _NAMED_SECRET.finditer(head):
