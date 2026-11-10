@@ -133,7 +133,10 @@ touches graph.py, server.py, vocab.py, or test files — fan out.
    - A regenerated `uv.lock` if `pyproject.toml` dependencies changed
      (`uv lock` — ensures CI reproducibility)
    - A changelog line describing the change (the pull request's
-     `CHANGELOG:` line)
+     `CHANGELOG:` line). Internal release entries go in
+     `edition/CHANGELOG-internal.md`, the internal release history, and
+     never in `CHANGELOG.md`, which starts at the first public version
+     and holds public releases only
 
 11. **Test suite integration.** Verify that any new test file is
    registered in BOTH:

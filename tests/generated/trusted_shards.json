@@ -220,6 +220,7 @@
         "test/ci/test_setup_supervisor_start.py",
         "test/ci/test_contributing.py",
         "test/ci/test_inventory.py",
+        "test/ci/test_license_headers.py",
         "test/ci/test_generated_up_to_date.py",
         "test/ci/test_derived_roles.py",
         "test/ci/test_engine_source.py",

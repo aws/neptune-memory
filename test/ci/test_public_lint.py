@@ -12,7 +12,9 @@ it.
 """
 
 import importlib.util
+import itertools
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -142,6 +144,21 @@ def test_copyright_legal_name_is_exempt_only_in_that_form(allow):
     for line in (f"see https://{holder}", f"bare {domain}, Inc. lowercase",
                  f"bare Amazon{dot}com mention", f"x.{holder} prefixed"):
         assert "host" in _rules(pl.scan_text("f", line, allow)), line
+
+
+def test_copyright_legal_name_is_not_a_host(allow):
+    # The NOTICE copyright line names the company, not a host.
+    name = "Amazon" + ".com"
+    line = f"Copyright {name}, Inc. or its affiliates. All Rights Reserved."
+    assert pl.scan_text("NOTICE", line, allow) == []
+    # Anything else with that name is still a host or e-mail finding.
+    host = "amazon" + ".com"
+    for bad in (f"see {name} for details", f"{name}, Inc", f"{host}, Inc.",
+                f"https://{name}, Inc.", f"www.{name}, Inc.", f"x.{name}, Inc.",
+                f"{name}.io, Inc."):
+        assert pl.scan_text("f", bad, allow), bad
+    found = pl.scan_text("f", "mail someone@" + name + ", Inc.", allow)
+    assert [f.rule for f in found] == ["email"]
 
 
 def test_whole_address_allow_is_that_address_only(allow, tmp_path):
@@ -315,3 +332,143 @@ def test_workflow_passes_the_hosted_policy():
     assert "public-lint.yml" in report and report["public-lint.yml"].steps >= 1
     bad = [v for v in hip._violations(report) if "public-lint" in str(v)]
     assert bad == [], bad
+
+
+# --- the public file set -----------------------------------------------------
+#
+# The hosted check (``test_public_tree_is_clean`` in tests/public_lint.py)
+# scans a published checkout, so an internal lane never runs it, and
+# public-export-check runs only test/ci and test/edition_contract inside the
+# export. These tests are under test/ci, so both the internal lanes (on the
+# files the classifier calls public) and every public-export-check case (on
+# the whole export) run the same scan, before anything reaches GitHub.
+
+
+def _tracked():
+    try:
+        return pl.tracked_files(ROOT)
+    except pl.LintError:
+        pytest.skip("not a git checkout")
+
+
+def _classifier():
+    """``(od_params, paths)`` of the export classifier, or None in a tree
+    that has none (the published tree)."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    try:
+        from ci.sync import od_params
+        from ci.sync import paths as classifier
+    except ImportError:
+        return None
+    return od_params, classifier
+
+
+def _public_files(paths):
+    """The paths published under any open-decision answer; every path in a
+    tree with no export classifier (the published tree)."""
+    found = _classifier()
+    if found is None:
+        return sorted(paths)
+    od_params, classifier = found
+    keys = sorted(od_params.ALLOWED)
+    out = set()
+    for answers in itertools.product(*(od_params.ALLOWED[k] for k in keys)):
+        internal, public = classifier.effective_globs(ROOT, dict(zip(keys, answers)))
+        out |= set(classifier.classify(list(paths), internal, public).public)
+    return sorted(out)
+
+
+def test_public_file_set_passes_public_lint():
+    """Every file the export would publish passes the hosted scan, so a
+    finding fails here and in public-export-check, not first on GitHub."""
+    files = [p for p in _public_files(_tracked()) if Path(ROOT, p).exists()]
+    assert len(files) > 100, f"only {len(files)} public files: the scan would pass vacuously"
+    found = pl.scan(ROOT, files=files, aliases=pl.load_aliases(os.environ.get(pl.ALIASES_ENV)))
+    assert not found, f"{len(found)} public-lint findings:\n" + "\n".join(f.format() for f in found[:200])
+
+
+# Between two words of the companion name: nothing (CamelCase), one of
+# ``_ - .``, a string piece closing and the next opening (``" + "``, ``"\n
+# "``), or a backslash line continuation. Spaces alone do not join, so prose
+# that uses the same words is not a hit.
+_COMPANION_SEP = r"""(?:[_.\-]|['"]\s*(?:\+\s*)?['"]|\\\r?\n)*"""
+
+
+def _companion_re(name):
+    """A case-insensitive pattern for ``name`` (snake case) in any spelling a
+    file could use to reach it. It does not start inside a lower-case word
+    (``xfoo``) unless the name starts a CamelCase word there (``MyFoo``),
+    and does not end inside one (``fooian``)."""
+    words = [re.escape(w) for w in name.split("_")]
+    first = words[0]
+    lead = rf"(?:(?<![A-Za-z0-9])|(?<=[A-Za-z0-9])(?=(?-i:{first[0].upper()})))"
+    return re.compile(lead + _COMPANION_SEP.join(words) + r"(?!(?-i:[a-z0-9]))", re.IGNORECASE)
+
+
+def test_no_public_file_names_the_internal_companion():
+    """No published file names the internal companion package. Its name is
+    known only where the classifier is (the internal tree), so a public file
+    that needs to reach it must find it without naming it."""
+    if _classifier() is None:
+        pytest.skip("no export classifier: the published tree does not know the name")
+    from ci.sync.export_tree import COMPANION
+    rx = _companion_re(COMPANION)
+    hits = []
+    for rel in _public_files(_tracked()):
+        if rx.search(rel):
+            hits.append(f"{rel} (path)")
+        p = Path(ROOT, rel)
+        if p.is_symlink() or not p.is_file():
+            continue
+        text = p.read_bytes().decode("utf-8", "replace")
+        for m in rx.finditer(text):
+            hits.append(f"{rel}:{text.count(chr(10), 0, m.start()) + 1}")
+    assert not hits, hits
+
+
+def _companion_spellings():
+    """``(positives, negatives)`` built from the companion name at run time,
+    so this file does not carry it. Positives are the spellings a file could
+    use to reach the package; negatives are ordinary text near the same words
+    that must not count."""
+    from ci.sync.export_tree import COMPANION
+    a, b, c = COMPANION.split("_")
+    camel = a.capitalize() + b.capitalize() + c.capitalize()
+    positives = [
+        COMPANION,
+        f"{a}-{b}-{c}",
+        f"{a}.{b}.{c}",
+        camel,
+        COMPANION.upper(),
+        f"pkg = My{camel}Client",
+        f"from {COMPANION}.plugin import x",
+        f'name = "{a}_{b}" + "_{c}"',
+        f'name = ("{a}_{b}"\n        "_{c}")',
+        f"name = '{a}-{b}' '-{c}'",
+        f'name = "{a}_{b}_\\\n{c}"',
+    ]
+    negatives = [
+        f"{a} {b} {c}",
+        f"{a.capitalize()} {b}. {c.capitalize()} hosts the graph.",
+        f"{a}_{b}_{c}ian",
+        f"x{a}_{b}_{c}",
+        f"{a}_{b}",
+        f"{camel}ish",
+        f'("{a}", "{b}", "{c}")',
+    ]
+    return positives, negatives
+
+
+def test_companion_matcher_catches_spellings_without_false_positives():
+    """The companion scan catches the name in any case, across ``_``, ``-``,
+    ``.``, CamelCase, a line break and adjacent string pieces, and does not
+    flag ordinary words."""
+    if _classifier() is None:
+        pytest.skip("no export classifier: the published tree does not know the name")
+    from ci.sync.export_tree import COMPANION
+    rx = _companion_re(COMPANION)
+    positives, negatives = _companion_spellings()
+    missed = [s for s in positives if not rx.search(s)]
+    flagged = [s for s in negatives if rx.search(s)]
+    assert not missed and not flagged, {"missed": missed, "false_positive": flagged}
