@@ -728,6 +728,18 @@ _SESSION = {"path_part": ".example-session", "child_env": ("EXAMPLE_BROKER_URL",
             "refresh_needs": "EXAMPLE_BROKER_URL"}
 
 
+def _stub_companion():
+    """The core's stub companion module (test/edition_contract/)."""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "edition_contract", "stub_companion.py")
+    spec = importlib.util.spec_from_file_location(
+        "edition_contract_stub_companion", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _with_session_edition(fn):
     """Run fn with _SESSION as this process's edition's session file."""
     from neptune_memory import plugins
@@ -735,12 +747,8 @@ def _with_session_edition(fn):
     class _Ctx(plugins.DefaultEditionContext):
         credential_session = _SESSION
 
-    saved = plugins._current
-    plugins._current = _Ctx()
-    try:
+    with _stub_companion().installed(_Ctx()):
         return fn()
-    finally:
-        plugins._current = saved
 
 
 @test("session file: _credential_session_in_use detects the edition's session file")

@@ -37,7 +37,8 @@ Lanes:
 - ``test_generated_up_to_date``: ``tests/check_generated.py`` in hosted mode.
 - ``test_unit_h_group``: every hosted file of one registry root (the
   generated ``unit_h_matrix.json`` group), each in its own child, then the
-  per-file count gate (``tests/count_gate.py``) over that group's floors.
+  per-file count gate (``tests/count_gate.py``) over that group's hosted
+  floors (an H/T file's ``hosted_min_executed``).
 - ``test_install_smoke``: the installed (not the checkout's) package starts
   with ``NEPTUNE_GRAPH_ID=local`` and no AWS identity, and registers tools.
 - ``test_kirocrew_install_path``: the KiroCrew app's public install path test
@@ -87,6 +88,16 @@ _PYTEST_SUMMARY = re.compile(
 _PYTEST_NONE = re.compile(r"^=*\s*no tests ran in [\d.]+s", re.M)
 _PYTEST_PART = re.compile(
     r"(\d+) (subtests )?(passed|failed|errors?|skipped|xfailed|xpassed|deselected|warnings?)")
+# Script-mode result lines (a file that does not run under pytest:
+# exec_proof.uses_pytest_runner is false), the shapes the trusted lane's
+# shard logs are counted from: the file's own "X passed, Y failed" line,
+# unittest's "Ran N tests" with its OK/FAILED line, and "All N ... tests
+# passed". A script that drives pytest itself prints pytest's summary
+# (_PYTEST_SUMMARY). The last such line in the output is the file's count.
+_SCRIPT_RESULTS = re.compile(r"\b(\d+)\s+passed,\s*(\d+)\s+failed\b")
+_UNITTEST_RAN = re.compile(r"^Ran (\d+) tests? in [\d.]+s\s*$")
+_UNITTEST_END = re.compile(r"^(?:OK|FAILED)(?: \((?P<parts>[^)]*)\))?\s*$")
+_ALL_PASSED = re.compile(r"\bAll\s+(\d+)\b[^\n]*\btests?\s+passed\b")
 _TMUX_HEADER = re.compile(r"^=== Running (.+) test ===\s*$")
 _TMUX_NAME = re.compile(r"[a-z0-9]+(?:[ -][a-z0-9]+)*")
 _CHECK = re.compile(r"^\s*[✓✗] ")
@@ -180,6 +191,41 @@ def pytest_executed(output, returncode):
     return parts.get("passed", 0) + parts.get("failed", 0) + parts.get("error", 0)
 
 
+def script_executed(output):
+    """Executed cases of a script-mode file from its output, or None when it
+    printed no result line: the last result line wins (see _SCRIPT_RESULTS).
+    unittest's ``Ran N`` counts skipped cases too, so its ``skipped=`` part is
+    taken off; an "X passed, Y failed" line counts both."""
+    found = None
+    lines = output.splitlines()
+    for i, line in enumerate(lines):
+        if _PYTEST_SUMMARY.match(line):
+            found = pytest_executed(line, 0)
+            continue
+        m = _UNITTEST_RAN.match(line)
+        if m:
+            ran, skipped = int(m.group(1)), 0
+            for nxt in lines[i + 1:i + 4]:
+                end = _UNITTEST_END.match(nxt)
+                if end:
+                    for part in (end.group("parts") or "").split(","):
+                        key, _, n = part.strip().partition("=")
+                        if key == "skipped" and n.isdigit():
+                            skipped = int(n)
+                    break
+            found = ran - skipped
+            continue
+        hits = _SCRIPT_RESULTS.findall(line)
+        if hits:
+            passed, failed = hits[-1]
+            found = int(passed) + int(failed)
+            continue
+        m = _ALL_PASSED.search(line)
+        if m:
+            found = int(m.group(1))
+    return found
+
+
 def tmux_sections(output):
     """``{bin/tmux/test-<name>.sh: checks}`` from run-tests-safe.sh output:
     each ``✓``/``✗`` line counts for the ``=== Running <name> test ===``
@@ -218,16 +264,23 @@ def via_args(parser, paths):
 def child_run(kind, path, args=(), root=ROOT, timeout=CHILD_TIMEOUT):
     """``(output, returncode)`` of one child: ``pytest`` runs the file with
     ``python -P -m pytest`` from *root*, ``script`` runs it as a script with
-    *args*."""
+    *args*, and ``pyscript`` runs a script-mode test file as the trusted
+    lane's shard runner does (``python -u <file>`` from *root* with *root*
+    on ``PYTHONPATH``, so the tree's ``test`` package shadows the standard
+    library's)."""
+    env = None
     if kind == "pytest":
         argv = [sys.executable, "-P", "-m", "pytest", "-q", "-p", "no:cacheprovider", path]
     elif kind == "script":
         argv = [sys.executable, path, *args]
+    elif kind == "pyscript":
+        argv = [sys.executable, "-u", path]
+        env = {**os.environ, "PYTHONPATH": str(root)}
     else:
         raise ValueError(kind)
     try:
         proc = subprocess.run(argv, cwd=root, capture_output=True, text=True, timeout=timeout,
-                              check=False)
+                              check=False, env=env)
     except subprocess.TimeoutExpired as exc:
         out = exc.stdout or ""
         out = out.decode("utf-8", "replace") if isinstance(out, bytes) else out
@@ -235,9 +288,25 @@ def child_run(kind, path, args=(), root=ROOT, timeout=CHILD_TIMEOUT):
     return proc.stdout + proc.stderr, proc.returncode
 
 
-def entry_counts(entries, run=child_run):
+def runs_as_script(path, root=ROOT):
+    """True for a test file the trusted lane runs as a script, not under
+    pytest (``tests.exec_proof.uses_pytest_runner`` is false for its source).
+    A file that cannot be read is left to pytest."""
+    from tests import exec_proof
+
+    try:
+        src = (Path(root) / path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return not exec_proof.uses_pytest_runner(src)
+
+
+def entry_counts(entries, run=child_run, root=ROOT):
     """``(counts, failures)`` for registry *entries* of the unit-h matrix.
 
+    A script-mode file (``runs_as_script``) runs as a script, as the trusted
+    lane runs it, and its count is ``script_executed`` of its output; under
+    pytest such a file would count its ``test_*`` functions, not its cases.
     A pytest file runs on its own (its ``via``, when set, names the
     trusted-lane wrapper that collects it; the file's cases are the same).
     Any other file runs through its ``via`` harness, once per harness, given
@@ -247,6 +316,14 @@ def entry_counts(entries, run=child_run):
     counts, failures, via_out = {}, [], {}
     for e in entries:
         path = e["path"]
+        if path.endswith(".py") and runs_as_script(path, root):
+            out, rc = run("pyscript", path)
+            n = script_executed(out)
+            if n is not None:
+                counts[path] = n
+            if rc != 0:
+                failures.append(f"{path}: exit {rc}\n{out[-3000:]}")
+            continue
         if path.endswith(".py"):
             out, rc = run("pytest", path)
             n = pytest_executed(out, rc)
@@ -398,7 +475,8 @@ def test_unit_h_group():
     group = os.environ.get("NM_UNIT_H_GROUP", "")
     entries = group_entries(group, json.loads(UNIT_H_MATRIX.read_text(encoding="utf-8")))
     counts, failures = entry_counts(entries)
-    result = count_gate.gate(registry_lib.load(), counts, files={e["path"] for e in entries})
+    result = count_gate.gate(registry_lib.load(), counts, files={e["path"] for e in entries},
+                             hosted=True)
     for w in result.warnings:
         print(f"count gate: {w}")
     assert not failures, "\n\n".join(failures)

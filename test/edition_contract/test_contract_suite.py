@@ -477,7 +477,7 @@ def test_host_session_validator_rejects_bad_answers(answer, problem):
     assert problems and any(problem in p for p in problems), problems
 
 
-# Contract 5: the credential session file, a data attribute with a None
+# Contract 6: the credential session file, a data attribute with a None
 # default, validated at load (context_problems).
 
 
@@ -510,3 +510,39 @@ def test_every_implementation_passes_the_load_time_validators():
     """What the loader checks at startup holds for every implementation."""
     for label, impl in _implementations():
         assert context_problems(impl()) == [], label
+
+
+def test_stub_declares_the_core_contract():
+    """The stub pins the contract in its own class body, at the core's
+    value, so a contract bump that forgets the stub fails here."""
+    from neptune_memory import plugins
+
+    stub = _load_stub()
+    assert stub.__dict__.get("contract_version") == plugins.CONTRACT_VERSION
+
+
+def test_installed_swaps_the_context_and_restores_it():
+    """stub_companion.installed() makes a context current for a block and
+    restores the previous one on exit, also when the block raises."""
+    from neptune_memory import plugins
+
+    path = os.path.join(os.path.dirname(__file__), "stub_companion.py")
+    spec = importlib.util.spec_from_file_location(
+        "edition_contract_stub_companion", path)
+    stub_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(stub_module)
+
+    before = plugins._current
+    with stub_module.installed() as ctx:
+        assert isinstance(ctx, stub_module.StubEditionContext)
+        assert plugins.edition_context() is ctx
+        assert plugins.credential_session(plugins.edition_context()) == \
+            ctx.credential_session
+    assert plugins._current is before
+
+    other = DefaultEditionContext()
+    with pytest.raises(RuntimeError):
+        with stub_module.installed(other) as ctx:
+            assert ctx is other and plugins._current is other
+            raise RuntimeError("block failed")
+    assert plugins._current is before

@@ -451,13 +451,10 @@ def test_v3_shaped_companion_declaring_4_cannot_start():
 # module; the edition names the host thread through the companion.
 
 
-def test_core_is_at_contract_5():
-    assert plugins.CONTRACT_VERSION == 5
-
-
-def test_v4_companion_is_refused_by_the_v5_core():
+def test_v4_companion_is_refused_by_the_current_core():
     with pytest.raises(EditionLoadError,
-                       match="contract_version 4 != core contract_version 5"):
+                       match="contract_version 4 != core contract_version "
+                             f"{plugins.CONTRACT_VERSION}"):
         load_edition_context(edition_name="amazon", entry_points=_eps(4))
 
 
@@ -468,7 +465,8 @@ def test_contract_mismatch_says_how_to_fix(monkeypatch):
     with pytest.raises(EditionLoadError) as old:
         load_edition_context(edition_name="amazon", entry_points=_eps(4))
     msg = str(old.value)
-    assert "update the companion to contract 5" in msg, msg
+    assert (f"update the companion to contract {plugins.CONTRACT_VERSION}"
+            in msg), msg
     assert "bin/setup" in msg, msg
     monkeypatch.setattr(plugins, "CONTRACT_VERSION", 3)
     with pytest.raises(EditionLoadError) as new:
@@ -478,16 +476,57 @@ def test_contract_mismatch_says_how_to_fix(monkeypatch):
     assert "update the companion to contract 3" in msg, msg
 
 
-def test_v4_shaped_companion_declaring_5_cannot_start():
-    """Declaring 5 without host_session leaves it abstract."""
+def test_v4_shaped_companion_declaring_current_cannot_start():
+    """Declaring the current contract without host_session leaves it
+    abstract."""
     v4_methods = {name: fn for name, fn in vars(DefaultEditionContext).items()
                   if callable(fn) and not name.startswith("_")
                   and name != "host_session"}
     OnlyV4 = type("OnlyV4", (EditionContext,),
-                  {**v4_methods, "contract_version": 5})
+                  {**v4_methods,
+                   "contract_version": plugins.CONTRACT_VERSION})
     with pytest.raises(EditionLoadError, match="cannot be instantiated"):
         load_edition_context(edition_name="amazon",
                              entry_points=[_FakeEntryPoint("v4", OnlyV4)])
+
+
+# Contract 6: the credential_session attribute. It has a
+# default (None), so without the bump a contract-5 companion would load and
+# silently lose credential session-file detection. The bump makes that mixed
+# deploy refuse to start, with a message that says how to fix it.
+
+
+def test_core_is_at_contract_6():
+    assert plugins.CONTRACT_VERSION == 6
+
+
+def test_v5_companion_is_refused_by_the_v6_core():
+    """A complete contract-5 companion (every method, host_session included,
+    no credential_session) is refused by a contract-6 core. The error names
+    both versions and the fix, so a mixed deploy fails loudly at load."""
+    class V5Companion(DefaultEditionContext):
+        contract_version = 5
+
+    assert "credential_session" not in V5Companion.__dict__
+    with pytest.raises(EditionLoadError) as exc:
+        load_edition_context(edition_name="amazon",
+                             entry_points=[_FakeEntryPoint("v5", V5Companion)])
+    msg = str(exc.value)
+    assert "companion 'v5' contract_version 5 != core contract_version 6" \
+        in msg, msg
+    assert "update the companion to contract 6" in msg, msg
+    assert "bin/setup" in msg, msg
+
+
+def test_v6_companion_is_refused_by_a_v5_core(monkeypatch):
+    """The other direction: a contract-6 companion against a core still at
+    5 is told the core is behind."""
+    monkeypatch.setattr(plugins, "CONTRACT_VERSION", 5)
+    with pytest.raises(EditionLoadError) as exc:
+        load_edition_context(edition_name="amazon", entry_points=_eps(6))
+    msg = str(exc.value)
+    assert "contract_version 6 != core contract_version 5" in msg, msg
+    assert "update the core to contract 6" in msg, msg
 
 
 def test_public_default_names_no_host_thread():

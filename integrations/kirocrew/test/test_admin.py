@@ -779,6 +779,20 @@ class TestDoctorCredentialsRow:
         row = self._row(tmp_path, monkeypatch, "def status(:\n")
         assert row["ok"] is None and row["detail"].startswith("not checked (SyntaxError")
 
+    @pytest.mark.parametrize("answer", ['{"state": "brand-new-state", "detail": "d"}',
+                                        '{"state": 42}', '{"state": None}', "{}"])
+    def test_an_unknown_state_never_raises(self, tmp_path, monkeypatch, answer):
+        """A state this app does not know (a newer helper, or a bad value) is
+        not healthy and never raises."""
+        row = self._row(tmp_path, monkeypatch, "def status(profile):\n    return %s\n" % answer)
+        assert row["name"] == "aws_credentials" and row["ok"] is False
+
+    @pytest.mark.parametrize("answer", ["None", '"ok"', '["ok"]'])
+    def test_a_non_dict_answer_is_neutral(self, tmp_path, monkeypatch, answer):
+        """A status() that does not answer a dict checked nothing: neutral."""
+        row = self._row(tmp_path, monkeypatch, "def status(profile):\n    return %s\n" % answer)
+        assert row["ok"] is None and "bad answer" in row["detail"]
+
     def test_without_the_helper_it_is_not_checked(self, tmp_path, monkeypatch):
         row = self._row(tmp_path, monkeypatch, None)
         assert row["ok"] is None and row["detail"].startswith("not checked")

@@ -62,6 +62,12 @@ SKIP_DIRS = frozenset({"fixtures", "__pycache__", "node_modules", "build", "dist
 # NM_REGISTRY_BASE_FILE or NM_REGISTRY_BASE_REF is set.
 BASE_REFS = ("github-oss", "origin/github-oss", "origin/main", "main")
 
+# Lanes whose files the hosted unit-h job runs (registry_gen.HOSTED_LANES).
+HOSTED_LANES = ("H", "H/T", "H/I")
+# The one lane a hosted_min_executed may be recorded on: a file with a hosted
+# part and a trusted part, each with its own floor (test-plan, H/T row).
+SPLIT_FLOOR_LANE = "H/T"
+
 # A quarantine lasts at most this many days, since to expires (design 5.5).
 QUARANTINE_MAX_DAYS = 14
 
@@ -195,6 +201,13 @@ def validate(registry, schema=None, today=None):
         moved_from = e.get("moved_from")
         if moved_from is not None and moved_from in listed:
             problems.append(f"{path}: moved_from {moved_from} is still a registered file")
+        if "hosted_min_executed" in e:
+            if e["lane"] != SPLIT_FLOOR_LANE:
+                problems.append(f"{path}: hosted_min_executed is for lane {SPLIT_FLOOR_LANE} files, "
+                                f"not lane {e['lane']}")
+            if e["hosted_min_executed"] > e["min_executed"]:
+                problems.append(f"{path}: hosted_min_executed {e['hosted_min_executed']} > "
+                                f"min_executed {e['min_executed']}")
         if "quarantine" in e:
             problems += _quarantine_problems(e, today or _utc_today())
     seen_removed = set()
@@ -206,6 +219,15 @@ def validate(registry, schema=None, today=None):
         seen_removed.add(r["path"])
     problems += split_problems(registry)
     return problems
+
+
+def hosted_floor(e):
+    """The floor ``e`` is held to on the hosted unit-h lane, or None when no
+    hosted lane runs it: ``hosted_min_executed`` for an H/T file that records
+    one, else ``min_executed``."""
+    if e["lane"] not in HOSTED_LANES:
+        return None
+    return e.get("hosted_min_executed", e["min_executed"])
 
 
 def parse_date(text):
@@ -263,7 +285,10 @@ def history_problems(base, head):
       ``[[removed]]`` record in ``head`` with a reason. A rename is a removal
       plus a new registration.
     - A floor that drops needs a ``floor_reason`` different from the one in
-      ``base``: an old reason never covers a new drop.
+      ``base``: an old reason never covers a new drop. This holds for
+      ``min_executed`` and for the hosted floor (``hosted_floor``): recording
+      a ``hosted_min_executed`` below what the hosted lane held the file to
+      is a drop too.
     - A file registered after the baseline is marked ``baseline = "new"``.
     - A file moved to a new path (its ``head`` entry has ``moved_from`` naming
       the base path) is the same file: its floor follows the floor rule above
@@ -292,12 +317,16 @@ def history_problems(base, head):
                     f"{path}: registered in the base revision but gone; add a [[removed]] record "
                     "with a reason (a rename removes the old path and registers the new one)")
             continue
-        if h["min_executed"] < b["min_executed"]:
-            reason = h.get("floor_reason")
-            if not reason or reason == b.get("floor_reason"):
-                problems.append(
-                    f"{h['path']}: min_executed lowered {b['min_executed']} -> {h['min_executed']} "
-                    "without a new floor_reason")
+        reason = h.get("floor_reason")
+        new_reason = bool(reason) and reason != b.get("floor_reason")
+        if h["min_executed"] < b["min_executed"] and not new_reason:
+            problems.append(
+                f"{h['path']}: min_executed lowered {b['min_executed']} -> {h['min_executed']} "
+                "without a new floor_reason")
+        hb, hh = hosted_floor(b), hosted_floor(h)
+        if hb is not None and hh is not None and hh < hb and not new_reason:
+            problems.append(
+                f"{h['path']}: hosted floor lowered {hb} -> {hh} without a new floor_reason")
     for e in new_entries(base, head):
         if e["baseline"] != "new":
             problems.append(f"{e['path']}: registered after the baseline, so baseline must be \"new\"")

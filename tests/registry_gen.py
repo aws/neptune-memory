@@ -8,7 +8,8 @@
 runs where. This module turns it into the files the lanes read:
 
 - ``tests/generated/unit_h_matrix.json``: the hosted ``unit-h`` matrix and the
-  hosted files of each public root, with their ``min_executed`` floors.
+  hosted files of each public root, with their hosted floors
+  (``hosted_min_executed`` for an H/T file that records one, else ``min_executed``).
 - ``tests/generated/trusted_shards.json``: the trusted-lane shard lists (shard
   id, flags, the ``task_role`` derived from the flags by ``task_role``, public
   files). ``nm-suite.json`` carries no role.
@@ -323,7 +324,9 @@ def unit_h_matrix(public):
         r = root_of(e["path"])
         if e["lane"] not in HOSTED_LANES or r not in public_roots:
             continue
-        item = {"path": e["path"], "min_executed": e["min_executed"]}
+        # An H/T file is held to its hosted part's floor here; the trusted
+        # shard keeps the whole-file min_executed (test-plan per-part floors).
+        item = {"path": e["path"], "min_executed": e.get("hosted_min_executed", e["min_executed"])}
         if e.get("via"):
             item["via"] = e["via"]
         groups.setdefault(r, []).append(item)

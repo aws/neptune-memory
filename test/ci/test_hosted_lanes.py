@@ -308,3 +308,47 @@ def test_lanes_fail_closed_without_their_inputs(monkeypatch):
     for lane in (hl.test_reserved_paths, hl.test_unit_h_group, hl.test_changelog_field):
         with pytest.raises(hl.LaneError):
             lane()
+
+
+# --- script-mode files (run as the trusted lane runs them) ---------------------
+
+
+@pytest.mark.parametrize("output, want", [
+    ("=== x ===\n  33 passed, 0 failed\n", 33),
+    ("Results: 1 passed, 0 failed\n", 1),
+    ("nested: 9 passed, 9 failed\n  2 passed, 1 failed\n", 3),     # the last line wins
+    ("....s\n----\nRan 55 tests in 1.9s\n\nOK (skipped=2)\n", 53),
+    ("Ran 4 tests in 0.1s\n\nFAILED (failures=1)\n", 4),
+    ("\nAll 4 episode-index symlink tests passed.\n", 4),
+    ("== 60 passed, 12 skipped in 3.10s ==\n", 60),
+    ("SKIP: tmux not available\n", None),
+    ("PASS: 70 tools in server.py\n", None),
+])
+def test_script_executed(output, want):
+    assert hl.script_executed(output) == want
+
+
+def test_entry_counts_run_script_mode_files_as_scripts(tmp_path):
+    (tmp_path / "test").mkdir()
+    (tmp_path / "test" / "test_s.py").write_text(
+        "def test_a():\n    pass\n\nif __name__ == '__main__':\n    test_a()\n"
+        "    print('1 passed, 0 failed')\n")
+    (tmp_path / "test" / "test_p.py").write_text("import pytest\n\ndef test_a():\n    pass\n")
+    entries = [{"path": "test/test_s.py", "min_executed": 1},
+               {"path": "test/test_p.py", "min_executed": 1}]
+    run = _Runner({"test/test_s.py": ("1 passed, 0 failed\n", 0),
+                   "test/test_p.py": ("= 1 passed in 1s =\n", 0)})
+    counts, failures = hl.entry_counts(entries, run, root=tmp_path)
+    assert counts == {"test/test_s.py": 1, "test/test_p.py": 1} and failures == []
+    assert run.calls == [("pyscript", "test/test_s.py", ()), ("pytest", "test/test_p.py", ())]
+
+
+def test_child_runs_a_script_mode_file_with_the_tree_first_on_the_path(tmp_path):
+    # The tree's test package, not the standard library's, is the one imported.
+    (tmp_path / "test").mkdir()
+    (tmp_path / "test" / "__init__.py").write_text("MARK = 'tree'\n")
+    (tmp_path / "test" / "test_s.py").write_text(
+        "import test\nprint(f'{test.MARK} 1 passed, 0 failed')\n")
+    out, rc = hl.child_run("pyscript", "test/test_s.py", root=tmp_path, timeout=120)
+    assert rc == 0 and "tree 1 passed, 0 failed" in out, out
+    assert hl.script_executed(out) == 1

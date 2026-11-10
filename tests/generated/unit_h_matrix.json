@@ -102,7 +102,7 @@
     "integrations/kirocrew/test": [
       {
         "path": "integrations/kirocrew/test/test_admin.py",
-        "min_executed": 114,
+        "min_executed": 121,
         "via": "test/test_kirocrew_suite.py"
       },
       {
@@ -134,7 +134,7 @@
       },
       {
         "path": "test/test_010_tool_coverage.py",
-        "min_executed": 8
+        "min_executed": 1
       },
       {
         "path": "test/test_091_audit.py",
@@ -167,10 +167,6 @@
       {
         "path": "test/test_bin_setup_kiro_memory.py",
         "min_executed": 36
-      },
-      {
-        "path": "test/test_bin_setup_kiro_memory_real.py",
-        "min_executed": 15
       },
       {
         "path": "test/test_capture_cli.py",
@@ -214,7 +210,7 @@
       },
       {
         "path": "test/test_display_name.py",
-        "min_executed": 31
+        "min_executed": 24
       },
       {
         "path": "test/test_dual_backend.py",
@@ -222,7 +218,7 @@
       },
       {
         "path": "test/test_edition_contract.py",
-        "min_executed": 47
+        "min_executed": 49
       },
       {
         "path": "test/test_edition_runtime.py",
@@ -482,7 +478,7 @@
       },
       {
         "path": "test/test_strands_worker.py",
-        "min_executed": 55
+        "min_executed": 53
       },
       {
         "path": "test/test_supervisor_log.py",
@@ -514,7 +510,7 @@
       },
       {
         "path": "test/test_token_tracking.py",
-        "min_executed": 50
+        "min_executed": 33
       },
       {
         "path": "test/test_tooltrap.py",
@@ -534,7 +530,7 @@
       },
       {
         "path": "test/test_usi_unit_19_20.py",
-        "min_executed": 56
+        "min_executed": 55
       },
       {
         "path": "test/test_usi_unit_gaps.py",
@@ -546,7 +542,7 @@
       },
       {
         "path": "test/test_worker_agent_config.py",
-        "min_executed": 12
+        "min_executed": 11
       },
       {
         "path": "test/test_worker_cwd.py",
@@ -700,7 +696,7 @@
       },
       {
         "path": "test/ci/test_hosted_lanes.py",
-        "min_executed": 43
+        "min_executed": 54
       },
       {
         "path": "test/ci/test_public_index_only.py",
@@ -730,7 +726,7 @@
     "test/edition_contract": [
       {
         "path": "test/edition_contract/test_contract_suite.py",
-        "min_executed": 33
+        "min_executed": 35
       }
     ]
   }

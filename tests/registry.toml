@@ -379,7 +379,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 114
+min_executed = 121
 floor_reason = "60 internal sign-in, install-tool, build-tool and provider cases moved to the internal edition (19 R19b, 41 E3 host_tooling)"
 baseline = "static"
 
@@ -1001,7 +1001,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 33
+min_executed = 35
 baseline = "new"
 
 [[file]]
@@ -1027,7 +1027,8 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 8
+min_executed = 1
+floor_reason = "the baseline run's shard-log parser found no count line in this file's output (the last file of its shard) and counted the shard's end-of-run summary, one line per file, as 8 cases; the file has one check"
 baseline = "fargate"
 
 [[file]]
@@ -1649,7 +1650,7 @@ baseline = "fargate"
 
 [[file]]
 path = "test/test_bin_setup_kiro_memory_real.py"
-lane = "H"
+lane = "T"
 shard = "nm-shard-7"
 harness = "none"
 kiro_auth = false
@@ -1657,6 +1658,8 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
 min_executed = 15
 baseline = "fargate"
 
@@ -1866,6 +1869,8 @@ needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
 min_executed = 31
+hosted_min_executed = 24
+floor_reason = "hosted part only: the 7 cases that need a local Neptune Analytics container run on the trusted shard, which keeps the whole-file floor"
 baseline = "fargate"
 
 [[file]]
@@ -1891,7 +1896,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 47
+min_executed = 49
 baseline = "new"
 
 [[file]]
@@ -3399,7 +3404,7 @@ baseline = "fargate"
 
 [[file]]
 path = "test/test_strands_worker.py"
-lane = "H"
+lane = "H/T"
 shard = "nm-shard-8b"
 harness = "none"
 kiro_auth = false
@@ -3407,7 +3412,11 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
 min_executed = 55
+hosted_min_executed = 53
+floor_reason = "hosted part only: the live Bedrock and STS cases need AWS credentials, which no hosted job has; they run on the trusted shard, which keeps the whole-file floor"
 baseline = "fargate"
 
 [[file]]
@@ -3587,6 +3596,8 @@ needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
 min_executed = 50
+hosted_min_executed = 33
+floor_reason = "hosted part only: the 17 cases that need kiro-cli, the model key and a deployed agent config run on the trusted shard, which keeps the whole-file floor"
 baseline = "fargate"
 
 [[file]]
@@ -3658,7 +3669,7 @@ baseline = "fargate"
 
 [[file]]
 path = "test/test_usi_unit_19_20.py"
-lane = "H"
+lane = "H/T"
 shard = "nm-shard-8d"
 harness = "none"
 kiro_auth = false
@@ -3666,7 +3677,11 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
 min_executed = 56
+hosted_min_executed = 55
+floor_reason = "hosted part only: the state-dir ownership case chowns to another uid and needs root, which the hosted runner is not; it runs on the trusted shard, which keeps the whole-file floor"
 baseline = "fargate"
 
 [[file]]
@@ -3738,6 +3753,8 @@ needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
 min_executed = 12
+hosted_min_executed = 11
+floor_reason = "hosted part only: the two cases (engine v2 and v3) that need kiro-cli with --agent-engine run on the trusted shard, which keeps the whole-file floor"
 baseline = "fargate"
 
 [[file]]
@@ -4152,7 +4169,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 43
+min_executed = 54
 baseline = "new"
 
 [[file]]

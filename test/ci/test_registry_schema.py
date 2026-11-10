@@ -445,3 +445,46 @@ def test_load_combined_reads_a_tree_without_an_internal_registry(tmp_path):
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__]))
+
+
+# --- hosted floors of H/T files (per-part floors, test-plan H/T row) ---------
+
+
+def test_hosted_floor_only_on_h_t_and_not_above_min_executed():
+    ok = _reg(_entry(path="test/test_a.py", lane="H/T", min_executed=9, hosted_min_executed=6))
+    assert registry_lib.validate(ok) == []
+    for lane in ("H", "T", "H?", "H/I"):
+        bad = _reg(_entry(path="test/test_a.py", lane=lane, min_executed=9, hosted_min_executed=6))
+        assert any("hosted_min_executed" in p for p in registry_lib.validate(bad)), lane
+    above = _reg(_entry(path="test/test_a.py", lane="H/T", min_executed=9, hosted_min_executed=10))
+    assert any("hosted_min_executed 10 > min_executed 9" in p for p in registry_lib.validate(above))
+    zero = _reg(_entry(path="test/test_a.py", lane="H/T", min_executed=9, hosted_min_executed=0))
+    assert registry_lib.validate(zero)
+
+
+def test_recording_a_hosted_floor_below_the_hosted_one_needs_a_floor_reason():
+    # Before, the hosted lane held the file to min_executed: a hosted floor
+    # below it is a drop, under the same rule as min_executed.
+    base = _reg(_entry(path="test/test_a.py", lane="H", min_executed=9))
+    head = _reg(_entry(path="test/test_a.py", lane="H/T", min_executed=9, hosted_min_executed=6))
+    problems = registry_lib.history_problems(base, head)
+    assert any("hosted floor lowered 9 -> 6" in p for p in problems), problems
+    reasoned = _reg(_entry(path="test/test_a.py", lane="H/T", min_executed=9,
+                           hosted_min_executed=6, floor_reason="three cases need the graph"))
+    assert registry_lib.history_problems(base, reasoned) == []
+
+
+def test_lowering_a_hosted_floor_needs_a_new_floor_reason():
+    base = _reg(_entry(path="test/test_a.py", lane="H/T", min_executed=9,
+                       hosted_min_executed=6, floor_reason="three cases need the graph"))
+    same = _reg(_entry(path="test/test_a.py", lane="H/T", min_executed=9,
+                       hosted_min_executed=4, floor_reason="three cases need the graph"))
+    assert any("hosted floor lowered 6 -> 4" in p
+               for p in registry_lib.history_problems(base, same))
+    raised = _reg(_entry(path="test/test_a.py", lane="H/T", min_executed=9,
+                         hosted_min_executed=8, floor_reason="three cases need the graph"))
+    assert registry_lib.history_problems(base, raised) == []
+    # A file leaving the hosted lane has no hosted floor to lower.
+    trusted = _reg(_entry(path="test/test_a.py", lane="T", min_executed=9,
+                          floor_reason="three cases need the graph"))
+    assert registry_lib.history_problems(base, trusted) == []

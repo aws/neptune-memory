@@ -118,8 +118,13 @@
           "type": "integer",
           "minimum": 1
         },
+        "hosted_min_executed": {
+          "description": "H/T files only: floor of executed cases on the hosted lane, where the trusted part skips without its dependency (test-plan per-part floors). At least 1 and at most min_executed, which stays the trusted (whole-file) floor. Set to the hosted count when recorded; a drop below the base revision's hosted floor (min_executed when the base entry has none and its lane is hosted) needs a new floor_reason, as min_executed does.",
+          "type": "integer",
+          "minimum": 1
+        },
         "floor_reason": {
-          "description": "Why min_executed was lowered. Required, and must change, whenever the floor drops below the base revision's. Public prose.",
+          "description": "Why min_executed or hosted_min_executed was lowered. Required, and must change, whenever either floor drops below the base revision's. Public prose.",
           "type": "string",
           "minLength": 10
         },
