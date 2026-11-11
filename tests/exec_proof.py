@@ -16,12 +16,14 @@ import-time side effects, so a test can import it directly.
 """
 
 import ast
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from typing import NamedTuple
 
 # Comma-separated preconditions this lane provides (e.g. "tmux,kiro-cli").
@@ -304,3 +306,387 @@ def run_file(test_path, *, cwd=None, env=None, pythonpath=None, timeout=None,
     finally:
         shutil.rmtree(junit_dir, ignore_errors=True)
     return FileRun(returncode, why, (), uses_pytest)
+
+
+# ---------------------------------------------------------------------------
+# Script shim (T177): harness script files counted under pytest
+# ---------------------------------------------------------------------------
+#
+# A trusted shard counts only what pytest's final stats line covers (the T72
+# scanner contract), so a script-mode file needs pytest items of its own. The
+# one exact case count a script file has is the shared harness's counter
+# (test/harness.py ``_counts``: one ``@test`` case = one pass or fail). A file
+# whose cases are harness ``@test`` cases is run once, as a script, under a
+# small bootstrap that records the counter when the script ends; the shim
+# then gives pytest one passed item per passed case and one failed item per
+# failed case. No count is read from the script's printed output. A file
+# with no such counter (its own counters, unittest, a subprocess summary) is
+# not shimmed: the entrypoint still counts it as a loss.
+#
+# Loaded as a pytest plugin (``-p``) only by the trusted shard entrypoint,
+# from its own copy of this file outside the tree under test (and refuses
+# to run from any other directory, SHIM_DIR_ENV); every other
+# lane imports this module for its R12 checks alone. pytest is imported only
+# inside the hooks, so the module stays standard library at import time.
+# The entrypoint runs the shim twice: first alone, in an isolated pytest
+# process that runs each script once (shard_entrypoint.shim_run_argv), then
+# in the shard's final pytest run, where it replays those outcomes
+# (SHIM_REPLAY_ENV) so that run's stats line covers every file.
+
+#: The script files the shim collects, os.pathsep-separated. Absolute paths
+#: (what the shard entrypoint passes); a relative one is taken against the
+#: directory pytest was started in (the tree), never against pytest's
+#: rootdir, which an ini file can move (wave-7 b2 review L9). Set by the
+#: shard entrypoint, never read from the tree.
+SHIM_FILES_ENV = "NM_SCRIPT_SHIM_FILES"
+#: The directory the shim must have been loaded from: the entrypoint's own
+#: copy, outside the tree. A shim loaded from anywhere else, or with this
+#: unset, refuses to run (wave-7 b2 review M1).
+SHIM_DIR_ENV = "NM_SCRIPT_SHIM_DIR"
+#: junit property every case the shim yields carries. The entrypoint counts
+#: a shim file only when every one of its cases carries it, so a plugin that
+#: answered for the file in the shim's place is not counted (M1).
+SHIM_MARKER = "nm-exec-proof-shim"
+#: Set only for the entrypoint's second pytest run: a JSON file, written by
+#: the entrypoint from the isolated shim run's report, that gives each shim
+#: file's outcome. In that run the shim replays the outcome instead of
+#: running the script again (wave-7 r3 re-review M3).
+SHIM_REPLAY_ENV = "NM_SCRIPT_SHIM_REPLAY"
+#: The shard's wall-clock deadline, seconds since the epoch, set by the
+#: entrypoint. Each script the shim runs is killed when it is reached, and
+#: the file is a loss (wave-7 r4 re-review I1). Unset: no limit.
+SHIM_DEADLINE_ENV = "NM_SCRIPT_SHIM_DEADLINE"
+_MAX_REPLAY_BYTES = 1024 * 1024
+#: Where the bootstrap writes the harness counter of one run.
+_COUNT_FILE_ENV = "NM_SCRIPT_COUNT_FILE"
+_MAX_COUNT_FILE_BYTES = 4096
+_HARNESS_IMPORT_RE = re.compile(
+    r"^\s*(?:from\s+(?:test\.)?harness\s+import\b|import\s+(?:test\.)?harness\b)", re.MULTILINE)
+_HARNESS_CASE_RE = re.compile(r"^\s*@(?:harness\.)?test\(", re.MULTILINE)
+
+# Runs the script as ``python <path>`` would (``__main__``, its directory first
+# on sys.path), then records every loaded harness module's counter, also when
+# the script ends with sys.exit. A script that leaves through os._exit records
+# nothing, and the shim fails the file. The harness's own atexit hook (exit 1
+# on a failed case) runs after this, at interpreter exit.
+_COUNTED_RUN = r"""
+import json, os, runpy, sys
+path = sys.argv[1]
+out = os.environ.pop("NM_SCRIPT_COUNT_FILE")
+sys.argv = [path]
+sys.path.insert(0, os.path.dirname(os.path.abspath(path)))
+
+def _record():
+    passed = failed = 0
+    found = False
+    for name in ("harness", "test.harness"):
+        counts = getattr(sys.modules.get(name), "_counts", None)
+        if isinstance(counts, dict):
+            found = True
+            passed += int(counts.get("pass", 0))
+            failed += int(counts.get("fail", 0))
+    with open(out, "w") as f:
+        json.dump({"harness": found, "passed": passed, "failed": failed}, f)
+
+try:
+    runpy.run_path(path, run_name="__main__")
+finally:
+    _record()
+"""
+
+
+#: Module-level names that mean a file counts its cases itself.
+_OWN_COUNTER_NAMES = frozenset({"test", "_counts"})
+
+
+def _defines_own_counter(content: str) -> bool:
+    """True when the module binds ``test`` or ``_counts`` at module level
+    (a def, a class or an assignment): its ``@test`` cases then go to its own
+    counter, which the harness counter never sees (wave-7 b2 review L7).
+    Unparsable source counts as defining one, so it is not shimmed."""
+    try:
+        tree = ast.parse(content)
+    except SyntaxError:
+        return True
+    defs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    for node in tree.body:
+        if isinstance(node, defs) and node.name in _OWN_COUNTER_NAMES:
+            return True
+        targets = []
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+            targets = [node.target]
+        for t in targets:
+            if any(isinstance(n, ast.Name) and n.id in _OWN_COUNTER_NAMES
+                   for n in ast.walk(t)):
+                return True
+    return False
+
+
+def harness_counted(content: str) -> bool:
+    """True for a script-mode file whose cases are the shared harness's
+    ``@test`` cases, so its counter is an exact case count (T177). A file
+    that imports helpers from the harness but defines its own ``test`` or
+    ``_counts`` is not one (L7)."""
+    return (not uses_pytest_runner(content)
+            and bool(_HARNESS_IMPORT_RE.search(content))
+            and bool(_HARNESS_CASE_RE.search(content))
+            and not _defines_own_counter(content))
+
+
+class ScriptCount(NamedTuple):
+    """Outcome of ``run_counted``. ``why`` is "" only when the run is a
+    clean, counted run; ``passed`` and ``failed`` are the harness counter."""
+    returncode: int | None
+    why: str
+    passed: int
+    failed: int
+    output: str
+
+
+def _read_count_file(path):
+    try:
+        with open(path, "rb") as f:
+            data = f.read(_MAX_COUNT_FILE_BYTES + 1)
+    except OSError:
+        return None
+    if not data or len(data) > _MAX_COUNT_FILE_BYTES:
+        return None
+    try:
+        doc = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(doc, dict) or doc.get("harness") is not True:
+        return None
+    passed, failed = doc.get("passed"), doc.get("failed")
+    for n in (passed, failed):
+        if not isinstance(n, int) or isinstance(n, bool) or n < 0:
+            return None
+    return passed, failed
+
+
+def run_counted(test_path, *, cwd=None, env=None, provides="", timeout=None) -> ScriptCount:
+    """Run one harness script file as a script and return its harness
+    counter, with the R12 checks that still apply (T177).
+
+    Not a clean, counted run (``why`` set) when: the script would execute
+    none of its test_* functions; no counter was recorded (the script left
+    through os._exit, or no harness module was loaded); it exited non-zero
+    with no failed case counted; it printed a SKIP: on a precondition
+    this lane provides; or it ran past ``timeout`` seconds and was killed.
+    A counter of 0 is returned as is: the count gate reports the loss
+    against the file's floor."""
+    path = str(test_path)
+    with open(path) as f:
+        content = f.read()
+    unrun = _script_unrun_tests(content)
+    if unrun:
+        return ScriptCount(None, f"defines {', '.join(unrun)} but a script run executes "
+                                 "none of them: 0 executed", 0, 0, "")
+    env = dict(os.environ if env is None else env)
+    # The shim's own settings are not the script's.
+    for k in (SHIM_FILES_ENV, SHIM_DEADLINE_ENV, "PYTHONPATH"):
+        env.pop(k, None)
+    fd, count_path = tempfile.mkstemp(prefix="nm-script-count-")
+    os.close(fd)
+    env[_COUNT_FILE_ENV] = count_path
+    try:
+        try:
+            returncode, output = _stream_child([sys.executable, "-u", "-c", _COUNTED_RUN, path],
+                                               env=env, cwd=cwd, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # _stream_child killed the script; a hung script is a loss, and
+            # the shim run goes on to the next file (I1).
+            return ScriptCount(None, f"it ran past the shard's wall-clock limit ({timeout:g} s "
+                                     "left) and was killed", 0, 0, "")
+        counted = _read_count_file(count_path)
+    finally:
+        try:
+            os.unlink(count_path)
+        except OSError:
+            pass
+    if counted is None:
+        return ScriptCount(returncode, "no harness count was recorded (the script left "
+                                       "before its end, or loaded no harness)", 0, 0, output)
+    passed, failed = counted
+    why = ""
+    if returncode != 0 and failed == 0:
+        why = f"it exited {returncode} with no failed case counted"
+    else:
+        hits = _skip_on_provided(output, provides)
+        if hits:
+            tok, block = hits[0]
+            why = f"printed SKIP: on {tok!r}, a precondition this lane provides ({block})"
+    return ScriptCount(returncode, why, passed, failed, output)
+
+
+def _shim_dir_problem(environ=None) -> str:
+    """Why this copy of the module must not run as the shim, or "".
+
+    The entrypoint names the directory of its own copy in SHIM_DIR_ENV. A
+    module of the same name found first on sys.path (a file at the root of
+    the tree under test, when the cwd is on the path) is another file and
+    is refused, as is a load the entrypoint did not ask for."""
+    environ = os.environ if environ is None else environ
+    want = environ.get(SHIM_DIR_ENV, "")
+    if not want:
+        return f"{SHIM_DIR_ENV} is not set"
+    here = os.path.realpath(os.path.dirname(os.path.abspath(__file__)))
+    if here != os.path.realpath(want):
+        return f"loaded from {here}, not from {SHIM_DIR_ENV}"
+    return ""
+
+
+def pytest_configure(config):
+    """Refuse to run as the shim from anywhere but the entrypoint's copy."""
+    problem = _shim_dir_problem()
+    if problem:
+        import pytest
+        raise pytest.UsageError(f"script shim refused: {problem}")
+
+
+def _shim_timeout(environ=None):
+    """Seconds left before SHIM_DEADLINE_ENV (at least 1), or None when it
+    is unset. A malformed value gives 1 second, not no limit, so a deadline
+    the entrypoint meant to set is never silently dropped."""
+    environ = os.environ if environ is None else environ
+    raw = environ.get(SHIM_DEADLINE_ENV)
+    if raw is None:
+        return None
+    try:
+        left = float(raw) - time.time()
+    except ValueError:
+        return 1.0
+    return max(1.0, left) if left == left else 1.0
+
+
+def _shim_base(config) -> str:
+    return str(config.invocation_params.dir)
+
+
+def _shim_files(config) -> set:
+    raw = os.environ.get(SHIM_FILES_ENV, "")
+    base = _shim_base(config)
+    return {os.path.normpath(os.path.join(base, p)) for p in raw.split(os.pathsep) if p}
+
+
+def pytest_pycollect_makemodule(module_path, parent):
+    """Collect a listed harness script file with the shim instead of
+    importing it (an import would run its cases inside pytest)."""
+    if os.path.normpath(str(module_path)) not in _shim_files(parent.config):
+        return None
+    return _shim_classes()[0].from_parent(parent, path=module_path)
+
+
+def pytest_collect_file(file_path, parent):
+    """Collect a listed file when pytest's python plugin is off.
+
+    The entrypoint's isolated shim run passes ``-p no:python`` so that no
+    module or package ``__init__.py`` of the tree is imported into it; the
+    shim is then the only collector of its files. With the python plugin on,
+    ``pytest_pycollect_makemodule`` above does the job instead, so a file is
+    never collected twice."""
+    if parent.config.pluginmanager.has_plugin("python"):
+        return None
+    if os.path.normpath(str(file_path)) not in _shim_files(parent.config):
+        return None
+    return _shim_classes()[0].from_parent(parent, path=file_path)
+
+
+def _read_replay(path):
+    """``{abs path: {"passed": n, "failed": n, "error": bool}}`` from the
+    entrypoint's replay file, or None when it is missing or malformed."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read(_MAX_REPLAY_BYTES + 1)
+        if len(data) > _MAX_REPLAY_BYTES:
+            return None
+        doc = json.loads(data.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    for entry in doc.values():
+        if not isinstance(entry, dict) or not isinstance(entry.get("error"), bool):
+            return None
+        for k in ("passed", "failed"):
+            n = entry.get(k)
+            if not isinstance(n, int) or isinstance(n, bool) or n < 0:
+                return None
+    return doc
+
+
+_SHIM_CLASSES = None
+#: Characters of a failed run's output shown in a failed case's report.
+_SHIM_OUTPUT_TAIL = 4000
+
+
+def _shim_classes():
+    """``(ScriptFile, ScriptCase)``, built on first use so that importing
+    this module never imports pytest."""
+    global _SHIM_CLASSES
+    if _SHIM_CLASSES is not None:
+        return _SHIM_CLASSES
+    import pytest
+
+    class ScriptCase(pytest.Item):
+        def __init__(self, *, ok, detail="", **kw):
+            super().__init__(**kw)
+            self._ok = ok
+            self._detail = detail
+            # The entrypoint counts a shim file only if every case has this.
+            self.user_properties.append((SHIM_MARKER, "harness-case"))
+
+        def runtest(self):
+            if not self._ok:
+                raise AssertionError(self._detail)
+
+        def repr_failure(self, excinfo):
+            return str(excinfo.value)
+
+        def reportinfo(self):
+            return self.path, None, self.name
+
+    class ScriptFile(pytest.File):
+        def collect(self):
+            replay = os.environ.get(SHIM_REPLAY_ENV)
+            if replay:
+                yield from self._replay(replay)
+                return
+            run = run_counted(self.path, cwd=_shim_base(self.config),
+                              provides=os.environ.get(LANE_PROVIDES_ENV, ""),
+                              timeout=_shim_timeout())
+            if run.why:
+                # A collection error: the file is a loss, never a pass.
+                raise self.CollectError(f"{self.path.name}: {run.why}")
+            tail = run.output[-_SHIM_OUTPUT_TAIL:]
+            for i in range(run.passed):
+                yield ScriptCase.from_parent(self, name=f"harness-case-{i + 1}", ok=True)
+            for i in range(run.failed):
+                yield ScriptCase.from_parent(
+                    self, name=f"harness-case-{run.passed + i + 1}", ok=False,
+                    detail=("the harness counted a failed case; the script's output "
+                            f"ends:\n{tail}"))
+
+        def _replay(self, replay):
+            # The outcome of the isolated shim run, as the entrypoint read it
+            # from that run's report; the script is not run again.
+            doc = _read_replay(replay)
+            entry = (doc or {}).get(os.path.normpath(str(self.path)))
+            if entry is None:
+                raise self.CollectError(f"{self.path.name}: no outcome in the script "
+                                        "shim's replay file")
+            if entry["error"]:
+                raise self.CollectError(f"{self.path.name}: the isolated script shim run "
+                                        "counted this file as a loss (see its output above)")
+            for i in range(entry["passed"]):
+                yield ScriptCase.from_parent(self, name=f"harness-case-{i + 1}", ok=True)
+            for i in range(entry["failed"]):
+                yield ScriptCase.from_parent(
+                    self, name=f"harness-case-{entry['passed'] + i + 1}", ok=False,
+                    detail=("the harness counted a failed case; the script's output is "
+                            "in the isolated script shim run above"))
+
+    _SHIM_CLASSES = (ScriptFile, ScriptCase)
+    return _SHIM_CLASSES

@@ -18,6 +18,7 @@ import enum
 import json
 import os
 import re as _re
+import subprocess
 import subprocess as _sp
 import sys
 import time

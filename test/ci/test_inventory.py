@@ -68,6 +68,12 @@ HOSTED_VACUOUS = frozenset({
 # The Fargate lane's launcher: the pipeline's test gate runs it, it is never on a shard.
 LANE_LAUNCHERS = frozenset({"ci/hydra/test_fargate_shards.py"})
 
+# Checks that run only inside an image they test, as root (the image build's
+# own check step, e.g. T61's `docker run ... pytest /opt/nm/...`). They are
+# never on a shard: anywhere else they skip, which a shard would count as 0
+# executed.
+IMAGE_CHECKS = frozenset({"ci/trusted/test/test_shard_entrypoint_container.py"})
+
 # The only recorded reductions (design R13b): path -> disposition kind.
 RECORDED_DISPOSITIONS = {
     "test/test_procedure_run_integ.py": "superseded",
@@ -94,6 +100,8 @@ def executing_lanes(entry, registry):
             lanes.add("trusted")
     if path in LANE_LAUNCHERS:
         lanes.add("hydra")
+    if path in IMAGE_CHECKS:
+        lanes.add("image")
     return sorted(lanes)
 
 

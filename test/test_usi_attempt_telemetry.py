@@ -341,6 +341,31 @@ def test_reap_emits_no_attempt_and_cleans_mainline(capsys, tmp_path, assigned):
     ua.assert_called_once_with("task/T-0000802a", 0)
 
 
+def test_dispatch_helpers_resolve_their_subprocess_annotations(tmp_path):
+    """T174 part 1: ``_run_dispatch_script`` and ``_handle_dispatch_exit_code``
+    annotate ``subprocess.CompletedProcess``, but live_dispatch imported the
+    module only as ``_sp`` (ruff F821), so evaluating the annotations raised
+    NameError. Resolve them, then run the launch path with a real script and
+    check it returns what the annotation names."""
+    import typing
+
+    run_hints = typing.get_type_hints(_ld._run_dispatch_script)
+    assert run_hints["return"] == (subprocess.CompletedProcess | None)
+    handle_hints = typing.get_type_hints(_ld._handle_dispatch_exit_code)
+    assert handle_hints["dr"] is subprocess.CompletedProcess
+
+    script = tmp_path / "tmux-dispatch-task"
+    script.write_text("#!/bin/sh\necho \"LABEL=$2\"\nexit 0\n")
+    script.chmod(0o755)
+    dr = _ld._run_dispatch_script(str(script), "agent-a", "task/T-0000174a",
+                                  str(tmp_path), False, dict(os.environ))
+    assert isinstance(dr, subprocess.CompletedProcess)
+    assert dr.returncode == 0 and "LABEL=agent-a" in dr.stdout
+    with mock.patch.object(_ld, "TaskUpdate") as tu:
+        assert _ld._handle_dispatch_exit_code(dr, "task/T-0000174a", "agent-a") is True
+    tu.assert_not_called()
+
+
 def test_attempt_marker_api_removed():
     """Design v10.2: no on-disk attempt markers."""
     for name in ("mark_attempt_emitted", "attempt_emitted",

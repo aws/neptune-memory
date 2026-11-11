@@ -61,33 +61,87 @@ def is_t_lane_graph_file(entry):
     return entry["lane"] in T_LANES and bool(entry["needs_neptune"])
 
 
+def _constant_truth(test):
+    """``True``/``False`` for an ``if``/``while`` test that is a constant
+    (``if False:``, ``if 0:``), else None."""
+    return bool(test.value) if isinstance(test, ast.Constant) else None
+
+
 def _module_level_nodes(tree):
-    """Every node of ``tree`` outside a function, lambda or class body."""
+    """Every node of ``tree`` that runs at import: outside a function,
+    lambda or class body, and outside a branch a constant test never takes
+    (``if False:``, the ``else`` of ``if True:``; T167)."""
     stack = list(tree.body)
     while stack:
         node = stack.pop()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
             continue
         yield node
+        if isinstance(node, (ast.If, ast.While)):
+            truth = _constant_truth(node.test)
+            if truth is not None:
+                stack.extend(node.body if truth else node.orelse)
+                continue
         stack.extend(ast.iter_child_nodes(node))
 
 
+def _is_embed_patch(node):
+    """True for a call ``<alias>.patch("<EMBED_TARGETS>", ...)``."""
+    if not isinstance(node, ast.Call) or not node.args:
+        return False
+    func = node.func
+    name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+    first = node.args[0]
+    return name == "patch" and isinstance(first, ast.Constant) and first.value in EMBED_TARGETS
+
+
+def _start_receiver(node):
+    """The expression whose ``.start()`` *node* calls, or None."""
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "start"):
+        return node.func.value
+    return None
+
+
 def patches_embed_module_wide(source):
-    """True when ``source`` calls ``patch("<EMBED_TARGETS>", ...)`` at module
-    level (``unittest.mock.patch`` under any alias). A patch inside a test,
-    fixture or helper covers only some cases, so it does not count."""
+    """True when ``source`` starts a ``patch("<EMBED_TARGETS>", ...)`` at
+    import (``unittest.mock.patch`` under any alias). A patch inside a test,
+    fixture or helper covers only some cases, so it does not count.
+
+    The patch must take effect (T167): ``patch(...).start()``; a name bound
+    to the patcher and ``.start()``ed; or a list/tuple of patchers that a
+    module-level ``for`` loop starts. A patcher never started, started under
+    a constant-false branch, or used as a ``with`` block that ends at import
+    does not count."""
     try:
         tree = ast.parse(source)
     except SyntaxError:
         return False
-    for node in _module_level_nodes(tree):
-        if not isinstance(node, ast.Call) or not node.args:
+    nodes = list(_module_level_nodes(tree))
+    started_names = set()   # names whose .start() runs at import
+    loop_started = set()    # iterables a module-level loop .start()s each item of
+    for node in nodes:
+        receiver = _start_receiver(node)
+        if receiver is not None:
+            if _is_embed_patch(receiver):
+                return True  # patch(...).start()
+            if isinstance(receiver, ast.Name):
+                started_names.add(receiver.id)
+        if isinstance(node, ast.For) and isinstance(node.target, ast.Name) \
+                and isinstance(node.iter, ast.Name):
+            body = list(_module_level_nodes(ast.Module(body=node.body, type_ignores=[])))
+            if any(isinstance(_start_receiver(n), ast.Name)
+                   and _start_receiver(n).id == node.target.id for n in body):
+                loop_started.add(node.iter.id)
+    for node in nodes:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1 \
+                or not isinstance(node.targets[0], ast.Name):
             continue
-        func = node.func
-        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
-        first = node.args[0]
-        if (name == "patch" and isinstance(first, ast.Constant)
-                and first.value in EMBED_TARGETS):
+        name, value = node.targets[0].id, node.value
+        if _is_embed_patch(value) and name in started_names:
+            return True
+        if isinstance(value, (ast.List, ast.Tuple)) and name in loop_started \
+                and any(_is_embed_patch(v) for v in value.elts):
             return True
     return False
 
@@ -269,6 +323,57 @@ def test_detector_reads_the_patch_forms_the_tree_uses():
     assert not patches_embed_module_wide(
         "from unittest import mock\nmock.patch(\"neptune_memory.graph._embed_node\")\n")
     assert not patches_embed_module_wide("def (:\n")
+
+
+@pytest.mark.parametrize("source", (
+    # T167 (wave6-2 review L3): a patch that never takes effect is no stub.
+    # A patcher made but never started:
+    "import unittest.mock as _um\n"
+    "_p = _um.patch(\"neptune_memory.graph._embed\", return_value=[0.1])\n",
+    # started only under a branch that never runs:
+    "import unittest.mock as _um\n"
+    "if False:\n    _um.patch(\"neptune_memory.graph._embed\").start()\n",
+    "import unittest.mock as _um\n"
+    "_p = _um.patch(\"neptune_memory.graph._embed\")\n"
+    "if 0:\n    _p.start()\n",
+    "import unittest.mock as _um\n"
+    "if True:\n    pass\nelse:\n    _um.patch(\"neptune_memory.server._embed\").start()\n",
+    # a list of patchers nobody starts, or a loop that starts another list:
+    "import unittest.mock as _um\n"
+    "_ps = [_um.patch(\"neptune_memory.server._embed\")]\n",
+    "import unittest.mock as _um\n"
+    "_ps = [_um.patch(\"neptune_memory.server._embed\")]\n_qs = []\n"
+    "for _p in _qs:\n    _p.start()\n",
+    # started only inside a function nobody calls at import:
+    "import unittest.mock as _um\n"
+    "_p = _um.patch(\"neptune_memory.graph._embed\")\n"
+    "def setup():\n    _p.start()\n",
+    # a context manager at module level ends before any test runs:
+    "import unittest.mock as _um\n"
+    "with _um.patch(\"neptune_memory.graph._embed\"):\n    pass\n",
+))
+def test_a_patch_that_never_takes_effect_does_not_count(source):
+    assert not patches_embed_module_wide(source)
+
+
+def test_the_live_start_forms_still_count():
+    assert patches_embed_module_wide(
+        "from unittest import mock\n"
+        "_p = mock.patch(\"neptune_memory.graph._embed\")\n"
+        "if True:\n    _p.start()\n")
+    assert patches_embed_module_wide(
+        "import unittest.mock as _um\n"
+        "_ps = (_um.patch(\"neptune_memory.server._embed\"),)\n"
+        "for _p in _ps:\n    _p.start()\n")
+
+
+def test_test_025_patches_both_embed_targets():
+    # test_031 lines 36-39: server imports _embed into its own namespace, so
+    # a file that patches only graph._embed leaves server._embed real when
+    # another file in the shard imported server first (T167).
+    src = (ROOT / "test" / "test_025_resource_versioning.py").read_text(encoding="utf-8")
+    for target in EMBED_TARGETS:
+        assert f'patch("{target}"' in src, target
 
 
 if __name__ == "__main__":

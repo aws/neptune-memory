@@ -723,7 +723,7 @@
       },
       {
         "path": "test/ci/test_engine_source.py",
-        "min_executed": 11
+        "min_executed": 21
       },
       {
         "path": "test/ci/test_h_promotion.py",
