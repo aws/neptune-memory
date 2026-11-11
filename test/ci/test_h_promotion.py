@@ -34,8 +34,9 @@ report.
 The children run only with ``NM_H_PROMOTION=1``, even on the hosted
 runner: ``test_tmux_shell`` alone runs about 15 minutes (an inner 900 s cap),
 and the five caps sum to 3300 s. The opt-in is set by the ``h-promotion``
-job of ``test-roots.yml``, which runs this file alone on push to main and on
-a schedule, never on pull_request or merge_group, with step and job
+job of ``test-roots.yml``, which runs this file alone on pull_request, on push
+to main and on a schedule, never on merge_group and never as a required
+check, with step and job
 timeouts above the sum of the caps plus a margin (wave-6 1c re-review M-F;
 M5 had put the children in the required ``test-roots`` step, whose 25
 minutes covered the heavy cap but not the sum). The required ``test-roots``
@@ -63,7 +64,8 @@ from tests import registry_gen, registry_lib  # noqa: E402
 
 # The 5 H? files of test-lane-map.md "H?: test/ (5)", each with the hypothesis
 # its promotion run settles, how its output counts cases, and its timeout.
-# "checks" counts the scripts' ``✓``/``✗`` lines; "pytest" reads the summary.
+# "checks" counts a script's ``✓``/``✗`` lines; "pytest" reads the summary of a
+# file that runs pytest (``output_mode`` checks each entry against its file).
 PROMOTION = {
     "test/test_credential_isolation.py": {
         "why": "sim exported a dummy AWS_ACCESS_KEY_ID; expected H with no AWS env",
@@ -76,11 +78,11 @@ PROMOTION = {
     },
     "test/test_placeholder.py": {
         "why": "tmux environment in a slim image",
-        "output": "checks", "timeout": 300, "heavy": False,
+        "output": "pytest", "timeout": 300, "heavy": False,
     },
     "test/test_process_name.py": {
         "why": "tmux default shell /bin/sh in a slim image",
-        "output": "checks", "timeout": 300, "heavy": False,
+        "output": "pytest", "timeout": 300, "heavy": False,
     },
     "test/test_tmux_shell.py": {
         "why": "inner 900 s run; agent-iri/agent-scope sections use the graph when present",
@@ -205,6 +207,18 @@ def proven(run, floor):
     if run["executed"] < floor:
         return f"executed {run['executed']} < min_executed {floor}"
     return ""
+
+
+# A file that runs pytest when executed as a script, in-process or as a child.
+_RUNS_PYTEST = re.compile(r"\bpytest\.main\(|[\"']-m[\"']\s*,\s*[\"']pytest[\"']")
+
+
+def output_mode(source):
+    """The ``output`` kind a file's script run prints: "pytest" when it runs
+    pytest (``pytest.main`` or ``python -m pytest``), else "checks" (its own
+    ``✓``/``✗`` lines). A PROMOTION entry that disagrees reads no countable
+    result, which fails the push-to-main ``h-promotion`` job only."""
+    return "pytest" if _RUNS_PYTEST.search(source) else "checks"
 
 
 def lane_problem(lane, why_not, hosted):
@@ -508,11 +522,13 @@ def _pytest_steps(job):
             if re.search(r"\bpython (?:-P )?-m pytest\b", str(step.get("run", "")))]
 
 
-# The promotion job runs on push to main and on the schedule only: never on
-# pull_request or merge_group, so its children never sit on a required check
-# (wave-6 1c re-review M-F).
+# The promotion job runs on pull_request, on push to main and on the schedule,
+# never on merge_group, and it is not a required check, so its children never
+# sit on a required check or the merge queue (wave-6 1c re-review M-F). It runs
+# on pull_request because its passing push runs took 5.4-6.7 minutes, and a PR
+# that breaks a promotion run would otherwise only fail after the merge.
 PROMOTION_JOB = "h-promotion"
-PROMOTION_IF = ("github.event_name == 'schedule' || "
+PROMOTION_IF = ("github.event_name == 'pull_request' || github.event_name == 'schedule' || "
                 "(github.event_name == 'push' && github.ref == 'refs/heads/main')")
 # Seconds the promotion job keeps above the sum of the children's caps, for
 # checkout, the install and pytest itself.
@@ -536,9 +552,11 @@ def test_the_promotion_children_run_in_their_own_job():
     assert step["timeout-minutes"] * 60 >= total + PROMOTION_MARGIN // 2, (step, total)
     assert job["timeout-minutes"] * 60 >= total + PROMOTION_MARGIN, (job, total)
     assert job["timeout-minutes"] > step["timeout-minutes"], (job, step)
-    # Both events the job's if: names reach the workflow.
+    # Every event the job's if: names reaches the workflow; the merge queue
+    # never runs the children.
     on = doc.get("on", doc.get(True))
-    assert "schedule" in on and on["push"]["branches"] == ["main"], on
+    assert "schedule" in on and "pull_request" in on and on["push"]["branches"] == ["main"], on
+    assert "merge_group" not in job["if"], job["if"]
 
 
 def test_the_required_test_roots_job_runs_no_promotion_child():
@@ -572,6 +590,26 @@ def test_every_h_question_file_has_a_promotion_test():
     assert direct <= set(PROMOTION), sorted(direct - set(PROMOTION))
     for path in PROMOTION:
         assert _entry_of(public, path)["lane"] in ("H", "H?"), path
+
+
+@pytest.mark.parametrize("path", sorted(PROMOTION))
+def test_promotion_output_kind_matches_the_file(path):
+    # The required test-roots job never runs the children, so this static
+    # check is what catches a suite converted to pytest (or back) while its
+    # PROMOTION entry keeps the old kind (PR 9: test_placeholder and
+    # test_process_name moved to pytest.main, still declared "checks").
+    source = (ROOT / path).read_text(encoding="utf-8")
+    assert PROMOTION[path]["output"] == output_mode(source), path
+
+
+@pytest.mark.parametrize("source, kind", [
+    ('if __name__ == "__main__":\n    sys.exit(pytest.main([__file__, "-v"]))\n', "pytest"),
+    ('subprocess.run([sys.executable, "-m", "pytest", "-q", d])\n', "pytest"),
+    ('subprocess.run(["bash", harness, *suites])\n', "checks"),
+    ('print("  ✓ ok")\n', "checks"),
+])
+def test_output_mode(source, kind):
+    assert output_mode(source) == kind
 
 
 def test_probe_env_has_no_aws_identity_graph_key_or_tmux():

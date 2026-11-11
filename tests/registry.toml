@@ -4156,7 +4156,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 66
+min_executed = 75
 baseline = "new"
 
 [[file]]
