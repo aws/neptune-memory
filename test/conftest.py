@@ -271,7 +271,7 @@ def _real_global_git_config():
 
     Every test runs with a temp HOME, so a --global write by code under
     test lands in that temp HOME and every `git config --get` read back
-    looks fine (review wave7 L1). This catches a write that got past the
+    looks fine. This catches a write that got past the
     temp HOME to the real one. "" when there is none."""
     env = {k: v for k, v in _os.environ.items()
            if k not in ("XDG_CONFIG_HOME", "GIT_DIR", "GIT_COMMON_DIR",

@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 3 (allowlist): an unlisted wrapper program (taskset)
+# An unlisted wrapper program (taskset)
 name: p
 on: push
 permissions: {}

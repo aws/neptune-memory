@@ -146,8 +146,7 @@ def test_hosted_roots_are_public_roots():
 # ``pytest``. Commands are split at ``&&``, ``||``, ``;``, ``|`` and ``&``;
 # shell comments are dropped. A command that names pytest in any other form
 # (``env``, ``sh -c``, ``python -c``) raises ValueError, so a job cannot make
-# the other-jobs check vacuous by writing its pytest line differently
-# (wave-6 1c re-review r6, R6-2).
+# the other-jobs check vacuous by writing its pytest line differently.
 
 _PYTHON = re.compile(r"python3?(?:\.\d+)?")
 _SEPARATORS = {"&&", "||", ";", "|", "&"}
@@ -276,7 +275,7 @@ def test_hosted_workflow_runs_exactly_the_hosted_roots():
     doc = yaml.safe_load(HOSTED_WORKFLOW.read_text(encoding="utf-8"))
     hosted = registry_lib.hosted_roots(registry_lib.load())
     assert sorted(_workflow_pytest_targets(doc, "test-roots")) == sorted(hosted)
-    # Any other job (the H? promotion job, wave-6 1c re-review M-F) runs only
+    # Any other job (the H? promotion job) runs only
     # files inside those roots, so it adds no root of its own.
     for job_id in set(doc["jobs"]) - {"test-roots"}:
         for target in _workflow_pytest_targets(doc, job_id):
@@ -293,7 +292,7 @@ def _doc(line):
 
 
 @pytest.mark.parametrize("line", (
-    # T164 (re-review r6 R6-2): every pytest form the workflow allowlist
+    # T164: every pytest form the workflow allowlist
     # accepts is read, so the other-jobs check validates its roots.
     "python -m pytest -q test/ci",
     "python -P -m pytest -q -p no:cacheprovider test/ci",

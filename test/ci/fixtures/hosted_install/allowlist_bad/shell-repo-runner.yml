@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 3 (allowlist): a repo script as the step shell
+# A repo script as the step shell
 name: p
 on: push
 permissions: {}

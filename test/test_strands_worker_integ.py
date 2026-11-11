@@ -44,7 +44,7 @@ def _procs_with_marker(marker: str, session: str | None = None,
     neptune-memory-state/session-id holds that session.
 
     The marker reaches the worker and its hooks; the MCP server gets a fixed
-    env allowlist that drops it (CR test-validity review), and no process
+    env allowlist that drops it, and no process
     carries the session in its env: the MCP server runs in the
     run dir and reads the file there, so pass ``session`` to see it too.
     """
@@ -625,8 +625,8 @@ def test_empty_session_file_with_unreachable_refresh_fails_closed():
 
 
 def test_no_process_ever_queries_instance_metadata():
-    """Deterministic IMDS check that fails without the fix, on Fargate too
-    (CR r3p3): IMDS is pointed at a local stub that counts requests. The
+    """Deterministic IMDS check that fails without the fix, on Fargate too:
+    IMDS is pointed at a local stub that counts requests. The
     worker gets a profile with no keys and no container credentials, and is
     NOT told to disable IMDS — strands-worker must do that itself for its own
     Bedrock client, the MCP server and the hooks. The stub must see zero
@@ -675,7 +675,7 @@ def test_no_process_ever_queries_instance_metadata():
         assert out["status"] == "error", out
         # It must have got as far as resolving credentials: an earlier exit
         # (validation, session, credential-source check) would make zero
-        # IMDS hits trivially true (CR test-validity review).
+        # IMDS hits trivially true.
         assert out.get("phase") not in ("validation", "setup"), out
     finally:
         srv.shutdown()

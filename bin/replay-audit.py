@@ -315,7 +315,7 @@ def _dispatch_replay(op: str, req: dict, res: dict, original_id: str | None,
 
 def _link_refs(oid, refs, op_name):
     """Link replayed reference edges after the node is stored, each only
-    when its target exists (r18p2/r20p3/r20p4).
+    when its target exists.
 
     _store_jsonld's guarded first phase writes nothing when any reference
     target in the doc is missing, and audit history may cite a scope,

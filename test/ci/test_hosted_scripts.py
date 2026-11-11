@@ -17,7 +17,7 @@ findings and 2 when it cannot decide (fail-closed), like the gate.
   ``RESERVED_PATHS`` reserves, reading the list from the PR's BASE commit so
   the PR cannot edit its own check (design 5.2, 7.7).
 - ``no_gitlinks.py``: refuses a tree with a gitlink or ``.gitmodules``
-  (design 5.2, r3-se N15).
+  (design 5.2).
 - ``changelog_field.py``: the PR body's ``CHANGELOG:`` field must be filled
   unless the ``no-changelog`` label is on the PR, applied by a user with
   write, maintain or admin permission (design 5.8, 7.7; the REST lookups
@@ -207,8 +207,8 @@ def test_reserved_paths_rejects_ci_foo_yml_and_allows_declared_public_subpath(
     assert code == 1
     assert "ci/foo.yml" in out and "ci/**" in out
 
-    # The same file under test/ci/, a public directory (edition/export.d
-    # 10-wave1: test/ci/**), is not at the reserved root and passes.
+    # The same file under test/ci/, a public directory (the export
+    # rules include test/ci/**), is not at the reserved root and passes.
     r2 = _reserved_repo(tmp_path / "two", home)
     r2.write("test/ci/foo.yml", "on: push\n")
     head2 = r2.commit("add test/ci/foo.yml")
@@ -344,7 +344,7 @@ def test_public_lint_allows_public_aws_web_and_near_misses(lint, repo, capsys, s
     "aws." + "amazon" + ".com.code." + "amazon" + ".com",
 ])
 def test_public_lint_exempts_only_the_aws_subtree(lint, repo, capsys, sample):
-    # Owner decision (wave 6-2 fixes): the aws subdomain stays exempt from the
+    # Owner decision: the aws subdomain stays exempt from the
     # host rule; look-alikes are not.
     repo.write("notes.txt", f"{sample}\n")
     code, out, _ = _pl(lint, repo, repo.commit(), capsys)
@@ -357,7 +357,7 @@ def test_public_lint_exempts_only_the_aws_subtree(lint, repo, capsys, sample):
     "# nosec", "# gitleaks:allow",
 ])
 def test_public_lint_has_no_inline_allow_marker(lint, repo, capsys, marker):
-    # Owner decision (wave 6-2 fixes): no inline marker exempts a line.
+    # Owner decision: no inline marker exempts a line.
     repo.write("notes.txt", f"{CORP_HOST} {marker}\n{AKID} {marker}\n")
     code, out, _ = _pl(lint, repo, repo.commit(), capsys)
     assert code == 1
@@ -545,8 +545,8 @@ def test_empty_changelog_field_fails_unless_no_changelog_label(field, tmp_path, 
     code, out, _ = _cf(field, tmp_path, capsys, TEMPLATE)
     assert code == 1
     assert "no-changelog" in out
-    # The label exempts only when a maintainer applied it (owner decision,
-    # wave 6-2 fixes); here the run was triggered by that labeled event.
+    # The label exempts only when a maintainer applied it (owner decision);
+    # here the run was triggered by that labeled event.
     code, out, _ = _cf_labeled(field, tmp_path, capsys, monkeypatch, TEMPLATE, "maint", "maintain")
     assert code == 0, out
     code, out, _ = _cf_labeled(field, tmp_path, capsys, monkeypatch, TEMPLATE, "tri", "triage")
@@ -574,7 +574,7 @@ def test_empty_changelog_field_fails_unless_no_changelog_label(field, tmp_path, 
     "CHANGELOG: None - docs only\n",
     "CHANGELOG: n/a; tests only\n",
     "CHANGELOG: None\u2014docs only\n",
-    # Wave 7 review L2: any other non-word continuation is a placeholder too.
+    # any other non-word continuation is a placeholder too.
     # Pre-T166 these were rejected; T166's first regex let them through.
     "CHANGELOG: none!\n",
     "CHANGELOG: N/A?\n",
@@ -609,7 +609,7 @@ def test_unfilled_or_ambiguous_field_fails(field, tmp_path, capsys, body):
     ("CHANGELOG: None of the APIs changed; fix ordering\n", "None of the APIs changed; fix ordering"),
     ("CHANGELOG: NA-compatible build\n", "NA-compatible build"),
     ("CHANGELOG: Nonexistent scope no longer crashes\n", "Nonexistent scope no longer crashes"),
-    # Wave 7 review L2 keeps T166's real lines accepted.
+    # These keep T166's real lines accepted.
     ("CHANGELOG: None of the hooks fire twice now\n", "None of the hooks fire twice now"),
     ("CHANGELOG: N/A-safe parsing of dates\n", "N/A-safe parsing of dates"),
     ("CHANGELOG: NAT gateway support for the CI VPC\n", "NAT gateway support for the CI VPC"),
@@ -638,7 +638,7 @@ def test_missing_event_exits_2(field, tmp_path, capsys):
 
 
 def test_pr_template_says_only_the_label_exempts():
-    # Owner decision (wave 6-2 fixes): only the no-changelog label exempts a
+    # Owner decision: only the no-changelog label exempts a
     # PR; the template must not offer "none" as a way out.
     hint = TEMPLATE.split("## CHANGELOG", 1)[1].split("CHANGELOG:", 1)[0]
     flat = " ".join(hint.split())

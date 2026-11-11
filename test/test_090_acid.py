@@ -560,7 +560,7 @@ def _():
     assert len(rows) == 1, f"ProcedureVersion should have wasGeneratedBy edge, got {len(rows)}"
 
 # ---------------------------------------------------------------------------
-# FocusGet duplicate prevention (H8)
+# FocusGet duplicate prevention
 # ---------------------------------------------------------------------------
 
 @test("ACID: FocusGet uses deterministic ID and MERGE", preamble=True)

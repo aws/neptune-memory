@@ -486,7 +486,7 @@ def test_cli_exit_codes_and_ratchet_file(tmp_path):
     assert "test/test_b.py" in failed.stdout + failed.stderr
 
 
-# --- wave-3 follow-up F6 -------------------------------------------------------
+# --- dispositions new versus the base --------------------------------------
 
 _PARKED = {"kind": "parked", "reason": "parked until the backend returns"}
 

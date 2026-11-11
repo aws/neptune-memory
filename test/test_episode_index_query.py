@@ -253,7 +253,7 @@ def test_daemon_filter_compares_short_form_to_short_form():
 # ── Review findings ────────────────────────────────────────────────────────
 
 def test_client_sends_every_walk_expanded_scope(monkeypatch):
-    """r2p3: _daemon_search was given only the EXACT scope while the post-filter
+    """_daemon_search was given only the EXACT scope while the post-filter
     compared against the walk-expanded set. A post-filter can only remove hits,
     so ancestor/descendant episodes were never returned and scope_walk stayed
     honoured on the graph half only — which the commit message denied.
@@ -321,7 +321,7 @@ def test_client_fails_open_on_non_200(monkeypatch):
 # source-scraping test here was brittle and never exercised either path.
 
 def test_client_reads_the_whole_body(monkeypatch):
-    """r2p5: a fixed read cap truncated large result sets into invalid JSON,
+    """A fixed read cap truncated large result sets into invalid JSON,
     which was swallowed to [] — silently dropping the entire lexical arm."""
     import neptune_memory.episode_index.client as c
     payload = json.dumps([{"@id": f"episode/E-{i}", "created": "2026-01-01T00:00:00Z",

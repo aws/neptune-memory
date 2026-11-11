@@ -4,7 +4,7 @@
 
 """Harness parity over per-case count reports (R11, R20, R27; design 7.6).
 
-Open question for the T67/T72 producers and the owners (wave 4 review H1):
+Open question for the T67/T72 producers and the owners:
 every report must name the same *public* commit, so this check cannot run
 inside the merge-group ``trusted`` check. It is meant to run where a tier-3
 report exists, on the vendoring CR, over reports that all tested the

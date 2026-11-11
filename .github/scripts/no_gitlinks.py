@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Hosted ``no-gitlinks`` (part of the ``lint`` job): the public tree holds
-no gitlink (submodule) and no ``.gitmodules`` (design 5.2, 5.6; r3-se N15).
+no gitlink (submodule) and no ``.gitmodules`` (design 5.2, 5.6).
 
 The trusted lane verifies staged code by its git tree id, and a gitlink is a
 tree entry that points at a commit no lane fetched, so the tree id would

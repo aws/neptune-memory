@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 3 (allowlist): the install is in the shell string
+# The install is in the shell string
 name: p
 on: push
 permissions: {}

@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 5 R5-1: witness for the sys-path rule (the hashed install without -P or -I imports a committed pip/ first)
+# Witness for the sys-path rule (the hashed install without -P or -I imports a committed pip/ first)
 name: p
 on: push
 permissions: {}

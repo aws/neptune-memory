@@ -204,7 +204,7 @@ def test_unreachable_credentials_reported_distinctly_from_bad_id(run_setup):
 
 
 def test_local_container_credential_message_names_no_sts(run_setup):
-    """Review wave7 N8: with NEPTUNE_GRAPH_ID=local and a loopback endpoint
+    """with NEPTUNE_GRAPH_ID=local and a loopback endpoint
     (the local container recipe in docs/DEPLOYMENT_TARGETS.md), STS is
     irrelevant. With no credentials setup says the local endpoint still
     needs signed requests and that any values work, and gives no

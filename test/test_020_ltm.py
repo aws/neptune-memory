@@ -99,7 +99,7 @@ def _():
             else:
                 os.environ[k] = v
 
-@test("EpisodeGet: a possibly cut pre-2.45 local copy reads the graph instead (NMC MUST 3)")
+@test("EpisodeGet: a possibly cut pre-2.45 local copy reads the graph instead")
 def _():
     import tempfile
     from neptune_memory import episodes

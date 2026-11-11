@@ -1,4 +1,4 @@
-# T139 hosted-install fixture: the hashed lock install through python -m pip without -P or -I (wave-6 1c re-review round 5, R5-1)
+# T139 hosted-install fixture: the hashed lock install through python -m pip without -P or -I
 name: python-m-pip-lock-unflagged
 on: push
 jobs:

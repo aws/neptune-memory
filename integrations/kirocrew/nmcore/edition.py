@@ -169,7 +169,7 @@ def tree_context(root: str | os.PathLike | None = None,
 
 def credential_session_in_use(environ=None, root: str | os.PathLike | None = None) -> bool:
     """Whether ``environ``'s ``AWS_SHARED_CREDENTIALS_FILE`` is the app
-    tree's credential session file (T148; wave 7 review L7).
+    tree's credential session file (T148).
 
     Which file that is belongs to the edition
     (``EditionContext.credential_session``), and the match is the core's own

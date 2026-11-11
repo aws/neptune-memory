@@ -69,7 +69,7 @@ def test_secret_straddling_the_no_newline_flush_is_redacted():
     assert TOKEN.encode() not in out and b"[REDACTED]" in out
 
 
-# ── review findings (CR security review) ─────────────────────────
+# ── review findings ─────────────────────────────────────────────
 
 def _stream(data: bytes, chunk: int, max_pending: int = 65536, extra_values=()) -> bytes:
     red = (LineRedactor(max_pending=max_pending, extra_values=extra_values) if extra_values

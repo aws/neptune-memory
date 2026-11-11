@@ -74,7 +74,7 @@ class TestTaskIdValidation(unittest.TestCase):
         self.assertEqual(result["phase"], "validation")
 
     def test_invalid_task_id_trailing_newline(self):
-        """Trailing newline rejected — \\Z not $ (r12p2)."""
+        """Trailing newline rejected — \\Z not $."""
         result = _sw.execute_task("T-00008010\n", "prompt")
         self.assertEqual(result["status"], "error")
         self.assertEqual(result["phase"], "validation")
@@ -450,7 +450,7 @@ class TestCredentialIdentityLive(unittest.TestCase):
 
 
 class TestNoInstanceMetadata(unittest.TestCase):
-    """IMDS is off for the worker, the MCP server and the hooks (CR r1p18)."""
+    """IMDS is off for the worker, the MCP server and the hooks."""
 
     def test_worker_process_disables_imds_at_import(self):
         self.assertEqual(os.environ.get("AWS_EC2_METADATA_DISABLED"), "true")
@@ -532,7 +532,7 @@ class TestTransientModelErrors(unittest.TestCase):
 
 
 class TestTaskIdHost(unittest.TestCase):
-    """Full task IRIs must name this graph (CR r1p27)."""
+    """Full task IRIs must name this graph."""
 
     @patch.dict(os.environ, {"NEPTUNE_GRAPH_ID": "g-abc123"}, clear=True)
     def test_own_graph_iri_accepted_foreign_refused(self):
@@ -564,7 +564,7 @@ class TestTaskIdHost(unittest.TestCase):
 
 
 class TestToolPayloadCaps(unittest.TestCase):
-    """Oversized tool payloads are truncated, never dropped (CR r1p22)."""
+    """Oversized tool payloads are truncated, never dropped."""
 
     def test_large_result_is_truncated_under_tooltraps_limit(self):
         big = {"toolUseId": "x", "status": "success", "content": [{"text": "a" * (3 * 1024 * 1024)}]}
@@ -629,7 +629,7 @@ class TestSourcePinning(unittest.TestCase):
             srv.shutdown()
 
     def test_pinning_is_idempotent_for_every_source(self):
-        """Re-checking a pinned env yields the same source (CR r5p25/r6p7)."""
+        """Re-checking a pinned env yields the same source."""
         session_file = "/home/u/.example-session/credentials"
         for env, want in (
                 ({"NEPTUNE_MEMORY_AWS_PROFILE": "p", "AWS_ACCESS_KEY_ID": "AKIAEXAMPLEEXAMPLE00",
@@ -648,8 +648,7 @@ class TestSourcePinning(unittest.TestCase):
             self.assertEqual(env, once, want)
 
     def test_session_file_source_drops_container_role(self):
-        """An empty session file must not fall through to the task role
-        (CR r6p13/r6p24)."""
+        """An empty session file must not fall through to the task role."""
         env = {"AWS_SHARED_CREDENTIALS_FILE": "/home/u/.example-session/credentials",
                "AWS_CONTAINER_CREDENTIALS_FULL_URI": "http://169.254.170.23/v1/c",
                "AWS_CONTAINER_AUTHORIZATION_TOKEN": "t"}

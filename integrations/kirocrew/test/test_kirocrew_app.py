@@ -2549,7 +2549,7 @@ class TestGraphEnvCredentialSandbox:
         "/home/u/.example-session",
     ])
     def test_only_a_directory_named_by_the_edition_is_a_sandbox(self, monkeypatch, path):
-        """Wave 7 review L7: the probe is the edition's matcher
+        """The probe is the edition's matcher
         (``plugins.session_file_in_use``): the session part must be a
         directory component of the path, not a substring of it or the file
         name, so these keep the profile."""
@@ -2558,7 +2558,7 @@ class TestGraphEnvCredentialSandbox:
         assert nmcore.graph_env(self.CFG).get("AWS_PROFILE") == "neptune-memory"
 
     def test_the_session_file_is_the_edition_s_not_the_app_s(self, monkeypatch, example_session):
-        """Wave 7 review L7: the app asks the tree's edition which file is
+        """The app asks the tree's edition which file is
         the session file (T148). A tree whose edition has none (the public
         build) treats every path as an ordinary credentials file."""
         monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", self.IN_SESSION)

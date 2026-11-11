@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 3 (fix round 4): an unknown scope
+# An unknown scope
 name: p
 on: push
 permissions: {admin: read}

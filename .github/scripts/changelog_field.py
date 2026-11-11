@@ -29,7 +29,7 @@ The label name is matched exactly, and only the label exempts: ``none``
 and similar placeholders in the field never do. GitHub lets users with
 triage access add labels, and triage is not a maintainer, so the label
 counts only when the user who applied it has ``write``, ``maintain`` or
-``admin`` permission on the repository (owner decision, wave 6-2 fixes).
+``admin`` permission on the repository (owner decision).
 The applier is the actor of the label's ``labeled`` event: the event's
 ``sender`` when this run was triggered by that ``labeled`` event, else the
 most recent ``labeled`` issue event for the label. Their permission is the
@@ -83,7 +83,7 @@ _COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
 # compound ("NA-compatible build"). A word character straight after the
 # placeholder word ("Nonexistent", "NAT") never matches the placeholder at all.
 # Listing the accepted shapes, not the rejected separators, keeps every other
-# punctuation variant rejected (wave 7 review L2).
+# punctuation variant rejected.
 _PLACEHOLDER_RE = re.compile(
     r"(?i)(?:none|n/?a)(?:(?!\s*\w|-\w)\W.*)?|-+",
     re.S)

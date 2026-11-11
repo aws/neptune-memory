@@ -270,8 +270,8 @@ class TestDropUnexpandedSandboxEnv:
         assert environ["OTHER"] == "${KEEP}", "only the pass-through keys are touched"
 
     def test_a_real_sandbox_value_is_kept_and_still_detected(self, monkeypatch):
-        # Which directory is the session file is the edition's data (T148,
-        # wave 7 review L7): an example one here, the real one in edition/test.
+        # Which directory is the session file is the edition's data (T148):
+        # An example one here, the real one in edition/test.
         from nmcore import edition as nm_edition
         import types
 
@@ -362,7 +362,7 @@ class TestShimExecsWithACleanSandboxEnv:
 
     def test_real_sandbox_vars_pass_through_and_withhold_the_profile(self, tmp_path, data_dir):
         """The real shim asks this tree's edition which file is the session
-        file (T148, wave 7 review L7). A tree whose edition has one withholds
+        File (T148). A tree whose edition has one withholds
         the profile inside it; a tree whose edition has none (the public
         build) names the profile for any path, since nothing is vended."""
         from nmcore import edition as nm_edition

@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 3 (allowlist): a local reusable workflow
+# A local reusable workflow
 name: p
 on: push
 permissions: {}

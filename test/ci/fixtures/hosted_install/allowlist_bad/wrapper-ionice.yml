@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 3 (allowlist): an unlisted wrapper program (ionice)
+# An unlisted wrapper program (ionice)
 name: p
 on: push
 permissions: {}

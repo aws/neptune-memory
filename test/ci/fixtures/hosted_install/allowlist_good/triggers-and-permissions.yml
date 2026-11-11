@@ -1,4 +1,4 @@
-# allowlist fixture (fix round 4): every allowlisted trigger, the read-only
+# allowlist fixture: every allowlisted trigger, the read-only
 # permission forms and the hosted runner labels
 name: p
 on:

@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 4 (R4-4): PyYAML keys these True and "on", so
+# PyYAML keys these True and "on", so
 # safe_load sees no duplicate and the policy read only push
 name: p
 on: push

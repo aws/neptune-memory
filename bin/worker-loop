@@ -1161,7 +1161,7 @@ def execute_task(task_id: str, agent: str, cli_options: str = "", task_data: dic
         if backend and backend.startswith("kiro"):
             # Unconditional, not setdefault: an inherited name (e.g. a shell
             # left from a strands session) must never stamp kiro's captures
-            # with another backend's identity (worker contract C7, CR r3p4).
+            # with another backend's identity (worker contract C7).
             # strands-worker sets its own name for its hooks and MCP server.
             env["NEPTUNE_MEMORY_AGENT_NAME"] = "worker"
         # USI 3a: one session per worker run (minted in the claim transaction);
@@ -1534,7 +1534,7 @@ def _dispatch_named_worker(task_id: str, label: str, entry: dict):
         sys.exit(0)
     try:
         from neptune_memory.graph import _link_session_to_task, _resolve_id
-        # False = no Task node matched, so no edge was written (M2): fail
+        # False = no Task node matched, so no edge was written: fail
         # closed like an exception, never dispatch unlinked (NamedDoneLinked).
         if not _link_session_to_task(_resolve_id(_si.to_iri(_agent_session)),
                                      _resolve_id(task_id)):

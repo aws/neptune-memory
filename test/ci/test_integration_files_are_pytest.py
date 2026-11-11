@@ -115,7 +115,7 @@ def _shard_files(trusted=TRUSTED_SHARDS, nm_suite=NM_SUITE,
 def _repo_relative(entry: str) -> str:
     """A shard entry as a repo-relative path, as run-shard.resolve_test_path
     reads it: a bare name is a file of test/, an entry with a slash is
-    repo-relative already (N4)."""
+    repo-relative already."""
     return entry if "/" in entry else f"test/{entry}"
 
 
@@ -194,7 +194,7 @@ def _violations(base=ROOT, roots=None, tags=None, shards=None) -> list:
             tree = ast.parse(source)
             imports = _imports_pytest(tree)
             # test_all.py SUITES name files in test/ by bare name; shard
-            # entries are matched by repo-relative path (N4), so a
+            # entries are matched by repo-relative path, so a
             # "test/x.py" entry or an in-place edition/test entry is seen.
             in_test_dir = path.parent == base / "test"
             rel = path.relative_to(base).as_posix()

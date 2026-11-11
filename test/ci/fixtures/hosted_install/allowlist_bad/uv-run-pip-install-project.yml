@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 4 (R4-2): uv run may run only pytest or an
+# Uv run may run only pytest or an
 # allowlisted module, never a pip install
 name: p
 on: push

@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 3 (allowlist): witness for the args rule
+# Witness for the args rule
 name: p
 on: push
 permissions: {}

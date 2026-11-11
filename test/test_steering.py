@@ -219,9 +219,9 @@ class TestScoring:
     def test_short_keywords_ignored(self):
         """Keywords < 4 chars don't boost."""
         results = [{"id": "https://g/resource/R-short", "score": 1.0,
-                    "title": "CR foo bar",
+                    "title": "PR foo bar",
                     "action": "No boost."}]
-        result, _ = _run_steering("CR foo bar test", results)
+        result, _ = _run_steering("PR foo bar test", results)
         parsed = json.loads(result)
         assert parsed["steering"][0]["score"] == 1.0
 
@@ -282,7 +282,7 @@ class TestEdgeCases:
              patch("neptune_memory.graph._query", return_value=[]), \
              patch("neptune_memory.graph._resolve_scope_ancestors",
                    return_value={"https://g/scope/S"}):
-            result = match_steering("read the CR", "S-scope", state, stats={})
+            result = match_steering("read the PR", "S-scope", state, stats={})
             assert result is None
             mock_embed.assert_not_called()
 
@@ -290,10 +290,10 @@ class TestEdgeCases:
         """Extracts user message from context structure."""
         prompt = (
             "--- CONTEXT ENTRY BEGIN ---\nSome context\n--- CONTEXT ENTRY END ---\n"
-            "--- USER MESSAGE BEGIN ---\nread the CR\n--- USER MESSAGE END ---\n"
+            "--- USER MESSAGE BEGIN ---\nread the PR\n--- USER MESSAGE END ---\n"
         )
         results = [{"id": "https://g/resource/R-cr", "score": 0.8,
-                    "title": "Read CR", "action": "Use other-builder."}]
+                    "title": "Read PR", "action": "Use other-builder."}]
         result, _ = _run_steering(prompt, results)
         assert result is not None
         parsed = json.loads(result)

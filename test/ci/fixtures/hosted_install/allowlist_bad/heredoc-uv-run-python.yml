@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 3 (allowlist): python on a here-doc under uv run
+# Python on a here-doc under uv run
 name: p
 on: push
 permissions: {}

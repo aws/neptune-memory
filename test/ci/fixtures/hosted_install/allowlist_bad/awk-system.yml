@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 3 (allowlist): an interpreter running inline code (awk-system)
+# An interpreter running inline code (awk-system)
 name: p
 on: push
 permissions: {}

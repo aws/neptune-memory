@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 3 (fix round 4): U+0085 before #
+# U+0085 before #
 name: p
 on: push
 permissions: {}

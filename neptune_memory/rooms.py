@@ -382,7 +382,7 @@ def _walk_graph_chain(
             head_id = pid
         posts_head_first.append({
             "id": pid,
-            # Neptune returns null-valued keys: `or ""` (r19p2).
+            # Neptune returns null-valued keys: `or ""`.
             "text": row.get(f"p{i}_text") or "",
             "author": row.get(f"p{i}_author"),
             "author_name": row.get(f"p{i}_name") or None,
@@ -424,7 +424,7 @@ def _sanitize_untrusted(value: object, max_chars: int) -> str:
     text = value if isinstance(value, str) else ("" if value is None else str(value))
     text = _CTRL_RE.sub(" ", text)
     # Unicode format characters (Cf: bidi overrides, zero-width) are dropped:
-    # they can hide or reorder text in the steering block (NMC r21 #5).
+    # they can hide or reorder text in the steering block.
     text = "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
     text = " ".join(text.split())
     while "---" in text:
@@ -608,7 +608,7 @@ def feed_read(
         except Exception as exc:  # noqa: BLE001
             print(f"rooms: room skipped: {type(exc).__name__}", file=sys.stderr)
             # Nothing rendered: keep the saved cursor, never a head read
-            # before the failure (NMC r21 follow-up 1).
+            # before the failure.
             cursor = saved_cursors.get(room.get("id"))
             if isinstance(cursor, str) and cursor:
                 heads[room["id"]] = cursor

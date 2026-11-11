@@ -83,7 +83,7 @@ class _CaptureEnv(unittest.TestCase):
         self.ep_dir = t / "episodes"
         self.te_dir = t / "tool-events"
         env = {
-            "HOME": str(t),  # never the developer's real home (CR review)
+            "HOME": str(t),  # never the developer's real home
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "USER": os.environ.get("USER", "test"),
             "NEPTUNE_MEMORY_EPISODE_DIR": str(self.ep_dir),

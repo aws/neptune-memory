@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 3 (allowlist): uv.lock edited in place before a frozen sync
+# Uv.lock edited in place before a frozen sync
 name: p
 on: push
 permissions: {}

@@ -27,15 +27,15 @@ class TestSteeringRuleCreate:
         mock_rc.return_value = json.dumps({"@id": "resource/R-test123"})
 
         result = SteeringRuleCreate(
-            trigger="read the CR, look at the code review",
+            trigger="read the PR, look at the code review",
             action="Use other-builder agent.",
             scope_id="S-0000f007",
-            title="Read CR",
+            title="Read PR",
         )
 
         mock_rc.assert_called_once_with(
-            title="Read CR",
-            content_body="read the CR, look at the code review",
+            title="Read PR",
+            content_body="read the PR, look at the code review",
             summary="Use other-builder agent.",
             tags=["steering"],
             scope_id="S-0000f007",

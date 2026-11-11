@@ -2127,7 +2127,7 @@ class TestSupervisorNamedSessionLookup:
 
     @pytest.mark.parametrize("failing", ["raise", "error_return"])
     def test_named_session_missing_update_error_keeps_pending(self, tmp_path, monkeypatch, failing):
-        """r15p2: TaskUpdate(blocked) first; on a raised error or an
+        """TaskUpdate(blocked) first; on a raised error or an
         {'error':...} return the pending file is kept for the next tick."""
         entries = [{"label": "a", "agent_iri": "actor/AG-a", "directory": str(tmp_path)}]
         if True:

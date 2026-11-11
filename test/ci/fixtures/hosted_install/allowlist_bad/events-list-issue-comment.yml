@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 3 (fix round 4): an event list with issue_comment
+# An event list with issue_comment
 name: p
 on: [push, issue_comment]
 permissions: {}

@@ -414,7 +414,7 @@ def _build_routes(schema, index, writer, writer_lock):
         audience = request.query_params.get("audience")
         # Normalize once.  A non-empty audience that normalizes to "" is
         # invalid: non-room episodes are indexed with audience="", so a term
-        # query on "" would match all of them.  Return no hits (r17p4/r20p5).
+        # query on "" would match all of them.  Return no hits.
         norm_audience = _normalize_audience(audience) if audience else ""
         if audience and not norm_audience:
             return JSONResponse([])

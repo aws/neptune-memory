@@ -65,14 +65,14 @@ def _create_steering_rule(trigger, action, scope_id, title=None):
 def _():
     scope_id = _create_scope("steering-test-match")
     rule_id = _create_steering_rule(
-        trigger="read the code review, check the CR, look at the diff",
-        action="Use other-builder agent for CRs.",
+        trigger="read the code review, check the PR, look at the diff",
+        action="Use other-builder agent for PRs.",
         scope_id=scope_id,
-        title="CR rule"
+        title="PR rule"
     )
 
     state = {"turn": 1, "last_fired": {}}
-    result = match_steering("read the CR and post comments", scope_id, state, stats={})
+    result = match_steering("read the PR and post comments", scope_id, state, stats={})
 
     assert result is not None, "Expected rule to fire for matching prompt"
     parsed = json.loads(result)
@@ -112,10 +112,10 @@ def _():
 def _():
     scope_id = _create_scope("steering-test-cooldown")
     rule_id = _create_steering_rule(
-        trigger="read the code review, check the CR, look at the diff, review changes",
+        trigger="read the code review, check the PR, look at the diff, review changes",
         action="Use other-builder agent for code reviews.",
         scope_id=scope_id,
-        title="CR cooldown test"
+        title="PR cooldown test"
     )
 
     # First fire — use near-identical phrasing to guarantee match

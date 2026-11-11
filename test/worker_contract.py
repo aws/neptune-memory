@@ -50,7 +50,7 @@ import tempfile
 import time
 from pathlib import Path
 
-# Safety guard (CR r6p17): the contract writes tasks, sessions
+# Safety guard: the contract writes tasks, sessions
 # and episodes, so it must never run against a real graph.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from neptune_memory.graph import _is_local_endpoint  # noqa: E402
@@ -61,7 +61,7 @@ if not _is_local_endpoint():
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_DIR))
 
-from neptune_memory.vocab import (  # noqa: E402 — one source for IRIs (CR r6p20)
+from neptune_memory.vocab import (  # noqa: E402 — one source for IRIs
     MEMORY, DCTERMS as DCT, MEMORY_SESSION as SESSION_LABEL,
     MEMORY_EPISODE as EPISODE_LABEL, MEMORY_TOOL_ACTION as TOOL_ACTION_LABEL,
     DCTERMS_IS_PART_OF as IS_PART_OF)
@@ -431,7 +431,7 @@ def run_contract_via_supervisor(backend: str, select: str = "flag",
 
         first = _stat(wpid)
         # Launch-time starttime from the supervisor's own pid file, so even a
-        # reuse before our first read is detected (CR r5p23 residual).
+        # reuse before our first read is detected.
         for pf in home.glob(f".local/share/neptune-memory/dispatch/*/pids/*.{wpid}"):
             try:
                 launched = pf.read_text().strip()
@@ -440,7 +440,7 @@ def run_contract_via_supervisor(backend: str, select: str = "flag",
             if first and launched and launched != first[1]:
                 first = None   # the pid already names another process
             break
-        # PID reuse (CR r5p23): a different starttime means our worker is
+        # PID reuse: a different starttime means our worker is
         # gone and the number now names another process.
         while first and time.time() < deadline:
             cur = _stat(wpid)

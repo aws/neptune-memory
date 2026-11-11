@@ -167,7 +167,7 @@ PROTECTED_TREE_RES = tuple(re.compile(p) for p in (
 ))
 
 # A file whose content names one of these reads or enforces the test
-# registry or its floors (wave-6 1b review M8). Documentation (``*.md``) is
+# registry or its floors. Documentation (``*.md``) is
 # not an enforcer.
 ENFORCER_TOKENS = (
     "min_executed",

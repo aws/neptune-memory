@@ -445,7 +445,7 @@ def t5_room_deleted_race():
         assert node(eid) is None, f"Episode {eid} created although its room vanished"
         assert eid not in in_edges(A, PROV_ATTRIBUTED_TO), in_edges(A, PROV_ATTRIBUTED_TO)
         assert episodes_by(A) == [], episodes_by(A)
-        # r15p4: the failed guarded write leaves no orphaned Interaction.
+        # The failed guarded write leaves no orphaned Interaction.
         assert G._raw_query(orphan_q)[0]["c"] == orphans0
         # Positive control: the same document addressed to a room that exists
         # is stored, with its audience and author edges, by the same call.

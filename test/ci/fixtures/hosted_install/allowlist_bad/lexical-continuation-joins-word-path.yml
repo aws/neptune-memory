@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 4 (R4-1): the same, with a word starting with /
+# The same, with a word starting with /
 # that kept the body out of the bash differential check
 name: p
 on: push

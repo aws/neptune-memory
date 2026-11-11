@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 4 (R4-2): the review's repro. pytest runs
+# The review's repro. pytest runs
 # repository code, which can rewrite the lock; the uv run --no-sync pip
 # install after it installs what that code wrote
 name: p

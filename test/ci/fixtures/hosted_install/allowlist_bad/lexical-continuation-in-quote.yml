@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 3 (fix round 4): a continuation inside single quotes is literal to bash
+# A continuation inside single quotes is literal to bash
 name: p
 on: push
 permissions: {}

@@ -347,7 +347,7 @@ def test_hole_files_collect_static_count():
 
 
 def test_hole_file_list_names_no_open_decision_file():
-    # wave5-t18 N1: _collected_per_file collects every path in one pytest
+    # _collected_per_file collects every path in one pytest
     # call, so a file the public export lacks zeroes every count there. A
     # file an open decision keeps internal (an ``od`` entry of the internal
     # registry) is checked from edition/test instead.
@@ -359,7 +359,7 @@ def test_hole_file_list_names_no_open_decision_file():
     assert sorted(listed & registry_lib.od_entry_paths(ROOT)) == []
 
 
-# ── review round 2: F3 SKIP: with no lane token, F4 summed summaries, F5 a
+# ── F3 SKIP: with no lane token, F4 summed summaries, F5 a
 # stray PASS word (each was PASSED with 0 cases run) ───────────────────────
 
 ALL_TOKENS = "tmux,kiro-cli,NEPTUNE_ANALYTICS_ENDPOINT_URL"
@@ -409,7 +409,7 @@ def test_tokenless_skip_beside_a_result_line_passes(run_fixture, tmp_path, monke
 def test_context_scope_skip_names_the_endpoint_its_lane_provides(monkeypatch):
     # The real instance of F3: on its needs_neptune shard the skip must fail.
     # The text it prints (each string constant holding "SKIP:"), not the
-    # source line: a SKIP: counts only at the start of an output line (N1).
+    # source line: a SKIP: counts only at the start of an output line.
     src = (ROOT / "test" / "test_context_scope.py").read_text()
     skips = [n.value for n in ast.walk(ast.parse(src))
              if isinstance(n, ast.Constant) and isinstance(n.value, str) and "SKIP:" in n.value]

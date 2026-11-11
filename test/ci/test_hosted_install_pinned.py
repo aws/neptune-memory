@@ -1,8 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The hosted workflows install only hashed, pinned packages (wave-3 follow-up
-F2; T137).
+"""The hosted workflows install only hashed, pinned packages (T137).
 
 ``test-roots.yml`` used ``pip install -e ".[dev]"``, which resolves the dev
 extra fresh from PyPI on every run. It now installs ``tests/hosted-dev.lock``
@@ -26,7 +25,7 @@ actions, local reusable workflows and repo scripts called from ``run:`` steps,
 reports the steps it checked per workflow, and fails on anything it cannot
 read. Planted forms live in ``test/ci/fixtures/hosted_install/``.
 
-The wave-5 security review closed these gaps: installs inside ``if``/
+The scan also covers these forms: installs inside ``if``/
 ``then``/``else``/``elif``, loops, ``{ ... }`` groups and shell functions;
 the command ``uv run --frozen`` wraps, and ``uv run --with*``; interpreter
 options before ``-m pip``; ``-r`` naming any file but the committed
@@ -35,7 +34,7 @@ command word built from a variable, a substitution or an alias, an ``eval``
 or ``sh -c``/``python -c`` of a variable, and a line naming an installer that
 cannot be tokenized (an unbalanced quote, or one opened on an earlier line).
 
-The re-review (2026-11-02) added: a positional parameter as the command
+Also covered: a positional parameter as the command
 word (``retry() { "$@"; }``) has the caller's arguments checked instead, at
 the function call, ``set --``, or a script/``source`` call whose text runs
 one; ``make``, ``gmake``, ``tox``, ``nox``, ``just`` and ``task`` fail
@@ -45,7 +44,7 @@ closed (their recipes are not followed); an ``-r`` install after ``cd`` or
 unwrapped; ``uv run`` of a script with PEP 723 inline dependencies fails;
 importing pip in Python (``pip.main``) fails.
 
-T144 (re-review 2) added: the words after an ``sh -c`` script are checked
+T144 added: the words after an ``sh -c`` script are checked
 when the script runs a positional parameter (``bash -c '"$@"' _ pip install
 x``); ``uv sync``/``uv export`` after ``cd``/``pushd``, under a step, job or
 workflow ``working-directory``, or with ``--directory``/``--project`` fail,
@@ -56,9 +55,9 @@ T144 fix-forward (2026-11-02): ``uv run --frozen``/``--locked`` after
 ``cd``/``pushd``, under a ``working-directory``, or with ``--directory``/
 ``--project`` other than ``.`` fails too. ``uv run`` syncs the uv.lock of the
 project it finds before it runs, which is the same threat as ``uv sync``
-there; the re-review's "benign" shape is now a bad fixture.
+there; a shape once thought benign is now a bad fixture.
 
-T144 fix-forward 2 (wave-6 1c review M1) closed the rest of that class and
+T144 fix-forward 2 closed the rest of that class and
 made the scan default-deny where it can: ``env -C``/``--chdir`` and ``sudo
 -D``/``--chdir`` move the command they wrap, so any lockfile-only install
 under them fails; ``UV_PROJECT``, ``UV_WORKING_DIRECTORY``,
@@ -83,7 +82,7 @@ residuals: the arguments after ``su -c``/``flock -c`` scripts, ``set -a``
 exporting a variable set without a uv name on the line, and a wrapper defined
 in a file sourced after its call (needs a two-pass scan).
 
-Wave-6 1c re-review round 3 (2026-11-02): every review round found forms
+Every review round found forms
 the scan missed, the pattern the T79 denylist had before it went
 default-deny. ``_policy`` makes this check default-deny too: a hosted
 workflow passes only when every ``shell:``, ``uses:``, ``env:`` key,
@@ -94,7 +93,7 @@ refuses whatever it does not know, and the scan still names the installer
 in a refused form. The residuals listed above are closed by the allowlist,
 since none of those shapes is on it.
 
-Fix round 4 (wave-6 1c re-review round 3): the line reader split and joined
+The line reader split and joined
 lines unlike bash (``echo a\\ #; cp ...``, a backslash ending a comment,
 ``\\r``/U+2028 separators), so both layers now refuse run text outside
 printable ASCII and ``\\n``, backslashes other than one trailing
@@ -222,7 +221,7 @@ def _is_pip_install(line):
 # GitHub runs the .yml and .yaml files directly in .github/workflows and
 # nothing else there (no subdirectory, no other extension). Every reader
 # below takes exactly that set; the workflow-files rule refuses anything
-# else in the directory (wave-6 1c re-review round 5, R5-3).
+# else in the directory.
 WORKFLOW_SUFFIXES = (".yml", ".yaml")
 
 
@@ -256,7 +255,7 @@ def _install_lines(workflows=WORKFLOWS):
         doc = yaml.safe_load(wf.read_text(encoding="utf-8"))
         for job in (doc.get("jobs") or {}).values():
             for step in job.get("steps") or []:
-                # bash splits a script on \n only (wave-6 1c re-review 3 N-1).
+                # bash splits a script on \n only.
                 for line in str(step.get("run") or "").split("\n"):
                     if _is_pip_install(line):
                         out.append((wf.name, line.strip()))
@@ -286,7 +285,7 @@ def _check_install(wf, line):
     args = shlex.split(line)
     for i, a in enumerate(args):
         if _PY.fullmatch(a.rsplit("/", 1)[-1]) and _PIP.fullmatch(_python_module(args[i + 1:])[0] or ""):
-            # Without -P or -I, python -m imports pip from the checkout (R5-1).
+            # Without -P or -I, python -m imports pip from the checkout.
             assert not _python_m_unsafe(args[i + 1:]), f"{wf}: python -m pip without -P or -I: {line}"
             break
     reqs = _requirement_files(args)
@@ -365,21 +364,21 @@ _UV_VALUE_OPTS = frozenset({"--directory", "--project", "--config-file", "--cach
                             "--color", "--python", "-p"})
 # Task runners whose recipes or environments the scan does not read: make
 # recipes, tox/nox environments built from PyPI, just/task recipes. A hosted
-# step that calls one fails closed (T139 re-review M2); follow the recipe
+# step that calls one fails closed (T139); follow the recipe
 # instead if a hosted job ever needs one.
 _RECIPE_RUNNERS = frozenset({"make", "gmake", "tox", "nox", "just", "task"})
 _JS_INSTALL = frozenset({"install", "i", "ci", "add", "update", "up", "upgrade", "exec",
                          "x", "dlx", "install-test", "it"})
 _ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 # Wrapper options that change the directory of the command they run (T144
-# fix-forward 2, wave-6 1c review M1): ``env -C``/``--chdir`` and ``sudo -D``/
+# fix-forward 2): ``env -C``/``--chdir`` and ``sudo -D``/
 # ``--chdir``. The short letter, per wrapper, and the long option.
 _CHDIR_OPTS = {"env": ("C", "--chdir"), "sudo": ("D", "--chdir")}
 # Variables uv reads in place of --project/--directory, the project
 # environment and --config-file. Set anywhere a uv command can see them (a
 # prefix, ``env``, ``export``/``declare``, a step, job or workflow ``env:``,
 # or GITHUB_ENV), uv may read another project's uv.lock or other settings,
-# so every uv command under them fails, whatever the value (M1).
+# so every uv command under them fails, whatever the value.
 # The index variables are refused too: a frozen sync still checks the lock's
 # hashes, but the scan does not reason about which index serves them.
 _UV_LOCATION_VARS = frozenset({"UV_PROJECT", "UV_WORKING_DIRECTORY",
@@ -397,7 +396,7 @@ _EXPORTERS = frozenset({"export", "declare", "typeset", "readonly", "local"})
 # A shell or interpreter with no script reads its code from stdin: a pipe
 # (``| bash``), a here-doc (``python - <<EOS``), a redirection (``bash <
 # f``) or a process substitution. The scan cannot read that code, so the
-# command fails closed (default deny, M1).
+# command fails closed (default deny).
 _STDIN_INTERPRETERS = re.compile(r"(?:(?:ba|z|da|k|a)?sh|python[\d.]*|perl[\d.]*|ruby|node|php)$")
 _INFO_OPTS = frozenset({"--version", "-V", "-VV", "--help", "-h", "-v"})
 _READS_STDIN = "reads code from stdin (a pipe, a here-doc or a redirection), which the scan cannot read"
@@ -553,7 +552,7 @@ _DYNAMIC = "command cannot be scanned (it is built from a variable, eval or a su
 # A positional parameter as a whole word ("$@", $1, $*, ${@}, ${10}). As the
 # command word it runs what the caller passed, so the scan checks the caller's
 # arguments instead: every function defined next to it, ``set --``, and the
-# arguments of a script or ``source`` call (T139 re-review M1).
+# arguments of a script or ``source`` call (T139).
 _POSITIONAL = re.compile(r"\$(?:[@*0-9]|\{(?:[@*]|[0-9]+)\})")
 _FUNC_DEF = re.compile(r"(?:^|[\s;&|({])(?:function\s+([A-Za-z_][\w.:-]*)"
                        r"|([A-Za-z_][\w.:-]*)\s*\(\s*\))")
@@ -572,7 +571,7 @@ def _classify(where, argv):
             if _PIP.match(mod):
                 verdict = _classify_pip(where, rest)
                 # A hashed install is still not pinned when ``python -m``
-                # can import a committed pip/ package in place of pip (R5-1).
+                # can import a committed pip/ package in place of pip.
                 if verdict is None and _python_m_unsafe(args):
                     return ("not installed from the hashed lock (python -m pip without -P or -I "
                             "imports pip from the checkout first)")
@@ -630,7 +629,7 @@ def _classify(where, argv):
     if cmd in ("hatch", "pipenv", "rye", "pixi"):
         # Each builds and fills its own environment for nearly every verb
         # (``hatch run`` creates the env first), so all but a version or help
-        # query fail closed (M1).
+        # query fail closed.
         _, sub = _first_sub(args)
         if sub is None and _INFO_OPTS & set(args) or sub in ("version", "help"):
             return False
@@ -657,7 +656,7 @@ def _classify(where, argv):
 # The lockfile uv reads is the one of the project it runs in: after ``cd``/
 # ``pushd``, under a ``working-directory``, or with ``--directory``/
 # ``--project``, a frozen sync, export or run takes some other uv.lock, or
-# none (T144, T139 re-review 2). ``uv run`` syncs that project before it
+# none (T144, T139). ``uv run`` syncs that project before it
 # runs, so it is covered too (T144 fix-forward, 2026-11-02).
 _OTHER_PROJECT = "another directory's uv.lock, not the committed one"
 _ROOT_DIRS = (".", "./")
@@ -676,7 +675,7 @@ def _uv_other_project(args):
 
 
 def _uv_config_file(args):
-    """True when uv *args* name a ``--config-file`` (M1)."""
+    """True when uv *args* name a ``--config-file``."""
     return any(a == "--config-file" or a.startswith("--config-file=") for a in args)
 
 
@@ -735,7 +734,7 @@ def _short_value_split(a, opts):
 def _unwrap(argv, info=None):
     """Drop ``VAR=x`` prefixes and wrappers such as ``sudo -H env X=1``.
     ``su -c CMD``, ``flock F -c CMD`` and ``env -S STR`` become the command
-    they run (T139 re-review L2).
+    they run (T139).
 
     *info*, when given, collects what the dropped words did to the command:
     ``assigned`` (variable names set by a prefix or ``env``) and ``chdir``
@@ -822,7 +821,7 @@ def _segments(line):
                 continue
         if t and all(c in "();<>|&" for c in t) and ("<" in t or ">" in t) and not t.endswith("("):
             # A redirection (>f, 2>&1, &>f, <f) does not end the command:
-            # ``>/dev/null pip install x`` runs pip (T139 re-review L2).
+            # ``>/dev/null pip install x`` runs pip (T139).
             if cur and cur[-1].isdigit():
                 cur.pop()  # the descriptor of 2>, 1>&
             target = True
@@ -892,10 +891,10 @@ def _py_runs_word(line, word):
 
 
 # PEP 723 inline script metadata. ``uv run SCRIPT`` resolves its
-# ``dependencies`` for the script, not from uv.lock (T139 re-review L3).
+# ``dependencies`` for the script, not from uv.lock (T139).
 _PEP723 = re.compile(r"^# /// script\s*$", re.M)
 # pip driven from Python rather than run as a command: ``pip.main([...])``,
-# ``pip._internal``, ``import pip`` (T139 re-review L4).
+# ``pip._internal``, ``import pip`` (T139).
 _PIP_IN_PROCESS = re.compile(
     r"\b(?:import\s+pip\b|from\s+pip(?:\.\w+)*\s+import\b|pip\.main\b|pip\._internal\b"
     r"|__import__\(\s*[\"']pip[\"'])")
@@ -903,14 +902,14 @@ _PIP_IN_PROCESS = re.compile(
 
 def _sets_uv_location(env):
     """True when a step, job or workflow ``env:`` mapping sets a uv location
-    or settings variable (any value, M1)."""
+    or settings variable (any value)."""
     return isinstance(env, dict) and any(str(k) in _UV_LOCATION_VARS for k in env)
 
 
 def _join_continuations(text):
     """*text* with every backslash-newline removed, as bash removes it: the
     two lines join with nothing between them, so ``--out\\`` and ``put=x``
-    are the one word ``--output=x`` (wave-6 1c re-review 4, R4-1). Joining
+    are the one word ``--output=x``. Joining
     with a blank instead split such a word in two for the readers below."""
     return text.replace("\\\n", "")
 
@@ -920,17 +919,17 @@ class _Scan:
         self.root = root.resolve()
         self.report = {}
         # Commands whose arguments run as a command: functions defined in a
-        # text that runs a positional parameter, and ``set`` (T139 re-review).
+        # text that runs a positional parameter, and ``set`` (T139).
         self.runners = set()
         # True once the current step has run cd or pushd: a relative -r path
-        # after it is not the repository's lock export (T139 re-review L1).
+        # after it is not the repository's lock export (T139).
         self.moved = False
         # True when the current step runs under a working-directory (its own,
         # or the job's or workflow's default) other than the root (T144).
         self.workdir = False
         # True while the current step runs with a uv location or settings
         # variable in its environment: an ``env:`` mapping, or an export or
-        # assignment earlier in the step (T144 fix-forward 2, M1).
+        # assignment earlier in the step (T144 fix-forward 2).
         self.uv_env = False
         # Per command, set by shell() from what _unwrap dropped: the command
         # runs after ``env -C``, or with a uv variable as a prefix.
@@ -957,14 +956,14 @@ class _Scan:
     def located(self, argv, verdict, base):
         """*verdict* for *argv*, refused when a lockfile-only install reads its
         file from somewhere other than the repository root: ``-r`` under a
-        working-directory or after cd/pushd (T139 re-review L1), and uv
+        working-directory or after cd/pushd (T139), and uv
         sync/export there (T144)."""
         if verdict is not None:
             return verdict
         if self.seg_chdir:
             # env -C/--chdir or sudo -D: every lockfile-only install (pip -r,
             # the project-only pip form, uv sync/export/run) then reads some
-            # other directory (M1).
+            # other directory.
             return "runs after env --chdir or sudo --chdir, not from the repository root"
         if (self.uv_env or self.seg_uv_env) and argv and argv[0].rsplit("/", 1)[-1] in ("uv", "uvx"):
             return _UV_VAR_SET
@@ -1078,7 +1077,7 @@ class _Scan:
                 unread = _unmodelled(str(run))
                 if unread and _INSTALLER_WORD.search(str(run)):
                     # A backslash, a mid-line # or a non-ASCII separator can
-                    # hide an install from the line reader (N-1).
+                    # hide an install from the line reader.
                     entry.installs.append(Finding(" -> ".join(chain), unread[0],
                                                   "the scan cannot read this step the way bash does"))
                 self.shell(str(run), entry, chain, seen, base)
@@ -1091,7 +1090,7 @@ class _Scan:
             # GITHUB_ENV sets the variable for every later step of the job.
             entry.installs.append(Finding(where, "GITHUB_ENV",
                                           f"sets a uv location or settings variable for later steps; {_UV_VAR_SET}"))
-        lines = _join_continuations(text).split("\n")  # bash splits on \n only (N-1)
+        lines = _join_continuations(text).split("\n")  # bash splits on \n only
         for line, in_quote in zip(lines, _quoted_starts(lines)):
             if not line.strip() or line.lstrip().startswith("#") and not in_quote:
                 continue
@@ -1157,7 +1156,7 @@ class _Scan:
             entry.installs.append(Finding(where, shlex.join(argv), "alias hides the command it runs"))
             return
         if name == "eval":
-            # Fail closed on any eval (M1); its literal text is still checked
+            # Fail closed on any eval; its literal text is still checked
             # so the finding names an installer when there is one.
             entry.installs.append(Finding(where, shlex.join(argv),
                                           "eval runs a string the scan does not treat as a command"))
@@ -1166,7 +1165,7 @@ class _Scan:
         if name in _EXPORTERS and any(
                 _UV_LOCATION_RE.fullmatch(a.split("=", 1)[0]) for a in argv[1:]):
             # export/declare -x UV_PROJECT=...: every later uv command of the
-            # step, and the scripts it calls, see it (M1).
+            # step, and the scripts it calls, see it.
             self.uv_env = True
             return
         if name == "find":
@@ -1295,7 +1294,7 @@ def _violations(report):
 
 # --- the allowlist: the only shapes a hosted workflow may use -----------------
 #
-# Wave-6 1c re-review round 3. Every review round of _scan above found new
+# Every review round of _scan above found new
 # forms it missed (a custom ``shell:``, ``container.env``, a non-literal
 # GITHUB_ENV write, a run-time rewrite of uv.lock, a wrapper or interpreter it
 # had no rule for). That is the failure pattern of the T79 denylist, fixed
@@ -1327,7 +1326,7 @@ def _violations(report):
 # - every ``python -m`` (direct or through ``uv run``) carries ``-P`` or
 #   ``-I`` (sys-path): without them Python puts the working directory, the
 #   checkout, first on sys.path, so a committed ``pip/__main__.py`` would
-#   run in place of pip (wave-6 1c re-review round 5, R5-1).
+#   run in place of pip.
 # - no word holds a glob, brace or tilde character: bash would expand it
 #   before the program runs (``git diff {--output=uv.lock,x}``), so the words
 #   the rules read would not be the words that run.
@@ -1349,13 +1348,13 @@ def _violations(report):
 #   permissions are ``{}``, ``read-all`` or known scopes at read/none (write
 #   needs ALLOWED_WRITE_PERMISSIONS; permissions); ``runs-on`` is one label in
 #   ALLOWED_RUNNERS (runs-on). ``permissions:`` must be set at workflow
-#   level or on every job (R4-3): absent, the token gets the default.
+#   level or on every job: absent, the token gets the default.
 # - the YAML has no duplicate key, anchor, alias or merge key: GitHub's
 #   parser and PyYAML need not resolve them the same way (yaml). ``on``,
 #   ``"on"``, ``'on'`` and YAML 1.1 True are one key; a key YAML 1.1 reads
-#   as a boolean and text that does not load are refused too (R4-4).
+#   as a boolean and text that does not load are refused too.
 # - the raw file holds only printable ASCII and \n (bytes): PyYAML breaks
-#   lines at \r, U+0085, U+2028 and U+2029, bash does not (R4-4). A key
+#   lines at \r, U+0085, U+2028 and U+2029, bash does not. A key
 #   of the wrong type is a finding, never an exception.
 # - the repository root has no uv.toml or .python-version, and pyproject's
 #   [tool.uv] sets only ALLOWED_TOOL_UV_KEYS (a frozen sync still reads them).
@@ -1400,8 +1399,7 @@ ALLOWED_QUEUE_JOB = {
     "file": "trusted-dispatch.yml",
     "events": frozenset({"workflow_call"}),
     "job_id": "dispatch",
-    # Re-pinned 2026-11-05: the step also masks the access key id (wave-7
-    # b2 review L6).
+    # Re-pinned 2026-11-05: the step also masks the access key id.
     "sha256": "c5ef13292f51cdcc17a9fe582f8d0ee77ea7bb4e6d4aa6a80abcb559639c96d4",
     "reason": "the M2 queue step: OIDC token, sts assume-role 900 s, broker queue invoke; "
               "no checkout, no install, no repository code (T145)",
@@ -1479,14 +1477,14 @@ def _generated_matrix(root):
 # (GITHUB file variable, KEY) -> the literal values ``echo KEY=VALUE`` may write.
 ALLOWED_GITHUB_WRITES = {}
 ALLOWED_TOOL_UV_KEYS = frozenset({"cache-keys"})
-# Triggers a hosted workflow may use (N-3). pull_request_target and
+# Triggers a hosted workflow may use. pull_request_target and
 # workflow_run run with the base repository's token and secrets on code a
 # fork controls; they, and any other event, need an entry in
 # ALLOWED_PRIVILEGED_EVENTS with the reason.
 ALLOWED_EVENTS = frozenset({"pull_request", "push", "merge_group", "schedule",
                             "workflow_dispatch", "workflow_call"})
 ALLOWED_PRIVILEGED_EVENTS = {}
-# GITHUB_TOKEN permissions (N-3): ``{}``, ``read-all``, or a mapping of known
+# GITHUB_TOKEN permissions: ``{}``, ``read-all``, or a mapping of known
 # scopes to ``read`` or ``none``. ``write`` needs an entry in
 # ALLOWED_WRITE_PERMISSIONS (scope -> reason); write-all is never allowed.
 ALLOWED_PERMISSION_STRINGS = frozenset({"read-all"})
@@ -1495,7 +1493,7 @@ _PERMISSION_SCOPES = frozenset({"actions", "attestations", "checks", "contents",
                                 "discussions", "id-token", "issues", "models", "packages", "pages",
                                 "pull-requests", "repository-projects", "security-events",
                                 "statuses"})
-# GitHub-hosted runner labels a job may name (N-3); a self-hosted runner
+# GitHub-hosted runner labels a job may name; a self-hosted runner
 # keeps state between jobs and is outside this check's threat model.
 ALLOWED_RUNNERS = frozenset({"ubuntu-latest", "ubuntu-24.04", "ubuntu-22.04"})
 _GITHUB_FILE_RE = re.compile(r"\bGITHUB_(?:ENV|PATH|OUTPUT|STATE|STEP_SUMMARY)\b")
@@ -1511,7 +1509,7 @@ _STEP_KEYS = frozenset({"name", "id", "if", "uses", "with", "run", "shell", "env
 _ROOT_WD = (None, ".", "./")
 _SHA_USES = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?)@([0-9a-f]{40})")
 _OPS = frozenset("();<>|&")
-# The descriptor-prefixed redirections the allowlist carries (R5-2); any
+# The descriptor-prefixed redirections the allowlist carries; any
 # other ``N>``/``N>>``/``N>&`` is refused (redirect-fd).
 ALLOWED_FD_REDIRECTS = frozenset({("2", ">&", "1"), ("1", ">&", "2"), ("2", ">", "/dev/null")})
 # A number attached to a redirection operator: bash reads it as the
@@ -1527,7 +1525,7 @@ def _fd_attached(raw, pairs, pair):
     """Whether the next number-before-redirection *pair* the reader met is
     attached in *raw* (bash's descriptor), given the attached *pairs* still
     unmatched in the line (consumed in order). shlex splits ``2>`` and
-    ``2 >`` alike, so the raw text decides (R5-2)."""
+    ``2 >`` alike, so the raw text decides."""
     if pairs and pairs[0] == pair:
         pairs.pop(0)
         return True
@@ -1612,14 +1610,14 @@ def _pytest_args(args):
 
 _PY_FLAGS = frozenset({"-u", "-B", "-I", "-P", "-E", "-s"})
 # -P (3.11+) leaves the working directory off sys.path; -I implies it. The
-# sys-path rule requires one of them on every ``python -m`` (R5-1).
+# sys-path rule requires one of them on every ``python -m``.
 _SAFE_PATH_FLAGS = frozenset({"-P", "-I"})
 
 
 def _python_m_unsafe(args):
     """True when python *args* run a module (``-m``, attached or not) with
     neither ``-P`` nor ``-I`` as a separate option before it: Python then
-    imports that module from the working directory first (R5-1). A cluster
+    imports that module from the working directory first. A cluster
     such as ``-IB`` does not count (the args rule refuses it anyway)."""
     got = _python_argv(args)
     if got[0] != "module":
@@ -1659,7 +1657,7 @@ def _python_option_words(args):
 
 def _sys_path_error(words):
     """The sys-path finding for *words*, or None: an unflagged ``python -m``,
-    run directly or as ``uv run``'s command (R5-1)."""
+    run directly or as ``uv run``'s command."""
     name, args = words[0], words[1:]
     if _PY.fullmatch(name):
         return "python -m without -P or -I imports the module from the checkout first" \
@@ -1692,7 +1690,7 @@ def _python_args(args):
     return check(rest[2:])
 
 
-# The modules ``uv run python -m`` may run, each with its reason (R4-2).
+# The modules ``uv run python -m`` may run, each with its reason.
 # uv run is for running the tests in the synced environment; anything
 # else through it (pip, a module that installs) is default-denied.
 ALLOWED_UV_RUN_MODULES = {"pytest": "the test runner the hosted lane exists to run"}
@@ -1798,7 +1796,7 @@ def _effects(words):
     the project itself. ``pip install -e .``/``.``, ``uv sync`` (unless
     ``--no-install-project``) and ``uv pip install`` build the project with
     its build backend, which runs committed code such as a ``setup.py``
-    (wave-6 1c re-review 3, N-2). Only the hashed lock form of pip, which
+    Only the hashed lock form of pip, which
     installs wheels and nothing else, runs no repository code, and only
     under -P or -I: any ``python -m`` without them imports its module from
     the checkout first, so it counts as repository code (R5-1, fail closed;
@@ -1821,7 +1819,7 @@ def _effects(words):
             inner = args[1 + opts:]
             inner = inner[1:] if inner[:1] == ["--"] else inner
             # The command uv runs counts too: ``uv run --no-sync python -m
-            # pip install`` installs (R4-2), even though the uv rule now
+            # pip install`` installs, even though the uv rule now
             # refuses it; counted anyway, fail closed.
             inner_installs = _effects(inner)[0] if inner else False
             return "--no-sync" not in args[1:1 + opts] or inner_installs, True
@@ -1880,7 +1878,7 @@ def _strip_comment(line):
 
 def _unmodelled(text):
     """The reasons the line reader would read *text* differently from bash,
-    or [] when it reads it the same way (wave-6 1c re-review 3, N-1).
+    or [] when it reads it the same way.
 
     The reader does not model bash's quoting, escaping and comment rules in
     full; it refuses what it does not model instead. *text* may hold only
@@ -1894,7 +1892,7 @@ def _unmodelled(text):
     line runs). A comment line may not follow a continuation either, and a
     continuation needs a blank before the backslash and an indented next
     line: bash joins the lines with nothing between them, so ``--out\\\\``
-    then ``put=x`` is the word ``--output=x`` (wave-6 1c re-review 4, R4-1)."""
+    then ``put=x`` is the word ``--output=x``."""
     reasons = []
     bad = sorted({c for c in text if not ("\x20" <= c <= "\x7e" or c == "\n")})
     if bad:
@@ -1924,7 +1922,7 @@ def _unmodelled(text):
         if continued and n == len(lines) - 1:
             reasons.append(f"a line continuation at the end of the text: {line.strip()}")
         elif continued and not (body.endswith(" ") and lines[n + 1].startswith(" ")):
-            # bash joins the two lines with nothing between them (R4-1);
+            # bash joins the two lines with nothing between them;
             # only a blank on both sides keeps the words apart for certain.
             reasons.append(f"a line continuation without a blank before it and an indented "
                            f"next line: {line.strip()}")
@@ -1940,7 +1938,7 @@ def _load_lock(root):
 
 
 def _config_findings(root):
-    """The committed uv settings a frozen sync still reads (L-C)."""
+    """The committed uv settings a frozen sync still reads."""
     root = Path(root)
     out = [PolicyFinding(name, "config", f"{name} at the repository root changes what uv installs")
            for name in ("uv.toml", ".python-version") if (root / name).exists()]
@@ -1955,7 +1953,7 @@ def _config_findings(root):
 class _StrictLoader(yaml.SafeLoader):
     """A safe loader that records what two YAML readers may resolve
     differently: duplicate mapping keys (PyYAML keeps the last one),
-    anchors, aliases and merge keys (N-5). The policy refuses each."""
+    anchors, aliases and merge keys. The policy refuses each."""
 
     def __init__(self, stream):
         super().__init__(stream)
@@ -1980,12 +1978,12 @@ class _StrictLoader(yaml.SafeLoader):
                 key = self.construct_object(key_node, deep=True)
                 if isinstance(key, bool) and key_node.value != "on":
                     # YAML 1.1 reads yes/true/On/off... as a boolean, GitHub
-                    # as the string it is (R4-4).
+                    # as the string it is.
                     self.problems.append(f"key {key_node.value!r} is read as a boolean")
                 if key is True or key == "on":
                     # on, "on", 'on' and the YAML 1.1 spellings of True are
                     # one key to the policy, so a second one is a duplicate
-                    # (R4-4): events() reads only one of them.
+                    #: events() reads only one of them.
                     key = "on"
                 try:
                     if key in seen:
@@ -2014,7 +2012,7 @@ _RAW_OK = re.compile(rb"[\x20-\x7e\n]*")
 
 def _raw_findings(raw):
     """The bytes of a workflow or action file outside printable ASCII and
-    ``\\n`` (R4-4). They are refused before YAML reads the file: PyYAML
+    ``\\n``. They are refused before YAML reads the file: PyYAML
     breaks a line at U+0085, U+2028 and U+2029 and at ``\\r``, which bash
     does not, and ``read_text`` already rewrote ``\\r`` before any later
     check could see it. Tab is refused too (YAML forbids it in indentation;
@@ -2132,7 +2130,7 @@ class _Policy:
             self.add(where, "keys", "defaults other than defaults.run")
             return None, True
         run = defaults.get("run")
-        run = {} if run is None else run  # an empty list is a wrong type, not absent (R4-4)
+        run = {} if run is None else run  # an empty list is a wrong type, not absent
         if not isinstance(run, dict):
             self.add(where, "keys", "defaults.run is not a mapping")
             return None, True
@@ -2155,7 +2153,7 @@ class _Policy:
         # YAML 1.1 reads a bare ``on`` key as True.
         self.events(doc.get(True, doc.get("on")), where)
         self.permissions(doc.get("permissions"), where)
-        # Default-deny (R4-3): with no permissions: the token gets the
+        # Default-deny: with no permissions: the token gets the
         # repository's or organization's default, which may be write on
         # push, schedule, workflow_dispatch and merge_group. Every job must
         # be covered at workflow or job level.
@@ -2292,7 +2290,7 @@ class _Policy:
         self.runs_seen += 1
         mentions = len(_GITHUB_FILE_RE.findall(text))
         self.allowed_writes = 0
-        # Refuse what the reader below does not model (N-1); the rest of
+        # Refuse what the reader below does not model; the rest of
         # the reading still runs, so each rule stays separately testable.
         for reason in _unmodelled(text):
             self.add(where, "lexical", reason)
@@ -2317,7 +2315,7 @@ class _Policy:
                                            "allowlisted literal write")
 
     def fd(self, words, op, target, raw, pairs, where):
-        """Read a number word right before a redirection *op* (R5-2): bash
+        """Read a number word right before a redirection *op*: bash
         takes it as the descriptor only when it is attached (``2>``), else
         as an argument (``2 >``, ``"2">``). An attached one is popped and
         must be in ALLOWED_FD_REDIRECTS; a detached one stays a word; and
@@ -2412,7 +2410,7 @@ class _Policy:
         err = _sys_path_error(words)
         if err:
             self.add(where, "sys-path", f"{shown}: {err}")
-        # The order rule reads a refused command too (R4-2): an install the
+        # The order rule reads a refused command too: an install the
         # args rule refuses is still an install after repository code ran.
         installs, runs_code = _effects(words)
         if installs and self.ran_code:
@@ -2432,7 +2430,7 @@ def _policy(root=ROOT, workflows=None, disabled=frozenset()):
         workflows = _workflow_files(wf_dir)
         for name, reason in _workflow_dir_findings(wf_dir):
             policy.add(f".github/workflows/{name}", "workflow-files",
-                       f"{reason}: only plain .yml/.yaml files may sit in .github/workflows (R5-3)")
+                       f"{reason}: only plain .yml/.yaml files may sit in .github/workflows")
     for path in workflows:
         policy.workflow(path)
     findings = policy.findings + _config_findings(policy.root)
@@ -2447,7 +2445,7 @@ def _policy_steps(root=ROOT):
 
 
 def _policy_runs(root=ROOT):
-    """How many run: bodies the policy read in *root*'s workflows (R5-3)."""
+    """How many run: bodies the policy read in *root*'s workflows."""
     policy = _Policy(root)
     for path in _workflow_files(policy.root / ".github" / "workflows"):
         policy.workflow(path)
@@ -2589,7 +2587,7 @@ def test_every_installer_form_must_use_the_lockfile(tmp_path, form):
     assert _violations(report), f"{form}: an unpinned install passed the check"
 
 
-# The review's bypass forms (T139, wave-5 security review M1-M5), each with
+# The bypass forms (T139), each with
 # the reason it must fail for, so a form cannot pass by an unrelated accident
 # (such as a skipped option value taken for an unscannable script).
 _LOCK = "not installed from the hashed lock"
@@ -2631,7 +2629,7 @@ BYPASS_REASONS = {
     "subst-command-word": _UNSCANNABLE, "backtick-command-word": _UNSCANNABLE,
     "alias": "alias hides", "multi-line-quote": "cannot be tokenized",
     "multi-line-quote-balanced": "cannot be tokenized",
-    # Re-review (2026-11-02): positional parameters as the command word, make/
+    # positional parameters as the command word, make/
     # tox/nox/just, cd before -r, more wrappers, in-process pip.
     "positional-retry": _RUNS_ARGS, "positional-dollar1": _RUNS_ARGS,
     "positional-star": _RUNS_ARGS, "positional-braced": _RUNS_ARGS,
@@ -2645,7 +2643,7 @@ BYPASS_REASONS = {
     "find-exec-pip": _LOCK, "coproc-pip": _LOCK, "redirect-first-pip": _LOCK,
     "redirect-fd-first-pip": _LOCK, "env-split-string": _LOCK,
     "python-c-pip-main": "imports pip",
-    # T144 (T139 re-review 2): sh -c runs the words after its script through
+    # T144, T139: sh -c runs the words after its script through
     # "$@"/$0; uv sync after cd/pushd, under a working-directory or with
     # --directory/--project installs some other directory's uv.lock.
     "bash-c-positional": _RUNS_ARGS, "sh-c-positional-dollar0": _RUNS_ARGS,
@@ -2660,7 +2658,7 @@ BYPASS_REASONS = {
     "uv-run-frozen-working-directory": _OTHER_LOCK,
     "uv-run-frozen-directory-option": _OTHER_LOCK,
     "uv-run-frozen-project-option": _OTHER_LOCK,
-    # T144 fix-forward 2 (wave-6 1c review M1): env -C/--chdir and sudo -D
+    # T144 fix-forward 2: env -C/--chdir and sudo -D
     # move the command they wrap; uv location and settings variables point uv
     # at another project; code fed to a shell or interpreter on stdin, by a
     # pipe, a here-doc, a redirection or a process substitution, is not read;
@@ -2860,7 +2858,7 @@ def test_sh_c_arguments_are_checked_only_when_the_script_runs_them(tmp_path):
 def test_uv_run_inside_a_moved_directory_fails(tmp_path, run):
     # uv run syncs the project it finds before it runs anything, so a frozen
     # or locked uv run elsewhere installs that directory's uv.lock (T144
-    # fix-forward, 2026-11-02; this was the re-review's "benign" shape).
+    # fix-forward, 2026-11-02).
     root = _one_step_repo(tmp_path, run, {"sub/pyproject.toml": "[project]\nname = 'o'\n"})
     errors = [v.error for v in _violations(_scan(root))]
     assert errors and all(_OTHER_LOCK in e for e in errors), errors
@@ -2985,7 +2983,7 @@ def test_every_hosted_install_uses_the_lockfile():
     assert violations == [], "\n".join(map(str, violations))
 
 
-# --- the allowlist (wave-6 1c re-review round 3) ------------------------------
+# --- the allowlist ------------------------------
 #
 # Every review round found new forms the scan above missed, the pattern the
 # T79 denylist had before it went default-deny. _policy is that switch here:
@@ -3030,7 +3028,7 @@ ALLOW_REASONS = {
     "only-redirect": "redirect", "only-order": "order", "only-lexical": "lexical",
     "only-events": "events", "only-permissions": "permissions", "only-runs-on": "runs-on",
     "only-yaml": "yaml",
-    # Fix round 4 (wave-6 1c re-review round 3). N-1: text the line reader
+    # text the line reader
     # would read differently from bash (an escaped blank or a backslash
     # around #, a comment continuation, \r/\v/\f/U+0085/U+2028 separators).
     # N-2: an install after the project install. N-3: triggers, token
@@ -3054,7 +3052,7 @@ ALLOW_REASONS = {
     "runs-on-self-hosted": "runs-on",
     "yaml-anchor-alias": "yaml", "yaml-duplicate-job": "yaml", "yaml-duplicate-run": "yaml",
     "yaml-merge-key": "yaml",
-    # Fix round 5 (wave-6 1c re-review round 4). R4-1: a continuation bash
+    # a continuation bash
     # joins with nothing, with and without a path word.
     "lexical-continuation-joins-word": "lexical", "lexical-continuation-joins-word-path": "lexical",
     # R4-2: a pip install reached through uv run.
@@ -3069,7 +3067,7 @@ ALLOW_REASONS = {
     "bytes-ps-hash": "bytes", "bytes-tab": "bytes", "bytes-latin1": "bytes",
     "yaml-on-and-quoted-on": "yaml", "yaml-on-and-single-quoted-on": "yaml",
     "yaml-boolean-key": "yaml", "yaml-does-not-load": "yaml",
-    # Fix round 6 (wave-6 1c re-review round 5). R5-1: python -m without -P
+    # python -m without -P
     # or -I imports its module from the checkout first.
     "only-sys-path": "sys-path", "sys-path-pytest": "sys-path",
     "sys-path-project-install": "sys-path", "sys-path-uv-run-pytest": "sys-path",
@@ -3217,7 +3215,7 @@ def test_each_allowlist_rule_is_load_bearing(tmp_path, rule):
 
 def test_the_env_never_rule_holds_even_when_a_key_is_allowlisted(tmp_path, monkeypatch):
     # UV_*, PIP_*, PYTHON* and PATH can never be set, whatever the allowlist
-    # says, at workflow, job, step or container level (M-A).
+    # says, at workflow, job, step or container level.
     monkeypatch.setitem(ALLOWED_ENV, "UV_PROJECT", frozenset({"sub"}))
     for level in ("workflow", "job", "step"):
         step = {"run": "umask 022\nuv sync --frozen"}
@@ -3419,7 +3417,7 @@ def test_every_uv_run_module_has_a_reason():
     assert set(ALLOWED_UV_RUN_MODULES) <= set(_PY_MODULES)
 
 
-# --- fix round 4 (wave-6 1c re-review round 3) -------------------------------
+# --- bypass forms, batch 4 --------------------------
 
 @pytest.mark.parametrize("text", (
     "umask 022\npython -P -m pytest -q\n",
@@ -3461,7 +3459,7 @@ def test_most_lexical_forms_name_an_installer():
 @pytest.mark.parametrize("form", LEXICAL_INSTALLS)
 def test_lexical_forms_naming_an_installer_fail_the_scan_too(tmp_path, form):
     # The installer scan reads run text with the same line reader, so it
-    # refuses the same text when that text names an installer (N-1).
+    # refuses the same text when that text names an installer.
     path = ALLOW_BAD / f"{form}.yml"
     msgs = [str(f) for f in _violations(_scan(_planted_repo(tmp_path, path)))]
     assert any("cannot read this step the way bash does" in m for m in msgs), msgs
@@ -3607,7 +3605,7 @@ def test_a_wrong_typed_local_action_is_a_finding_never_a_crash(tmp_path, monkeyp
     assert _policy(root), action
 
 
-# The differential check (N-1): run each run: body under real bash with every
+# The differential check: run each run: body under real bash with every
 # builtin replaced by a recording function and PATH empty, so an external
 # command reaches command_not_found_handle, which records it too. Nothing the
 # body names is executed. The commands bash would run must be ones the
@@ -3661,14 +3659,14 @@ def _policy_commands(body, disabled=frozenset()):
 
 def _corpus_label(path, jid, i):
     """A run step's corpus label: the file NAME with its extension, so
-    test-roots.yml and a test-roots.yaml twin never share one (R5-3)."""
+    test-roots.yml and a test-roots.yaml twin never share one."""
     return f"{path.parent.name}/{path.name}:{jid}[{i}]"
 
 
 def _corpus(workflows=WORKFLOWS):
     """Every run: body of the repository's workflows (or *workflows*) and
     the allowlist fixtures, plus the N-1 repros, keyed by a label. A label
-    seen twice is an error, not an overwrite (R5-3)."""
+    seen twice is an error, not an overwrite."""
     bodies = {}
     paths = _workflow_files(workflows) + sorted(ALLOW_GOOD.glob("*.yml")) + sorted(ALLOW_BAD.glob("*.yml"))
     for path in paths:
@@ -3731,7 +3729,7 @@ def _disagreements(bash, tmp_path, disabled=frozenset(), workflows=WORKFLOWS):
     """``(accepted, wrong)``: the labels of the bodies the policy accepted
     and bash ran, and every disagreement. A body the policy accepts but
     bash cannot be given (a word naming a program by path, ``_PATH_WORD``)
-    is a disagreement too, not a skip (R4-1): the check must exercise
+    is a disagreement too, not a skip: the check must exercise
     every body it lets through."""
     from collections import Counter
     accepted, wrong = set(), []
@@ -3756,7 +3754,7 @@ def test_bash_runs_only_the_commands_the_allowlist_judged(tmp_path):
         pytest.skip("bash 4 or later is not on PATH: the differential check needs real bash")
     accepted, wrong = _disagreements(bash, tmp_path)
     assert wrong == [], wrong
-    # Every run: step of every committed workflow went through bash (R4-1).
+    # Every run: step of every committed workflow went through bash.
     committed = _committed_run_steps()
     assert committed and committed <= accepted, sorted(committed - accepted)
     # Every run: body the policy read in the committed workflows is in the
@@ -3832,7 +3830,7 @@ def test_without_the_lexical_rule_bash_and_the_allowlist_disagree(tmp_path):
     assert "allowlist_bad/only-lexical.yml:j[0]" in labels, sorted(labels)
 
 
-# --- fix round 6 (wave-6 1c re-review round 5) -------------------------------
+# --- bypass forms, batch 6 --------------------------
 
 @pytest.mark.parametrize("line,bad", (
     ("python -m pytest -q", True), ("python -P -m pytest -q", False), ("python -I -m pytest -q", False),
@@ -3849,7 +3847,7 @@ def test_every_python_m_needs_p_or_i(line, bad):
 
 
 @pytest.mark.parametrize("line,bad", (
-    # T163 (re-review r6 R6-1): a -P or -I that is the value of -X or -W is
+    # T163: a -P or -I that is the value of -X or -W is
     # not the flag. CPython ignores it ("Invalid -W option ignored") and
     # imports the module from the checkout.
     ("python -X -P -m pip check", True), ("python -W -P -m pytest", True),
@@ -3871,7 +3869,7 @@ def test_a_p_or_i_consumed_as_an_option_value_is_not_the_flag(line, bad):
 ))
 def test_effects_reads_a_python_m_pip_install_past_option_values(line):
     # T163: _effects strips options the way the interpreter does, so a pip
-    # install behind -X/-W values still counts as an install (R6-1).
+    # install behind -X/-W values still counts as an install.
     assert _effects(line.split())[0] is True, line
 
 
@@ -3975,7 +3973,7 @@ def _queue_runtime_spellings():
 
 @pytest.mark.parametrize("line", _queue_runtime_spellings())
 def test_the_queue_job_pin_catches_each_run_time_aws_spelling(tmp_path, line):
-    # Wave-7 r3 re-review L3: the queue rule's shell checks are a lint; the
+    # the queue rule's shell checks are a lint; the
     # control is this pin. A line added to the queue step in any spelling,
     # caught by the lint or not, changes the job's digest, so the job is
     # held to the full allowlist again.
@@ -4147,7 +4145,7 @@ OLD_GOOD_UNDER_ALLOWLIST = {
     "uv-export-frozen": "args", "uv-run-frozen-pytest": "order",
     "uv-run-frozen-working-directory-root": "args",
     "uv-sync-frozen-working-directory-root": "args", "uv-sync-frozen": None,
-    # uv sync builds the project, then uv run --frozen syncs again (N-2).
+    # uv sync builds the project, then uv run --frozen syncs again.
     "uv-sync-locked": "order", "variables-as-arguments": "program",
 }
 

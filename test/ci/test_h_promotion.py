@@ -23,8 +23,8 @@ hypothesis until it runs on ``ubuntu-latest``. Two rules follow:
 
 The test passes when the registry lane agrees with the evidence, so it
 never skips and never xfails (both would lower this file's executed count
-under the per-file count gate). Off the hosted runner no child runs at all
-(wave-6 1c review L8): the run would be no evidence, and the children cost
+under the per-file count gate). Off the hosted runner no child runs at all:
+the run would be no evidence, and the children cost
 up to about 35 minutes of timeouts on a trusted shard, so the test checks
 the pin only. ``test_credential_isolation`` is the exception: its case also
 checks that the probe environment carries no identity, which holds anywhere.
@@ -37,8 +37,8 @@ and the five caps sum to 3300 s. The opt-in is set by the ``h-promotion``
 job of ``test-roots.yml``, which runs this file alone on pull_request, on push
 to main and on a schedule, never on merge_group and never as a required
 check, with step and job
-timeouts above the sum of the caps plus a margin (wave-6 1c re-review M-F;
-M5 had put the children in the required ``test-roots`` step, whose 25
+timeouts above the sum of the caps plus a margin (an
+earlier version had put the children in the required ``test-roots`` step, whose 25
 minutes covered the heavy cap but not the sum). The required ``test-roots``
 job runs ``test/ci`` without the opt-in, so this file checks the pins there
 and runs only the ``test_credential_isolation`` case below.
@@ -46,7 +46,7 @@ and runs only the ``test_credential_isolation`` case below.
 This file itself runs every H? file as a child inside its own shard, so the
 pin check covers it too: its trusted shard must derive ``nm-ci-test`` and
 carry no shard flag (no key, Claude, KiroCrew or graph), and moving it fails
-``test_the_promotion_file_itself_is_pinned_key_free`` (M5).
+``test_the_promotion_file_itself_is_pinned_key_free``.
 """
 import os
 import re
@@ -454,8 +454,8 @@ def _sdoc(*entries):
 
 
 def test_the_promotion_file_itself_is_pinned_key_free():
-    # It runs every H? file as a child inside its own shard (wave-6 1c review
-    # M5), so its shard must be nm-ci-test with no key, Claude, KiroCrew or
+    # It runs every H? file as a child inside its own shard, so
+    # its shard must be nm-ci-test with no key, Claude, KiroCrew or
     # graph flag: moving it to a key-holding shard must fail here.
     public = _public()
     assert self_pin_problems(public, _committed_shards()) == []
@@ -517,14 +517,14 @@ def _test_roots_workflow():
 
 
 def _pytest_steps(job):
-    # ``python -P -m pytest`` in the committed workflow (R5-1); the plain form too.
+    # ``python -P -m pytest`` in the committed workflow; the plain form too.
     return [step for step in job.get("steps", [])
             if re.search(r"\bpython (?:-P )?-m pytest\b", str(step.get("run", "")))]
 
 
 # The promotion job runs on pull_request, on push to main and on the schedule,
 # never on merge_group, and it is not a required check, so its children never
-# sit on a required check or the merge queue (wave-6 1c re-review M-F). It runs
+# sit on a required check or the merge queue. It runs
 # on pull_request because its passing push runs took 5.4-6.7 minutes, and a PR
 # that breaks a promotion run would otherwise only fail after the merge.
 PROMOTION_JOB = "h-promotion"
@@ -537,9 +537,9 @@ PROMOTION_MARGIN = 600
 
 def test_the_promotion_children_run_in_their_own_job():
     # Without the opt-in on a hosted job, test_tmux_shell could never be
-    # promoted: ubuntu-latest is the only host whose run is evidence (M5).
+    # promoted: ubuntu-latest is the only host whose run is evidence.
     # The children together cap at the SUM of their timeouts, so that job's
-    # step and job timeouts are checked against the sum plus a margin (M-F).
+    # step and job timeouts are checked against the sum plus a margin.
     doc = _test_roots_workflow()
     job = doc["jobs"][PROMOTION_JOB]
     assert job.get("if") == PROMOTION_IF, job.get("if")
@@ -561,7 +561,7 @@ def test_the_promotion_children_run_in_their_own_job():
 
 def test_the_required_test_roots_job_runs_no_promotion_child():
     # test-roots is the required check on pull_request and merge_group: it
-    # must not wait on up to 55 minutes of children (M-F).
+    # must not wait on up to 55 minutes of children.
     job = _test_roots_workflow()["jobs"]["test-roots"]
     assert "if" not in job
     (step,) = _pytest_steps(job)
@@ -712,9 +712,9 @@ def _promotion_case(path, tmp_path, run=None):
     if run is None and not opted_in:
         # No evidence gathered here, so no lane can move: the pin is what
         # keeps an unproven file's cases running. Off ubuntu-latest a child
-        # run would only be reported, so it is not made (L8); on it, the
-        # children run only in the h-promotion job, which sets the opt-in
-        # (M-F), never in the required test-roots job.
+        # run would only be reported, so it is not made; on it, the
+        # children run only in the h-promotion job, which sets the opt-in,
+        # never in the required test-roots job.
         print(f"{path}: lane {e['lane']}; no promotion run "
               f"({'set ' + HEAVY_OPT_IN + '=1 (the h-promotion job)' if hosted else 'not ubuntu-latest'}); "
               f"pin checked")
@@ -734,7 +734,7 @@ def _promotion_case(path, tmp_path, run=None):
 
 
 def test_off_the_hosted_runner_no_child_runs(tmp_path, monkeypatch):
-    # Off ubuntu-latest a run is no evidence, so it is not made (L8): only the
+    # Off ubuntu-latest a run is no evidence, so it is not made: only the
     # pin is checked, which is what keeps an unproven file's cases running.
     monkeypatch.delenv(HEAVY_OPT_IN, raising=False)
     monkeypatch.setattr(sys.modules[__name__], "on_hosted_ubuntu", lambda environ=None: False)

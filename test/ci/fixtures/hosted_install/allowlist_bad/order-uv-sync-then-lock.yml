@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 3 (fix round 4): uv sync then the hashed lock
+# Uv sync then the hashed lock
 name: p
 on: push
 permissions: {}

@@ -909,7 +909,7 @@ def main():
     #     Delegates entirely to rooms.py: feed_read (steps 2–7) then
     #     feed_save (step 8).  The hook does NOT implement chain walking.
     # Lines from here on are room posts, not our own injections: the
-    # feedback and injected-id scans below must not read them (NMC r21 f-up 4).
+    # feedback and injected-id scans below must not read them.
     _feed_start = len(_steering_lines)
     if graph_id:
         try:

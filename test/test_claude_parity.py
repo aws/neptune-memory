@@ -622,7 +622,7 @@ def _assert_amazon_refusal(capsys, excinfo):
 
 
 # The edition is named explicitly (NEPTUNE_MEMORY_BUILD_EDITION), so these
-# hold in a tree or test image stamped either way (review wave6-1a M3).
+# hold in a tree or test image stamped either way.
 @pytest.mark.parametrize("build_edition", ["oss", "amazon"])
 def test_install_returns_what_it_wrote(tmp_path, setup_offline, monkeypatch,
                                        build_edition, capsys):

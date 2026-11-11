@@ -17,8 +17,7 @@ on:
   workflow_dispatch:
 permissions: {}
 # Plain bash (bash --noprofile --norc -eo pipefail {0}): the only shell the
-# hosted allowlist accepts (test/ci/test_hosted_install_pinned.py, wave-6 1c
-# re-review round 3). Each run step starts with umask 022 instead.
+# hosted allowlist accepts (test/ci/test_hosted_install_pinned.py). Each run step starts with umask 022 instead.
 defaults:
   run:
     shell: bash
@@ -37,21 +36,21 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install
-        # Hashed pins only (T137, wave-3 follow-up F2): tests/hosted-dev.lock
+        # Hashed pins only (T137): tests/hosted-dev.lock
         # is `uv export --frozen --extra dev --no-emit-project` of uv.lock;
         # test/ci/test_hosted_install_pinned.py keeps the two in sync. The
         # project itself is installed with nothing resolved or fetched.
         # -P (Python 3.11+) keeps the checkout off sys.path, so a committed
-        # pip/ or pytest/ package cannot run in place of the real one
-        # (wave-6 1c re-review round 5, R5-1); the hosted check requires it.
+        # pip/ or pytest/ package cannot run in place of the real one;
+        # the hosted check requires it.
         run: |
           umask 022
           python -P -m pip install --require-hashes --no-deps --only-binary :all: -r tests/hosted-dev.lock
           python -P -m pip install --no-deps --no-build-isolation -e .
       - name: Run the hosted test roots
         # No NM_H_PROMOTION here: this is the required check, so the H?
-        # promotion children run in the h-promotion job instead (wave-6 1c
-        # re-review M-F). test/ci/test_h_promotion.py checks the pins here.
+        # promotion children run in the h-promotion job instead.
+        # test/ci/test_h_promotion.py checks the pins here.
         timeout-minutes: 25
         run: |
           umask 022

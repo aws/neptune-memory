@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""No AWS account id in a public file (wave-6 1c review L9).
+"""No AWS account id in a public file.
 
 A 12-digit account id names an internal deployment (the Fargate CI
 account, an image registry, a developer account). Published, it tells an
@@ -49,7 +49,7 @@ _DASHED = re.compile(r"(?<![0-9A-Za-z_-])([0-9]{4})-([0-9]{4})-([0-9]{4})(?![0-9
 # What may sit right before 12 digits that are not an account id: the first
 # four groups of a whole UUID (8-4-4-4 hex, not part of a longer word), or a
 # graph or session id prefix (g-, s-) that starts a word, not one inside a
-# longer dashed name such as ``bucket-s-`` (wave-6 1c re-review L-E: any 4 hex
+# longer dashed name such as ``bucket-s-`` (any 4 hex
 # then "-" used to pass, so ``logs-2024-<id>`` and ``bucket-cafe-<id>`` did).
 _NOT_ACCOUNT_BEFORE = re.compile(
     r"(?:(?<![0-9A-Za-z-])[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
@@ -112,7 +112,7 @@ _FAKE_A, _FAKE_B = "5" * 12, "7" * 12
     f"s3://neptune-test-logs-{_FAKE_B}/run",
     f"--account={_FAKE_B}",
     _FAKE_A,
-    # Wave-6 1c re-review L-E: 4 hex then "-" is not a UUID; a g-/s- inside a
+    # 4 hex then "-" is not a UUID; a g-/s- inside a
     # longer name is not a graph or session id; the dashed console form.
     f"s3://nm-ci-logs-2024-{_FAKE_A}/x",
     f"bucket-cafe-{_FAKE_B}",

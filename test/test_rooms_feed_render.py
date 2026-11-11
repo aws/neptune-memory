@@ -649,7 +649,7 @@ def _sanitize_unit():
     assert _sanitize_untrusted("a\nb\r\nc\u2028d\x00e", 50) == "a b c d e"
     assert _sanitize_untrusted("----x", 50) == "\u2014-x"
     assert _sanitize_untrusted(None, 10) == ""
-    # NMC r21 #5: Unicode format characters (bidi override, zero-width) dropped.
+    # Unicode format characters (bidi override, zero-width) dropped.
     assert _sanitize_untrusted("a\u202eb\u200bc\u2066d\ufeffe", 50) == "abcde"
     long = "y" * (ROOM_FEED_POST_MAX_CHARS + 10)
     out = _sanitize_untrusted(long, ROOM_FEED_POST_MAX_CHARS)

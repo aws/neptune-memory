@@ -1,5 +1,5 @@
 # allowlist fixture: frozen uv commands and read-only checks. uv sync builds
-# the project (repository code), so the uv runs after it do not sync (N-2).
+# the project (repository code), so the uv runs after it do not sync.
 name: p
 on: push
 permissions: {}

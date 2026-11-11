@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 4 (R4-1): bash joins a continuation with nothing,
+# Bash joins a continuation with nothing,
 # so these two lines are git log --output=tests/hosted-dev.lock, which writes
 # a commit message the PR controls into the lock the next step installs
 name: p

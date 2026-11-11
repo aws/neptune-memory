@@ -256,7 +256,7 @@ def _bedrock_session(region: str | None = None):
     for var in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE"):
         if os.environ.pop(var, None) is not None:
             log.info("Ignoring %s for Bedrock; using %s credentials", var, source)
-    # Deliberately process-wide (CR r5p25/r6p7/r6p10): strands-worker is a
+    # Deliberately process-wide: strands-worker is a
     # one-task process, and every boto3 client in it (the Bedrock model,
     # anything Strands creates) must resolve this one identity; a pinned
     # copy would leave os.environ free to resolve another. Idempotent —
@@ -332,7 +332,7 @@ _MCP_ENV_ALLOWLIST = (
     "TMPDIR",
     "LANG",
     "LC_ALL",
-    "AWS_EC2_METADATA_DISABLED",   # always "true" (r1p18)
+    "AWS_EC2_METADATA_DISABLED",   # always "true"
     "AWS_EC2_METADATA_SERVICE_ENDPOINT",  # kept so a stub can prove zero IMDS calls
 )
 
@@ -367,7 +367,7 @@ def _pin_to_source(env, source: str) -> None:
     botocore's chain would otherwise let a lower-priority provider answer:
     a profile with no keys, or an empty credential session file, falls through to
     the container role; a "container" source is beaten by a [default] in
-    ~/.aws (CR security review). Explicit env keys are first in the chain,
+    ~/.aws. Explicit env keys are first in the chain,
     so nothing below them can answer. IMDS is always off.
 
     Idempotent: re-checking a pinned env yields the same source.
@@ -389,7 +389,7 @@ def _pin_to_source(env, source: str) -> None:
 
 def _same_graph_and_code(env: dict) -> None:
     """Point a child at the same graph region and neptune_memory checkout as
-    the MCP server (hooks and server must write the same graph, CR review).
+    the MCP server (hooks and server must write the same graph).
 
     Graph region override for cross-region scenarios: set BOTH
     AWS_REGION and AWS_DEFAULT_REGION — boto3 checks AWS_REGION first.
@@ -410,13 +410,13 @@ _SECRET_NAME = re.compile(r"(SECRET|TOKEN|PASSWORD|CREDENTIAL|PRIVATE|_KEY$)")
 
 def _hook_env(session_id: str) -> dict:
     """Env for the capture hooks: the MCP server's scoped env plus the
-    NeptuneMemory/worker variables the hooks read (CR r1p20). Never the raw
+    NeptuneMemory/worker variables the hooks read. Never the raw
     parent env, so hooks and the MCP server resolve one identity."""
     # The hooks import neptune_memory, which reads ~40 NEPTUNE_*/NM_* config
     # variables; a closed list would drift and silently break capture. The
     # prefix is NeptuneMemory's own config namespace, not credentials (those
     # are AWS_* and stay closed + pinned below), minus worker-launch knobs
-    # and anything secret-shaped (CR r5p22/r6p12).
+    # and anything secret-shaped.
     extra = tuple(k for k in os.environ
                   if k.startswith(("NEPTUNE_", "NM_"))
                   and k not in _HOOK_ENV_EXCLUDE
@@ -592,7 +592,7 @@ def _resolve_session_id(cwd: str) -> str:
 
 
 def _cap_field(value) -> object:
-    """Bound a tool payload field so tooltrap never drops the record (r1p22)."""
+    """Bound a tool payload field so tooltrap never drops the record."""
     text = json.dumps(value, default=str)
     if len(text.encode("utf-8")) <= _MAX_TOOL_FIELD_BYTES:
         return value
@@ -888,7 +888,7 @@ def execute_task(task_id: str, prompt: str) -> dict:
             }
         finally:
             # SIGTERM (SystemExit) and other BaseException paths. Never let a
-            # capture error replace the exception in flight (CR r5p16).
+            # capture error replace the exception in flight.
             try:
                 _stop_turn()
             except Exception as e:  # noqa: BLE001

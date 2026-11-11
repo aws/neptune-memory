@@ -11,8 +11,8 @@ import worker_contract as wc
 
 
 def test_worker_contract_kiro_v2():
-    # An inherited Strands identity must not leak into kiro's captures (C7,
-    # CR r3p4): worker-loop sets the kiro agent name unconditionally.
+    # An inherited Strands identity must not leak into kiro's captures
+    # (C7): worker-loop sets the kiro agent name unconditionally.
     wc.run_contract("kiro-v2",
                     extra_env={"NEPTUNE_MEMORY_AGENT_NAME": "strands-anonymous-worker"})
 

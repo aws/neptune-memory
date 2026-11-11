@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 3 (allowlist): PATH changed in the step before a frozen sync
+# PATH changed in the step before a frozen sync
 name: p
 on: push
 permissions: {}

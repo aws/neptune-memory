@@ -596,7 +596,7 @@ Telemetry failures NEVER propagate to the caller.
             dur_ms = int((_time.time() - t0) * 1000)
             # Build enrichment properties (content fields)
             props = {}
-            # Sub-duration breakdown from graph.py (H1)
+            # Sub-duration breakdown from graph.py
             if _drain_timing:
                 try:
                     props.update(_drain_timing())
@@ -2287,7 +2287,7 @@ def GraphSearch(
             tag_ids = tagged if tag_ids is None else tag_ids & tagged
     # Every graph arm runs regardless of storage mode (graph-resident episodes
     # exist from earlier graph/both runs and other writers), so the audience
-    # filter must apply in every mode (r17p2/r20p2). It is never materialized
+    # filter must apply in every mode. It is never materialized
     # (a room's post count is unbounded): the list and keyword
     # arms join on as:audience inside their LIMITed queries, and the vector
     # arm checks only its own topK candidates (_audience_members).
@@ -3995,7 +3995,7 @@ def EpisodeCreate(
     # With validate=True a missing scope is a validation error (caller asked
     # for it).  With validate=False the guarded store would drop the whole
     # episode for a dangling scope, so the scope is linked after, only when
-    # it exists, as before the guard (r20p4).
+    # it exists, as before the guard.
     if scope_id and validate: doc["dcterms:isPartOf"] = scope_id
 
     # Write local first — JSONL is the source of truth for disaster recovery
@@ -4280,7 +4280,7 @@ def EpisodeGet(
         suspect = _episode_maybe_cut(doc, out)
         if suspect:
             # Written before 2.45.0, local text was cut at exactly 2000/4000
-            # chars (NMC MUST 3, r2). Each suspect field is read from the
+            # chars. Each suspect field is read from the
             # graph copy (full text via S3) when the graph has the episode
             # and that field's fetch worked; a field still unresolved is
             # flagged possibly_truncated.

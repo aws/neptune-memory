@@ -32,7 +32,7 @@ _FAKE_KEY = "AKIA" + "Q" * 16
 
 def _clean_env(home, **extra):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("NEPTUNE_", "KIRO_", "AWS_"))}
-    # Keep the hooks off the caller's tmux server (NMC SHOULD, r6).
+    # Keep the hooks off the caller's tmux server.
     for k in ("TMUX", "TMUX_PANE"):
         env.pop(k, None)
     # Never reach a live episode-index daemon on the host running the test.
@@ -311,7 +311,7 @@ def test_daemon_stores_only_hit_text_and_rebuilds_old_schema(tmp_path, monkeypat
 
 
 def test_episode_get_survives_corrupt_gz_deep_nesting_and_non_dicts(tmp_path, monkeypatch):
-    """NMC MUST 1 and SHOULD (d): a corrupt .gz (zlib.error), a
+    """A corrupt .gz (zlib.error), a
     deeply nested line (RecursionError) and non-dict JSON lines are skipped;
     the episode in another file is still found."""
     import random
@@ -346,7 +346,7 @@ def test_episode_get_survives_corrupt_gz_deep_nesting_and_non_dicts(tmp_path, mo
 
 
 def test_daemon_index_413_is_counted(tmp_path, monkeypatch):
-    """NMC SHOULD (a): an old daemon's 413 is recorded, not silent."""
+    """An old daemon's 413 is recorded, not silent."""
     import socket
     import threading
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -427,7 +427,7 @@ def test_episode_get_same_stem_plain_and_gz(tmp_path, monkeypatch):
     (2000, 10, False, True), (10, 4000, False, True), (1999, 3999, False, False),
     (2000, 4000, True, False)])
 def test_episode_get_flags_a_possibly_cut_pre_2_45_record(tmp_path, n_desc, n_resp, revised, flag):
-    """NMC MUST 3: a local record cut by a pre-2.45.0 writer (exactly 2000/4000
+    """A local record cut by a pre-2.45.0 writer (exactly 2000/4000
     chars) with no graph to read is returned with possibly_truncated."""
     home = str(tmp_path / "home")
     host = os.path.join(home, ".local", "share", "neptune-memory", "episodes", "unknown", "tester")

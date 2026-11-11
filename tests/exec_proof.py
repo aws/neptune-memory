@@ -53,7 +53,7 @@ SKIP_LINE_RE = r"^[^\w]*SKIP:"
 # can run nothing, or run its cases and say nothing, and the two cannot be
 # told apart. A per-check mark (a check mark, "PASS: ...", "PASS name") and
 # count-free prose ("All tests passed", "1 passed through") are not evidence:
-# a setup step prints them before any case runs (T137 F5, N3).
+# a setup step prints them before any case runs (T137).
 SCRIPT_EVIDENCE_RES = (
     # "3 passed, 0 failed", "0 passed, 2 failed", "Results: 1 passed, 0 failed, 2 skipped"
     r"\b(?:[1-9]\d*\s+passed,\s*\d+|\d+\s+passed,\s*[1-9]\d*)\s+failed\b",
@@ -336,25 +336,25 @@ def run_file(test_path, *, cwd=None, env=None, pythonpath=None, timeout=None,
 #: The script files the shim collects, os.pathsep-separated. Absolute paths
 #: (what the shard entrypoint passes); a relative one is taken against the
 #: directory pytest was started in (the tree), never against pytest's
-#: rootdir, which an ini file can move (wave-7 b2 review L9). Set by the
+#: rootdir, which an ini file can move. Set by the
 #: shard entrypoint, never read from the tree.
 SHIM_FILES_ENV = "NM_SCRIPT_SHIM_FILES"
 #: The directory the shim must have been loaded from: the entrypoint's own
 #: copy, outside the tree. A shim loaded from anywhere else, or with this
-#: unset, refuses to run (wave-7 b2 review M1).
+#: unset, refuses to run.
 SHIM_DIR_ENV = "NM_SCRIPT_SHIM_DIR"
 #: junit property every case the shim yields carries. The entrypoint counts
 #: a shim file only when every one of its cases carries it, so a plugin that
-#: answered for the file in the shim's place is not counted (M1).
+#: answered for the file in the shim's place is not counted.
 SHIM_MARKER = "nm-exec-proof-shim"
 #: Set only for the entrypoint's second pytest run: a JSON file, written by
 #: the entrypoint from the isolated shim run's report, that gives each shim
 #: file's outcome. In that run the shim replays the outcome instead of
-#: running the script again (wave-7 r3 re-review M3).
+#: running the script again.
 SHIM_REPLAY_ENV = "NM_SCRIPT_SHIM_REPLAY"
 #: The shard's wall-clock deadline, seconds since the epoch, set by the
 #: entrypoint. Each script the shim runs is killed when it is reached, and
-#: the file is a loss (wave-7 r4 re-review I1). Unset: no limit.
+#: the file is a loss. Unset: no limit.
 SHIM_DEADLINE_ENV = "NM_SCRIPT_SHIM_DEADLINE"
 _MAX_REPLAY_BYTES = 1024 * 1024
 #: Where the bootstrap writes the harness counter of one run.
@@ -402,7 +402,7 @@ _OWN_COUNTER_NAMES = frozenset({"test", "_counts"})
 def _defines_own_counter(content: str) -> bool:
     """True when the module binds ``test`` or ``_counts`` at module level
     (a def, a class or an assignment): its ``@test`` cases then go to its own
-    counter, which the harness counter never sees (wave-7 b2 review L7).
+    counter, which the harness counter never sees.
     Unparsable source counts as defining one, so it is not shimmed."""
     try:
         tree = ast.parse(content)
@@ -428,7 +428,7 @@ def harness_counted(content: str) -> bool:
     """True for a script-mode file whose cases are the shared harness's
     ``@test`` cases, so its counter is an exact case count (T177). A file
     that imports helpers from the harness but defines its own ``test`` or
-    ``_counts`` is not one (L7)."""
+    ``_counts`` is not one."""
     return (not uses_pytest_runner(content)
             and bool(_HARNESS_IMPORT_RE.search(content))
             and bool(_HARNESS_CASE_RE.search(content))

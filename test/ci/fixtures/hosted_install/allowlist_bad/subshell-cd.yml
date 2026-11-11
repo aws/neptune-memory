@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 3 (allowlist): cd in a subshell (refused, not modelled)
+# Cd in a subshell (refused, not modelled)
 name: p
 on: push
 permissions: {}

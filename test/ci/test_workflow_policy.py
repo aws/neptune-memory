@@ -68,7 +68,7 @@ Policy definitions used here:
   variables on the invoke. Every other AWS reference there, in any
   spelling (``\\aws``, ``"aws"``, a path, a variable, ``xargs aws``,
   ``~/.aws``), any ``AWS_`` variable and any interpreter is still an
-  ``aws-invocation`` violation (wave-7 b2 review L5).
+  ``aws-invocation`` violation.
 """
 from __future__ import annotations
 
@@ -457,7 +457,7 @@ def _queue_opts(opts: str) -> list[tuple[str, str]]:
     return re.findall(rf"(--[a-z][a-z-]*)\s+({_QUEUE_WORD})", opts)
 
 
-#: Commands that run a string or file as code (wave-7 r3 re-review L3):
+#: Commands that run a string or file as code:
 #: ``eval``, a shell (``bash -c``, ``sh script``), the awk family (its
 #: ``system()``), ``source`` / ``.``, and ``env -S``.
 _QUEUE_EVALUATORS = frozenset({"eval", "source", ".", "sh", "bash", "zsh", "dash", "ksh",
@@ -525,7 +525,7 @@ def _queue_words(line: str) -> list:
 
 
 def _queue_shell_problems(line: str) -> list[str]:
-    """Spellings of a command the word rules cannot see (L3): a word split
+    """Spellings of a command the word rules cannot see: a word split
     by quotes (``a''ws``), an unquoted backslash (``a\\ws``), an expansion
     in command position (``$x``, ``a$p``, ``$(...)``, ``${...}aws``) and a
     command that evaluates a string (``eval``, ``bash -c``, ``awk``,
@@ -577,7 +577,7 @@ def _queue_shell_problems(line: str) -> list[str]:
 
 def queue_aws_problems(text: str) -> list[str]:
     """Why *text*, a queue step's run script, goes beyond the queue's AWS
-    allowance, or [] (wave-7 b2 review L5).
+    allowance, or [].
 
     At most one ``aws sts assume-role-with-web-identity`` line and one
     ``aws lambda invoke`` line of the exact shape ``_QUEUE_*_LINE`` are
@@ -588,7 +588,7 @@ def queue_aws_problems(text: str) -> list[str]:
     word ``aws``, any ``AWS_`` variable, any interpreter, and the shell
     spellings ``_queue_shell_problems`` sees (quote-splitting, an unquoted
     backslash, an expansion in command position, ``eval``, a shell, awk,
-    ``env -S``; wave-7 r3 re-review L3).
+    ``env -S``).
 
     This is a lint against the spellings it lists, not a shell parser: a
     reviewer reads the job, and the control is the job's hash pin
@@ -1580,8 +1580,7 @@ def test_trusted_dispatch_masks_the_account_id_before_any_aws_call() -> None:
     assert lines[mask + 1].startswith('[[ "$account_id" =~ ^[0-9]{12}$ ]] ||'), lines[mask + 1]
     first_aws = next(i for i, ln in enumerate(lines) if _AWS_CALL.search(ln))
     assert mask < first_aws
-    # The access key id is masked too: it encodes the account id (wave-7 b2
-    # review L6).
+    # The access key id is masked too: it encodes the account id.
     for var, after in (("token", "token=$("), ("key_id", "read -r "),
                        ("secret_key", "read -r "), ("session_token", "read -r ")):
         held = next(i for i, ln in enumerate(lines) if ln.startswith(after))
@@ -1675,7 +1674,7 @@ def test_trusted_dispatch_step_runs_the_queue_calls_under_bash(tmp_path: Path) -
     assert (tmp_path / "lambda-creds").read_text().split() == [
         "AKIDEXAMPLE", "SECRETEXAMPLE", "SESSIONEXAMPLE"]
     masks = {ln.split("::add-mask::", 1)[1] for ln in out.splitlines() if "::add-mask::" in ln}
-    # The access key id too: an ASIA key id encodes the account id (L6).
+    # The access key id too: an ASIA key id encodes the account id.
     assert masks == {"123456789012", "jwt-token-value", "AKIDEXAMPLE", "SECRETEXAMPLE",
                      "SESSIONEXAMPLE"}, out
     # The token file is removed once sts has read it.
@@ -1801,7 +1800,7 @@ def test_the_queue_shapes_have_no_queue_aws_problems() -> None:
 
 
 @pytest.mark.parametrize("line", [
-    # Wave-7 b2 trusted-lane review L5: each of these passed the narrowed rule.
+    # Each of these passed the narrowed rule.
     "\\aws s3 ls",
     '"aws" s3 ls',
     "a=aws; $a s3 ls",
@@ -1840,8 +1839,8 @@ def test_queue_rule_refuses_an_edited_call_line(old, new) -> None:
     assert queue_aws_problems(text.replace(old, new, 1)), new
 
 
-#: Spellings that build ``aws`` at run time, which passed the word rules
-#: (wave-7 r3 re-review L3, probe zz_l5.py), and a few more of each kind.
+#: Spellings that build ``aws`` at run time, which passed the word rules,
+#: and a few more of each kind.
 QUEUE_RUNTIME_SPELLINGS = [
     "p=ws; a$p s3 ls",
     "a''ws s3 ls",

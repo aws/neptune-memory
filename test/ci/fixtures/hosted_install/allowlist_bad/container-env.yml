@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 3 (allowlist): container.env sets UV_PROJECT
+# Container.env sets UV_PROJECT
 name: p
 on: push
 permissions: {}

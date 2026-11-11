@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 3 (allowlist): a job default shell of perl
+# A job default shell of perl
 name: p
 on: push
 permissions: {}

@@ -1129,7 +1129,7 @@ def main():
         trigger = ("this test failure is pre-existing and flaky, "
                    "not caused by our change")
         _create_steering_rule(scope_id, trigger,
-                              "Claims a failure is pre-existing need evidence on mainline.")
+                              "Claims a failure is pre-existing need evidence on main.")
         home = _make_test_home()
         try:
             with tempfile.TemporaryDirectory() as cwd:

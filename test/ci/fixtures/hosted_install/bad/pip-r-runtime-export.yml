@@ -1,5 +1,5 @@
 # T139 hosted-install fixture: a runtime export installed with hashes; only the
-# committed tests/hosted-dev.lock is checked against uv.lock (review M4)
+# committed tests/hosted-dev.lock is checked against uv.lock
 name: pip-r-runtime-export
 on: push
 jobs:

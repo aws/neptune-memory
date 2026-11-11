@@ -280,7 +280,7 @@ def _kill_worker(pid: int, expected_starttime: int = 0) -> bool:
     isolation then.
     """
     # worker-loop is usually our own child: once it exits it is a zombie that
-    # still answers kill(pid, 0), so reap it first (CR lifecycle review).
+    # still answers kill(pid, 0), so reap it first.
     if _try_waitpid(pid):
         _pending_kills.pop(pid, None)
         return True
@@ -1173,7 +1173,7 @@ def phase_dispatch(max_workers: int, worker_agent: str, worker_options: str,
                 if _named_sid is None:
                     # Named agent has no valid session_id — contract violation.
                     # Block the task (never mint), matching worker-loop behavior.
-                    # r15p2: write blocked FIRST; unlink only on success,
+                    # Write blocked FIRST; unlink only on success,
                     # otherwise leave the file for the next tick.
                     try:
                         _ures = TaskUpdate(task_id=task_iri, status="blocked",

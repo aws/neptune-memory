@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 4 (R4-4): a byte that is not UTF-8
+# A byte that is not UTF-8
 name: p
 on: push
 permissions: {}

@@ -2594,7 +2594,7 @@ def install(target_dir, graph_id=None, region="us-east-1", slack_bridge=False, n
     # whose only credentials are the instance role. botocore disables IMDS
     # only for the value "true", so the empty value re-enables it for kiro's
     # hooks. Strands workers are the opposite case: strands-worker disables
-    # IMDS for itself, its MCP server and its hooks (fail closed, r1p18).
+    # IMDS for itself, its MCP server and its hooks (fail closed).
     hook_env_prefix = "AWS_EC2_METADATA_DISABLED="
     bell_val = os.environ.get("NEPTUNE_MEMORY_BELL") or os.path.expanduser("~/.neptune-memory/bin/tmux-bell")
     if os.path.isfile(bell_val):
@@ -3640,7 +3640,7 @@ def _graph_check_failure(graph_id, region, exc, endpoint=None):
     failed), or the endpoint did not answer. Anything else keeps the
     service's own message.
 
-    For the local container (review wave7 N8) a credential problem does
+    For the local container a credential problem does
     not send the user to STS: requests are still SigV4-signed, so some
     credentials must be set, but the container accepts any values.
     """

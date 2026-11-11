@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 4 (R4-4): a raw U+2029 paragraph separator
+# A raw U+2029 paragraph separator
 name: p
 on: push
 permissions: {}

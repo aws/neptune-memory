@@ -136,7 +136,7 @@ def valid_state_file_id(value: str | None) -> bool:
 def mint_session_id() -> str:
     """A fresh 'session/s-{hex12}'. Launchers only, under their store's lock.
 
-    12 hex (48 bits), as mainline (CR r1p24): 8 hex reaches ~1% collision
+    12 hex (48 bits), as mainline: 8 hex reaches ~1% collision
     odds by ~9k sessions, which would merge two sessions' episode chains.
     Readers accept 8 and 12."""
     return f"session/s-{secrets.token_hex(6)}"

@@ -374,7 +374,7 @@ def test_editable_install_amazon_edition_fails_loudly(tmp_path,
 
 def test_edition_context_is_built_once_under_concurrent_first_use(monkeypatch):
     """Two threads on first use build the context once: a companion's
-    __init__ may do I/O (review wave6-1a L6)."""
+    __init__ may do I/O."""
     import threading
     import time
 
@@ -459,7 +459,7 @@ def test_v4_companion_is_refused_by_the_current_core():
 
 
 def test_contract_mismatch_says_how_to_fix(monkeypatch):
-    """Review wave7 (v5 reconcile, info): the refusal names the fix, not
+    """the refusal names the fix, not
     only the versions. An older companion is told to update to the core's
     contract; a companion newer than the core is told the core is behind."""
     with pytest.raises(EditionLoadError) as old:

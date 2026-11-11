@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 3 (allowlist): an action input outside the allowlist
+# An action input outside the allowlist
 name: p
 on: push
 permissions: {}

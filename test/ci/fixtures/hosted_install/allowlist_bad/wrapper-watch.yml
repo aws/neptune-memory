@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 3 (allowlist): an unlisted wrapper program (watch)
+# An unlisted wrapper program (watch)
 name: p
 on: push
 permissions: {}

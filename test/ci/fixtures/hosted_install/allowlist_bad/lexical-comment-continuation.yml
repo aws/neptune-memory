@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 3 (fix round 4): a trailing backslash in a comment does not continue it
+# A trailing backslash in a comment does not continue it
 name: p
 on: push
 permissions: {}

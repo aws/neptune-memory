@@ -55,7 +55,7 @@ def public_context(monkeypatch, tmp_path):
     # The public path explicitly, not the tree's build constant: a test
     # image stamped amazon (build_edition=amazon) runs these tests too, and
     # the amazon edition is covered by amazon_without_companion below and by
-    # the internal companion tests (review wave6-1a M3).
+    # the internal companion tests.
     monkeypatch.setattr(edition, "EDITION", "oss")
     monkeypatch.setattr(plugins, "_current", None)
     monkeypatch.setattr(plugins, "_discover_entry_points", no_plugins)
@@ -159,7 +159,7 @@ def test_public_credential_paths_name_no_session_broker(rel):
         assert not hits, f"{rel} names {word!r}:\n" + "\n".join(hits[:20])
 
 
-#: The KiroCrew integration (wave 7 review L7). It runs inside the agent
+#: The KiroCrew integration. It runs inside the agent
 #: sandbox and names it, so "sandbox" itself is fine there, but which file is
 #: the sandbox's session file is the edition's data, as in graph.py: no public
 #: file of the integration spells the session-file directory. Its skills are
@@ -179,7 +179,7 @@ def _kirocrew_public_files():
 
 
 def test_kirocrew_integration_names_no_session_file():
-    """T148 extended to integrations/kirocrew (wave 7 review L7): the app's
+    """T148 extended to integrations/kirocrew: the app's
     sandbox probe asks the tree's edition (nmcore.edition), so neither its
     code nor its tests spell the session-file directory."""
     files = list(_kirocrew_public_files())
@@ -389,7 +389,7 @@ def test_setup_credential_guidance_follows_the_deployed_edition(
     """R7d: bin/setup deploys the internal credential guidance steering file
     only for an amazon deploy of a tree that has it, and an oss deploy
     removes a stale copy. The edition is named explicitly, so the case holds
-    in an image stamped either way (review wave6-1a M3). An amazon deploy of
+    in an image stamped either way. An amazon deploy of
     a tree without the companion (the public export) refuses to install."""
     setup = _load_setup()
     setup_offline(setup)

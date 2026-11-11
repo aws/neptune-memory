@@ -326,7 +326,7 @@ def test_detector_reads_the_patch_forms_the_tree_uses():
 
 
 @pytest.mark.parametrize("source", (
-    # T167 (wave6-2 review L3): a patch that never takes effect is no stub.
+    # T167: a patch that never takes effect is no stub.
     # A patcher made but never started:
     "import unittest.mock as _um\n"
     "_p = _um.patch(\"neptune_memory.graph._embed\", return_value=[0.1])\n",

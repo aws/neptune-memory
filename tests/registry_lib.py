@@ -650,7 +650,7 @@ def baseline_problems(registry, baseline_files):
     equal to ``source``. The baseline floor is a lower bound: a floor raised
     above it (the ratchet) is accepted (T247). Subtracting what a baselined receiver got keeps a
     split from hiding a lost case: the split cases are counted once, on the
-    donor, and the receiver must still hold its own floor (wave5-t18 N2).
+    donor, and the receiver must still hold its own floor.
     """
     listed = {e["path"]: e for e in entries(registry)}
     # A file moved since the baseline is found under its new path.

@@ -743,7 +743,7 @@ def main() -> None:
     if episode_in_graph and scope_id:
         # Linked after the store, only if the scope exists: a reference
         # property in the doc makes the guarded store write nothing when the
-        # scope was deleted (r20p4). A MATCH that finds nothing writes
+        # scope was deleted. A MATCH that finds nothing writes
         # nothing and raises nothing, so the row count is checked.
         try:
             rows = _query(

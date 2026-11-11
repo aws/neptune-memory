@@ -491,7 +491,7 @@ def _od_modules(root=REPO):
 
     ``od_params`` is the decision data, so it is loaded by path from
     ``root`` (a scratch export tree may carry other answers than this
-    generator's tree; review wave6-1a L1). ``paths`` supplies only the glob
+    generator's tree). ``paths`` supplies only the glob
     matcher: this tree's when it has one, else ``root``'s.
     """
     import importlib.util
@@ -574,7 +574,7 @@ def _blocks(text):
 
     Comment lines right before a block's start line belong to that block,
     not the one before it: a comment that introduces an entry moves with
-    the entry (review wave6-1a L2). Blank lines stay where they are; the
+    the entry. Blank lines stay where they are; the
     writer normalises the spacing between blocks.
     """
     head, blocks = [], []

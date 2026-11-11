@@ -11,7 +11,7 @@ Planted workflows and scripts for `test/ci/test_hosted_install_pinned.py`.
   `uv-export-*`/`uv-run-*` forms run after `cd`/`pushd`, under a
   `working-directory` or with `--directory`/`--project` (T144; `uv run`
   added 2026-11-02, since it syncs that directory's uv.lock first). The
-  T144 fix-forward 2 forms (wave-6 1c review M1): `env-chdir-*` and
+  T144 fix-forward 2 forms: `env-chdir-*` and
   `sudo-chdir-*` (`env -C`/`--chdir`, `sudo -D`); `uv-project-*`,
   `uv-working-directory-*`, `uv-config-file-*` and `uv-index-*` (uv location,
   settings and index variables set by a prefix, `env`, `export`/`declare`,
@@ -25,7 +25,7 @@ Planted workflows and scripts for `test/ci/test_hosted_install_pinned.py`.
   the hashed pip form), a workflow with no install, unrelated variables and an
   `env -C` that wraps no install, and interpreters asked only for their
   version; the scan must accept.
-- `allowlist_bad/<form>.yml`: the wave-6 1c re-review round-3 forms (a
+- `allowlist_bad/<form>.yml`: the default-deny bypass forms (a
   custom or env-prefixed `shell:`, `container.env`, GITHUB_ENV/GITHUB_PATH
   writes, run-time rewrites of `uv.lock`/`uv.toml`/`pyproject.toml`, local,
   docker and reusable `uses:`, unlisted wrappers and interpreters, `cd` in a

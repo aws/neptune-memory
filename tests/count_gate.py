@@ -174,8 +174,8 @@ def new_disposition_warnings(base, registry):
     """Warnings for each disposition that is new or changed versus ``base``.
 
     A disposition takes a file out of the floor check entirely, so one that
-    arrives in a change is surfaced for review rather than passing unseen
-    (wave-3 follow-up F6). No ``base``: nothing to compare, no warning.
+    arrives in a change is surfaced for review rather than passing unseen.
+    No ``base``: nothing to compare, no warning.
     """
     if base is None:
         return []

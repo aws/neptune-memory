@@ -1,4 +1,4 @@
-# wave-6 1c re-review round 3 (allowlist): PIP_CONFIG_FILE through GITHUB_ENV before the hashed pip form
+# PIP_CONFIG_FILE through GITHUB_ENV before the hashed pip form
 name: p
 on: push
 permissions: {}
