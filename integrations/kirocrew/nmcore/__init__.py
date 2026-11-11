@@ -2881,50 +2881,24 @@ def supervisor_status(graph_id: str, endpoint: str = "") -> dict:
     return status
 
 
-def credential_helper() -> str:
-    """The checkout's on-demand credential helper (credential_process +
-    installer), relative to the checkout: the edition's
-    ``host_tooling()["credential_helper"]``, ``""`` on the public tree (no
-    helper; the doctor row is not checked). The helper's name is the
-    edition's data, so the public app names none (T266)."""
-    rel = _tooling_or_public().get("credential_helper") or ""
-    return rel if isinstance(rel, str) else ""
-
-
-#: Helper status() states under which the profile works as configured. A
-#: ``failing`` source (its sign-in expired) is fixed by signing in, not by a repair, and a
-#: ``static`` profile is the pre-on-demand setup: both are reported, not failed.
-_CRED_OK_STATES = ("ok", "foreign", "static", "failing")
-_cred_module: dict = {}
-
-
-def _load_cred_script(path: str):
-    """The checkout's credential helper as a module, re-read when it changes."""
-    import importlib.machinery
-    import importlib.util
-
-    mtime = os.stat(path).st_mtime_ns
-    hit = _cred_module.get(path)
-    if hit and hit[0] == mtime:
-        return hit[1]
-    loader = importlib.machinery.SourceFileLoader("nm_credential_helper", path)
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    _cred_module[path] = (mtime, mod)
-    return mod
+#: Longest ``detail`` the aws_credentials row shows from an edition's answer.
+CREDENTIALS_DETAIL_MAX = 500
 
 
 def _credentials_check(cfg: dict) -> dict:
     """Doctor row: does the profile fetch credentials on demand?
 
-    Delegates to ``status()`` of the checkout's credential helper (the
-    edition's, :func:`credential_helper`), loaded in-process. It only reads files -- no subprocess, no network -- so
-    the gateway's startup path can afford it.
+    The edition answers it: ``host_tooling()["credentials_check"](cfg,
+    root)`` returns ``{ok, detail}`` (T272). How it checks (a helper file,
+    its state names) is the edition's; this app loads no helper. The check
+    runs on the gateway's startup path, so the contract says it reads files
+    only.
 
     A row that checked nothing has ``ok: None`` (neutral), not ``True``: the
     UI shows it grey, and it neither fails the doctor nor counts as missing
-    (the sandbox row read as healthy).
+    (the sandbox row read as healthy). An edition check that raises, or
+    answers anything but ``{ok: True|False|None, detail: str}``, is neutral
+    too: a diagnosis never raises.
     """
     name = "aws_credentials"
     profile = str(cfg.get("aws_profile") or "")
@@ -2932,25 +2906,22 @@ def _credentials_check(cfg: dict) -> dict:
         return {"name": name, "ok": None, "detail": "not checked (no AWS profile configured)"}
     if _in_credential_sandbox():
         return {"name": name, "ok": None, "detail": "not checked inside the credential sandbox"}
-    helper = credential_helper()
-    if not helper:
-        return {"name": name, "ok": None, "detail": "not checked (this edition has no credential helper)"}
-    root = _checkout_root(cfg)
-    script = os.path.join(root, helper) if root else ""
-    if not script or not os.path.isfile(script):
-        return {"name": name, "ok": None,
-                "detail": f"not checked (no checkout with {helper} yet)"}
+    check = _tooling_or_public().get("credentials_check")
+    if not callable(check):
+        return {"name": name, "ok": None, "detail": "not checked (this edition has no credentials check)"}
+    root = _checkout_root(cfg) or ""
     try:
-        report = _load_cred_script(script).status(profile)
+        # A copy: the edition's check cannot change the app's settings.
+        answer = check(dict(cfg), root)
     except Exception as exc:  # noqa: BLE001 -- a diagnosis must not raise
         return {"name": name, "ok": None, "detail": f"not checked ({type(exc).__name__}: {exc})"}
-    if not isinstance(report, dict):
-        # A helper whose status() answers something other than a dict told
-        # us nothing; the row stays neutral rather than raising.
+    if not (isinstance(answer, dict) and "ok" in answer and set(answer) <= {"ok", "detail"}
+            and (answer["ok"] is None or type(answer["ok"]) is bool)
+            and isinstance(answer.get("detail", ""), str)):
         return {"name": name, "ok": None,
-                "detail": f"not checked (bad answer from {helper}: {type(report).__name__})"}
-    state = str(report.get("state") or "")
-    return {"name": name, "ok": state in _CRED_OK_STATES, "detail": str(report.get("detail") or state)}
+                "detail": f"not checked (bad answer from the edition's credentials check: "
+                          f"{type(answer).__name__})"}
+    return {"name": name, "ok": answer["ok"], "detail": answer.get("detail", "")[:CREDENTIALS_DETAIL_MAX]}
 
 
 def doctor(cfg: dict | None = None) -> dict:

@@ -168,16 +168,18 @@ class EditionContext(abc.ABC):
         ``PATH``; ``providers`` [{value, label, help}] and
         ``default_provider`` (one of the providers' values);
         ``checkout_layouts`` [relative path] where a checkout's package dir
-        may sit inside a workspace; ``credential_helper`` [relative path]
-        the checkout's on-demand credential helper, a Python file whose
-        ``status(profile)`` the app's doctor reads (absent: the row is not
-        checked); ``text`` {key: str}; and the callables
+        may sit inside a workspace; ``text`` {key: str}; and the callables
         ``discover_profile() -> str``, ``preflight(mode, cfg) -> list[dict]``
         (rows ``{name, ok, blocking, detail, fix}``),
-        ``ensure_credentials(cfg, io) -> bool`` and
-        ``create_checkout(cfg, ws, io) -> bool``. ``io`` carries the app's
-        say/run/step functions so a companion never imports the app. An
-        unknown key is an error (:func:`validate_host_tooling`).
+        ``ensure_credentials(cfg, io) -> bool``,
+        ``create_checkout(cfg, ws, io) -> bool`` and
+        ``credentials_check(cfg, root) -> {ok, detail}``: the doctor's
+        ``aws_credentials`` row, where ``root`` is the checkout (``""``
+        when there is none), ``ok`` is True, False or None (not checked)
+        and ``detail`` a string. It runs on the app's startup path, so it
+        reads files only. Absent: the row is not checked. ``io`` carries
+        the app's say/run/step functions so a companion never imports the
+        app. An unknown key is an error (:func:`validate_host_tooling`).
         """
 
     @abc.abstractmethod
@@ -331,13 +333,14 @@ _STEP_KEYS = ("tool", "command", "why")
 
 #: host_tooling data keys and their element type checks.
 HOST_TOOLING_DATA_KEYS = ("bin_dirs", "providers", "default_provider",
-                          "checkout_layouts", "credential_helper", "text")
+                          "checkout_layouts", "text")
 #: host_tooling callables and the positional parameters each is called with.
 HOST_TOOLING_CALLABLES = {
     "discover_profile": (),
     "preflight": ("mode", "cfg"),
     "ensure_credentials": ("cfg", "io"),
     "create_checkout": ("cfg", "ws", "io"),
+    "credentials_check": ("cfg", "root"),
 }
 HOST_TOOLING_KEYS = HOST_TOOLING_DATA_KEYS + tuple(HOST_TOOLING_CALLABLES)
 _PROVIDER_KEYS = ("value", "label", "help")
@@ -484,11 +487,6 @@ def validate_host_tooling(value: Any) -> list[str]:
             and all(_relative_path(p) for p in value["checkout_layouts"])):
         problems.append("host_tooling.checkout_layouts: must be relative "
                         "paths")
-    if "credential_helper" in value and not (
-            isinstance(value["credential_helper"], str)
-            and _relative_path(value["credential_helper"])):
-        problems.append("host_tooling.credential_helper: must be a relative "
-                        "path")
     if "text" in value and not (
             isinstance(value["text"], dict)
             and all(isinstance(k, str) and _TEXT_KEY_RE.match(k)

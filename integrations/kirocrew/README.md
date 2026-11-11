@@ -523,9 +523,9 @@ Adapted from the developer notes on GitHub PR 4.
 - **This app forwards the edition's variables.** The scope shim passes
   `nmcore.passthrough_env()`: the standard AWS file variables plus the
   edition's `credential_session.child_env`. The doctor's `aws_credentials`
-  row reads the helper the edition names in `host_tooling()
-  ["credential_helper"]`. The public edition names none, so the row is
-  "not checked".
+  row is the edition's answer: `host_tooling()["credentials_check"](cfg,
+  root)` returns `{ok, detail}`, and this app loads no helper file. The
+  public edition has no check, so the row is "not checked".
 - **Core and companion must agree on the contract.** A companion declares
   `contract_version` in its own class. A mismatch refuses to start and says
   which side to update; re-running `bin/setup` from one checkout deploys

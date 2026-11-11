@@ -748,66 +748,125 @@ class TestDoctorNamesTheRemedy:
 
 
 class TestDoctorCredentialsRow:
-    """The aws_credentials row reads the checkout helper's status() in-process."""
+    """The aws_credentials row is the edition's answer (host_tooling
+    ``credentials_check(cfg, root) -> {ok, detail}``, T272). The public app
+    loads no helper file and holds no helper state names; how an edition
+    checks its helper is the edition's (its own tests cover that)."""
 
-    STUB = 'def status(profile):\n    return {"state": %r, "detail": "d-" + profile}\n'
-    #: The helper path an edition names (host_tooling ``credential_helper``).
-    HELPER = "bin/example-credential-helper"
-
-    def _row(self, tmp_path, monkeypatch, source=None):
+    def _row(self, tmp_path, monkeypatch, check, cfg=None):
         co = tmp_path / "co"
-        (co / "bin").mkdir(parents=True)
+        (co / "bin").mkdir(parents=True, exist_ok=True)
         (co / "bin" / "setup").write_text("", encoding="utf-8")
-        if source is not None:
-            (co / self.HELPER).write_text(source, encoding="utf-8")
         monkeypatch.setattr(nmcore, "_in_credential_sandbox", lambda: False)
-        monkeypatch.setattr(nmcore, "_tooling_or_public", lambda: {"credential_helper": self.HELPER})
-        return nmcore._credentials_check({"install_path": str(co), "aws_profile": "neptune-memory"})
+        monkeypatch.setattr(nmcore, "_tooling_or_public", lambda: {"credentials_check": check})
+        cfg = {"install_path": str(co), "aws_profile": "neptune-memory"} if cfg is None else cfg
+        return nmcore._credentials_check(cfg)
 
-    @pytest.mark.parametrize("state", ["ok", "foreign", "static", "failing"])
-    def test_healthy_transient_and_legacy_states_pass(self, tmp_path, monkeypatch, state):
-        # failing (sign-in expired) is fixed by signing in, not a repair; static is
-        # the pre-on-demand setup, which still works.
-        row = self._row(tmp_path, monkeypatch, self.STUB % state)
-        assert row == {"name": "aws_credentials", "ok": True, "detail": "d-neptune-memory"}
+    @pytest.mark.parametrize("ok", [True, False, None])
+    def test_the_row_is_the_editions_answer(self, tmp_path, monkeypatch, ok):
+        row = self._row(tmp_path, monkeypatch, lambda cfg, root: {"ok": ok, "detail": "edition says"})
+        assert row == {"name": "aws_credentials", "ok": ok, "detail": "edition says"}
 
-    @pytest.mark.parametrize("state", ["shadowed", "broken", "none"])
-    def test_install_defects_fail(self, tmp_path, monkeypatch, state):
-        assert self._row(tmp_path, monkeypatch, self.STUB % state)["ok"] is False
+    def test_the_check_gets_the_config_and_the_checkout_root(self, tmp_path, monkeypatch):
+        seen = []
 
-    def test_a_broken_helper_never_raises(self, tmp_path, monkeypatch):
-        row = self._row(tmp_path, monkeypatch, "def status(:\n")
-        assert row["ok"] is None and row["detail"].startswith("not checked (SyntaxError")
+        def check(cfg, root):
+            seen.append((dict(cfg), root))
+            return {"ok": True, "detail": "d"}
 
-    @pytest.mark.parametrize("answer", ['{"state": "brand-new-state", "detail": "d"}',
-                                        '{"state": 42}', '{"state": None}', "{}"])
-    def test_an_unknown_state_never_raises(self, tmp_path, monkeypatch, answer):
-        """A state this app does not know (a newer helper, or a bad value) is
-        not healthy and never raises."""
-        row = self._row(tmp_path, monkeypatch, "def status(profile):\n    return %s\n" % answer)
-        assert row["name"] == "aws_credentials" and row["ok"] is False
+        self._row(tmp_path, monkeypatch, check)
+        assert seen == [({"install_path": str(tmp_path / "co"), "aws_profile": "neptune-memory"},
+                         str(tmp_path / "co"))]
 
-    @pytest.mark.parametrize("answer", ["None", '"ok"', '["ok"]'])
-    def test_a_non_dict_answer_is_neutral(self, tmp_path, monkeypatch, answer):
-        """A status() that does not answer a dict checked nothing: neutral."""
-        row = self._row(tmp_path, monkeypatch, "def status(profile):\n    return %s\n" % answer)
-        assert row["ok"] is None and "bad answer" in row["detail"]
+    def test_without_a_checkout_the_root_is_empty(self, tmp_path, monkeypatch):
+        seen = []
 
-    def test_without_the_helper_it_is_not_checked(self, tmp_path, monkeypatch):
-        row = self._row(tmp_path, monkeypatch, None)
-        assert row["ok"] is None and row["detail"].startswith("not checked")
-        assert self.HELPER in row["detail"]
+        def check(cfg, root):
+            seen.append(root)
+            return {"ok": None, "detail": "no checkout"}
 
-    def test_an_edition_without_a_helper_is_not_checked(self, tmp_path, monkeypatch):
-        """T266: the helper's path is the edition's (host_tooling
-        ``credential_helper``); the public edition names none, so the row is
+        row = self._row(tmp_path, monkeypatch, check,
+                        cfg={"install_path": str(tmp_path / "none"), "aws_profile": "p"})
+        assert seen == [""] and row["ok"] is None
+
+    def test_the_check_cannot_change_the_apps_config(self, tmp_path, monkeypatch):
+        cfg = {"install_path": str(tmp_path / "co"), "aws_profile": "neptune-memory"}
+
+        def check(c, root):
+            c["aws_profile"] = "changed"
+            return {"ok": True, "detail": "d"}
+
+        self._row(tmp_path, monkeypatch, check, cfg=cfg)
+        assert cfg["aws_profile"] == "neptune-memory"
+
+    def test_a_raising_check_is_neutral_and_never_raises(self, tmp_path, monkeypatch):
+        def check(cfg, root):
+            raise RuntimeError("helper broke")
+
+        row = self._row(tmp_path, monkeypatch, check)
+        assert row == {"name": "aws_credentials", "ok": None,
+                       "detail": "not checked (RuntimeError: helper broke)"}
+
+    @pytest.mark.parametrize("answer", [None, "ok", ["ok"], {}, {"detail": "no ok"}, {"ok": "yes", "detail": "d"},
+                                        {"ok": 1, "detail": "d"}, {"ok": True, "detail": 3},
+                                        {"ok": True, "detail": "d", "state": "ok"}])
+    def test_a_bad_answer_is_neutral(self, tmp_path, monkeypatch, answer):
+        """An answer outside ``{ok: True|False|None, detail: str}`` checked
+        nothing the app can show: neutral, never raises, never green."""
+        row = self._row(tmp_path, monkeypatch, lambda cfg, root: answer)
+        assert row["ok"] is None and row["detail"].startswith("not checked (bad answer")
+
+    def test_a_long_detail_is_cut(self, tmp_path, monkeypatch):
+        row = self._row(tmp_path, monkeypatch, lambda cfg, root: {"ok": False, "detail": "x" * 5000})
+        assert row["ok"] is False and len(row["detail"]) <= nmcore.CREDENTIALS_DETAIL_MAX
+
+    def test_an_edition_without_a_check_is_not_checked(self, tmp_path, monkeypatch):
+        """The public edition has no credentials_check, so the row is
         neutral without reading the checkout."""
         monkeypatch.setattr(nmcore, "_in_credential_sandbox", lambda: False)
         monkeypatch.setattr(nmcore, "_tooling_or_public", lambda: {})
-        assert nmcore.credential_helper() == ""
         row = nmcore._credentials_check({"install_path": str(tmp_path), "aws_profile": "neptune-memory"})
         assert row == {"name": "aws_credentials", "ok": None,
-                       "detail": "not checked (this edition has no credential helper)"}
+                       "detail": "not checked (this edition has no credentials check)"}
+
+    def test_a_non_callable_check_is_not_checked(self, tmp_path, monkeypatch):
+        row = self._row(tmp_path, monkeypatch, "bin/some-helper")
+        assert row["ok"] is None and row["detail"] == "not checked (this edition has no credentials check)"
+
+    def test_without_a_profile_the_check_is_not_called(self, tmp_path, monkeypatch):
+        def check(cfg, root):
+            raise AssertionError("called without a profile")
+
+        row = self._row(tmp_path, monkeypatch, check, cfg={"install_path": str(tmp_path / "co")})
+        assert row == {"name": "aws_credentials", "ok": None,
+                       "detail": "not checked (no AWS profile configured)"}
+
+    def test_the_public_app_loads_no_helper_file(self):
+        """T272: the helper's state names and its in-process loader are the
+        edition's; the public app keeps neither."""
+        src = (Path(nmcore.__file__)).read_text(encoding="utf-8")
+        assert "SourceFileLoader" not in src
+        # Checked by allowlist, not by naming the edition's internals: the
+        # only credential names the public app keeps are its own doctor row,
+        # its sandbox probe and the row's detail cap. Any other "cred" name
+        # (a state table, a loader, a cached helper module) is a leak back.
+        assert self._cred_names(nmcore) == self.PUBLIC_CRED_NAMES
+
+    #: The public app's own credential names (the doctor row and its seam use).
+    PUBLIC_CRED_NAMES = frozenset({"CREDENTIALS_DETAIL_MAX", "_credentials_check", "_in_credential_sandbox"})
+
+    @staticmethod
+    def _cred_names(module):
+        return frozenset(n for n in dir(module) if "cred" in n.lower())
+
+    def test_the_cred_name_check_catches_a_reintroduced_internal(self, monkeypatch):
+        """The allowlist check above fails when any extra credential name
+        comes back, whatever it is called."""
+        for name in ("_CRED_STATES_X", "_load_cred_x", "_cred_x", "credential_x"):
+            with monkeypatch.context() as m:
+                m.setattr(nmcore, name, object(), raising=False)
+                assert self._cred_names(nmcore) != self.PUBLIC_CRED_NAMES, name
+        assert self._cred_names(nmcore) == self.PUBLIC_CRED_NAMES
 
     def test_inside_the_sandbox_the_row_is_neutral_not_green(self, tmp_path, monkeypatch):
         """"not checked inside the credential sandbox" read as

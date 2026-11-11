@@ -379,7 +379,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 121
+min_executed = 126
 floor_reason = "60 internal sign-in, install-tool, build-tool and provider cases moved to the internal edition (19 R19b, 41 E3 host_tooling)"
 baseline = "static"
 

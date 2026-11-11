@@ -78,12 +78,13 @@ class StubEditionContext(EditionContext):
                            "help": "the stub's provider"}],
             "default_provider": "example-idp",
             "checkout_layouts": ["src/Example"],
-            "credential_helper": "bin/example-credential-helper",
             "text": {"login_fix": "run example-login"},
             "discover_profile": lambda: "",
             "preflight": lambda mode, cfg: [],
             "ensure_credentials": lambda cfg, io: True,
             "create_checkout": lambda cfg, ws, io: True,
+            "credentials_check": lambda cfg, root: {"ok": None,
+                                                    "detail": "stub"},
         }
 
     def agent_instructions(self) -> dict[str, str]:
