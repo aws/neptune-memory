@@ -232,8 +232,11 @@ def venv(tree, tmp_path_factory) -> Path:
     """A fresh venv with ``pip install <tree>`` (no extra)."""
     work = tmp_path_factory.mktemp("r2-venv")
     # Install from a copy so the build leaves nothing in the tree under test.
+    # The copy keeps .git: the tree's .nm-public-export is constant text with
+    # no manifest, so setup.py builds it only in git mode (a checkout whose
+    # HEAD tracks the marker); a tree with no .git builds only as an sdist.
     src = work / "src"
-    shutil.copytree(tree, src, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    shutil.copytree(tree, src, symlinks=True)
     return _install(src, work)
 
 

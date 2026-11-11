@@ -33,10 +33,14 @@ the public repository (git mode: HEAD, index and history hold no edition/
 and no ci/, HEAD tracks .nm-public-export), the public path ships a file (a package
 module, a _files/ copy, an sdist member) only when git tracks it as a
 regular file; contributor commits change files, so no frozen list can gate
-them. A tree with no .git (an export copy, an sdist) has no git to ask: its
-.nm-public-export lists every file it holds with its sha256 (the manifest
-ci.sync.export_tree writes), and a file ships only when it is on that list
-with matching bytes (manifest mode, public_mode).
+them. A tree with no .git has no git to ask, so it builds only when its
+.nm-public-export lists every file it holds with its sha256, and a file ships
+only when it is on that list with matching bytes (manifest mode, public_mode).
+Only the sdist build writes that manifest (write_public_marker, into the
+sdist). The marker the export tracks (ci.sync.export_tree) is constant text
+with no manifest, so it never changes between exports; a copy of a public
+commit with no .git (a source archive) is refused, and builds from a clone of
+the repository or from the sdist.
 
 egg-info: the wheel's .dist-info and the sdist carry only the files
 egg_info writes, and a symlink in the egg-info directory refuses the build,
@@ -70,15 +74,16 @@ FILES_DIR = os.path.join("neptune_memory", "_files")
 #: rename, a sparse checkout or a copy drops them), so is_public_export also
 #: asks git and requires PUBLIC_EXPORT_MARKER.
 _INTERNAL_MARKERS = ("edition", "ci")
-#: The file ci.sync.export_tree writes at the root of every public export,
-#: and the sdist writes into its own tree. It is never tracked in the
-#: internal repository, so a copy of the internal tree does not carry it.
+#: The file ci.sync.export_tree writes at the root of every public export
+#: (the constant PUBLIC_EXPORT_MARKER_TEXT), and the sdist writes into its own
+#: tree with the manifest of its files. It is never tracked in the internal
+#: repository, so a copy of the internal tree does not carry it.
 PUBLIC_EXPORT_MARKER = ".nm-public-export"
 PUBLIC_EXPORT_MARKER_TEXT = (
     "This tree is a public neptune-memory tree: every file in it is public.\n"
-    "ci.sync.export_tree writes this file into each public export, and the\n"
-    "sdist build writes it into the sdist. setup.py ships the tree unfiltered\n"
-    "only when this file is present.\n")
+    "The public export generates this file; do not edit it. setup.py builds\n"
+    "a tree with no edition/ and no ci/ only when this file is present. The\n"
+    "sdist build adds a sha256 manifest of the sdist's files to its copy.\n")
 #: What an internal tree needs to classify its files: the lists and the
 #: canonical classifier (ci/sync/paths.py, design 5.2) that the export uses.
 _INTERNAL_INPUTS = ("RESERVED_PATHS", "edition/PATHS", "ci/sync/__init__.py",
@@ -193,15 +198,18 @@ def public_mode(source_root):
     no edition/ and no ci/, with no commit in its history holding either
     (``git rev-list -1 HEAD -- edition ci`` is empty; a shallow clone is
     checked over the commits it has), and whose HEAD tracks the marker. This is a
-    clone of the public repository; it receives commits export_tree never
-    wrote (a contributor's branch, a merged pull request), so the manifest
-    in its marker is not required to match, and a member ships when git
-    tracks it as a regular file (verify_public).
+    clone of the public repository or an export; it receives commits
+    export_tree never wrote (a contributor's branch, a merged pull request),
+    and its tracked marker is the constant text with no manifest, so no
+    manifest is read: a member ships when git tracks it as a regular file
+    (verify_public).
 
-    MANIFEST_MODE: every other public tree (an export or sdist with no .git,
-    or a checkout with an unborn HEAD, where git holds no evidence). A
-    member ships only when the marker's manifest lists it with matching
-    bytes.
+    MANIFEST_MODE: every other public tree (no .git, or a checkout with an
+    unborn HEAD, where git holds no evidence). A member ships only when the
+    marker's manifest lists it with matching bytes. The sdist build is the
+    only writer of that manifest (write_public_marker), so in practice this
+    is the unpacked sdist; any other such tree (a source archive of a public
+    commit, carrying the constant marker) is refused by read_manifest.
 
     Raises BuildRefused when git cannot answer in a checkout, and when a tree
     without edition/ and ci/ has no marker (a copy of the internal tree with
@@ -360,7 +368,8 @@ def refuse_reserved(source_root, rels, what):
 
 #: The line that starts the manifest in PUBLIC_EXPORT_MARKER. After it, one
 #: ``<sha256>  <path>`` line per file of the tree (the marker excluded),
-#: sorted by path; ci.sync.export_tree writes the same format.
+#: sorted by path. Only write_public_marker (the sdist build) writes it; the
+#: marker the export tracks has none.
 MANIFEST_HEADER = "# manifest: sha256 and path of every file in this tree\n"
 
 
@@ -383,8 +392,10 @@ def public_marker_text(source_root, rels):
 
 def write_public_marker(source_root, rels):
     """Write PUBLIC_EXPORT_MARKER with the manifest of ``rels`` into
-    ``source_root``. Unlinks first: a release tree may hard-link a source
-    file of that name, which must never be written."""
+    ``source_root``: the sdist's marker (sdist.make_release_tree), the one
+    manifest a public tree with no .git builds from. Unlinks first: a
+    release tree may hard-link a source file of that name (the constant
+    marker a public clone tracks), which must never be written."""
     text = public_marker_text(source_root, rels)
     marker = os.path.join(source_root, PUBLIC_EXPORT_MARKER)
     if os.path.lexists(marker):
@@ -397,8 +408,9 @@ def read_manifest(source_root):
     """``{path: sha256}`` from the tree's PUBLIC_EXPORT_MARKER.
 
     Raises BuildRefused when the marker has no manifest or a malformed line:
-    a hand-made marker (``touch .nm-public-export``) lists nothing, so the
-    public path, which ships only listed files, refuses it.
+    a hand-made marker (``touch .nm-public-export``) and the constant marker
+    the export tracks list nothing, so the public path, which ships only
+    listed files, refuses them.
     """
     with open(os.path.join(source_root, PUBLIC_EXPORT_MARKER), encoding="utf-8") as f:
         text = f.read()
@@ -406,8 +418,9 @@ def read_manifest(source_root):
     if not sep:
         raise BuildRefused(
             f"{source_root}/{PUBLIC_EXPORT_MARKER} holds no manifest of the files the "
-            "tree may ship; build from a tree ci.sync.export_tree wrote, or from "
-            "its sdist")
+            "tree may ship, and the tree has no .git to ask; build from a git "
+            "clone of the repository (or a tree ci.sync.export_tree wrote, with "
+            "its .git), or from its sdist")
     manifest = {}
     for n, line in enumerate(body.splitlines(), 1):
         sha, sep, rel = line.partition("  ")

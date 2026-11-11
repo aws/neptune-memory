@@ -1,0 +1,3 @@
+# .nm-public-export is written by the public export (ci.sync.export_tree),
+# never by hand; collapse it in pull-request diffs.
+.nm-public-export linguist-generated=true
