@@ -432,6 +432,12 @@ def test_host_tooling():
     assert stub["preflight"]("fresh", {}) == []
     assert stub["ensure_credentials"]({}, {}) is True
     assert stub["create_checkout"]({}, "/tmp/ws", {}) is True
+    # T272: the doctor's aws_credentials row is the edition's answer.
+    answer = stub["credentials_check"]({}, "")
+    assert set(answer) == {"ok", "detail"} and answer["ok"] in (True, False, None)
+    assert isinstance(answer["detail"], str)
+    assert validate_host_tooling(dict(stub, credentials_check="bin/x")) != []
+    assert validate_host_tooling(dict(stub, credentials_check=lambda cfg: {})) != []
     # Public default: every key absent, i.e. the public install path.
     assert DefaultEditionContext().host_tooling() == {}
 
