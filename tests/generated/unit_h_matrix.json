@@ -692,7 +692,7 @@
       },
       {
         "path": "test/ci/test_h_promotion.py",
-        "min_executed": 66
+        "min_executed": 75
       },
       {
         "path": "test/ci/test_hosted_lanes.py",
