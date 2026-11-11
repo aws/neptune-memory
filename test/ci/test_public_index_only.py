@@ -3,8 +3,11 @@
 
 """R6: the public tree builds with public tooling only.
 
-Two installs from a copy of the tracked files (no ``.git``, as an export has
-none), each with a fresh cache so every download shows in the log:
+Two installs from a copy of the tracked files (in the public tree committed
+in a fresh git repository, as a clone has it: the tracked
+``.nm-public-export`` carries no manifest, so setup.py builds a public tree
+only from a git checkout or an sdist), each with a fresh cache so every
+download shows in the log:
 
 - ``pip install --isolated --index-url https://pypi.org/simple
   ".[web,dev,ontology]"`` with ``-v``;
@@ -54,7 +57,13 @@ def _clean_env(**extra: str) -> dict:
 
 
 def _tracked_copy(dest: Path) -> Path:
-    """Copy the tracked files as they are on disk now (no .git)."""
+    """Copy the tracked files as they are on disk now.
+
+    A public tree's copy (it carries ``.nm-public-export``) is committed in
+    a fresh git repository, so setup.py builds it in git mode as it builds a
+    clone; the marker is constant text with no manifest, and a public tree
+    with no .git builds only as an sdist. The internal tree's copy has no
+    .git and is classified."""
     files = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"],
                            check=True, capture_output=True).stdout
     for rel in files.decode().split("\0"):
@@ -64,6 +73,11 @@ def _tracked_copy(dest: Path) -> Path:
         out = dest / rel
         out.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, out)
+    if (dest / ".nm-public-export").is_file():
+        git = ["git", "-C", str(dest), "-c", "user.name=r6", "-c", "user.email=r6@example.invalid",
+               "-c", "commit.gpgsign=false"]
+        for args in (["init", "-q"], ["add", "-A", "-f", "."], ["commit", "-q", "-m", "tracked copy"]):
+            subprocess.run([*git, *args], check=True, capture_output=True)
     return dest
 
 

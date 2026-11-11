@@ -12,8 +12,9 @@ registry and everything that reads or enforces it (``tests/``: the count
 gate, the registry library, generator and schema, the generated lane
 selections, the tool locks and installers; ``test/ci/``: the CI policy
 tests; ``test/test_all.py``), ``RESERVED_PATHS``, the public-tree marker
-``.nm-public-export`` (its manifest decides what setup.py ships from an
-export), and the governance files
+``.nm-public-export`` (setup.py builds a tree with no edition/ and no ci/
+only when it is present, and a commit that removes it stops the public
+clone from building), and the governance files
 (LICENSE, NOTICE, ``.license-hashes``, SECURITY.md, CODE_OF_CONDUCT.md,
 CONTRIBUTING.md and CODEOWNERS itself).
 
@@ -115,8 +116,8 @@ PROTECTED_PATHS = (
     "hooks/stop",
     "hooks/userPromptSubmit",
     "hooks/new/nested/hook.py",
-    # registry, tools lock, reserved paths, and the public-tree marker whose
-    # manifest decides what setup.py ships
+    # registry, tools lock, reserved paths, and the public-tree marker
+    # setup.py requires before it builds a public tree
     "tests/registry.toml",
     "tests/tools.lock",
     "RESERVED_PATHS",

@@ -362,7 +362,7 @@
       },
       {
         "path": "test/test_packaging_entry_points.py",
-        "min_executed": 23
+        "min_executed": 24
       },
       {
         "path": "test/test_public_core_no_internal.py",

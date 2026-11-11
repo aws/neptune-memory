@@ -90,7 +90,13 @@ def test_every_extra_named_in_readme_and_makefile_exists():
 # ── Wheel install in a fresh venv ────────────────────────────────────
 
 def _tracked_copy(dest: Path) -> Path:
-    """Copy the tracked files as they are on disk now (no .git)."""
+    """Copy the tracked files as they are on disk now (no .git).
+
+    In a clone of the public repository the copy carries the tracked
+    .nm-public-export, which is constant text with no manifest; a tree with
+    no .git builds only with a manifest, so the copy gets the one the sdist
+    build would write (setup.write_public_marker) over the copied files.
+    The internal tree tracks no marker and is classified instead."""
     files = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"],
                            check=True, capture_output=True).stdout
     for rel in files.decode().split("\0"):
@@ -100,6 +106,8 @@ def _tracked_copy(dest: Path) -> Path:
         out = dest / rel
         out.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, out)
+    if (dest / ".nm-public-export").is_file():
+        write_public_marker(dest)
     return dest
 
 
@@ -275,20 +283,17 @@ def public_copy(pristine, tmp_path):
         return out + [n for n in names
                       if (n if rel == "." else f"{rel}/{n}") in internal]
     shutil.copytree(pristine, dest, symlinks=True, ignore=ignore)
-    # An export carries the marker setup.py requires before it takes the
-    # public path, with the manifest of its files (ci.sync.export_tree
-    # writes it); a real export's copy has it already.
+    # A public tree with no .git builds only when its marker carries the
+    # manifest of its files, as the sdist build writes it.
     write_public_marker(dest)
     return dest
 
 
 def write_public_marker(root: Path) -> None:
-    """Give ``root`` the marker and manifest a public export carries, listing
-    every regular file in it, unless it has a marker already (a copy of a
-    real export)."""
+    """Give ``root`` the marker with the manifest of every regular file in
+    it, as the sdist build writes it (setup.write_public_marker), replacing
+    any marker it has: a tracked marker is constant text with no manifest."""
     setup = _load_setup()
-    if (root / setup.PUBLIC_EXPORT_MARKER).exists():
-        return
     rels = [p.relative_to(root).as_posix() for p in root.rglob("*")
             if p.is_file() and not p.is_symlink() and ".git" not in p.relative_to(root).parts]
     setup.write_public_marker(str(root), rels)
@@ -364,6 +369,30 @@ def test_public_export_ships_every_regular_file(public_copy):
     (public_copy / "RESERVED_PATHS").write_text(reserved)
     (public_copy / "PKG-INFO").unlink()
     assert _shipped(public_copy) == want
+
+
+def test_constant_export_marker_builds_only_in_a_git_checkout(public_copy):
+    """The marker the export tracks is constant text with no manifest. In a
+    tree with no .git that is not enough: nothing says which files may ship,
+    so the build is refused and names the sdist and a clone. Committed in a
+    fresh git repository, the same tree is in git mode, where git decides
+    the members and no manifest is read."""
+    setup = _load_setup()
+    marker = public_copy / setup.PUBLIC_EXPORT_MARKER
+    marker.unlink()
+    marker.write_text(setup.PUBLIC_EXPORT_MARKER_TEXT)
+    out = _shipped(public_copy)
+    assert _refused(out), f"public path taken with no manifest: {len(out)} files"
+    assert "sdist" in str(out) and "clone" in str(out), out
+
+    git = ["git", "-C", str(public_copy), "-c", "user.name=synthetic",
+           "-c", "user.email=synthetic@example.invalid", "-c", "commit.gpgsign=false"]
+    subprocess.run([*git, "init", "-q"], check=True, capture_output=True)
+    subprocess.run([*git, "add", "-A", "-f", "."], check=True, capture_output=True)
+    subprocess.run([*git, "commit", "-q", "-m", "public tree"], check=True,
+                   capture_output=True)
+    assert setup.public_mode(str(public_copy)) == setup.GIT_MODE
+    assert not _refused(_shipped(public_copy))
 
 
 def test_public_sdist_carries_reserved_paths(public_copy, tmp_path):
