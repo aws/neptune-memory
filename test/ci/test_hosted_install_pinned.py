@@ -1361,8 +1361,8 @@ def _violations(report):
 #   [tool.uv] sets only ALLOWED_TOOL_UV_KEYS (a frozen sync still reads them).
 # - workflow, job and step keys are in the lists below (no container or
 #   services; ``working-directory`` is absent or the root). The one
-#   ``strategy`` allowed is the generated unit-h matrix, verbatim, with
-#   fail-fast off (ALLOWED_STRATEGY_FILE; T56).
+#   ``strategy`` allowed is the unit-h matrix that the scanned root's
+#   ALLOWED_STRATEGY_REGISTRY generates, verbatim, with fail-fast off (T56).
 #
 # The allowlist is what the repository's workflows need today
 # (test-roots.yml, public-lint.yml, ci.yml, changelog.yml); widen it in
@@ -1444,7 +1444,8 @@ ALLOWED_ACTION_INPUTS = {
 # Two values are expressions, each matched exactly (T56):
 # - NM_UNIT_H_GROUP carries ci.yml's unit-h matrix group to
 #   tests/hosted_lanes.py; run: may not read an expression, and the matrix
-#   it reads is pinned to the generated file (ALLOWED_STRATEGY_FILE).
+#   it reads is pinned to the one the registry generates
+#   (ALLOWED_STRATEGY_REGISTRY).
 # - GITHUB_TOKEN is the job's own token for changelog_field.py's label
 #   lookups (T165). The token can do only what the job's permissions grant,
 #   and the permissions rule refuses write; no secret is ever allowed.
@@ -1452,10 +1453,29 @@ ALLOWED_ENV = {"NM_H_PROMOTION": frozenset({"1"}),
                "NM_UNIT_H_GROUP": frozenset({"${{ matrix.group }}"}),
                "GITHUB_TOKEN": frozenset({"${{ github.token }}"})}
 # The only job strategy a hosted workflow may use (T56): fail-fast off and
-# the matrix of this generated file at the repository root, verbatim, so a
-# matrix value is registry output and never author text (no include:,
-# exclude:, expression or other key).
-ALLOWED_STRATEGY_FILE = "tests/generated/unit_h_matrix.json"
+# the unit-h matrix that this registry at the repository root generates
+# (tests/registry_gen.py unit_h_matrix, this checkout's generator; the
+# matrix is never committed), verbatim, so a matrix value is registry output
+# and never author text (no include:, exclude:, expression or other key).
+ALLOWED_STRATEGY_REGISTRY = "tests/registry.toml"
+
+
+def _generated_matrix(root):
+    """The ``matrix`` block the registry under ``root`` generates, or None
+    when it has no registry or the registry cannot generate one. The code
+    is this checkout's generator; only the input comes from ``root``."""
+    import importlib.util
+
+    path = Path(root) / ALLOWED_STRATEGY_REGISTRY
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("_hip_registry_gen", ROOT / "tests" / "registry_gen.py")
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    try:
+        return gen.unit_h_matrix(tomllib.loads(path.read_text(encoding="utf-8")))["matrix"]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
 # (GITHUB file variable, KEY) -> the literal values ``echo KEY=VALUE`` may write.
 ALLOWED_GITHUB_WRITES = {}
 ALLOWED_TOOL_UV_KEYS = frozenset({"cache-keys"})
@@ -2045,14 +2065,10 @@ class _Policy:
 
     def strategy_ok(self, strategy):
         """True when *strategy* is exactly the allowlisted one: fail-fast
-        off and the matrix of ALLOWED_STRATEGY_FILE at the root (T56)."""
-        path = self.root / ALLOWED_STRATEGY_FILE
-        if strategy is None or not path.is_file():
+        off and the matrix ALLOWED_STRATEGY_REGISTRY at the root generates (T56)."""
+        if strategy is None:
             return False
-        try:
-            matrix = json.loads(path.read_text(encoding="utf-8")).get("matrix")
-        except (ValueError, AttributeError):
-            return False
+        matrix = _generated_matrix(self.root)
         return isinstance(matrix, dict) and strategy == {"fail-fast": False, "matrix": matrix}
 
     def shell(self, shell, where):
@@ -3085,7 +3101,17 @@ def _rules(findings):
 # --- T56: the unit-h strategy and the two expression env values ----------------
 
 _UNIT_H = {"os": ["ubuntu-latest"], "python": ["3.12"], "group": ["test/ci", "test"]}
-_UNIT_H_FILE = "tests/generated/unit_h_matrix.json"
+_UNIT_H_REGISTRY = "tests/registry.toml"
+
+
+def _registry_for(groups):
+    """A planted registry whose generated unit-h matrix has ``groups``."""
+    head = ('schema_version = 1\nbaseline_run = "r"\n\n[roots]\npaths = ['
+            + ", ".join(f'"{g}"' for g in groups) + "]\n")
+    flags = ('lane = "H"\nharness = "none"\nkiro_auth = false\nsupervisor = false\n'
+             'needs_claude = false\nneeds_kirocrew = false\nneeds_neptune = false\n'
+             'min_executed = 1\nbaseline = "new"\n')
+    return head + "".join(f'\n[[file]]\npath = "{g}/test_x.py"\n{flags}' for g in groups)
 
 
 def _strategy_repo(tmp_path, strategy, env=None, generated=_UNIT_H):
@@ -3096,15 +3122,15 @@ def _strategy_repo(tmp_path, strategy, env=None, generated=_UNIT_H):
     if strategy is not None:
         job["strategy"] = strategy
     doc = {"on": "pull_request", "permissions": {}, "jobs": {"unit-h": job}}
-    files = {} if generated is None else {_UNIT_H_FILE: json.dumps({"matrix": generated})}
+    files = {} if generated is None else {_UNIT_H_REGISTRY: _registry_for(generated["group"])}
     root = _allow_repo(tmp_path, files=files)
     (root / ".github" / "workflows" / "w.yml").write_text(yaml.safe_dump(doc), encoding="utf-8")
     return root
 
 
 def test_unit_h_strategy_is_allowed_only_as_the_generated_matrix(tmp_path):
-    # The one strategy a hosted job may carry: fail-fast off and the matrix of
-    # the committed tests/generated/unit_h_matrix.json, verbatim.
+    # The one strategy a hosted job may carry: fail-fast off and the matrix
+    # the root's tests/registry.toml generates, verbatim.
     ok = {"fail-fast": False, "matrix": _UNIT_H}
     assert _policy(_strategy_repo(tmp_path / "ok", ok)) == []
     for i, bad in enumerate((
@@ -3117,7 +3143,7 @@ def test_unit_h_strategy_is_allowed_only_as_the_generated_matrix(tmp_path):
         "${{ fromJSON(github.event.pull_request.title) }}",
     )):
         assert _rules(_policy(_strategy_repo(tmp_path / f"bad{i}", bad))) == ["keys"], bad
-    # No generated file at the root: no strategy is allowed.
+    # No registry at the root: no strategy is allowed.
     assert _rules(_policy(_strategy_repo(tmp_path / "nofile", ok, generated=None))) == ["keys"]
 
 

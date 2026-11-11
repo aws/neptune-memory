@@ -2,7 +2,8 @@
 # public roots that tests/registry.toml [roots].hosted names, whole, so a file
 # added to one of those directories is run with no edit here.
 # test/ci/test_test_roots.py checks that the pytest line below names exactly
-# those roots. The registry change rules compare with the base revision, so
+# those roots. The registry change rules compare with the base revision
+# (both tests/registry.toml and the floors in tests/floors-baseline.toml), so
 # the checkout fetches full history.
 name: test-roots
 on:

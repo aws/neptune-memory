@@ -11,8 +11,11 @@ output.
 Two modes:
 
 - ``hosted`` (the GitHub PR check): regenerates only outputs of public inputs,
-  the unit-h matrix and the trusted-lane shard lists from
-  ``tests/registry.toml``. It reads no internal path and imports nothing from
+  the trusted-lane shard lists from ``tests/registry.toml``. The unit-h
+  matrix is not committed (``registry_gen.unit_h_matrix`` runs where it is
+  read; test/ci/test_floors_baseline.py checks two generations are
+  byte-identical), and the floors baseline is checked by the registry rules,
+  not here. It reads no internal path and imports nothing from
   ``edition/``, so it runs on the public export as is, and an internal file in
   the tree (stale or broken) cannot affect it.
 - ``internal`` (internal and vendoring CRs): checks the public outputs and the

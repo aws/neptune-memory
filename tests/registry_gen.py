@@ -7,9 +7,10 @@
 ``edition/test/registry.internal.toml``) is the one source of which test file
 runs where. This module turns it into the files the lanes read:
 
-- ``tests/generated/unit_h_matrix.json``: the hosted ``unit-h`` matrix and the
-  hosted files of each public root, with their hosted floors
-  (``hosted_min_executed`` for an H/T file that records one, else ``min_executed``).
+- the hosted ``unit-h`` matrix and the hosted files of each public root
+  (``unit_h_matrix``). It is generated when a check reads it (the unit-h job,
+  the hosted workflow policies) and never committed, and it holds no floor:
+  the count gate takes the floors from the merged registry.
 - ``tests/generated/trusted_shards.json``: the trusted-lane shard lists (shard
   id, flags, the ``task_role`` derived from the flags by ``task_role``, public
   files). ``nm-suite.json`` carries no role.
@@ -20,8 +21,8 @@ runs where. This module turns it into the files the lanes read:
 
 Two modes:
 
-- ``hosted`` reads only ``tests/registry.toml`` and writes only the two
-  public outputs. The public export has no internal path, so a GitHub check can
+- ``hosted`` reads only ``tests/registry.toml`` and writes only the public
+  output. The public export has no internal path, so a GitHub check can
   run it as is.
 - ``internal`` also reads ``edition/test/registry.internal.toml`` and
   ``ci/fargate/nm-suite.infra.json`` and writes ``nm-suite.json`` as well.
@@ -44,10 +45,24 @@ that now has no ``shard``, no ``disposition`` and no ``unscheduled`` reason is
 an error, so deleting an entry's ``shard =`` line cannot silently drop the file
 on ``--write``.
 
+Floors (``--refresh-floors``): the per-file floors of registered files live in
+the floors baseline next to each registry (``tests/floors-baseline.toml``,
+``edition/test/floors-baseline.internal.toml`` in internal mode). A refresh,
+run per release by a maintainer, moves each inline floor of a newly
+registered file into its baseline (an open-decision entry keeps its floor in
+its block, which moves between the registries), and with ``--counts`` /
+``--hosted-counts`` (``path -> executed`` maps, as the count gate reads)
+raises each floor to its observed count. It never lowers a floor: a count
+below its floor is reported and left. A count for a file no registry lists,
+or an inline floor not in the canonical ``min_executed = N`` form, refuses
+the whole refresh and writes nothing.
+
 Usage::
 
     python tests/registry_gen.py [--mode hosted|internal] [--check | --write]
                                  [--od OD-n=value ...]
+    python tests/registry_gen.py [--mode ...] --refresh-floors
+                                 [--counts counts.json] [--hosted-counts hosted.json]
 
 ``--check`` (the default) exits 1 and prints a diff when a committed output
 differs from what the inputs generate. ``--mode`` defaults to ``internal``
@@ -70,6 +85,7 @@ import ast
 import configparser
 import difflib
 import json
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -80,10 +96,11 @@ PUBLIC_REGISTRY = "tests/registry.toml"
 INTERNAL_REGISTRY = "edition/test/registry.internal.toml"
 INFRA = "ci/fargate/nm-suite.infra.json"
 SUITE = "ci/fargate/nm-suite.json"
-UNIT_H_MATRIX = "tests/generated/unit_h_matrix.json"
 TRUSTED_SHARDS = "tests/generated/trusted_shards.json"
+PUBLIC_FLOORS = "tests/floors-baseline.toml"
+INTERNAL_FLOORS = "edition/test/floors-baseline.internal.toml"
 
-HOSTED_OUTPUTS = (UNIT_H_MATRIX, TRUSTED_SHARDS)
+HOSTED_OUTPUTS = (TRUSTED_SHARDS,)
 INTERNAL_OUTPUTS = (SUITE,)
 
 OUTPUT_SCHEMA_VERSION = 1
@@ -324,9 +341,10 @@ def unit_h_matrix(public):
         r = root_of(e["path"])
         if e["lane"] not in HOSTED_LANES or r not in public_roots:
             continue
-        # An H/T file is held to its hosted part's floor here; the trusted
-        # shard keeps the whole-file min_executed (test-plan per-part floors).
-        item = {"path": e["path"], "min_executed": e.get("hosted_min_executed", e["min_executed"])}
+        # No floor: the count gate reads each file's hosted floor from the
+        # merged registry (registry_lib.hosted_floor), so a raised floor does
+        # not change the matrix.
+        item = {"path": e["path"]}
         if e.get("via"):
             item["via"] = e["via"]
         groups.setdefault(r, []).append(item)
@@ -648,6 +666,158 @@ def place_registry_texts(public_text, internal_text, placement):
     return new_pub, new_int
 
 
+# --- floors baseline (refresh) -----------------------------------------------
+
+FLOOR_FIELDS = ("min_executed", "hosted_min_executed")
+_FLOOR_LINE = re.compile(r"^(min_executed|hosted_min_executed) = (\d+)\n?$")
+_FLOORS_HEADER = """\
+# Per-file floors of the count gate (R13, R12; design 5.5 "One registry"):
+# path = the fewest cases each file of {registry} must execute
+# (min_executed), and the hosted part's floor of an H/T file
+# (hosted_min_executed). Written by `python tests/registry_gen.py
+# --refresh-floors`, run per release; a hand edit is checked like any floor change.
+#
+# A test-adding change does not edit this file. A newly registered file keeps
+# min_executed (its collected count) in its own registry entry until the next
+# refresh moves it here; a file that grows is reported, not required. The
+# refresh only raises floors. A floor lowered here is a drop: it needs
+# a new floor_reason on the file's registry entry, or a recorded disposition
+# (tests/registry_lib.py history_problems). A removed or moved file's line
+# leaves with its entry. Checks: tests/registry_lib.py (merge_floors).
+"""
+_FLOORS_OF = {PUBLIC_FLOORS: PUBLIC_REGISTRY, INTERNAL_FLOORS: INTERNAL_REGISTRY}
+
+
+def render_floors(rel, floors):
+    """Committed text of the floors baseline ``rel`` holding ``floors``
+    (``{field: {path: floor}}``): sorted, one ``"path" = N`` line per file."""
+    text = _FLOORS_HEADER.format(registry=_FLOORS_OF[rel]) + "\nschema_version = 1\n"
+    for field in FLOOR_FIELDS:
+        table = floors.get(field) or {}
+        if not table:
+            continue
+        text += f"\n[{field}]\n"
+        for path in sorted(table):
+            if '"' in path or "\\" in path:
+                raise GeneratorError(f"{path}: cannot be written as a floors key")
+            text += f'"{path}" = {table[path]}\n'
+    return text
+
+
+def _read_floors(path):
+    if not path.is_file():
+        return {f: {} for f in FLOOR_FIELDS}
+    doc = _load_toml(path)
+    extra = set(doc) - {"schema_version", *FLOOR_FIELDS}
+    if doc.get("schema_version") != 1 or extra:
+        raise GeneratorError(f"{path.name}: schema_version must be 1 and no other key "
+                             f"({sorted(extra)})")
+    out = {}
+    for f in FLOOR_FIELDS:
+        table = doc.get(f, {})
+        if not isinstance(table, dict) or not all(type(n) is int and n >= 1 for n in table.values()):
+            raise GeneratorError(f"{path.name}: [{f}] must map paths to floors of at least 1")
+        out[f] = dict(table)
+    return out
+
+
+def _counts(values, what):
+    out = {}
+    for path, n in (values or {}).items():
+        if n is not None and (type(n) is not int or n < 0):
+            raise GeneratorError(f"{what} {path}: {n!r} is not a count")
+        out[path] = n
+    return out
+
+
+def refresh_floors(root=REPO, mode="internal", counts=None, hosted_counts=None, notes=None):
+    """{repo-relative path: text} of each registry and floors baseline after a
+    refresh (see the module docstring); the outputs equal the inputs when
+    there is nothing to move or raise. ``notes`` (a list) receives one line
+    per count that was below its floor or failed, and was left.
+
+    Raises GeneratorError, writing nothing, for a count of a file no
+    registry of ``mode`` lists, a count for a floor the file does not have,
+    a non-canonical inline floor, or a floor in both places.
+    """
+    root = Path(root)
+    notes = [] if notes is None else notes
+    pending = {"min_executed": _counts(counts, "--counts"),
+               "hosted_min_executed": _counts(hosted_counts, "--hosted-counts")}
+    pairs = [(PUBLIC_REGISTRY, PUBLIC_FLOORS)]
+    if mode == "internal":
+        pairs.append((INTERNAL_REGISTRY, INTERNAL_FLOORS))
+    elif mode != "hosted":
+        raise GeneratorError(f"unknown mode {mode!r}")
+    out, problems, floor_of = {}, [], {}
+
+    def raised(path, field, have):
+        # The floor after the counts: never lower than ``have``.
+        if path not in pending[field]:
+            return have
+        got = pending[field].pop(path)
+        if got is None:
+            notes.append(f"{path}: {field} count missing (failed to collect); floor {have} kept")
+        elif got < have:
+            notes.append(f"{path}: executed {got} < {field} {have}; a refresh never lowers a floor")
+        return max(have, got or 0)
+
+    for reg_rel, fl_rel in pairs:
+        text = (root / reg_rel).read_text(encoding="utf-8")
+        floors = _read_floors(root / fl_rel)
+        head, blocks = _blocks(text)
+        if head + "".join(blocks) != text:
+            raise GeneratorError(f"{reg_rel}: cannot split into entry blocks")
+        new_blocks = []
+        for b in blocks:
+            path = _block_path(b)
+            if path is None:
+                new_blocks.append(b)
+                continue
+            entry = tomllib.loads(b.replace("[[file]]", "", 1))
+            is_od = "od" in entry
+            kept, inline = [], {}
+            for ln in b.splitlines(True):
+                m = _FLOOR_LINE.match(ln)
+                if m:
+                    field, have = m.group(1), int(m.group(2))
+                    if is_od:
+                        kept.append(f"{field} = {raised(path, field, have)}\n")
+                        floor_of[(path, field)] = int(kept[-1].split("= ")[1])
+                    else:
+                        inline[field] = have
+                    continue
+                kept.append(ln)
+            rest = tomllib.loads("".join(kept).replace("[[file]]", "", 1))
+            odd = [f for f in FLOOR_FIELDS if f in rest and not is_od]
+            if odd:
+                problems.append(f"{path}: {', '.join(odd)} is not written as `{odd[0]} = N`; "
+                                "write it in that form and refresh again")
+            for field, have in inline.items():
+                if path in floors[field]:
+                    problems.append(f"{path}: {field} is in both its registry entry and {fl_rel}")
+                floors[field][path] = have
+            if not is_od:
+                for field in FLOOR_FIELDS:
+                    if path in floors[field]:
+                        floors[field][path] = raised(path, field, floors[field][path])
+                        floor_of[(path, field)] = floors[field][path]
+            new_blocks.append("".join(kept))
+        out[reg_rel] = head + "".join(new_blocks)
+        out[fl_rel] = render_floors(fl_rel, floors)
+    for field, left in pending.items():
+        for path in sorted(left):
+            problems.append(f"{path}: a {field} count, but no registered file of {mode} mode has "
+                            f"that floor")
+    for (path, field), n in floor_of.items():
+        if field == "hosted_min_executed" and n > floor_of.get((path, "min_executed"), n):
+            problems.append(f"{path}: hosted_min_executed {n} > min_executed "
+                            f"{floor_of[(path, 'min_executed')]}")
+    if problems:
+        raise GeneratorError("\n".join(problems))
+    return out
+
+
 # --- outputs ------------------------------------------------------------------
 
 
@@ -686,7 +856,6 @@ def outputs(root=REPO, mode="internal", od_values=None):
         placed = {PUBLIC_REGISTRY: public_text, INTERNAL_REGISTRY: internal_text}
     public = tomllib.loads(public_text)
     out = {
-        UNIT_H_MATRIX: render(unit_h_matrix(public)),
         TRUSTED_SHARDS: render(trusted_shards(public)),
     }
     if mode == "internal":
@@ -750,10 +919,34 @@ def main(argv=None):
     act = ap.add_mutually_exclusive_group()
     act.add_argument("--check", action="store_true", help="fail on drift (default)")
     act.add_argument("--write", action="store_true", help="write the outputs")
+    act.add_argument("--refresh-floors", action="store_true",
+                     help="move new files' floors into the floors baseline and raise grown "
+                          "floors (per release; never lowers one)")
+    ap.add_argument("--counts", help="with --refresh-floors: JSON path -> executed count "
+                                     "(raises min_executed)")
+    ap.add_argument("--hosted-counts", help="with --refresh-floors: JSON path -> hosted executed "
+                                            "count (raises hosted_min_executed)")
     args = ap.parse_args(argv)
     root = Path(args.root)
     mode = args.mode or default_mode(root)
+    if (args.counts or args.hosted_counts) and not args.refresh_floors:
+        ap.error("--counts and --hosted-counts need --refresh-floors")
     try:
+        if args.refresh_floors:
+            notes = []
+            loaded = [json.loads(Path(p).read_text(encoding="utf-8")) if p else None
+                      for p in (args.counts, args.hosted_counts)]
+            if not all(c is None or isinstance(c, dict) for c in loaded):
+                raise GeneratorError("a counts file must be a JSON object of path -> count")
+            texts = refresh_floors(root, mode, *loaded, notes=notes)
+            for rel, text in texts.items():
+                path = root / rel
+                if not path.is_file() or path.read_text(encoding="utf-8") != text:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(text, encoding="utf-8")
+            for n in notes:
+                print(f"registry_gen: {n}", file=sys.stderr)
+            return 0
         od_values = _parse_od(args.od) or None
         if args.write:
             for rel, text in outputs(root, mode, od_values).items():
@@ -762,7 +955,7 @@ def main(argv=None):
                 path.write_text(text, encoding="utf-8")
             return 0
         diffs = drift(root, mode, od_values)
-    except (GeneratorError, ValueError) as exc:
+    except (GeneratorError, ValueError, OSError) as exc:
         print(f"registry_gen: {exc}", file=sys.stderr)
         return 2
     if diffs:
