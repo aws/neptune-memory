@@ -124,6 +124,32 @@ class TestSanitizeError(unittest.TestCase):
 
 # ── Credential source fail-closed ──────────
 
+#: A synthetic credential session file (EditionContext.credential_session,
+#: T148). The public build has none; these cases pass it explicitly, or make
+#: it the edition's, to test how the worker treats one.
+SESSION = {"path_part": ".example-session",
+           "child_env": ("EXAMPLE_BROKER_URL",),
+           "refresh_needs": "EXAMPLE_BROKER_URL"}
+SESSION_CREDS = "/home/u/.example-session/abc/creds"
+
+
+class _SessionEdition:
+    """Make SESSION this process's edition's credential session file."""
+
+    def __enter__(self):
+        from neptune_memory import plugins
+
+        class Ctx(plugins.DefaultEditionContext):
+            credential_session = SESSION
+
+        self._patch = patch.object(plugins, "_current", Ctx())
+        self._patch.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._patch.stop()
+
+
 class TestCredentialSource(unittest.TestCase):
     """The MCP server env must name a scoped credential source, never the default chain."""
 
@@ -132,10 +158,12 @@ class TestCredentialSource(unittest.TestCase):
             _sw._check_credential_source({"NEPTUNE_MEMORY_AWS_PROFILE": "neptune-memory"}),
             "profile")
 
-    def test_sandbox_accepted(self):
-        env = {"AWS_SHARED_CREDENTIALS_FILE": "/home/u/.sbox-session/abc/creds",
+    def test_session_file_accepted(self):
+        env = {"AWS_SHARED_CREDENTIALS_FILE": SESSION_CREDS,
                "NEPTUNE_MEMORY_AWS_PROFILE": "neptune-memory"}
-        self.assertEqual(_sw._check_credential_source(env), "sandbox")
+        self.assertEqual(_sw._check_credential_source(env, SESSION), "session-file")
+        # The public build has no session file: the same env is the profile.
+        self.assertEqual(_sw._check_credential_source(env), "profile")
 
     def test_container_accepted(self):
         env = {"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/v2/credentials/x"}
@@ -154,7 +182,7 @@ class TestCredentialSource(unittest.TestCase):
                 _sw._check_credential_source({"NEPTUNE_ANALYTICS_ENDPOINT_URL": url})
 
     def test_default_chain_refused(self):
-        """No profile, sandbox, container or keys: that is the default chain."""
+        """No profile, session file, container or keys: that is the default chain."""
         with self.assertRaises(RuntimeError) as cm:
             _sw._check_credential_source({"HOME": "/home/u", "AWS_REGION": "us-east-1"})
         self.assertIn("default AWS credential chain", str(cm.exception))
@@ -194,13 +222,13 @@ class TestCredentialSource(unittest.TestCase):
         env["AWS_SESSION_TOKEN"] = "tok"
         self.assertEqual(_sw._check_credential_source(env), "explicit")
 
-    def test_keys_bypassing_sandbox_refused(self):
-        """Env keys outrank the sandbox file in boto3, so the pair is refused."""
-        env = {"AWS_SHARED_CREDENTIALS_FILE": "/home/u/.sbox-session/abc/creds",
+    def test_keys_bypassing_session_file_refused(self):
+        """Env keys outrank the session file in boto3, so the pair is refused."""
+        env = {"AWS_SHARED_CREDENTIALS_FILE": SESSION_CREDS,
                "AWS_ACCESS_KEY_ID": "AKIAEXAMPLE", "AWS_SECRET_ACCESS_KEY": "x"}
         with self.assertRaises(RuntimeError) as cm:
-            _sw._check_credential_source(env)
-        self.assertIn("sandbox", str(cm.exception))
+            _sw._check_credential_source(env, SESSION)
+        self.assertIn("session file", str(cm.exception))
 
     def test_keys_bypassing_container_refused(self):
         env = {"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/v2/credentials/x",
@@ -211,13 +239,13 @@ class TestCredentialSource(unittest.TestCase):
 
     def test_local_endpoint_does_not_mask_key_bypass(self):
         """A localhost endpoint does not change the bypass guard."""
-        for extra in ({"AWS_SHARED_CREDENTIALS_FILE": "/home/u/.sbox-session/s/creds"},
+        for extra in ({"AWS_SHARED_CREDENTIALS_FILE": SESSION_CREDS},
                       {"AWS_CONTAINER_CREDENTIALS_FULL_URI": "http://169.254.170.23/v1"}):
             env = {"NEPTUNE_ANALYTICS_ENDPOINT_URL": "http://localhost:8182",
                    "AWS_ACCESS_KEY_ID": "AKIAEXAMPLE", "AWS_SECRET_ACCESS_KEY": "x",
                    **extra}
             with self.assertRaises(RuntimeError, msg=str(extra)):
-                _sw._check_credential_source(env)
+                _sw._check_credential_source(env, SESSION)
 
     @patch.dict(os.environ, {
         "NEPTUNE_GRAPH_ID": "g-credtest2",
@@ -242,10 +270,10 @@ class TestCredentialSource(unittest.TestCase):
     @patch.dict(os.environ, {
         "NEPTUNE_GRAPH_ID": "g-credtest0",
         "NEPTUNE_MEMORY_AWS_PROFILE": "neptune-memory",
-        "AWS_CONFIG_FILE": "/home/u/.sbox-session/s/config",
-        "AWS_SHARED_CREDENTIALS_FILE": "/home/u/.sbox-session/s/creds",
+        "AWS_CONFIG_FILE": "/home/u/.example-session/s/config",
+        "AWS_SHARED_CREDENTIALS_FILE": "/home/u/.example-session/s/creds",
         "AWS_PROFILE": "Admin",
-        "AIM_CREDS_AGENT_URL": "http://127.0.0.1:10810/mcp",
+        "EXAMPLE_BROKER_URL": "http://127.0.0.1:10810/mcp",
         "NEPTUNE_MEMORY_AWS_ACCOUNT_ID": "000000000000",
         "NEPTUNE_MEMORY_AWS_ROLE": "NeptuneMemory",
         "NEPTUNE_MEMORY_AWS_PROVIDER": "example-idp",
@@ -254,12 +282,17 @@ class TestCredentialSource(unittest.TestCase):
     def test_scoped_credential_vars_propagated(self):
         env = self._build_env()
         self.assertEqual(env["NEPTUNE_MEMORY_AWS_PROFILE"], "neptune-memory")
-        self.assertEqual(env["AWS_CONFIG_FILE"], "/home/u/.sbox-session/s/config")
-        self.assertEqual(env["AWS_SHARED_CREDENTIALS_FILE"], "/home/u/.sbox-session/s/creds")
-        # Sandbox self-vend inputs reach the MCP server.
-        for k in ("AIM_CREDS_AGENT_URL", "NEPTUNE_MEMORY_AWS_ACCOUNT_ID",
+        self.assertEqual(env["AWS_CONFIG_FILE"], "/home/u/.example-session/s/config")
+        self.assertEqual(env["AWS_SHARED_CREDENTIALS_FILE"], "/home/u/.example-session/s/creds")
+        # The credential refresh inputs reach the MCP server; an edition
+        # variable only when the edition names it (the public build: none).
+        for k in ("NEPTUNE_MEMORY_AWS_ACCOUNT_ID",
                   "NEPTUNE_MEMORY_AWS_ROLE", "NEPTUNE_MEMORY_AWS_PROVIDER"):
             self.assertIn(k, env)
+        self.assertNotIn("EXAMPLE_BROKER_URL", env)
+        with _SessionEdition():
+            env = self._build_env()
+        self.assertEqual(env["EXAMPLE_BROKER_URL"], "http://127.0.0.1:10810/mcp")
         # AWS_PROFILE stays out: it could point boto3 at a broader profile.
         self.assertNotIn("AWS_PROFILE", env)
 
@@ -316,25 +349,29 @@ class TestBedrockSession(unittest.TestCase):
         self.assertEqual(_sw._check_credential_source(env), "profile")
 
 
-    def test_sandbox_detection_matches_graph(self):
-        """Model client and MCP server must agree on 'in the sandbox'."""
-        from neptune_memory.graph import _in_credential_sandbox
-        cases = ["", "/home/u/.aws/credentials", "/home/u/.sbox-session/s/creds",
-                 "~/.sbox-session/abc/creds", "/tmp/sbox-session/creds",
-                 "/home/u/.sbox-sessionX/creds", "/home/u/notes.sbox-session.bak",
-                 "/home/u/.sbox-session"]
-        expected = {"/home/u/.sbox-session/s/creds": True, "~/.sbox-session/abc/creds": True}
-        for path in cases:
-            env = {"AWS_SHARED_CREDENTIALS_FILE": path}
-            with patch.dict(os.environ, env, clear=True):
-                self.assertEqual(_in_credential_sandbox(), expected.get(path, False), path)
-        for path in cases:
-            env = {"AWS_SHARED_CREDENTIALS_FILE": path,
-                   "NEPTUNE_MEMORY_AWS_PROFILE": "neptune-memory"}
-            with patch.dict(os.environ, env, clear=True):
-                graph_says = _in_credential_sandbox()
-            self.assertEqual(_sw._check_credential_source(env) == "sandbox",
-                             graph_says, path)
+    def test_session_file_detection_matches_graph(self):
+        """Model client and MCP server must agree on 'the session file is in
+        use': a directory component, not a substring or the file name."""
+        from neptune_memory.graph import _credential_session_in_use
+        cases = ["", "/home/u/.aws/credentials", "/home/u/.example-session/s/creds",
+                 "~/.example-session/abc/creds", "/tmp/example-session/creds",
+                 "/home/u/.example-sessionX/creds", "/home/u/notes.example-session.bak",
+                 "/home/u/.example-session"]
+        expected = {"/home/u/.example-session/s/creds": True,
+                    "~/.example-session/abc/creds": True}
+        with _SessionEdition():
+            for path in cases:
+                env = {"AWS_SHARED_CREDENTIALS_FILE": path}
+                with patch.dict(os.environ, env, clear=True):
+                    self.assertEqual(_credential_session_in_use(),
+                                     expected.get(path, False), path)
+            for path in cases:
+                env = {"AWS_SHARED_CREDENTIALS_FILE": path,
+                       "NEPTUNE_MEMORY_AWS_PROFILE": "neptune-memory"}
+                with patch.dict(os.environ, env, clear=True):
+                    graph_says = _credential_session_in_use()
+                self.assertEqual(_sw._check_credential_source(env) == "session-file",
+                                 graph_says, path)
 
 
 
@@ -593,30 +630,30 @@ class TestSourcePinning(unittest.TestCase):
 
     def test_pinning_is_idempotent_for_every_source(self):
         """Re-checking a pinned env yields the same source (CR r5p25/r6p7)."""
-        sbox = "/home/u/.sbox-session/credentials"
+        session_file = "/home/u/.example-session/credentials"
         for env, want in (
                 ({"NEPTUNE_MEMORY_AWS_PROFILE": "p", "AWS_ACCESS_KEY_ID": "AKIAEXAMPLEEXAMPLE00",
                   "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/v2"}, "profile"),
-                ({"AWS_SHARED_CREDENTIALS_FILE": sbox,
-                  "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/v2"}, "sandbox"),
+                ({"AWS_SHARED_CREDENTIALS_FILE": session_file,
+                  "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/v2"}, "session-file"),
                 ({"AWS_ACCESS_KEY_ID": "AKIAEXAMPLEEXAMPLE00", "AWS_SECRET_ACCESS_KEY": "s"},
                  "explicit"),
                 ({"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/v2"}, "container")):
-            src = _sw._check_credential_source(env)
+            src = _sw._check_credential_source(env, SESSION)
             self.assertEqual(src, want)
             _sw._pin_to_source(env, src)
             once = dict(env)
-            self.assertEqual(_sw._check_credential_source(env), want)
+            self.assertEqual(_sw._check_credential_source(env, SESSION), want)
             _sw._pin_to_source(env, want)
             self.assertEqual(env, once, want)
 
-    def test_sandbox_source_drops_container_role(self):
-        """An empty sandbox file must not fall through to the task role
+    def test_session_file_source_drops_container_role(self):
+        """An empty session file must not fall through to the task role
         (CR r6p13/r6p24)."""
-        env = {"AWS_SHARED_CREDENTIALS_FILE": "/home/u/.sbox-session/credentials",
+        env = {"AWS_SHARED_CREDENTIALS_FILE": "/home/u/.example-session/credentials",
                "AWS_CONTAINER_CREDENTIALS_FULL_URI": "http://169.254.170.23/v1/c",
                "AWS_CONTAINER_AUTHORIZATION_TOKEN": "t"}
-        _sw._pin_to_source(env, "sandbox")
+        _sw._pin_to_source(env, "session-file")
         for k in _sw._CONTAINER_VARS:
             self.assertNotIn(k, env)
         self.assertEqual(env["AWS_EC2_METADATA_DISABLED"], "true")

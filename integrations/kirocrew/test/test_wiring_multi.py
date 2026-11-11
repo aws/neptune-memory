@@ -100,27 +100,45 @@ class TestMcpSpec:
     def test_a_relative_command_is_rejected(self, data_dir):
         """The value is exec'd directly; a bare name resolves against whatever
         PATH the spawning process happened to have."""
-        assert wiring.mcp_spec("slack-mcp", "slack-mcp") is None
+        assert wiring.mcp_spec("relay-mcp", "relay-mcp") is None
 
-    @pytest.mark.parametrize("name", ["Slack", "9mcp", "", "a" * 80, "slack mcp"])
+    @pytest.mark.parametrize("name", ["Relay", "9mcp", "", "a" * 80, "relay mcp"])
     def test_a_bad_server_name_is_rejected(self, data_dir, name):
         assert wiring.mcp_spec(name, sys.executable) is None
 
     def test_a_tool_name_with_a_ref_separator_is_rejected(self, data_dir):
         """``@a/b/c`` would name a tool on a server nobody declared."""
-        assert wiring.mcp_spec("slack-mcp", sys.executable, read_tools=["a/b"]) is None
+        assert wiring.mcp_spec("relay-mcp", sys.executable, read_tools=["a/b"]) is None
 
     def test_an_env_value_with_a_newline_is_rejected(self, data_dir):
-        assert wiring.mcp_spec("slack-mcp", sys.executable, env={"A": "x\ny"}) is None
+        assert wiring.mcp_spec("relay-mcp", sys.executable, env={"A": "x\ny"}) is None
 
     def test_a_lowercase_env_name_is_rejected(self, data_dir):
-        assert wiring.mcp_spec("slack-mcp", sys.executable, env={"path": "/x"}) is None
+        assert wiring.mcp_spec("relay-mcp", sys.executable, env={"path": "/x"}) is None
 
     def test_an_empty_env_is_omitted_from_the_entry(self, data_dir):
         """Kept byte-identical to what the prior art wrote, so an install that
         finds an existing entry does not churn it."""
-        spec = _spec("slack-mcp")
+        spec = _spec("relay-mcp")
         assert "env" not in spec["entry"]
+
+
+#: An example credential session, in the shape of
+#: ``EditionContext.credential_session``. Which variables the sandbox broker
+#: needs is the edition's data (``child_env``; T148, T181), so the public
+#: tests name a made-up one and the real one is checked in edition/test.
+EXAMPLE_SESSION = {"path_part": ".example-session",
+                   "child_env": ("EXAMPLE_BROKER_URL",), "refresh_needs": "x"}
+
+
+def _use_session(monkeypatch, session):
+    """Make the app tree's edition context carry ``session``."""
+    import types
+
+    from nmcore import edition as nm_edition
+
+    ctx = types.SimpleNamespace(credential_session=session)
+    monkeypatch.setattr(nm_edition, "tree_context", lambda root=None, edition=None: ctx)
 
 
 class TestSandboxPassthroughEnv:
@@ -130,9 +148,17 @@ class TestSandboxPassthroughEnv:
     supervisor's launch) does not hand these to MCP children, so the server
     could not see its sandbox and died with ProfileNotFound. The validator
     exception that lets them through must stay exactly this narrow.
+
+    The list is the AWS file variables plus the edition's
+    ``credential_session.child_env`` (T181); these cases use an example
+    session whose broker variable is ``EXAMPLE_BROKER_URL``.
     """
 
-    KEYS = ("AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "AIM_CREDS_AGENT_URL")
+    KEYS = ("AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "EXAMPLE_BROKER_URL")
+
+    @pytest.fixture(autouse=True)
+    def _example_session(self, monkeypatch):
+        _use_session(monkeypatch, dict(EXAMPLE_SESSION))
 
     def test_the_shim_spec_forwards_each_sandbox_var_as_its_own_reference(self, data_dir):
         spec = wiring.scope_shim_spec(Path(SHIM), data_dir)
@@ -145,7 +171,7 @@ class TestSandboxPassthroughEnv:
 
     @pytest.mark.parametrize("key", KEYS)
     def test_the_exact_self_reference_is_accepted(self, data_dir, key):
-        spec = wiring.mcp_spec("slack-mcp", sys.executable, env={key: "${" + key + "}"})
+        spec = wiring.mcp_spec("relay-mcp", sys.executable, env={key: "${" + key + "}"})
         assert spec is not None and spec["entry"]["env"][key] == "${" + key + "}"
 
     @pytest.mark.parametrize(
@@ -155,26 +181,78 @@ class TestSandboxPassthroughEnv:
             {"AWS_CONFIG_FILE": "${HOME}"},
             {"AWS_SHARED_CREDENTIALS_FILE": "${AWS_CONFIG_FILE}"},
             # Self-reference with anything around it.
-            {"AIM_CREDS_AGENT_URL": "${AIM_CREDS_AGENT_URL}/x"},
+            {"EXAMPLE_BROKER_URL": "${EXAMPLE_BROKER_URL}/x"},
             {"AWS_CONFIG_FILE": " ${AWS_CONFIG_FILE}"},
             # The env: form kiro-cli does not expand.
             {"AWS_CONFIG_FILE": "${env:AWS_CONFIG_FILE}"},
             # A non-pass-through key using the same shape.
             {"AWS_PROFILE": "${AWS_PROFILE}"},
             {"NEPTUNE_GRAPH_ID": "${NEPTUNE_GRAPH_ID}"},
+            # A broker-shaped variable the edition did not name (T181).
+            {"OTHER_BROKER_URL": "${OTHER_BROKER_URL}"},
         ],
     )
     def test_every_other_expansion_is_still_rejected(self, data_dir, env):
-        assert wiring.mcp_spec("slack-mcp", sys.executable, env=env) is None
+        assert wiring.mcp_spec("relay-mcp", sys.executable, env=env) is None
 
     def test_a_pass_through_key_with_a_plain_value_follows_the_normal_rule(self, data_dir):
         spec = wiring.mcp_spec(
-            "slack-mcp", sys.executable, env={"AWS_CONFIG_FILE": "/home/u/.aws/config"}
+            "relay-mcp", sys.executable, env={"AWS_CONFIG_FILE": "/home/u/.aws/config"}
         )
         assert spec is not None
 
     def test_the_two_modules_share_one_key_list(self):
         assert wiring.SANDBOX_PASSTHROUGH_ENV is nmcore.SANDBOX_PASSTHROUGH_ENV
+
+    def test_the_public_list_names_only_the_aws_files(self):
+        """T181: the broker's own variables are the edition's, never the app's."""
+        assert nmcore.SANDBOX_PASSTHROUGH_ENV == ("AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE")
+
+    def test_the_env_block_is_the_aws_files_plus_the_editions_child_env(self, data_dir):
+        """T181: scope_shim_spec builds its pass-through block from the
+        edition's ``credential_session.child_env`` at install time."""
+        assert nmcore.passthrough_env() == nmcore.SANDBOX_PASSTHROUGH_ENV + ("EXAMPLE_BROKER_URL",)
+        env = wiring.scope_shim_spec(Path(SHIM), data_dir)["entry"]["env"]
+        forwarded = {k for k, v in env.items() if v == "${" + k + "}"}
+        assert forwarded == set(nmcore.SANDBOX_PASSTHROUGH_ENV) | {"EXAMPLE_BROKER_URL"}
+
+    def test_a_tree_with_no_session_passes_no_broker_variable(self, data_dir, monkeypatch):
+        """T181: a public edition (no credential session) forwards only the
+        AWS file variables, and a broker variable's self-reference is refused."""
+        _use_session(monkeypatch, None)
+        assert nmcore.passthrough_env() == nmcore.SANDBOX_PASSTHROUGH_ENV
+        env = wiring.scope_shim_spec(Path(SHIM), data_dir)["entry"]["env"]
+        forwarded = {k for k, v in env.items() if v == "${" + k + "}"}
+        assert forwarded == set(nmcore.SANDBOX_PASSTHROUGH_ENV)
+        assert wiring.mcp_spec(
+            "relay-mcp", sys.executable, env={"EXAMPLE_BROKER_URL": "${EXAMPLE_BROKER_URL}"}) is None
+
+    def test_an_edition_that_cannot_load_forwards_only_the_aws_files(self, data_dir, monkeypatch):
+        """Never fail an install: an edition that cannot load adds nothing
+        (the server's own startup check then refuses to serve)."""
+        from nmcore import edition as nm_edition
+
+        def boom(root=None, edition=None):
+            raise nm_edition.EditionUnavailable("broken companion")
+
+        monkeypatch.setattr(nm_edition, "tree_context", boom)
+        assert nmcore.passthrough_env() == nmcore.SANDBOX_PASSTHROUGH_ENV
+        assert wiring.scope_shim_spec(Path(SHIM), data_dir) is not None
+
+
+class TestThisTreesPassthroughEnv:
+    """The real tree, no stub (T181): the internal tree adds its companion's
+    variables, a public export (no credential session) adds none."""
+
+    def test_this_trees_block_is_its_own_editions_child_env(self, data_dir):
+        from neptune_memory import plugins
+        from nmcore import edition as nm_edition
+
+        child = tuple(plugins.credential_session(nm_edition.tree_context()).get("child_env") or ())
+        assert nmcore.passthrough_env() == nmcore.SANDBOX_PASSTHROUGH_ENV + child
+        env = wiring.scope_shim_spec(Path(SHIM), data_dir)["entry"]["env"]
+        forwarded = {k for k, v in env.items() if v == "${" + k + "}"}
+        assert forwarded == set(nmcore.SANDBOX_PASSTHROUGH_ENV + child)
 
 
 class TestDropUnexpandedSandboxEnv:
@@ -192,12 +270,26 @@ class TestDropUnexpandedSandboxEnv:
         assert environ["OTHER"] == "${KEEP}", "only the pass-through keys are touched"
 
     def test_a_real_sandbox_value_is_kept_and_still_detected(self, monkeypatch):
-        sbox = "/Users/u/.sbox-session/4f2c/creds"
-        monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", sbox)
-        monkeypatch.setenv("AIM_CREDS_AGENT_URL", "http://127.0.0.1:50123")
+        # Which directory is the session file is the edition's data (T148,
+        # wave 7 review L7): an example one here, the real one in edition/test.
+        from nmcore import edition as nm_edition
+        import types
+
+        ctx = types.SimpleNamespace(credential_session=dict(EXAMPLE_SESSION))
+        monkeypatch.setattr(nm_edition, "tree_context", lambda root=None, edition=None: ctx)
+        session = "/Users/u/.example-session/4f2c/creds"
+        monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", session)
+        monkeypatch.setenv("EXAMPLE_BROKER_URL", "http://127.0.0.1:50123")
         assert nmcore.drop_unexpanded_sandbox_env(os.environ) == []
-        assert os.environ["AWS_SHARED_CREDENTIALS_FILE"] == sbox
+        assert os.environ["AWS_SHARED_CREDENTIALS_FILE"] == session
         assert nmcore._in_credential_sandbox()
+
+    def test_an_unexpanded_edition_variable_is_removed_too(self, monkeypatch):
+        """T181: the edition's child_env keys are pass-through keys as well."""
+        _use_session(monkeypatch, dict(EXAMPLE_SESSION))
+        environ = {"EXAMPLE_BROKER_URL": "${EXAMPLE_BROKER_URL}", "OTHER_BROKER_URL": ""}
+        assert nmcore.drop_unexpanded_sandbox_env(environ) == ["EXAMPLE_BROKER_URL"]
+        assert environ == {"OTHER_BROKER_URL": ""}, "a variable the edition did not name is untouched"
 
     def test_absent_vars_are_left_absent(self):
         environ = {"PATH": "/usr/bin"}
@@ -249,26 +341,46 @@ class TestShimExecsWithACleanSandboxEnv:
         assert proc.returncode == 0, proc.stderr
         return json.loads(dump.read_text(encoding="utf-8"))
 
+    @staticmethod
+    def _child_env():
+        """This tree's edition's broker variables (none on a public tree)."""
+        from neptune_memory import plugins
+        from nmcore import edition as nm_edition
+
+        return tuple(plugins.credential_session(nm_edition.tree_context()).get("child_env") or ())
+
     def test_unexpanded_vars_are_dropped_and_the_profile_is_named(self, tmp_path, data_dir):
+        child = self._child_env()
         got = self._run(tmp_path, data_dir, {
             "AWS_SHARED_CREDENTIALS_FILE": "${AWS_SHARED_CREDENTIALS_FILE}",
             "AWS_CONFIG_FILE": "",
-            "AIM_CREDS_AGENT_URL": "${AIM_CREDS_AGENT_URL}",
+            **{k: "${" + k + "}" for k in child},
         })
-        for key in ("AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "AIM_CREDS_AGENT_URL"):
+        for key in ("AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE") + child:
             assert key not in got
         assert got["AWS_PROFILE"] == "neptune-memory"
 
     def test_real_sandbox_vars_pass_through_and_withhold_the_profile(self, tmp_path, data_dir):
-        sbox = {
-            "AWS_SHARED_CREDENTIALS_FILE": "/Users/u/.sbox-session/4f2c/creds",
-            "AWS_CONFIG_FILE": "/Users/u/.sbox-session/4f2c/config",
-            "AIM_CREDS_AGENT_URL": "http://127.0.0.1:50123",
+        """The real shim asks this tree's edition which file is the session
+        file (T148, wave 7 review L7). A tree whose edition has one withholds
+        the profile inside it; a tree whose edition has none (the public
+        build) names the profile for any path, since nothing is vended."""
+        from nmcore import edition as nm_edition
+
+        session = getattr(nm_edition.tree_context(), "credential_session", None) or {}
+        part = session.get("path_part") or ".example-session"
+        sandbox = {
+            "AWS_SHARED_CREDENTIALS_FILE": f"/Users/u/{part}/4f2c/creds",
+            "AWS_CONFIG_FILE": f"/Users/u/{part}/4f2c/config",
+            **{k: "http://127.0.0.1:50123" for k in session.get("child_env") or ()},
         }
-        got = self._run(tmp_path, data_dir, sbox)
-        for key, val in sbox.items():
+        got = self._run(tmp_path, data_dir, sandbox)
+        for key, val in sandbox.items():
             assert got[key] == val
-        assert "AWS_PROFILE" not in got, "the sandbox masks ~/.aws; naming a profile kills the server"
+        if session:
+            assert "AWS_PROFILE" not in got, "the sandbox masks ~/.aws; naming a profile kills the server"
+        else:
+            assert got["AWS_PROFILE"] == "neptune-memory"
 
 
 # ============================================================================
@@ -278,17 +390,17 @@ class TestShimExecsWithACleanSandboxEnv:
 
 class TestMultiServerInstall:
     def test_every_server_lands_in_every_config(self, data_dir, agents):
-        res = wiring.install_agent_mcp_servers([_spec("slack-mcp"), _spec("added-mcp")])
+        res = wiring.install_agent_mcp_servers([_spec("relay-mcp"), _spec("added-mcp")])
         assert res["total"] == 3
         assert sorted(res["added"]) == ["gated", "kirocrew", "no-allowlist"]
         for path in agents.glob("*.json"):
             declared = _read(path)["mcpServers"]
-            assert {"slack-mcp", "added-mcp"} <= set(declared), path.name
+            assert {"relay-mcp", "added-mcp"} <= set(declared), path.name
         # And the agent's own server is still there, byte for byte.
         assert _read(agents / "kirocrew.json")["mcpServers"]["kept-mcp"] == {"command": "x"}
 
     def test_install_is_idempotent(self, data_dir, agents):
-        specs = [_spec("slack-mcp"), _spec("added-mcp")]
+        specs = [_spec("relay-mcp"), _spec("added-mcp")]
         wiring.install_agent_mcp_servers(specs)
         before = {p.name: p.stat().st_mtime_ns for p in agents.glob("*.json")}
         second = wiring.install_agent_mcp_servers(specs)
@@ -296,36 +408,36 @@ class TestMultiServerInstall:
         assert {p.name: p.stat().st_mtime_ns for p in agents.glob("*.json")} == before
 
     def test_a_second_install_keeps_the_first_servers(self, data_dir, agents):
-        """Installing slack must not drop the shim, and the reverse.
+        """Installing relay must not drop the shim, and the reverse.
 
         The per-turn repair knows only about the shim, so the union has to come
         off disk or every catalog server dies at the next agent-manager re-render.
         """
         wiring.install_agent_mcp(Path(SHIM), data_dir)
-        wiring.install_agent_mcp_servers([_spec("slack-mcp")])
+        wiring.install_agent_mcp_servers([_spec("relay-mcp")])
         doc = _read(agents / "kirocrew.json")
         assert "neptune-memory" in doc["mcpServers"]
-        assert "slack-mcp" in doc["mcpServers"]
+        assert "relay-mcp" in doc["mcpServers"]
 
     def test_removal_is_surgical_and_idempotent(self, data_dir, agents):
-        wiring.install_agent_mcp_servers([_spec("slack-mcp"), _spec("added-mcp")])
-        assert wiring.remove_agent_mcp_servers(["slack-mcp"]) == 3
-        assert wiring.remove_agent_mcp_servers(["slack-mcp"]) == 0
+        wiring.install_agent_mcp_servers([_spec("relay-mcp"), _spec("added-mcp")])
+        assert wiring.remove_agent_mcp_servers(["relay-mcp"]) == 3
+        assert wiring.remove_agent_mcp_servers(["relay-mcp"]) == 0
         doc = _read(agents / "kirocrew.json")
-        assert "slack-mcp" not in doc["mcpServers"]
+        assert "relay-mcp" not in doc["mcpServers"]
         assert "added-mcp" in doc["mcpServers"]
         assert doc["mcpServers"]["kept-mcp"] == {"command": "x"}
 
     def test_removal_drops_both_ref_kinds(self, data_dir, agents):
-        wiring.install_agent_mcp_servers([_spec("slack-mcp", read_tools=["search"])])
+        wiring.install_agent_mcp_servers([_spec("relay-mcp", read_tools=["search"])])
         doc = _read(agents / "gated.json")
-        assert "@slack-mcp" in doc["tools"]
-        assert "@slack-mcp/search" in doc["allowedTools"]
-        wiring.remove_agent_mcp_servers(["slack-mcp"])
+        assert "@relay-mcp" in doc["tools"]
+        assert "@relay-mcp/search" in doc["allowedTools"]
+        wiring.remove_agent_mcp_servers(["relay-mcp"])
         doc = _read(agents / "gated.json")
         # No dangling ref naming a server that is gone.
-        assert not any(t.startswith("@slack-mcp") for t in doc["tools"])
-        assert not any(t.startswith("@slack-mcp") for t in doc["allowedTools"])
+        assert not any(t.startswith("@relay-mcp") for t in doc["tools"])
+        assert not any(t.startswith("@relay-mcp") for t in doc["allowedTools"])
 
     def test_removal_preserves_foreign_allowed_tools_grants(self, data_dir, agents):
         """Removal takes back only what the install added to allowedTools (the
@@ -339,38 +451,38 @@ class TestMultiServerInstall:
                 "name": "gated",
                 "tools": ["fs_read"],
                 # bin/setup-style grants, written by another installer.
-                "allowedTools": ["@slack-mcp/TaskGet", "@slack-mcp/TaskUpdate"],
+                "allowedTools": ["@relay-mcp/TaskGet", "@relay-mcp/TaskUpdate"],
                 "mcpServers": {},
             }),
             encoding="utf-8",
         )
-        wiring.install_agent_mcp_servers([_spec("slack-mcp", read_tools=["search"])])
+        wiring.install_agent_mcp_servers([_spec("relay-mcp", read_tools=["search"])])
         doc = _read(agents / "gated.json")
-        assert "@slack-mcp/search" in doc["allowedTools"]
-        wiring.remove_agent_mcp_servers(["slack-mcp"])
+        assert "@relay-mcp/search" in doc["allowedTools"]
+        wiring.remove_agent_mcp_servers(["relay-mcp"])
         doc = _read(agents / "gated.json")
         # The install's own read-tool grant is gone; the foreign grants stay.
-        assert "@slack-mcp/search" not in doc["allowedTools"]
-        assert "@slack-mcp/TaskGet" in doc["allowedTools"]
-        assert "@slack-mcp/TaskUpdate" in doc["allowedTools"]
+        assert "@relay-mcp/search" not in doc["allowedTools"]
+        assert "@relay-mcp/TaskGet" in doc["allowedTools"]
+        assert "@relay-mcp/TaskUpdate" in doc["allowedTools"]
         # tools refs to the gone server are dropped regardless of writer.
-        assert not any(t.startswith("@slack-mcp") for t in doc["tools"])
+        assert not any(t.startswith("@relay-mcp") for t in doc["tools"])
 
     def test_a_similar_prefix_survives_removal(self, data_dir, agents):
         (agents / "gated.json").write_text(
             json.dumps({
                 "name": "gated",
-                "tools": ["@slack-mcp-extra"],
-                "allowedTools": ["@slack-mcp-extra/x"],
+                "tools": ["@relay-mcp-extra"],
+                "allowedTools": ["@relay-mcp-extra/x"],
                 "mcpServers": {},
             }),
             encoding="utf-8",
         )
-        wiring.install_agent_mcp_servers([_spec("slack-mcp")])
-        wiring.remove_agent_mcp_servers(["slack-mcp"])
+        wiring.install_agent_mcp_servers([_spec("relay-mcp")])
+        wiring.remove_agent_mcp_servers(["relay-mcp"])
         doc = _read(agents / "gated.json")
-        assert "@slack-mcp-extra" in doc["tools"]
-        assert "@slack-mcp-extra/x" in doc["allowedTools"]
+        assert "@relay-mcp-extra" in doc["tools"]
+        assert "@relay-mcp-extra/x" in doc["allowedTools"]
 
     def test_a_server_we_never_recorded_is_never_removed(self, data_dir, agents):
         """The conservative half of the ownership rule: with no inventory row we
@@ -378,16 +490,16 @@ class TestMultiServerInstall:
         (agents / "kirocrew.json").write_text(
             json.dumps({
                 "name": "kirocrew",
-                "mcpServers": {"slack-mcp": {"command": "/x/slack-mcp"}},
+                "mcpServers": {"relay-mcp": {"command": "/x/relay-mcp"}},
             }),
             encoding="utf-8",
         )
-        assert wiring.remove_agent_mcp_servers(["slack-mcp"]) == 0
-        assert "slack-mcp" in _read(agents / "kirocrew.json")["mcpServers"]
+        assert wiring.remove_agent_mcp_servers(["relay-mcp"]) == 0
+        assert "relay-mcp" in _read(agents / "kirocrew.json")["mcpServers"]
 
     def test_teardown_reaches_every_recorded_server(self, data_dir, agents):
         wiring.install_agent_mcp(Path(SHIM), data_dir)
-        wiring.install_agent_mcp_servers([_spec("slack-mcp"), _spec("added-mcp")])
+        wiring.install_agent_mcp_servers([_spec("relay-mcp"), _spec("added-mcp")])
         assert wiring.remove_agent_mcp() == 3
         doc = _read(agents / "kirocrew.json")
         assert list(doc["mcpServers"]) == ["kept-mcp"]
@@ -396,13 +508,13 @@ class TestMultiServerInstall:
         """A different program wearing the same name is not ours to repair."""
         foreign = {"command": "/usr/bin/node", "args": ["/opt/theirs/slack.js"]}
         (agents / "kirocrew.json").write_text(
-            json.dumps({"name": "kirocrew", "mcpServers": {"slack-mcp": foreign}}),
+            json.dumps({"name": "kirocrew", "mcpServers": {"relay-mcp": foreign}}),
             encoding="utf-8",
         )
-        res = wiring.install_agent_mcp_servers([_spec("slack-mcp")])
+        res = wiring.install_agent_mcp_servers([_spec("relay-mcp")])
         assert "kirocrew" not in res["added"]
         assert res["skipped"] >= 1
-        assert _read(agents / "kirocrew.json")["mcpServers"]["slack-mcp"] == foreign
+        assert _read(agents / "kirocrew.json")["mcpServers"]["relay-mcp"] == foreign
 
     def test_the_same_program_under_the_same_name_is_repaired(self, data_dir, agents, tmp_path):
         """A catalog server another installer wrote is the same executable, so
@@ -410,23 +522,23 @@ class TestMultiServerInstall:
         (agents / "kirocrew.json").write_text(
             json.dumps({
                 "name": "kirocrew",
-                "mcpServers": {"slack-mcp": {"command": "/old/bin/slack-mcp", "args": []}},
+                "mcpServers": {"relay-mcp": {"command": "/old/bin/relay-mcp", "args": []}},
             }),
             encoding="utf-8",
         )
-        exe = Path(os.path.realpath(tmp_path)) / "newbin" / "slack-mcp"
+        exe = Path(os.path.realpath(tmp_path)) / "newbin" / "relay-mcp"
         exe.parent.mkdir(parents=True)
         exe.write_text("#!/bin/sh\n", encoding="utf-8")
         exe.chmod(0o755)
-        spec = _spec("slack-mcp", command=str(exe), args=[])
+        spec = _spec("relay-mcp", command=str(exe), args=[])
         assert "kirocrew" in wiring.install_agent_mcp_servers([spec])["added"]
-        entry = _read(agents / "kirocrew.json")["mcpServers"]["slack-mcp"]
+        entry = _read(agents / "kirocrew.json")["mcpServers"]["relay-mcp"]
         assert entry == spec["entry"]
 
     def test_per_server_visibility_is_honoured(self, data_dir, agents):
-        res = wiring.install_agent_mcp_servers([_spec("slack-mcp", agents=["gated"])])
+        res = wiring.install_agent_mcp_servers([_spec("relay-mcp", agents=["gated"])])
         assert res["added"] == ["gated"]
-        assert "slack-mcp" not in _read(agents / "kirocrew.json")["mcpServers"]
+        assert "relay-mcp" not in _read(agents / "kirocrew.json")["mcpServers"]
 
     def test_removal_honours_the_same_pin_as_install(self, data_dir, agents):
         """A pinned spec never reached the other configs, so its removal must
@@ -434,12 +546,12 @@ class TestMultiServerInstall:
         the same name, which the basename ownership rule would claim."""
         theirs = {"command": sys.executable, "args": ["/opt/tool/server.js"], "disabled": False}
         doc = _read(agents / "kirocrew.json")
-        doc["mcpServers"]["slack-mcp"] = theirs
+        doc["mcpServers"]["relay-mcp"] = theirs
         (agents / "kirocrew.json").write_text(json.dumps(doc), encoding="utf-8")
-        wiring.install_agent_mcp_servers([_spec("slack-mcp", agents=["gated"])])
-        assert wiring.remove_agent_mcp_servers(["slack-mcp"]) == 1
-        assert "slack-mcp" not in _read(agents / "gated.json")["mcpServers"]
-        assert _read(agents / "kirocrew.json")["mcpServers"]["slack-mcp"] == theirs
+        wiring.install_agent_mcp_servers([_spec("relay-mcp", agents=["gated"])])
+        assert wiring.remove_agent_mcp_servers(["relay-mcp"]) == 1
+        assert "relay-mcp" not in _read(agents / "gated.json")["mcpServers"]
+        assert _read(agents / "kirocrew.json")["mcpServers"]["relay-mcp"] == theirs
 
     def test_unchecking_an_adopted_server_leaves_its_origin_agent_alone(
         self, data_dir, agents
@@ -470,12 +582,12 @@ class TestMultiServerInstall:
 
     def test_no_agents_dir_is_not_an_error(self, data_dir, tmp_path, monkeypatch):
         monkeypatch.setenv("HOME", str(Path(os.path.realpath(tmp_path)) / "empty"))
-        assert wiring.install_agent_mcp_servers([_spec("slack-mcp")]) == {
+        assert wiring.install_agent_mcp_servers([_spec("relay-mcp")]) == {
             "added": [],
             "skipped": 0,
             "total": 0,
         }
-        assert wiring.remove_agent_mcp_servers(["slack-mcp"]) == 0
+        assert wiring.remove_agent_mcp_servers(["relay-mcp"]) == 0
 
 
 # ============================================================================
@@ -485,37 +597,37 @@ class TestMultiServerInstall:
 
 class TestAllowlists:
     def test_reads_are_auto_approved_and_writes_are_not(self, data_dir, agents):
-        spec = _spec("slack-mcp", read_tools=["search", "lookup_user"])
+        spec = _spec("relay-mcp", read_tools=["search", "lookup_user"])
         wiring.install_agent_mcp_servers([spec])
         doc = _read(agents / "gated.json")
-        assert "@slack-mcp/search" in doc["allowedTools"]
-        assert "@slack-mcp/lookup_user" in doc["allowedTools"]
+        assert "@relay-mcp/search" in doc["allowedTools"]
+        assert "@relay-mcp/lookup_user" in doc["allowedTools"]
         # The write is invocable — the server-level ref is in ``tools`` — but it
         # prompts, because it is not in allowedTools.
-        assert "@slack-mcp" in doc["tools"]
-        assert "@slack-mcp/post_message" not in doc["allowedTools"]
+        assert "@relay-mcp" in doc["tools"]
+        assert "@relay-mcp/post_message" not in doc["allowedTools"]
 
     def test_the_server_level_ref_never_reaches_allowed_tools(self, data_dir, agents):
-        """``@slack-mcp`` in allowedTools auto-approves its writes too."""
-        wiring.install_agent_mcp_servers([_spec("slack-mcp", read_tools=["search"])])
-        assert "@slack-mcp" not in _read(agents / "gated.json")["allowedTools"]
+        """``@relay-mcp`` in allowedTools auto-approves its writes too."""
+        wiring.install_agent_mcp_servers([_spec("relay-mcp", read_tools=["search"])])
+        assert "@relay-mcp" not in _read(agents / "gated.json")["allowedTools"]
 
     def test_an_absent_tools_key_is_never_created(self, data_dir, agents):
         """An absent ``tools`` means "no allowlist" and every tool is available.
         Creating it to hold one entry would restrict the agent to this server."""
-        wiring.install_agent_mcp_servers([_spec("slack-mcp", read_tools=["search"])])
+        wiring.install_agent_mcp_servers([_spec("relay-mcp", read_tools=["search"])])
         doc = _read(agents / "no-allowlist.json")
-        assert "slack-mcp" in doc["mcpServers"]
+        assert "relay-mcp" in doc["mcpServers"]
         assert "tools" not in doc
         assert "allowedTools" not in doc
 
     def test_refs_are_not_duplicated(self, data_dir, agents):
-        specs = [_spec("slack-mcp", read_tools=["search"])]
+        specs = [_spec("relay-mcp", read_tools=["search"])]
         wiring.install_agent_mcp_servers(specs)
         wiring.install_agent_mcp_servers(specs)
         doc = _read(agents / "gated.json")
-        assert doc["tools"].count("@slack-mcp") == 1
-        assert doc["allowedTools"].count("@slack-mcp/search") == 1
+        assert doc["tools"].count("@relay-mcp") == 1
+        assert doc["allowedTools"].count("@relay-mcp/search") == 1
 
     def test_an_aliased_allowlist_does_not_leak_the_server_ref(self, data_dir):
         """A hand-built doc can point both fields at ONE list; appending through
@@ -528,13 +640,13 @@ class TestAllowlists:
         shared = ["fs_read", "@kept-mcp"]
         doc = {"name": "gated", "tools": shared, "allowedTools": shared, "mcpServers": {}}
         changed, refused = wiring._reconcile_agent_doc(
-            doc, [_spec("slack-mcp", read_tools=["search"])]
+            doc, [_spec("relay-mcp", read_tools=["search"])]
         )
         assert changed and not refused
-        assert "@slack-mcp" in doc["tools"]
-        assert "@slack-mcp" not in doc["allowedTools"]
-        assert "@slack-mcp/search" in doc["allowedTools"]
-        assert "@slack-mcp/search" not in doc["tools"]
+        assert "@relay-mcp" in doc["tools"]
+        assert "@relay-mcp" not in doc["allowedTools"]
+        assert "@relay-mcp/search" in doc["allowedTools"]
+        assert "@relay-mcp/search" not in doc["tools"]
 
 
 # ============================================================================
@@ -592,27 +704,27 @@ class TestUnresolvableEntriesAreRefused:
 
     def test_a_missing_interpreter_is_refused(self, data_dir, agents):
         res = wiring.install_agent_mcp_servers([
-            wiring.mcp_spec("slack-mcp", "/nonexistent/bin/slack-mcp")
+            wiring.mcp_spec("relay-mcp", "/nonexistent/bin/relay-mcp")
         ])
         assert res["added"] == []
         assert res["skipped"] == res["total"] == 3
 
     def test_a_non_executable_command_is_refused(self, data_dir, agents, tmp_path):
-        f = Path(os.path.realpath(tmp_path)) / "slack-mcp"
+        f = Path(os.path.realpath(tmp_path)) / "relay-mcp"
         f.write_text("data", encoding="utf-8")
         f.chmod(0o644)
-        assert wiring.install_agent_mcp_servers([wiring.mcp_spec("slack-mcp", str(f))])[
+        assert wiring.install_agent_mcp_servers([wiring.mcp_spec("relay-mcp", str(f))])[
             "added"
         ] == []
 
     def test_one_refused_server_does_not_block_the_others(self, data_dir, agents):
         res = wiring.install_agent_mcp_servers([
-            _spec("slack-mcp"),
+            _spec("relay-mcp"),
             wiring.mcp_spec("added-mcp", "/nonexistent/bin/added-mcp-server"),
         ])
         assert sorted(res["added"]) == ["gated", "kirocrew", "no-allowlist"]
         doc = _read(agents / "kirocrew.json")
-        assert "slack-mcp" in doc["mcpServers"]
+        assert "relay-mcp" in doc["mcpServers"]
         assert "added-mcp" not in doc["mcpServers"]
 
     def test_the_all_refused_path_still_writes_the_stamp(self, data_dir, agents):
@@ -733,7 +845,7 @@ class TestRepairHealsAPoisonedEntry:
     def test_repair_keeps_a_catalog_server_the_hook_knows_nothing_about(self, data_dir, agents):
         """The hook passes only the shim. Everything else has to come off disk."""
         wiring.install_agent_mcp_servers(
-            [_spec("slack-mcp"), wiring.scope_shim_spec(Path(SHIM), data_dir)]
+            [_spec("relay-mcp"), wiring.scope_shim_spec(Path(SHIM), data_dir)]
         )
         (agents / "kirocrew.json").write_text(
             json.dumps({"name": "kirocrew", "mcpServers": {"kept-mcp": {"command": "x"}}}),
@@ -741,14 +853,14 @@ class TestRepairHealsAPoisonedEntry:
         )
         assert wiring.repair_agent_mcp(Path(SHIM), data_dir)["added"] == 1
         doc = _read(agents / "kirocrew.json")
-        assert sorted(doc["mcpServers"]) == ["kept-mcp", "neptune-memory", "slack-mcp"]
+        assert sorted(doc["mcpServers"]) == ["kept-mcp", "neptune-memory", "relay-mcp"]
 
     def test_repair_retries_once_a_refusal_clears(self, data_dir, agents):
         """Neither the directory nor the desired entry changes when a missing
         data dir comes back, so the refusal has to be remembered."""
         gone = Path(os.path.realpath(data_dir)).parent / "later" / "data"
         wiring.install_agent_mcp_servers([
-            _spec("slack-mcp"),
+            _spec("relay-mcp"),
             wiring.scope_shim_spec(Path(SHIM), gone),
         ])
         assert "neptune-memory" not in _read(agents / "kirocrew.json")["mcpServers"]
@@ -765,30 +877,30 @@ class TestRepairHealsAPoisonedEntry:
 
 class TestCrewRegistry:
     def test_several_servers_are_registered_together(self, data_dir, agents):
-        assert wiring.install_mcp_servers([_spec("slack-mcp"), _spec("added-mcp")])
+        assert wiring.install_mcp_servers([_spec("relay-mcp"), _spec("added-mcp")])
         doc = _read(Path(os.environ["KIROCREW_HOME"]) / "mcp.json")
-        assert sorted(doc["mcpServers"]) == ["added-mcp", "slack-mcp"]
+        assert sorted(doc["mcpServers"]) == ["added-mcp", "relay-mcp"]
 
     def test_a_foreign_entry_is_not_overwritten(self, data_dir, agents):
         crew = Path(os.environ["KIROCREW_HOME"])
         crew.mkdir(parents=True, exist_ok=True)
         foreign = {"command": "/usr/bin/node", "args": ["/opt/theirs/slack.js"]}
         (crew / "mcp.json").write_text(
-            json.dumps({"mcpServers": {"slack-mcp": foreign}}), encoding="utf-8"
+            json.dumps({"mcpServers": {"relay-mcp": foreign}}), encoding="utf-8"
         )
-        wiring.install_mcp_servers([_spec("slack-mcp")])
-        assert _read(crew / "mcp.json")["mcpServers"]["slack-mcp"] == foreign
+        wiring.install_mcp_servers([_spec("relay-mcp")])
+        assert _read(crew / "mcp.json")["mcpServers"]["relay-mcp"] == foreign
 
     def test_removal_is_surgical(self, data_dir, agents):
-        wiring.install_mcp_servers([_spec("slack-mcp"), _spec("added-mcp")])
-        assert wiring.remove_mcp_servers(["slack-mcp"]) == 1
-        assert wiring.remove_mcp_servers(["slack-mcp"]) == 0
+        wiring.install_mcp_servers([_spec("relay-mcp"), _spec("added-mcp")])
+        assert wiring.remove_mcp_servers(["relay-mcp"]) == 1
+        assert wiring.remove_mcp_servers(["relay-mcp"]) == 0
         doc = _read(Path(os.environ["KIROCREW_HOME"]) / "mcp.json")
         assert list(doc["mcpServers"]) == ["added-mcp"]
 
     def test_a_command_that_does_not_resolve_is_not_registered(self, data_dir, agents):
         assert not wiring.install_mcp_servers([
-            wiring.mcp_spec("slack-mcp", "/nonexistent/bin/slack-mcp")
+            wiring.mcp_spec("relay-mcp", "/nonexistent/bin/relay-mcp")
         ])
         assert not (Path(os.environ["KIROCREW_HOME"]) / "mcp.json").exists()
 
@@ -944,7 +1056,7 @@ class TestResolve:
         exe = _install(bindir, "example-docs-mcp-server")
         assert mcp_catalog.resolve("example-docs-mcp") == str(exe)
 
-    @pytest.mark.parametrize("key", ["", "Slack", "../../bin/sh", "unknown-mcp", None])
+    @pytest.mark.parametrize("key", ["", "Relay", "../../bin/sh", "unknown-mcp", None])
     def test_a_key_outside_the_closed_set_resolves_to_nothing(self, data_dir, bindir, key):
         assert mcp_catalog.resolve(key) == ""
 

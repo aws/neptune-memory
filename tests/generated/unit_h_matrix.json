@@ -233,7 +233,7 @@
       },
       {
         "path": "test/test_credential_seam.py",
-        "min_executed": 9
+        "min_executed": 14
       },
       {
         "path": "test/test_cron_guard.py",
@@ -257,7 +257,7 @@
       },
       {
         "path": "test/test_edition_contract.py",
-        "min_executed": 44
+        "min_executed": 47
       },
       {
         "path": "test/test_edition_runtime.py",
@@ -741,7 +741,7 @@
     "test/edition_contract": [
       {
         "path": "test/edition_contract/test_contract_suite.py",
-        "min_executed": 27
+        "min_executed": 33
       }
     ]
   }

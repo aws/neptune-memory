@@ -639,41 +639,48 @@ def _attach_echo(data: dict, suppress: bool = False):
 import logging as _logging
 _log = _logging.getLogger(__name__)
 
-def _in_credential_sandbox() -> bool:
-    """Detect an agent credential sandbox.
+#: Set once _credential_session_in_use has logged a broken edition: it runs
+#: for every boto3 session the process builds (_get_profile).
+_session_check_error_logged = False
 
-    The sandbox hides ~/.aws and points AWS_SHARED_CREDENTIALS_FILE at a
-    per-session file under ~/.sbox-session/<uuid>/ that a broker outside the
-    process fills. The edition's credential provider (refresh_credentials,
-    credential_hint) decides what can be done about it; the public build only
-    uses the detection to read the session file's default profile and to
-    serve instead of exiting when that file is still empty at startup.
+
+def _credential_session_in_use() -> bool:
+    """Whether AWS_SHARED_CREDENTIALS_FILE is the edition's credential
+    session file (plugins.EditionContext.credential_session): a per-session
+    file a process outside this one fills after start. The public build has
+    none. While it is in use the core takes its default profile, serves when
+    the startup check fails, and asks the edition for credentials when the
+    file is empty and before a retry.
+
+    False when the edition cannot be loaded: the callers run in credential
+    paths, and the startup check (plugins.startup_check) is what refuses to
+    serve. The error is logged once per process.
     """
-    return _is_sandbox_creds_path(os.environ.get("AWS_SHARED_CREDENTIALS_FILE", ""))
-
-
-def _is_sandbox_creds_path(path: str) -> bool:
-    """A `.sbox-session` directory component — not a substring, which also
-    matched `.sbox-sessionX/` or `notes.sbox-session.bak`. Inlined in
-    bin/strands-worker (test_sandbox_detection_matches_graph keeps them equal).
-    """
-    from pathlib import PurePosixPath
-    return bool(path) and ".sbox-session" in PurePosixPath(os.path.expanduser(path)).parts[:-1]
+    global _session_check_error_logged
+    try:
+        from neptune_memory import plugins
+        return plugins.session_file_in_use(
+            os.environ, plugins.credential_session(_edition()))
+    except Exception as exc:  # noqa: BLE001 - credential paths must not raise
+        if not _session_check_error_logged:
+            _session_check_error_logged = True
+            _log.error("Credential session check unavailable: %s: %s",
+                       type(exc).__name__, exc)
+        return False
 
 
 # Task description passed to the edition's refresh_credentials. Names the
 # actions NeptuneMemory needs, so a provider that asks a broker for scoped
 # credentials can scope them honestly.
-_VEND_TASK = ("NeptuneMemory graph access: neptune-graph read and write, "
-              "bedrock:InvokeModel for embeddings, and s3 for content tiering")
+_CREDENTIAL_TASK = ("NeptuneMemory graph access: neptune-graph read and write, "
+                    "bedrock:InvokeModel for embeddings, and s3 for content tiering")
 
 
-def _sandbox_creds_present() -> bool:
-    """True if the sandbox session credentials file already holds credentials.
+def _session_credentials_present() -> bool:
+    """True if the shared credentials file already holds credentials.
 
-    Lets warm-vend skip a refresh when the agent (or a prior refresh) already
-    populated the session file. That file lives under ~/.sbox-session/
-    — outside ~/.aws — so it stays readable inside the sandbox.
+    Lets a warm refresh be skipped when the agent (or a prior refresh)
+    already filled the session file.
     """
     path = os.environ.get("AWS_SHARED_CREDENTIALS_FILE", "")
     if not path:
@@ -697,13 +704,14 @@ def _edition():
     return plugins.edition_context()
 
 
-def _vend_sandbox_credentials(task_description: str = _VEND_TASK) -> bool:
+def _refresh_edition_credentials(task_description: str = _CREDENTIAL_TASK) -> bool:
     """Ask the edition's credential provider for fresh credentials.
 
     Best-effort and never raises (``refresh_credentials`` contract). The
     public build returns False without any call: boto3's default chain
-    resolves credentials on its own. Callers invoke it inside a credential
-    sandbox only; on False they fall back to the credential hint.
+    resolves credentials on its own. Callers invoke it while the edition's
+    credential session file is in use only; on False they fall back to the
+    credential hint.
 
     A broken edition (EditionLoadError: the internal edition without its
     companion) or a companion that raises returns False and logs: the
@@ -721,12 +729,12 @@ def _vend_sandbox_credentials(task_description: str = _VEND_TASK) -> bool:
 def _get_profile() -> Optional[str]:
     """Return AWS profile name for boto3 Sessions. All Session creation MUST use this."""
     profile = os.environ.get("NEPTUNE_MEMORY_AWS_PROFILE") or None
-    if profile and _in_credential_sandbox():
-        # The sandbox creds broker writes vended credentials to [default] in
-        # the session credentials file; a pinned profile name would miss them.
+    if profile and _credential_session_in_use():
+        # The session file's credentials are written to its [default]
+        # profile; a pinned profile name would miss them.
         _log.info(
-            "Credential sandbox detected — ignoring NEPTUNE_MEMORY_AWS_PROFILE"
-            "='%s' (sandbox vends credentials to the default profile).", profile)
+            "Credential session file in use — ignoring NEPTUNE_MEMORY_AWS_PROFILE"
+            "='%s' (its credentials are in the default profile).", profile)
         return None
     if profile and os.environ.get("AWS_ACCESS_KEY_ID"):
         _log.warning(
@@ -738,8 +746,8 @@ def _is_credential_error(e: Exception) -> bool:
     """True for errors fixed by refreshing credentials (retry after invalidate).
 
     Covers expired/denied tokens and complete credential absence — the latter
-    is the normal first-call state inside the credential sandbox, where the
-    session credentials file stays empty until credentials are vended into
+    is the normal first-call state while an edition's credential session
+    file is in use, which stays empty until credentials are written into
     it. NoCredentialsError is not a botocore ClientError, so callers must
     catch broad Exception for this classifier to see it.
     """
@@ -818,10 +826,10 @@ class ConflictRetryExhausted(GraphError):
 def _validate_credentials():
     """Startup validation: verify credentials work. Hard failure if expired.
 
-    Inside the credential sandbox this never hard-fails: empty credentials at
-    server spawn are the NORMAL state there (they are vended into the session
-    file mid-session), so exiting would make the tools permanently
-    unavailable. We log the credential hint and serve; per-call errors carry
+    While the edition's credential session file is in use this never
+    hard-fails: empty credentials at server spawn are the NORMAL state there
+    (they are written into the session file mid-session), so exiting would
+    make the tools permanently unavailable. We log the credential hint and serve; per-call errors carry
     the same hint.
     """
     import boto3
@@ -890,7 +898,7 @@ def _validate_credentials():
             raise RuntimeError(
                 f"Network error during credential check: {_sanitize_error(err_str)}\n"
                 f"Verify network connectivity and endpoint configuration.") from e
-        if _in_credential_sandbox():
+        if _credential_session_in_use():
             _log.warning(
                 "Credential check failed at startup (%s) — serving anyway: "
                 "%s", type(e).__name__, _credential_hint())
@@ -938,17 +946,18 @@ def _invalidate_clients():
     _client = _s3 = _s3v_client = _bedrock = None
 
 def _refresh_credentials_for_retry():
-    """Drop cached clients and, inside the sandbox, self-vend before a retry.
+    """Drop cached clients and, while the edition's credential session file
+    is in use, ask the edition for credentials before a retry.
 
     The operation-level credential-retry paths call this instead of a bare
-    _invalidate_clients() so an expired sandbox credential is re-vended in
-    process — the mid-session analogue of warm-vend, so a ~1h token expiry
-    never surfaces to the agent. Outside the sandbox it is exactly
-    _invalidate_clients(); in the public build the refresh is a no-op.
+    _invalidate_clients() so an expired session credential is refreshed in
+    process — the mid-session analogue of the warm refresh, so a ~1h token
+    expiry never surfaces to the agent. Otherwise it is exactly
+    _invalidate_clients(); in the public build there is no session file.
     """
     _invalidate_clients()
-    if _in_credential_sandbox():
-        _vend_sandbox_credentials()
+    if _credential_session_in_use():
+        _refresh_edition_credentials()
 
 # ── Endpoint discovery cache (cross-process) ─────────────────────────
 # A process that runs one query and exits pays the whole warm-up. Measured
@@ -1163,13 +1172,14 @@ def _get_client(_vend_retry: bool = True):
     if _client is None:
         import boto3
         from botocore.config import Config
-        # Warm the sandbox credentials before the first AWS call so the graph
-        # client resolves on its own instead of failing and waiting for the
-        # agent to vend. No-op outside the sandbox or when creds are already
-        # present; best-effort (a failed vend falls through to the on-miss
-        # retry below and then the hint).
-        if _vend_retry and _in_credential_sandbox() and not _sandbox_creds_present():
-            _vend_sandbox_credentials()
+        # Warm the session credentials before the first AWS call so the
+        # graph client resolves on its own instead of failing and waiting
+        # for the agent. No-op without a credential session file or when its
+        # credentials are already present; best-effort (a failed refresh
+        # falls through to the on-miss retry below and then the hint).
+        if (_vend_retry and _credential_session_in_use()
+                and not _session_credentials_present()):
+            _refresh_edition_credentials()
         ckw = {}
         ep = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL")
         if ep:
@@ -1211,15 +1221,16 @@ def _get_client(_vend_retry: bool = True):
                     _client = None
                     _cached_endpoint_drop()
                     if _is_credential_error(e):
-                        # Present-but-rejected creds (e.g. expired): warm-vend
-                        # was skipped because the file was non-empty. Refresh
-                        # once and retry before handing the agent a hint. The
-                        # _vend_retry=False guard bounds this to a single retry.
-                        if (_vend_retry and _in_credential_sandbox()
-                                and _vend_sandbox_credentials()):
+                        # Present-but-rejected creds (e.g. expired): the warm
+                        # refresh was skipped because the file was non-empty.
+                        # Refresh once and retry before handing the agent a
+                        # hint. The _vend_retry=False guard bounds this to a
+                        # single retry.
+                        if (_vend_retry and _credential_session_in_use()
+                                and _refresh_edition_credentials()):
                             return _get_client(_vend_retry=False)
-                        # After credentials are vended into the session file,
-                        # the next call must re-read it.
+                        # After credentials are written into the session
+                        # file, the next call must re-read it.
                         raise RuntimeError(
                             f"Credential error while resolving graph endpoint: "
                             f"{_sanitize_error(str(e))}\nRun:\n  {_credential_hint()}") from e

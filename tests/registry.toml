@@ -479,7 +479,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 243
+min_executed = 248
 floor_reason = "7 internal profile-discovery cases moved to the internal edition (E3)"
 baseline = "static"
 
@@ -523,7 +523,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 5
+min_executed = 10
 baseline = "new"
 
 [[file]]
@@ -720,7 +720,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 116
+min_executed = 123
 baseline = "static"
 
 [[file]]
@@ -987,7 +987,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 27
+min_executed = 33
 baseline = "new"
 
 [[file]]
@@ -1739,6 +1739,10 @@ embedding_source = "bedrock-titan-v2"
 min_executed = 16
 baseline = "fargate"
 
+# Host requirements (T162): two cases (isolation after _invalidate_clients,
+# _invalidate_clients preserves _graph_id) query the local engine on
+# localhost:9876 with AWS credentials the SDK can find (needs_neptune); they
+# fail on a host with neither. The other cases need no engine.
 [[file]]
 path = "test/test_credential_isolation.py"
 lane = "H?"
@@ -1762,7 +1766,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 9
+min_executed = 14
 baseline = "new"
 
 [[file]]
@@ -1872,7 +1876,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 44
+min_executed = 47
 baseline = "new"
 
 [[file]]

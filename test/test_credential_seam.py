@@ -30,7 +30,10 @@ sys.path.insert(0, str(ROOT))
 from neptune_memory import edition, plugins  # noqa: E402
 from neptune_memory import graph as g  # noqa: E402
 
-SBOX = "/home/user/.sbox-session/abc-123/creds"
+#: A per-session credentials file, in a neutral shape: which directory marks a
+#: sandbox session is the edition's data (EditionContext.credential_session).
+#: The internal tests put their edition's real session path here (T266).
+SBOX = "/home/user/.agent-session/abc-123/creds"
 #: Variables a credential sandbox sets that the core reads. The internal
 #: tests add the broker's own variables to this dict before reusing the
 #: helpers below.
@@ -114,15 +117,16 @@ def _public_outputs(monkeypatch, tmp_path, caplog):
             g._validate_credentials()
     out["startup error"] = str(exc.value)
 
-    # Inside a sandbox: the startup check logs and serves.
+    # With a sandbox's variables set: the public build has no credential
+    # session file (T148), so the profile stays pinned and the startup check
+    # fails as it does anywhere else.
     for name, value in SANDBOX_ENV.items():
         monkeypatch.setenv(name, value)
-    out["hint, sandbox"] = g._credential_hint()
-    caplog.clear()
-    with caplog.at_level(logging.WARNING):
-        with mock.patch.dict(sys.modules, {"boto3": boto3}):
+    out["hint, sandbox variables"] = g._credential_hint()
+    with mock.patch.dict(sys.modules, {"boto3": boto3}):
+        with pytest.raises(RuntimeError) as exc:
             g._validate_credentials()
-    out["sandbox startup log"] = caplog.text
+    out["startup error, sandbox variables"] = str(exc.value)
 
     # A credential error while resolving the endpoint: the RuntimeError text.
     def cred_error(**kw):
@@ -137,6 +141,76 @@ def _public_outputs(monkeypatch, tmp_path, caplog):
     return out
 
 
+#: Public files that run the credential paths (T148). How an edition's
+#: credentials arrive belongs to the edition: these name no session broker.
+CREDENTIAL_PATH_FILES = ("neptune_memory/graph.py", "bin/strands-worker")
+
+
+@pytest.mark.parametrize("rel", CREDENTIAL_PATH_FILES)
+def test_public_credential_paths_name_no_session_broker(rel):
+    """T148: the session-file detection, its directory name and the broker
+    that fills it come from the edition (EditionContext.credential_session),
+    so the public graph client and strands worker spell none of it. The
+    internal half scans the same files for the internal tool names."""
+    text = (ROOT / rel).read_text()
+    for word in ("sandbox", "sbox"):
+        hits = [f"{i}: {line.strip()}" for i, line in enumerate(text.splitlines(), 1)
+                if word in line.lower()]
+        assert not hits, f"{rel} names {word!r}:\n" + "\n".join(hits[:20])
+
+
+#: The KiroCrew integration (wave 7 review L7). It runs inside the agent
+#: sandbox and names it, so "sandbox" itself is fine there, but which file is
+#: the sandbox's session file is the edition's data, as in graph.py: no public
+#: file of the integration spells the session-file directory. Its skills are
+#: internal (edition/PATHS) and absent from the export.
+KIROCREW_ROOT = ROOT / "integrations" / "kirocrew"
+KIROCREW_SKIPPED_DIRS = frozenset({"skills", "node_modules", "__pycache__"})
+
+
+def _kirocrew_public_files():
+    for dirpath, dirnames, filenames in os.walk(KIROCREW_ROOT):
+        if Path(dirpath) == KIROCREW_ROOT:
+            dirnames[:] = [d for d in dirnames if d not in KIROCREW_SKIPPED_DIRS]
+        else:
+            dirnames[:] = [d for d in dirnames if d not in ("node_modules", "__pycache__")]
+        for name in filenames:
+            yield Path(dirpath) / name
+
+
+def test_kirocrew_integration_names_no_session_file():
+    """T148 extended to integrations/kirocrew (wave 7 review L7): the app's
+    sandbox probe asks the tree's edition (nmcore.edition), so neither its
+    code nor its tests spell the session-file directory."""
+    files = list(_kirocrew_public_files())
+    assert any(p.name == "__init__.py" and p.parent.name == "nmcore" for p in files)
+    hits = []
+    for path in files:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        hits += [f"{path.relative_to(ROOT)}:{i}: {line.strip()[:120]}"
+                 for i, line in enumerate(text.splitlines(), 1)
+                 if "sbox" in line.lower()]
+    assert not hits, "\n".join(hits[:20])
+
+
+def test_public_build_has_no_credential_session(public_context, monkeypatch):
+    """The public edition has no credential session file: a path that looks
+    like one changes nothing (the configured profile is used, nothing is
+    refreshed)."""
+    ctx = plugins.edition_context()
+    assert ctx.credential_session is None
+    assert plugins.credential_session(ctx) == {}
+    for name, value in SANDBOX_ENV.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("NEPTUNE_MEMORY_AWS_PROFILE", "nm-profile")
+    assert g._credential_session_in_use() is False
+    assert g._get_profile() == "nm-profile"
+    assert g._refresh_edition_credentials() is False
+
+
 def test_public_build_uses_boto3_default_chain_only(public_context,
                                                     no_network, monkeypatch):
     ctx = plugins.edition_context()
@@ -144,12 +218,13 @@ def test_public_build_uses_boto3_default_chain_only(public_context,
     assert ctx.credential_source() == "boto3-default-chain"
 
     # Even with the variables a sandbox sets, nothing is
-    # vended: the public provider never obtains credentials itself.
+    # vended: the public provider never obtains credentials itself, and it
+    # has no credential session file (T148).
     for name, value in SANDBOX_ENV.items():
         monkeypatch.setenv(name, value)
-    assert g._in_credential_sandbox()
-    assert g._vend_sandbox_credentials() is False
-    assert g._vend_sandbox_credentials("graph access") is False
+    assert g._credential_session_in_use() is False
+    assert g._refresh_edition_credentials() is False
+    assert g._refresh_edition_credentials("graph access") is False
     with mock.patch.object(g, "_invalidate_clients") as inval:
         g._refresh_credentials_for_retry()
     inval.assert_called_once_with()
@@ -173,17 +248,18 @@ def test_public_build_credential_output_is_the_boto3_chain_check(
     outputs = _public_outputs(monkeypatch, tmp_path, caplog)
     for case, text in outputs.items():
         assert text, case
-    # Every hint is the boto3 chain's own check, on the profile in use (the
-    # sandbox ignores a pinned profile). The internal tests scan these same
-    # outputs for internal tool names.
+    # Every hint is the boto3 chain's own check, on the profile in use. The
+    # internal tests scan these same outputs for internal tool names.
     assert outputs["hint, no profile"] == "aws sts get-caller-identity"
     assert outputs["hint, static profile"] == \
         "aws sts get-caller-identity --profile neptune-memory"
     assert outputs["hint, credential_process profile"] == \
         "aws sts get-caller-identity --profile neptune-memory"
-    assert outputs["hint, sandbox"] == "aws sts get-caller-identity"
+    assert outputs["hint, sandbox variables"] == \
+        "aws sts get-caller-identity --profile neptune-memory"
     assert "aws sts get-caller-identity" in outputs["startup error"]
-    assert "serving anyway" in outputs["sandbox startup log"]
+    assert "aws sts get-caller-identity --profile neptune-memory" in \
+        outputs["startup error, sandbox variables"]
     assert no_network == []
 
 
@@ -223,6 +299,22 @@ def test_amazon_edition_without_companion_refuses_to_start(
     assert isinstance(exc.value, RuntimeError)
 
 
+def test_session_check_with_a_broken_edition_is_false_and_logs_once(
+        amazon_without_companion, monkeypatch, caplog):
+    """_get_profile runs the credential session check on every session it
+    builds (T148). A broken edition makes it False (the profile is used, the
+    startup check refuses to serve), and the error is logged once, not on
+    every call."""
+    monkeypatch.setattr(g, "_session_check_error_logged", False, raising=False)
+    monkeypatch.setenv("NEPTUNE_MEMORY_AWS_PROFILE", "nm-profile")
+    with caplog.at_level(logging.ERROR):
+        for _ in range(3):
+            assert g._credential_session_in_use() is False
+            assert g._get_profile() == "nm-profile"
+    errors = [r for r in caplog.records if "session check" in r.getMessage()]
+    assert len(errors) == 1, [r.getMessage() for r in errors]
+
+
 def test_credential_error_paths_never_raise_edition_load_error(
         amazon_without_companion, monkeypatch, caplog):
     """M1: the credential hint and self-vend run inside error handlers; a
@@ -236,8 +328,8 @@ def test_credential_error_paths_never_raise_edition_load_error(
 
     for name, value in SANDBOX_ENV.items():
         monkeypatch.setenv(name, value)
-    assert g._vend_sandbox_credentials() is False
-    assert g._vend_sandbox_credentials("graph access") is False
+    assert g._refresh_edition_credentials() is False
+    assert g._refresh_edition_credentials("graph access") is False
     with mock.patch.object(g, "_invalidate_clients") as inval:
         g._refresh_credentials_for_retry()  # does not raise
     inval.assert_called_once_with()
@@ -356,3 +448,11 @@ def test_tree_without_an_overlay_deploys_its_own_edition_only(
     assert sorted(p.name for p in deploy.iterdir()) == sorted(
         [".edition", ".setup.lock", "bin", "hooks", "neptune_memory", "pyproject.toml",
          "resources"])
+    # No overlay, no edition host setup (T151), whatever edition is named:
+    # nothing is written under HOME.
+    home = tmp_path / "home-of-the-export"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for edition in ("oss", "amazon"):
+        assert setup._edition_host_setup(str(src), edition) == []
+    assert list(home.iterdir()) == []
