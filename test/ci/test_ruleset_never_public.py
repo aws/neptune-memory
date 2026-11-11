@@ -46,6 +46,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -225,7 +226,9 @@ _LOCATION_SHAPES = (
     ("s3-uri", re.compile(r"\bs3://", re.IGNORECASE)),
     # Virtual-hosted and path-style S3 endpoints (bucket.s3.amazonaws.com,
     # bucket.s3-us-west-2..., s3.us-west-2.amazonaws.com), not sts or s3vectors.
-    ("s3-url", re.compile(r"\bs3(?:[.-][a-z0-9-]+)*\.amazonaws\.com(?:\.cn)?\b", re.IGNORECASE)),
+    # The label class leaves out "-", so each separator has one reading: with
+    # "-" in both, a run of dashes after "s3" backtracks exponentially.
+    ("s3-url", re.compile(r"\bs3(?:[.-][a-z0-9]+)*\.amazonaws\.com(?:\.cn)?\b", re.IGNORECASE)),
     ("s3-arn", re.compile(r"\barn:aws[a-z-]*:s3:::", re.IGNORECASE)),
 )
 
@@ -493,6 +496,34 @@ def test_script_checker_finds_a_planted_reference(text, rule):
 ])
 def test_workflow_checker_passes_unrelated_text(text):
     assert workflow_hits(text) == [], text
+
+
+@pytest.mark.parametrize("text", [
+    "s3" + "-" * 5000 + "!",
+    "# s3 " + "-" * 5000 + "\n",
+    "s3" + "-a" * 5000 + "!",
+])
+def test_the_s3_url_shape_scans_a_long_dash_run_quickly(text):
+    # The s3-url pattern once backtracked exponentially on "s3" followed by
+    # dashes; a comment divider like this would hang the gate.
+    rx = dict(_LOCATION_SHAPES)["s3-url"]
+    start = time.perf_counter()
+    assert rx.search(text) is None
+    assert workflow_hits(text, script=True) == []
+    assert time.perf_counter() - start < 1.0
+
+
+@pytest.mark.parametrize("host,hit", [
+    (f"{_FAKE_BUCKET}.s3.amazonaws.com", True),
+    (f"{_FAKE_BUCKET}.S3-us-west-2.amazonaws.com", True),
+    ("s3.us-west-2.amazonaws.com", True),
+    ("s3.dualstack.us-east-1.amazonaws.com", True),
+    ("s3vectors.us-east-1.amazonaws.com", False),
+    ("sts.amazonaws.com", False),
+])
+def test_the_s3_url_shape_keeps_its_matches(host, hit):
+    rx = dict(_LOCATION_SHAPES)["s3-url"]
+    assert bool(rx.search(f"https://{host}/k")) is hit, host
 
 
 def _ruleset_doc():

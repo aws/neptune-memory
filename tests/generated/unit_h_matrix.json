@@ -712,7 +712,7 @@
       },
       {
         "path": "test/ci/test_ruleset_never_public.py",
-        "min_executed": 66
+        "min_executed": 75
       },
       {
         "path": "test/ci/test_key_scoping.py",
