@@ -10,7 +10,7 @@ on:
   merge_group:
   push:
     branches: [main]
-  # The h-promotion job below (daily; it never runs on pull_request).
+  # The h-promotion job below also runs daily.
   schedule:
     - cron: "23 4 * * *"
   workflow_dispatch:
@@ -59,11 +59,13 @@ jobs:
     # The H? promotion children (T13): test/ci/test_h_promotion.py with
     # NM_H_PROMOTION=1 runs each H? file in a child, which only a run on
     # ubuntu-latest makes evidence. Their caps sum to 3300 s, so this job
-    # runs on push to main and on the schedule only, never on pull_request
-    # or merge_group, and is not a required check. The step and job
+    # is not a required check and never runs on merge_group. It runs on
+    # pull_request too: its passing push runs took 5.4-6.7 minutes, and a
+    # PR that breaks a promotion run would otherwise fail only after the
+    # merge (the PR 9 conversion did). The step and job
     # timeouts are above that sum plus a margin; test_h_promotion.py checks
     # both against the sum. No secrets; contents: read.
-    if: github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    if: github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 75
     permissions:
