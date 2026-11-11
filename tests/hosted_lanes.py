@@ -35,10 +35,11 @@ Lanes:
 - ``test_reserved_paths``: ``.github/scripts/reserved_paths.py`` over the
   event's range (``diff_base`` ... HEAD).
 - ``test_generated_up_to_date``: ``tests/check_generated.py`` in hosted mode.
-- ``test_unit_h_group``: every hosted file of one registry root (the
-  generated ``unit_h_matrix.json`` group), each in its own child, then the
-  per-file count gate (``tests/count_gate.py``) over that group's hosted
-  floors (an H/T file's ``hosted_min_executed``).
+- ``test_unit_h_group``: every hosted file of one registry root (a group of
+  the unit-h matrix, generated here from ``tests/registry.toml``; it is never
+  committed), each in its own child, then the per-file count gate
+  (``tests/count_gate.py``) over that group's hosted floors from the merged
+  registry and floors baseline (an H/T file's ``hosted_min_executed``).
 - ``test_install_smoke``: the installed (not the checkout's) package starts
   with ``NEPTUNE_GRAPH_ID=local`` and no AWS identity, and registers tools.
 - ``test_kirocrew_install_path``: the KiroCrew app's public install path test
@@ -62,7 +63,6 @@ if str(ROOT) not in sys.path:
     # job's installs, and running the tree's checks is what the lane is for.
     sys.path.insert(0, str(ROOT))
 
-UNIT_H_MATRIX = ROOT / "tests" / "generated" / "unit_h_matrix.json"
 WORKFLOWS = ROOT / ".github" / "workflows"
 SCRIPTS = ROOT / ".github" / "scripts"
 KIROCREW_INSTALL_PATH = "integrations/kirocrew/test/test_public_install_path.py"
@@ -350,12 +350,21 @@ def entry_counts(entries, run=child_run, root=ROOT):
     return counts, failures
 
 
+def unit_h_matrix(root=ROOT):
+    """The unit-h matrix of the tree at ``root``, generated from its
+    ``tests/registry.toml`` alone (``registry_gen.unit_h_matrix``)."""
+    from tests import registry_gen, registry_lib
+
+    return registry_gen.unit_h_matrix(
+        registry_lib.load(Path(root) / "tests" / "registry.toml", floors=False))
+
+
 def group_entries(group, matrix):
     """The hosted entries of one unit-h matrix group."""
     if not (isinstance(group, str) and _GROUP.fullmatch(group) and ".." not in group):
         raise LaneError(f"NM_UNIT_H_GROUP {group!r} is not a group name")
     if group not in (matrix.get("matrix") or {}).get("group", []):
-        raise LaneError(f"group {group!r} is not in {UNIT_H_MATRIX.name}")
+        raise LaneError(f"group {group!r} is not in the unit-h matrix of tests/registry.toml")
     return matrix["groups"][group]
 
 
@@ -473,7 +482,7 @@ def test_unit_h_group():
     from tests import count_gate, registry_lib
 
     group = os.environ.get("NM_UNIT_H_GROUP", "")
-    entries = group_entries(group, json.loads(UNIT_H_MATRIX.read_text(encoding="utf-8")))
+    entries = group_entries(group, unit_h_matrix())
     counts, failures = entry_counts(entries)
     result = count_gate.gate(registry_lib.load(), counts, files={e["path"] for e in entries},
                              hosted=True)

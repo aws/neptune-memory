@@ -5,7 +5,8 @@
 """Per-file count gate (R13, R12; design 5.5 and 7.4).
 
 Compares each registered file's executed count in a run with its
-``min_executed`` floor in ``tests/registry.toml``. A total that grows is never
+``min_executed`` floor (the merged registry: ``tests/floors-baseline.toml``,
+or the file's own entry until the next refresh; ``registry_lib.load``). A total that grows is never
 accepted on its own, because one file's growth can hide another's loss. A file
 may execute fewer cases than its floor only under:
 
@@ -22,14 +23,18 @@ with a ``[[removed]]`` reason, a floor drops only with a new
 rather than restating them.
 
 A file whose count exceeds its floor is a ratchet candidate: ``ratchet_diff``
-returns the exact ``tests/registry.toml`` diff that raises each such floor to
-the observed count. The poster puts it in the standing ratchet issue; a human
-PR applies it.
+returns the exact ``tests/floors-baseline.toml`` diff that raises each such
+floor to the observed count. The poster puts it in the standing ratchet
+issue; the per-release ``python tests/registry_gen.py --refresh-floors
+--counts ...`` applies it (or a maintainer applies the diff). Growth is never
+required of a PR. A file whose floor is still in its registry entry (registered
+since the last refresh) is left out of the diff: the refresh moves it first.
 
 Usage::
 
     tests/count_gate.py --counts counts.json [--registry tests/registry.toml]
-        [--shard ID] [--hosted] [--today YYYY-MM-DD] [--ratchet-diff out.diff] [--no-base]
+        [--floors tests/floors-baseline.toml] [--shard ID] [--hosted]
+        [--today YYYY-MM-DD] [--ratchet-diff out.diff] [--no-base]
 
 ``counts.json`` maps a repo-relative path to its executed count, or null when
 the file failed to collect. Exit 0 pass, 1 gate failure, 2 usage error.
@@ -54,9 +59,9 @@ else:
 QUARANTINE_CASE_PERCENT = 1
 QUARANTINE_MAX_FILES = 3
 
-_FLOOR_LINE = re.compile(r"^(min_executed|hosted_min_executed) = (\d+)\s*$")
-_PATH_LINE = re.compile(r'^path = "([^"]+)"\s*$')
-_FILE_HEADER = "[[file]]"
+_FLOOR_LINE = re.compile(r'^"([^"]+)" = (\d+)\s*$')
+_TABLE_LINE = re.compile(r"^\[(min_executed|hosted_min_executed)\]\s*$")
+FLOORS_FILE = "tests/floors-baseline.toml"
 
 
 @dataclasses.dataclass
@@ -139,7 +144,8 @@ def gate(registry, counts, *, base=None, today=None, shard=None, files=None, hos
             if field != "min_executed":
                 fields[path] = field
             warnings.append(f"{path}: executed {got} > floor {floor} by {got - floor}; "
-                            f"raise {field} in tests/registry.toml")
+                            f"the next refresh (registry_gen.py --refresh-floors) can "
+                            f"raise {field}")
             continue
         if got == floor:
             continue
@@ -201,42 +207,42 @@ def cap_problems(registry, today):
 
 
 def apply_ratchet(text, ratchet, fields=None):
-    """``text`` (a registry.toml) with each ratchet path's floor raised.
+    """``text`` (a floors baseline) with each ratchet path's floor raised.
 
-    ``ratchet`` maps path -> (floor, executed). Only that path's floor line
-    in its ``[[file]]`` block changes: ``min_executed``, or the key
-    ``fields`` names for the path (``GateResult.ratchet_fields``:
-    ``hosted_min_executed`` for an H/T file in a hosted run). Raises ValueError for an
-    unknown path, a floor that does not match the text, or a lowering.
+    ``ratchet`` maps path -> (floor, executed). Only that path's line in its
+    ``[min_executed]`` table changes, or in the table ``fields`` names for
+    the path (``GateResult.ratchet_fields``: ``hosted_min_executed`` for an
+    H/T file in a hosted run). Raises ValueError for a path with no line
+    there, a floor that does not match the text, or a lowering.
     """
     fields = fields or {}
     lines = text.splitlines(keepends=True)
     pending = dict(ratchet)
-    current = None
+    table = None
     for i, line in enumerate(lines):
         stripped = line.rstrip("\n")
-        if stripped == _FILE_HEADER:
-            current = None
-            continue
-        m = _PATH_LINE.match(stripped)
+        m = _TABLE_LINE.match(stripped)
         if m:
-            current = m.group(1)
+            table = m.group(1)
+            continue
+        if stripped.startswith("["):
+            table = None
             continue
         m = _FLOOR_LINE.match(stripped)
-        if m and current in pending and m.group(1) == fields.get(current, "min_executed"):
-            old, new = pending.pop(current)
+        if m and m.group(1) in pending and table == fields.get(m.group(1), "min_executed"):
+            path = m.group(1)
+            old, new = pending.pop(path)
             if int(m.group(2)) != old:
-                raise ValueError(f"{current}: floor in the text is {m.group(2)}, expected {old}")
+                raise ValueError(f"{path}: floor in the text is {m.group(2)}, expected {old}")
             if new <= old:
-                raise ValueError(f"{current}: a ratchet only raises a floor ({old} -> {new})")
-            lines[i] = f"{m.group(1)} = {new}\n"
-            current = None
+                raise ValueError(f"{path}: a ratchet only raises a floor ({old} -> {new})")
+            lines[i] = f'"{path}" = {new}\n'
     if pending:
-        raise ValueError(f"no [[file]] block with a floor line for: {sorted(pending)}")
+        raise ValueError(f"no floor line in the floors baseline for: {sorted(pending)}")
     return "".join(lines)
 
 
-def ratchet_diff(text, ratchet, path="tests/registry.toml", fields=None):
+def ratchet_diff(text, ratchet, path=FLOORS_FILE, fields=None):
     """The exact unified diff raising each ratchet floor; "" when nothing grew."""
     if not ratchet:
         return ""
@@ -246,10 +252,25 @@ def ratchet_diff(text, ratchet, path="tests/registry.toml", fields=None):
         fromfile=f"a/{path}", tofile=f"b/{path}"))
 
 
+def baselined(ratchet, fields, floors):
+    """(in the baseline, inline) split of ``ratchet``: the paths whose floor
+    the parsed floors baseline ``floors`` holds, and the rest (registered
+    since the last refresh, floor still in the registry entry)."""
+    floors = floors or {}
+    fields = fields or {}
+    inside, inline = {}, {}
+    for path, pair in ratchet.items():
+        table = floors.get(fields.get(path, "min_executed"), {})
+        (inside if path in table else inline)[path] = pair
+    return inside, inline
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Per-file count gate against tests/registry.toml.")
     ap.add_argument("--counts", required=True, help="JSON map of path -> executed count (null: failed)")
     ap.add_argument("--registry", default=str(registry_lib.REGISTRY_PATH))
+    ap.add_argument("--floors", help="floors baseline (default: the registry's sibling "
+                                     "floors-baseline.toml, when present)")
     ap.add_argument("--shard", help="check only this shard's files")
     ap.add_argument("--hosted", action="store_true",
                     help="hold H/T files to hosted_min_executed (the hosted unit-h floors)")
@@ -263,8 +284,12 @@ def main(argv=None):
         counts = json.loads(Path(args.counts).read_text(encoding="utf-8"))
         if not isinstance(counts, dict):
             raise ValueError("counts must be a JSON object")
-        text = Path(args.registry).read_text(encoding="utf-8")
-        registry = registry_lib.load(args.registry)
+        floors_path = Path(args.floors) if args.floors else registry_lib.floors_path_for(args.registry)
+        floors_text = (floors_path.read_text(encoding="utf-8")
+                       if floors_path is not None and floors_path.is_file() else "")
+        floors = registry_lib.load_floors(floors_path) if floors_text else None
+        registry = registry_lib.merge_floors(registry_lib.load(args.registry, floors=False), floors,
+                                             source=floors_path.name if floors else "")
     except (OSError, ValueError) as exc:
         print(f"count gate: {exc}", file=sys.stderr)
         return 2
@@ -283,11 +308,15 @@ def main(argv=None):
     for p in result.problems:
         print(f"FAIL: {p}")
     if args.ratchet_diff:
+        inside, inline = baselined(result.ratchet, result.ratchet_fields, floors)
+        for path in sorted(inline):
+            print(f"note: {path}: its floor is still in its registry entry; the next "
+                  "--refresh-floors moves and raises it")
         try:
-            diff = ratchet_diff(text, result.ratchet, fields=result.ratchet_fields)
+            diff = ratchet_diff(floors_text, inside, fields=result.ratchet_fields)
         except ValueError as exc:
-            # The registry text has no canonical ``min_executed = N`` line to
-            # raise: a usage error, reported without a traceback (F6).
+            # The baseline has no canonical ``"path" = N`` line to raise: a
+            # usage error, reported without a traceback (F6).
             print(f"count gate: cannot write the ratchet diff: {exc}", file=sys.stderr)
             return 2
         Path(args.ratchet_diff).write_text(diff, encoding="utf-8")

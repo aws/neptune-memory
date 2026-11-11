@@ -370,7 +370,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 100
 baseline = "new"
 
 [[file]]
@@ -382,67 +381,81 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 7
 baseline = "new"
 '''
 
-_RATCHET_DIFF = '''--- a/tests/registry.toml
-+++ b/tests/registry.toml
-@@ -10,7 +10,7 @@
- needs_claude = false
- needs_kirocrew = false
- needs_neptune = false
--min_executed = 100
-+min_executed = 110
- baseline = "new"
+# The floors of _REG_TEXT, in the floors baseline (tests/floors-baseline.toml).
+_FLOORS_TEXT = '''schema_version = 1
+
+[min_executed]
+"test/test_a.py" = 100
+"test/test_b.py" = 7
+'''
+
+_RATCHET_DIFF = '''--- a/tests/floors-baseline.toml
++++ b/tests/floors-baseline.toml
+@@ -1,5 +1,5 @@
+ schema_version = 1
  
- [[file]]
+ [min_executed]
+-"test/test_a.py" = 100
++"test/test_a.py" = 110
+ "test/test_b.py" = 7
 '''
 
 
-def test_growth_emits_exact_registry_ratchet_diff():
+def _merged(floors_text=_FLOORS_TEXT, reg_text=_REG_TEXT):
     import tomllib
-    reg = tomllib.loads(_REG_TEXT)
+    return registry_lib.merge_floors(tomllib.loads(reg_text), tomllib.loads(floors_text))
+
+
+def test_growth_emits_exact_registry_ratchet_diff():
+    reg = _merged()
     counts = {"test/test_a.py": 110, "test/test_b.py": 7}
     result = _gate(reg, counts)
     assert result.ok
     assert result.ratchet == {"test/test_a.py": (100, 110)}
     assert any("test/test_a.py" in w and "by 10" in w for w in result.warnings), result.warnings
-    diff = count_gate.ratchet_diff(_REG_TEXT, result.ratchet)
+    diff = count_gate.ratchet_diff(_FLOORS_TEXT, result.ratchet)
     assert diff == _RATCHET_DIFF
 
     # Applying the diff raises the floor; a later drop back to 100 fails.
-    raised_text = count_gate.apply_ratchet(_REG_TEXT, result.ratchet)
-    raised = tomllib.loads(raised_text)
+    raised = _merged(count_gate.apply_ratchet(_FLOORS_TEXT, result.ratchet))
     assert registry_lib.history_problems(reg, raised) == []
     assert _gate(raised, counts, base=reg).ok
     assert not _gate(raised, {"test/test_a.py": 100, "test/test_b.py": 7}, base=raised).ok
 
 
 def test_no_growth_emits_no_diff():
-    import tomllib
-    reg = tomllib.loads(_REG_TEXT)
+    reg = _merged()
     result = _gate(reg, {"test/test_a.py": 100, "test/test_b.py": 7})
     assert result.ratchet == {}
-    assert count_gate.ratchet_diff(_REG_TEXT, result.ratchet) == ""
+    assert count_gate.ratchet_diff(_FLOORS_TEXT, result.ratchet) == ""
 
 
 def test_ratchet_never_lowers_and_rejects_unknown_paths():
     with pytest.raises(ValueError):
-        count_gate.apply_ratchet(_REG_TEXT, {"test/test_a.py": (100, 90)})
+        count_gate.apply_ratchet(_FLOORS_TEXT, {"test/test_a.py": (100, 90)})
     with pytest.raises(ValueError):
-        count_gate.apply_ratchet(_REG_TEXT, {"test/test_zz.py": (1, 2)})
+        count_gate.apply_ratchet(_FLOORS_TEXT, {"test/test_zz.py": (1, 2)})
 
 
-def test_ratchet_against_the_real_registry_touches_one_line():
-    text = registry_lib.REGISTRY_PATH.read_text(encoding="utf-8")
-    reg = registry_lib.load()
-    e = next(x for x in reg["file"] if "disposition" not in x)
-    diff = count_gate.ratchet_diff(text, {e["path"]: (e["min_executed"], e["min_executed"] + 5)})
+def test_ratchet_against_the_real_baseline_touches_one_line():
+    text = registry_lib.FLOORS_PATH.read_text(encoding="utf-8")
+    import tomllib
+    path, floor = next(iter(tomllib.loads(text)["min_executed"].items()))
+    diff = count_gate.ratchet_diff(text, {path: (floor, floor + 5)})
     minus = [line for line in diff.splitlines() if line.startswith("-") and not line.startswith("---")]
     plus = [line for line in diff.splitlines() if line.startswith("+") and not line.startswith("+++")]
-    assert minus == [f"-min_executed = {e['min_executed']}"]
-    assert plus == [f"+min_executed = {e['min_executed'] + 5}"]
+    assert minus == [f'-"{path}" = {floor}']
+    assert plus == [f'+"{path}" = {floor + 5}']
+
+
+def test_ratchet_leaves_out_a_floor_still_in_its_registry_entry():
+    floors = {"min_executed": {"test/test_a.py": 100}}
+    inside, inline = count_gate.baselined(
+        {"test/test_a.py": (100, 110), "test/test_new.py": (3, 4)}, {}, floors)
+    assert inside == {"test/test_a.py": (100, 110)} and inline == {"test/test_new.py": (3, 4)}
 
 
 # --- command line ------------------------------------------------------------------
@@ -451,6 +464,7 @@ def test_ratchet_against_the_real_registry_touches_one_line():
 def test_cli_exit_codes_and_ratchet_file(tmp_path):
     reg = tmp_path / "registry.toml"
     reg.write_text(_REG_TEXT, encoding="utf-8")
+    (tmp_path / "floors-baseline.toml").write_text(_FLOORS_TEXT, encoding="utf-8")
     good = tmp_path / "good.json"
     good.write_text(json.dumps({"test/test_a.py": 110, "test/test_b.py": 7}))
     bad = tmp_path / "bad.json"
@@ -514,10 +528,12 @@ def test_no_base_no_disposition_warning():
 
 
 def test_cli_ratchet_error_exits_2_without_traceback(tmp_path):
-    # TOML allows ``min_executed=100``; the ratchet writer only edits the
-    # canonical ``min_executed = N`` line, so it cannot place the diff.
+    # TOML allows ``"test/test_a.py"=100``; the ratchet writer only edits the
+    # canonical ``"path" = N`` line, so it cannot place the diff.
     reg = tmp_path / "registry.toml"
-    reg.write_text(_REG_TEXT.replace("min_executed = 100", "min_executed=100"), encoding="utf-8")
+    reg.write_text(_REG_TEXT, encoding="utf-8")
+    (tmp_path / "floors-baseline.toml").write_text(
+        _FLOORS_TEXT.replace('"test/test_a.py" = 100', '"test/test_a.py"=100'), encoding="utf-8")
     counts = tmp_path / "c.json"
     counts.write_text(json.dumps({"test/test_a.py": 110, "test/test_b.py": 7}))
     out = tmp_path / "ratchet.diff"
@@ -556,9 +572,9 @@ def test_hosted_ratchet_raises_the_hosted_floor_line():
     assert res.ok and res.ratchet == {"test/test_a.py": (6, 7)}
     assert res.ratchet_fields == {"test/test_a.py": "hosted_min_executed"}
     assert "raise hosted_min_executed" in res.warnings[0]
-    text = ('[[file]]\npath = "test/test_a.py"\nmin_executed = 9\n'
-            'hosted_min_executed = 6\n')
+    text = ('[min_executed]\n"test/test_a.py" = 9\n\n'
+            '[hosted_min_executed]\n"test/test_a.py" = 6\n')
     assert count_gate.apply_ratchet(text, res.ratchet, res.ratchet_fields) == (
-        '[[file]]\npath = "test/test_a.py"\nmin_executed = 9\nhosted_min_executed = 7\n')
+        '[min_executed]\n"test/test_a.py" = 9\n\n[hosted_min_executed]\n"test/test_a.py" = 7\n')
     with pytest.raises(ValueError):
         count_gate.apply_ratchet(text, {"test/test_a.py": (6, 7)})  # min_executed is 9

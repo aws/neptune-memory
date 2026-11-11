@@ -4,9 +4,21 @@
 """Read and check the test registry ``tests/registry.toml`` (R13, R12).
 
 The registry lists every test file in the tree once, with its lane, the shard
-that runs it, the shard flags that decide its task role, its harness and its
-per-file floor ``min_executed``. Generators (lane selections, Fargate shards,
-the build-fleet selection) and the per-file count gate read it through this module.
+that runs it, the shard flags that decide its task role and its harness.
+Generators (lane selections, Fargate shards, the build-fleet selection) and
+the per-file count gate read it through this module.
+
+The per-file floors (``min_executed``, and ``hosted_min_executed`` for an
+H/T file) of registered files are in the floors baseline next to each
+registry (``tests/floors-baseline.toml``,
+``edition/test/floors-baseline.internal.toml``), which a test-adding change
+does not edit. A file registered in a change carries its floor in its own
+entry until the next ``python tests/registry_gen.py --refresh-floors`` (per
+release) moves it into the baseline; an open-decision entry (``od``) always
+keeps it inline, because it moves between the registries with its block.
+``load`` returns the merged view (``merge_floors``): every entry with its
+floor, from exactly one of the two places. Every rule below reads the
+merged view, so a floor lowered in the baseline is a drop like any other.
 
 Discovery is a recursive walk of the whole tree, never a hand-kept list of
 directories: a new test file, or one moved into a subdirectory, is found
@@ -94,10 +106,135 @@ _INTERNAL_PATTERNS = (
 )
 
 
-def load(path=REGISTRY_PATH):
-    """Parse a registry file."""
+class FloorsError(ValueError):
+    """A floors baseline is malformed or disagrees with its registry."""
+
+
+# The floors a baseline holds, one table each: path -> floor.
+FLOOR_FIELDS = ("min_executed", "hosted_min_executed")
+FLOORS_PATH = REPO / "tests" / "floors-baseline.toml"
+FLOORS_SCHEMA_VERSION = 1
+# Registry file name -> the name of its floors baseline in the same directory.
+_FLOORS_NAMES = {"registry.toml": "floors-baseline.toml",
+                 "registry.internal.toml": "floors-baseline.internal.toml"}
+
+
+def floors_path_for(registry_path):
+    """The floors baseline paired with ``registry_path``, or None when its
+    name pairs with none (a fixture registry keeps its floors inline)."""
+    p = Path(registry_path)
+    name = _FLOORS_NAMES.get(p.name)
+    return p.with_name(name) if name else None
+
+
+def floors_problems(doc):
+    """Shape problems of a parsed floors baseline; empty means well formed."""
+    if not isinstance(doc, dict):
+        return ["not a table"]
+    problems = []
+    extra = set(doc) - {"schema_version", *FLOOR_FIELDS}
+    if extra:
+        problems.append(f"unknown keys {sorted(extra)}")
+    if doc.get("schema_version") != FLOORS_SCHEMA_VERSION:
+        problems.append(f"schema_version must be {FLOORS_SCHEMA_VERSION}")
+    for field in FLOOR_FIELDS:
+        table = doc.get(field, {})
+        if not isinstance(table, dict):
+            problems.append(f"[{field}] must be a table of path = floor")
+            continue
+        for path, n in table.items():
+            if type(n) is not int or n < 1:
+                problems.append(f"{field} {path}: {n!r} is not a floor (an integer of at least 1)")
+    return problems
+
+
+def load_floors(path):
+    """A parsed floors baseline, or None when ``path`` does not exist."""
+    path = Path(path)
+    if not path.is_file():
+        return None
     with open(path, "rb") as fh:
         return tomllib.load(fh)
+
+
+def merge_floors(registry, floors, source="tests/floors-baseline.toml"):
+    """``registry`` with each baseline floor set on its entry (a new document;
+    neither input is modified). ``floors`` None returns ``registry``.
+
+    Raises FloorsError when the baseline is malformed, names a path no entry
+    of ``registry`` has (a removed or moved file's floor goes with it), names
+    an open-decision entry (its floor stays in its block), or sets a floor the
+    entry also sets inline: a floor is in exactly one place. An entry with a
+    floor in neither place stays without it, which ``validate`` reports.
+    """
+    if floors is None:
+        return registry
+    problems = floors_problems(floors)
+    if problems:
+        raise FloorsError(f"{source}: " + "; ".join(problems))
+    doc = dict(registry)
+    files = [dict(e) for e in entries(registry)]
+    by_path = {}
+    for e in files:
+        by_path.setdefault(e.get("path"), e)
+    errors = []
+    for field in FLOOR_FIELDS:
+        for path, n in floors.get(field, {}).items():
+            e = by_path.get(path)
+            if e is None:
+                errors.append(f"{path}: {field} in {source} but no registry entry; a removed or "
+                              "moved file's floor leaves the baseline with it")
+            elif "od" in e:
+                errors.append(f"{path}: an open-decision entry keeps its floor in its registry "
+                              f"entry (it moves with the entry), not in {source}")
+            elif field in e:
+                errors.append(f"{path}: {field} is in both its registry entry and {source}; "
+                              "keep one (python tests/registry_gen.py --refresh-floors moves it)")
+            else:
+                e[field] = n
+    if errors:
+        raise FloorsError("\n".join(errors))
+    doc["file"] = files
+    return doc
+
+
+def load(path=REGISTRY_PATH, floors=True):
+    """Parse a registry file; with ``floors`` (the default), merged with its
+    floors baseline when the tree has one (``merge_floors``)."""
+    with open(path, "rb") as fh:
+        doc = tomllib.load(fh)
+    fp = floors_path_for(path) if floors else None
+    if fp is not None:
+        doc = merge_floors(doc, load_floors(fp), source=fp.name)
+    return doc
+
+
+def inline_floor_problems(base, head):
+    """Entries of ``head`` that carry a floor inline although the ``base``
+    revision registered them with that floor in the baseline.
+
+    Both are registries without their baselines merged (``load(...,
+    floors=False)``). An inline floor is only for a newly registered file
+    (until the next refresh), one the base still had inline, or an
+    open-decision entry; moving an existing floor back into the registry
+    would bring the per-PR floor edit back.
+    """
+    if not base:
+        return []
+    known = {e["path"]: e for e in entries(base)}
+    problems = []
+    for e in entries(head):
+        if "od" in e:
+            continue
+        b = known.get(e["path"]) or known.get(e.get("moved_from"))
+        if b is None:
+            continue
+        for field in FLOOR_FIELDS:
+            if field in e and field not in b:
+                problems.append(f"{e['path']}: {field} moved into its registry entry; the floors "
+                                "of registered files live in the floors baseline (a raise is a "
+                                "--refresh-floors change)")
+    return problems
 
 
 def load_schema(path=SCHEMA_PATH):
@@ -319,6 +456,12 @@ def history_problems(base, head):
             continue
         reason = h.get("floor_reason")
         new_reason = bool(reason) and reason != b.get("floor_reason")
+        if "min_executed" not in b:
+            problems.append(f"{path}: the base revision's entry has no floor (is its floors "
+                            "baseline missing?); the floor rules cannot compare")
+            continue
+        if "min_executed" not in h:
+            continue  # validate reports an entry with no floor
         if h["min_executed"] < b["min_executed"] and not new_reason:
             problems.append(
                 f"{h['path']}: min_executed lowered {b['min_executed']} -> {h['min_executed']} "
@@ -347,8 +490,8 @@ def registration_problems(new, counts):
             problems.append(f"{e['path']}: failed to collect; its floor cannot be recorded")
         elif got <= 0:
             problems.append(f"{e['path']}: collects 0 cases; a registered file needs a non-zero floor")
-        elif e["min_executed"] != got:
-            problems.append(f"{e['path']}: min_executed {e['min_executed']} != current count {got}")
+        elif e.get("min_executed") != got:
+            problems.append(f"{e['path']}: min_executed {e.get('min_executed')} != current count {got}")
     return problems
 
 
@@ -385,20 +528,22 @@ def _git(root, *args):
     return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
 
 
-def base_registry(root=REPO, combined=False):
+def base_registry(root=REPO, combined=False, merged=True):
     """(label, registry or None) of the base revision the change rules compare with.
 
-    ``NM_REGISTRY_BASE_FILE`` names a registry file to use directly. Otherwise
-    the base is the merge base of HEAD with ``NM_REGISTRY_BASE_REF`` (or the
-    first of ``BASE_REFS`` that resolves); when HEAD is that merge base (the
-    change is already merged), it is HEAD's first parent, so the merge itself
-    is checked. None means the base revision has no registry yet.
+    ``NM_REGISTRY_BASE_FILE`` names a registry file to use directly (merged
+    with its sibling floors baseline when it has one). Otherwise the base is
+    the merge base of HEAD with ``NM_REGISTRY_BASE_REF`` (or the first of
+    ``BASE_REFS`` that resolves); when HEAD is that merge base (the change is
+    already merged), it is HEAD's first parent, so the merge itself is
+    checked. None means the base revision has no registry yet.
 
     ``combined`` also reads the base revision's internal registry, when it
     has one, and returns both as one document (``combine``): the internal
     tree compares both registries, so a file that moves from one to the
-    other is not lost. A base file named by ``NM_REGISTRY_BASE_FILE`` is used
-    as is.
+    other is not lost. ``merged`` (the default) merges each registry with
+    its floors baseline at the same revision, when it has one
+    (``merge_floors``); ``merged=False`` returns the registries as written.
 
     Raises RuntimeError when no base can be found: the rules then cannot run,
     and that must fail rather than pass.
@@ -406,7 +551,7 @@ def base_registry(root=REPO, combined=False):
     root = Path(root)
     if os.environ.get("NM_REGISTRY_BASE_FILE"):
         path = os.environ["NM_REGISTRY_BASE_FILE"]
-        return path, load(path)
+        return path, load(path, floors=merged)
     refs = [os.environ["NM_REGISTRY_BASE_REF"]] if os.environ.get("NM_REGISTRY_BASE_REF") else BASE_REFS
     head = _git(root, "rev-parse", "HEAD")
     if head.returncode != 0:
@@ -422,26 +567,41 @@ def base_registry(root=REPO, combined=False):
                 return f"{ref} (root commit)", None
             base = parent.stdout.strip()
         rel = REGISTRY_PATH.relative_to(REPO).as_posix()
-        listed = _git(root, "ls-tree", "--name-only", base, "--", rel)
-        if listed.returncode == 0 and not listed.stdout.strip():
+        if _show_at(root, base, rel) is None:
             return f"{ref}@{base[:12]} (no registry)", None
-        shown = _git(root, "show", f"{base}:{rel}")
-        if shown.returncode != 0:
-            raise RuntimeError(f"cannot read {rel} at {base}: {shown.stderr.strip()}")
-        public = tomllib.loads(shown.stdout)
+        public = _registry_at(root, base, REGISTRY_PATH, merged)
         if not combined:
             return f"{ref}@{base[:12]}", public
-        irel = INTERNAL_REGISTRY_PATH.relative_to(REPO).as_posix()
-        ilisted = _git(root, "ls-tree", "--name-only", base, "--", irel)
         internal = None
-        if ilisted.returncode == 0 and ilisted.stdout.strip():
-            ishown = _git(root, "show", f"{base}:{irel}")
-            if ishown.returncode != 0:
-                raise RuntimeError(f"cannot read {irel} at {base}: {ishown.stderr.strip()}")
-            internal = tomllib.loads(ishown.stdout)
+        if _show_at(root, base, INTERNAL_REGISTRY_PATH.relative_to(REPO).as_posix()) is not None:
+            internal = _registry_at(root, base, INTERNAL_REGISTRY_PATH, merged)
         return f"{ref}@{base[:12]}", combine(public, internal)
     raise RuntimeError(f"no base ref resolves (tried {list(refs)}); set NM_REGISTRY_BASE_REF "
                        "or NM_REGISTRY_BASE_FILE")
+
+
+def _show_at(root, rev, rel):
+    """Text of ``rel`` at ``rev``, or None when ``rev`` has no such file."""
+    listed = _git(root, "ls-tree", "--name-only", rev, "--", rel)
+    if listed.returncode == 0 and not listed.stdout.strip():
+        return None
+    shown = _git(root, "show", f"{rev}:{rel}")
+    if shown.returncode != 0:
+        raise RuntimeError(f"cannot read {rel} at {rev}: {shown.stderr.strip()}")
+    return shown.stdout
+
+
+def _registry_at(root, rev, registry_path, merged):
+    """The registry at ``registry_path`` as of ``rev``, merged with that
+    revision's floors baseline when ``merged`` and it has one."""
+    rel = registry_path.relative_to(REPO).as_posix()
+    doc = tomllib.loads(_show_at(root, rev, rel))
+    fp = floors_path_for(registry_path)
+    if merged and fp is not None:
+        ftext = _show_at(root, rev, fp.relative_to(REPO).as_posix())
+        if ftext is not None:
+            doc = merge_floors(doc, tomllib.loads(ftext), source=f"{fp.name}@{rev[:12]}")
+    return doc
 
 
 def split_out(registry):
@@ -541,6 +701,7 @@ def find_internal_ids(text):
 # the public roots the hosted test-roots workflow runs whole.
 
 INTERNAL_REGISTRY_PATH = REPO / "edition" / "test" / "registry.internal.toml"
+INTERNAL_FLOORS_PATH = REPO / "edition" / "test" / "floors-baseline.internal.toml"
 
 
 def roots(registry):
@@ -556,8 +717,8 @@ def hosted_roots(registry):
 def load_roots(public_path=REGISTRY_PATH, internal_path=INTERNAL_REGISTRY_PATH):
     """(public, internal) root lists. ``internal`` is empty when the internal
     registry is absent, as in the public export (hosted mode)."""
-    public = roots(load(public_path))
-    internal = roots(load(internal_path)) if Path(internal_path).is_file() else []
+    public = roots(load(public_path, floors=False))
+    internal = roots(load(internal_path, floors=False)) if Path(internal_path).is_file() else []
     return public, internal
 
 
@@ -617,17 +778,17 @@ def internal_root_problems(public, internal, internal_globs=()):
 _ROOT_PATH = re.compile(r"^[\w.-]+(/[\w.-]+)*$")
 
 
-def load_internal(path=INTERNAL_REGISTRY_PATH):
-    """The internal registry document, or None when it is absent (the public
-    export, hosted mode)."""
-    return load(path) if Path(path).is_file() else None
+def load_internal(path=INTERNAL_REGISTRY_PATH, floors=True):
+    """The internal registry document (merged with its floors baseline, as
+    ``load``), or None when it is absent (the public export, hosted mode)."""
+    return load(path, floors=floors) if Path(path).is_file() else None
 
 
 def od_entry_paths(root=REPO):
     """Paths the internal registry under ``root`` lists with ``od``: files under
     a public root that an open decision keeps out of the public export. Empty
     when the internal registry is absent (the public export)."""
-    internal = load_internal(Path(root) / INTERNAL_REGISTRY_PATH.relative_to(REPO))
+    internal = load_internal(Path(root) / INTERNAL_REGISTRY_PATH.relative_to(REPO), floors=False)
     return {e["path"] for e in entries(internal or {}) if "od" in e}
 
 

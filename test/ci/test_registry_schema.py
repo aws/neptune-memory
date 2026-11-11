@@ -389,7 +389,7 @@ def test_unscheduled_files_have_no_shard():
 
 def _registry_texts():
     out = {}
-    for path in (registry_lib.REGISTRY_PATH, registry_lib.SCHEMA_PATH):
+    for path in (registry_lib.REGISTRY_PATH, registry_lib.SCHEMA_PATH, registry_lib.FLOORS_PATH):
         with open(path, encoding="utf-8") as fh:
             out[path] = fh.read()
     return out
@@ -438,6 +438,7 @@ def test_load_combined_reads_a_tree_without_an_internal_registry(tmp_path):
     # The public-export (hosted) path: only tests/registry.toml exists.
     (tmp_path / "tests").mkdir()
     shutil.copy(registry_lib.REGISTRY_PATH, tmp_path / "tests" / "registry.toml")
+    shutil.copy(registry_lib.FLOORS_PATH, tmp_path / "tests" / "floors-baseline.toml")
     assert not (tmp_path / "edition").exists()
     doc = registry_lib.load_combined(tmp_path)
     assert registry_lib.entries(doc) == registry_lib.entries(registry_lib.load())

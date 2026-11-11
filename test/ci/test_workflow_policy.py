@@ -1047,7 +1047,20 @@ def test_violation_report_is_json_serialisable() -> None:
 
 CI_YML = WORKFLOWS_DIR / "ci.yml"
 CHANGELOG_YML = WORKFLOWS_DIR / "changelog.yml"
-UNIT_H_MATRIX = REPO_ROOT / "tests" / "generated" / "unit_h_matrix.json"
+REGISTRY = REPO_ROOT / "tests" / "registry.toml"
+
+
+def _generated_unit_h_matrix() -> dict:
+    """The unit-h matrix generated from tests/registry.toml now (it is never
+    committed): ``tests/registry_gen.unit_h_matrix``, loaded by path."""
+    import importlib.util
+    import tomllib
+
+    spec = importlib.util.spec_from_file_location(
+        "_wp_registry_gen", REPO_ROOT / "tests" / "registry_gen.py")
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    return gen.unit_h_matrix(tomllib.loads(REGISTRY.read_text(encoding="utf-8")))
 HOSTED_LANES = REPO_ROOT / "tests" / "hosted_lanes.py"
 # Required status checks of ruleset 26510117 (GitHub Actions app 15368) and
 # the one workflow file whose job produces each.
@@ -1400,9 +1413,9 @@ def test_single_source_check_catches_a_moved_or_matrix_required_check(tmp_path: 
 
 
 def test_unit_h_matrix_equals_generated_matrix() -> None:
-    """The unit-h job's matrix is tests/generated/unit_h_matrix.json's, and
+    """The unit-h job's matrix is the one tests/registry.toml generates, and
     the literals the allowlist needs (runner, Python) equal its only values."""
-    want = json.loads(UNIT_H_MATRIX.read_text())["matrix"]
+    want = _generated_unit_h_matrix()["matrix"]
     job = _jobs(_load(CI_YML))["unit-h"]
     assert job["strategy"] == {"fail-fast": False, "matrix": want}
     assert want["os"] == [job["runs-on"]], (want["os"], job["runs-on"])
