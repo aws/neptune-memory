@@ -3,11 +3,12 @@
 
 """Hosted-mode tests of the registry generator tests/registry_gen.py (R13, R20).
 
-The public tree generates the GitHub unit-h matrix and the trusted-lane shard
-lists from tests/registry.toml alone. These tests run the generator in a copy
-of the public inputs with no internal path present, and check that it reads
-none, that the committed outputs are current, and that every public test file
-is registered exactly once across the registries.
+The public tree generates the GitHub unit-h matrix (at check time; never
+committed) and the trusted-lane shard lists from tests/registry.toml alone.
+These tests run the generator in a copy of the public inputs with no internal
+path present, and check that it reads none, that the committed outputs are
+current, and that every public test file is registered exactly once across
+the registries.
 """
 import json
 import os
@@ -53,8 +54,7 @@ sys.exit(code)
 def _public_tree(tmp_path):
     """A copy of the generator's public inputs and outputs; no internal path."""
     root = tmp_path / "public"
-    for rel in ("tests/registry.toml", "tests/registry_gen.py",
-                registry_gen.UNIT_H_MATRIX, registry_gen.TRUSTED_SHARDS):
+    for rel in ("tests/registry.toml", "tests/registry_gen.py", registry_gen.TRUSTED_SHARDS):
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / rel, root / rel)
     return root
@@ -83,19 +83,17 @@ def test_unit_h_matrix_generated_from_public_registry_only(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert not [p for p in opened if p.startswith(INTERNAL_PREFIXES)], opened
     assert "tests/registry.toml" in opened
-    # The committed matrix is exactly what the public registry generates.
-    want = registry_gen.unit_h_matrix(registry_lib.load())
-    assert json.loads((ROOT / registry_gen.UNIT_H_MATRIX).read_text()) == want
+    # Nothing writes or checks a committed matrix: it is generated where read.
+    assert not (root / "tests" / "generated" / "unit_h_matrix.json").exists()
 
 
 def test_hosted_mode_writes_only_public_outputs(tmp_path):
     root = _public_tree(tmp_path)
-    for rel in (registry_gen.UNIT_H_MATRIX, registry_gen.TRUSTED_SHARDS):
-        (root / rel).unlink()
+    (root / registry_gen.TRUSTED_SHARDS).unlink()
     proc, opened = _run_hosted(root, tmp_path, "--write")
     assert proc.returncode == 0, proc.stderr
     written = sorted(p.relative_to(root).as_posix() for p in root.rglob("*.json"))
-    assert written == sorted([registry_gen.TRUSTED_SHARDS, registry_gen.UNIT_H_MATRIX])
+    assert written == [registry_gen.TRUSTED_SHARDS]
     for rel in written:
         assert (root / rel).read_text() == (ROOT / rel).read_text()
 
@@ -104,10 +102,10 @@ def test_hosted_check_fails_when_registry_drifts(tmp_path):
     root = _public_tree(tmp_path)
     reg = root / "tests" / "registry.toml"
     text = reg.read_text()
-    # Move one hosted file to the trusted-only lane: the matrix must change.
-    old = 'path = "test/ci/test_tools_lock.py"\nlane = "H"'
+    # Take one file off its trusted shard: the shard lists must change.
+    old = 'path = "test/ci/test_tools_lock.py"\nlane = "H"\nshard = "nm-shard-14"\n'
     assert old in text
-    reg.write_text(text.replace(old, 'path = "test/ci/test_tools_lock.py"\nlane = "T"'))
+    reg.write_text(text.replace(old, 'path = "test/ci/test_tools_lock.py"\nlane = "H"\n'))
     proc, _ = _run_hosted(root, tmp_path, "--check")
     assert proc.returncode == 1
     assert "test/ci/test_tools_lock.py" in proc.stdout
@@ -144,16 +142,15 @@ def test_combined_registry_rejects_a_duplicate_and_an_internal_entry_for_a_publi
     assert "test/test_b.py: an internal registry entry names a public file" in msg
 
 
-def test_unit_h_matrix_holds_only_hosted_lanes_with_floors():
+def test_unit_h_matrix_holds_only_hosted_lanes():
     public = registry_lib.load()
     matrix = registry_gen.unit_h_matrix(public)
     listed = {i["path"]: i for g in matrix["groups"].values() for i in g}
     by_path = {e["path"]: e for e in registry_lib.entries(public)}
     for path, item in listed.items():
         assert by_path[path]["lane"] in registry_gen.HOSTED_LANES
-        # The hosted floor: an H/T file's hosted_min_executed, else min_executed.
-        e = by_path[path]
-        assert item["min_executed"] == e.get("hosted_min_executed", e["min_executed"])
+        # No floor: the count gate reads it from the merged registry.
+        assert set(item) <= {"path", "via"}, item
     public_roots = set(registry_lib.roots(public))
     for e in registry_lib.entries(public):
         hosted = e["lane"] in registry_gen.HOSTED_LANES and registry_lib.root_of(e["path"]) in public_roots
@@ -180,9 +177,9 @@ def test_trusted_shards_never_drop_a_scheduled_public_file():
             assert e["path"] not in on
 
 
-def test_unit_h_matrix_holds_an_h_t_file_to_its_hosted_floor():
-    # Per-part floors (test-plan, H/T row): the hosted lane holds the hosted
-    # part's floor; the trusted shard list keeps the whole-file min_executed.
+def test_unit_h_matrix_lists_an_h_t_file_without_its_floors():
+    # Per-part floors (test-plan, H/T row) are the count gate's (hosted=True
+    # reads hosted_min_executed); the matrix only selects the files.
     e = {"path": "test/test_split.py", "lane": "H/T", "shard": "nm-shard-1", "harness": "none",
          "kiro_auth": False, "supervisor": False, "needs_claude": False,
          "needs_kirocrew": False, "needs_neptune": True, "min_executed": 9,
@@ -191,5 +188,5 @@ def test_unit_h_matrix_holds_an_h_t_file_to_its_hosted_floor():
            "file": [e, {**e, "path": "test/test_whole.py", "lane": "H"}]}
     doc["file"][1].pop("hosted_min_executed")
     matrix = registry_gen.unit_h_matrix(doc)
-    assert matrix["groups"]["test"] == [{"path": "test/test_split.py", "min_executed": 6},
-                                         {"path": "test/test_whole.py", "min_executed": 9}]
+    assert matrix["groups"]["test"] == [{"path": "test/test_split.py"},
+                                         {"path": "test/test_whole.py"}]

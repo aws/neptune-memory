@@ -1,11 +1,15 @@
 # Test registry: one entry per test file in the tree (design 5.5 "One registry").
 #
 # Lane selections, trusted-lane shards and the build-fleet selection are generated
-# from this file. min_executed is the per-file floor of the count gate: a
-# file executing fewer cases fails unless its entry records a disposition.
-# A file is registered with its current collected count as its floor and
-# baseline = "new". Raising a floor is a reviewed change; lowering one needs a
-# new floor_reason. A registered file leaves only with a [[removed]] record
+# from this file. The per-file floors of the count gate (min_executed, and
+# hosted_min_executed for an H/T file) are in tests/floors-baseline.toml: a
+# file executing fewer cases than its floor fails unless its entry records a
+# disposition. A file is registered with baseline = "new" and its current
+# collected count as min_executed in its own entry; the per-release
+# `python tests/registry_gen.py --refresh-floors` moves that line into the
+# baseline and raises grown floors, so adding cases to a registered file
+# edits neither file. Lowering a floor needs a new floor_reason here. A
+# registered file leaves only with a [[removed]] record
 # (path, reason) added in the same change; a rename is a removal plus a new
 # registration. A file that no trusted shard runs and that is outside every
 # hosted root says why in unscheduled (a lane may still run it, such as the
@@ -43,7 +47,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 63
 baseline = "static"
 
 [[file]]
@@ -59,7 +62,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 48
 baseline = "static"
 
 [[file]]
@@ -73,7 +75,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 20
 baseline = "static"
 
 [[file]]
@@ -87,7 +88,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 57
 baseline = "static"
 
 [[file]]
@@ -101,7 +101,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 4
 baseline = "static"
 
 [[file]]
@@ -115,7 +114,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 40
 baseline = "static"
 
 [[file]]
@@ -129,7 +127,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 5
 baseline = "static"
 
 [[file]]
@@ -143,7 +140,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 12
 baseline = "static"
 
 [[file]]
@@ -157,7 +153,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 35
 baseline = "static"
 
 [[file]]
@@ -171,7 +166,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 35
 baseline = "static"
 
 [[file]]
@@ -185,7 +179,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 15
 baseline = "static"
 
 [[file]]
@@ -199,7 +192,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 13
 baseline = "static"
 
 [[file]]
@@ -213,7 +205,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 17
 baseline = "static"
 
 [[file]]
@@ -227,7 +218,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 17
 baseline = "static"
 
 [[file]]
@@ -243,7 +233,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 22
 baseline = "static"
 
 [[file]]
@@ -257,7 +246,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 28
 baseline = "static"
 
 [[file]]
@@ -273,7 +261,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 49
 baseline = "static"
 
 [[file]]
@@ -287,7 +274,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 7
 baseline = "static"
 
 [[file]]
@@ -301,7 +287,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 28
 baseline = "static"
 
 [[file]]
@@ -317,7 +302,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 11
 baseline = "static"
 
 [[file]]
@@ -333,7 +317,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 39
 baseline = "static"
 
 [[file]]
@@ -347,7 +330,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 5
 baseline = "static"
 
 [file.disposition]
@@ -365,7 +347,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 91
 baseline = "static"
 
 [[file]]
@@ -379,7 +360,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 126
 floor_reason = "60 internal sign-in, install-tool, build-tool and provider cases moved to the internal edition (19 R19b, 41 E3 host_tooling)"
 baseline = "static"
 
@@ -394,7 +374,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 36
 baseline = "new"
 
 [[file]]
@@ -408,7 +387,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 21
 baseline = "new"
 
 [[file]]
@@ -422,7 +400,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 5
 baseline = "static"
 
 [[file]]
@@ -436,7 +413,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 14
 baseline = "static"
 
 [[file]]
@@ -450,7 +426,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 8
 baseline = "static"
 
 [[file]]
@@ -464,7 +439,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 36
 floor_reason = "7 bootstrap CLI cases moved to the internal edition (E6)"
 baseline = "static"
 
@@ -479,7 +453,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 15
 baseline = "static"
 
 [[file]]
@@ -493,7 +466,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 248
 floor_reason = "7 internal profile-discovery cases moved to the internal edition (E3)"
 baseline = "static"
 
@@ -508,7 +480,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 68
 baseline = "static"
 
 [[file]]
@@ -522,7 +493,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 55
 floor_reason = "24 project-bootstrap cases moved to the internal edition (E6)"
 baseline = "static"
 
@@ -537,7 +507,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 10
 baseline = "new"
 
 [[file]]
@@ -551,7 +520,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 3
 baseline = "new"
 
 [[file]]
@@ -565,7 +533,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 80
 baseline = "static"
 
 [[file]]
@@ -579,7 +546,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 13
 baseline = "new"
 
 [[file]]
@@ -593,7 +559,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 115
 baseline = "static"
 
 [[file]]
@@ -607,7 +572,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 33
 baseline = "static"
 
 [[file]]
@@ -621,7 +585,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 22
 baseline = "static"
 
 [[file]]
@@ -635,7 +598,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 6
 baseline = "new"
 
 [[file]]
@@ -649,7 +611,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 5
 baseline = "new"
 
 [[file]]
@@ -663,7 +624,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 11
 baseline = "static"
 
 [[file]]
@@ -677,7 +637,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 89
 baseline = "static"
 
 [[file]]
@@ -691,7 +650,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 9
 baseline = "static"
 
 [[file]]
@@ -705,7 +663,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 9
 baseline = "static"
 
 [[file]]
@@ -719,7 +676,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 34
 floor_reason = "3 project-bootstrap guide cases moved to the internal edition (E6)"
 baseline = "static"
 
@@ -734,7 +690,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 123
 baseline = "static"
 
 [[file]]
@@ -747,7 +702,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 11
 baseline = "fargate"
 
 [[file]]
@@ -762,7 +716,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 4
 baseline = "fargate"
 
 [[file]]
@@ -775,7 +728,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 7
 baseline = "fargate"
 
 [[file]]
@@ -788,7 +740,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 10
 baseline = "fargate"
 
 [[file]]
@@ -803,7 +754,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 41
 baseline = "fargate"
 
 [[file]]
@@ -818,7 +768,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 7
 baseline = "fargate"
 
 [[file]]
@@ -831,7 +780,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 24
 baseline = "fargate"
 
 [[file]]
@@ -844,7 +792,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 45
 baseline = "new"
 
 [[file]]
@@ -857,7 +804,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 65
 floor_reason = "6 Fargate-lane cases moved to the internal edition; 2 R2 cases added (T140)"
 baseline = "new"
 
@@ -871,7 +817,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 20
 baseline = "new"
 
 [[file]]
@@ -884,7 +829,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 16
 baseline = "new"
 
 [[file]]
@@ -897,7 +841,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 8
 floor_reason = "2 run-shard lane cases moved to the internal edition (run-shard.py is not exported)"
 baseline = "new"
 
@@ -911,7 +854,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 28
 baseline = "new"
 
 [[file]]
@@ -923,7 +865,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 47
 baseline = "new"
 
 [[file]]
@@ -936,7 +877,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 33
 baseline = "new"
 
 [[file]]
@@ -949,7 +889,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 9
 baseline = "new"
 
 [[file]]
@@ -962,7 +901,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 4
 baseline = "new"
 
 [[file]]
@@ -975,7 +913,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 8
 baseline = "new"
 
 [[file]]
@@ -988,7 +925,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 259
 baseline = "new"
 
 [[file]]
@@ -1001,7 +937,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 35
 baseline = "new"
 
 [[file]]
@@ -1014,7 +949,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 1
 baseline = "fargate"
 
 [[file]]
@@ -1027,7 +961,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 1
 floor_reason = "the baseline run's shard-log parser found no count line in this file's output (the last file of its shard) and counted the shard's end-of-run summary, one line per file, as 8 cases; the file has one check"
 baseline = "fargate"
 
@@ -1043,7 +976,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 237
 baseline = "fargate"
 
 [[file]]
@@ -1058,7 +990,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "patched"
-min_executed = 41
 baseline = "fargate"
 
 [[file]]
@@ -1073,7 +1004,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 26
 baseline = "fargate"
 
 [[file]]
@@ -1088,7 +1018,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 63
 baseline = "fargate"
 
 [[file]]
@@ -1103,7 +1032,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "patched"
-min_executed = 38
 baseline = "fargate"
 
 [[file]]
@@ -1118,7 +1046,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 37
 baseline = "fargate"
 
 [[file]]
@@ -1133,7 +1060,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 8
 baseline = "fargate"
 
 [[file]]
@@ -1148,7 +1074,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 8
 baseline = "fargate"
 
 [[file]]
@@ -1163,7 +1088,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 7
 baseline = "fargate"
 
 [[file]]
@@ -1178,7 +1102,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 66
 baseline = "fargate"
 
 [[file]]
@@ -1193,7 +1116,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 22
 baseline = "fargate"
 
 [[file]]
@@ -1208,7 +1130,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 71
 baseline = "fargate"
 
 [[file]]
@@ -1223,7 +1144,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 61
 baseline = "fargate"
 
 [[file]]
@@ -1238,7 +1158,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 26
 baseline = "fargate"
 
 [[file]]
@@ -1253,7 +1172,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 7
 baseline = "fargate"
 
 [[file]]
@@ -1268,7 +1186,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 4
 baseline = "fargate"
 
 [[file]]
@@ -1283,7 +1200,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 44
 baseline = "fargate"
 
 [[file]]
@@ -1298,7 +1214,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 30
 baseline = "fargate"
 
 [[file]]
@@ -1313,7 +1228,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 33
 baseline = "fargate"
 
 [[file]]
@@ -1328,7 +1242,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 17
 baseline = "fargate"
 
 [[file]]
@@ -1343,7 +1256,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 33
 baseline = "fargate"
 
 [[file]]
@@ -1358,7 +1270,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 26
 baseline = "fargate"
 
 [[file]]
@@ -1373,7 +1284,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 9
 baseline = "fargate"
 
 [[file]]
@@ -1388,7 +1298,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 8
 baseline = "fargate"
 
 [[file]]
@@ -1403,7 +1312,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "patched"
-min_executed = 19
 baseline = "fargate"
 
 [[file]]
@@ -1418,7 +1326,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 5
 baseline = "fargate"
 
 [[file]]
@@ -1433,7 +1340,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 8
 baseline = "fargate"
 
 [[file]]
@@ -1448,7 +1354,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 3
 baseline = "static"
 
 [[file]]
@@ -1463,7 +1368,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 42
 baseline = "fargate"
 
 [[file]]
@@ -1478,7 +1382,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 16
 baseline = "fargate"
 
 [[file]]
@@ -1493,7 +1396,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 11
 baseline = "fargate"
 
 [[file]]
@@ -1508,7 +1410,6 @@ needs_kirocrew = true
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 26
 baseline = "fargate"
 
 [[file]]
@@ -1523,7 +1424,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 14
 baseline = "fargate"
 
 [[file]]
@@ -1538,7 +1438,6 @@ needs_kirocrew = true
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 8
 baseline = "fargate"
 
 [[file]]
@@ -1553,7 +1452,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 31
 baseline = "fargate"
 
 [[file]]
@@ -1566,7 +1464,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 5
 baseline = "fargate"
 
 [[file]]
@@ -1579,7 +1476,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 7
 baseline = "fargate"
 
 [[file]]
@@ -1592,7 +1488,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 22
 floor_reason = "2 bridge-lib install cases moved to test/test_slack_bridge_lib_install.py (agent-bridge-for-slack is governed by OD-9)"
 baseline = "fargate"
 
@@ -1606,7 +1501,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 13
 baseline = "fargate"
 
 [[file]]
@@ -1619,7 +1513,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 72
 baseline = "fargate"
 
 [[file]]
@@ -1632,7 +1525,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 29
 baseline = "fargate"
 
 [[file]]
@@ -1645,7 +1537,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 36
 baseline = "fargate"
 
 [[file]]
@@ -1660,7 +1551,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 15
 baseline = "fargate"
 
 [[file]]
@@ -1673,7 +1563,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 42
 baseline = "fargate"
 
 [[file]]
@@ -1686,7 +1575,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 149
 baseline = "fargate"
 
 [[file]]
@@ -1699,7 +1587,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 301
 baseline = "static"
 
 [[file]]
@@ -1712,7 +1599,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 6
 baseline = "fargate"
 
 [[file]]
@@ -1725,7 +1611,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 63
 baseline = "fargate"
 
 [[file]]
@@ -1738,7 +1623,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 30
 floor_reason = "1 bootstrap-launcher case moved to the internal edition (E6)"
 baseline = "fargate"
 
@@ -1754,7 +1638,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 16
 baseline = "fargate"
 
 # Host requirements (T162): two cases (isolation after _invalidate_clients,
@@ -1771,7 +1654,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 16
 baseline = "fargate"
 
 [[file]]
@@ -1784,7 +1666,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 14
 baseline = "new"
 
 [[file]]
@@ -1797,7 +1678,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 4
 baseline = "fargate"
 
 [[file]]
@@ -1810,7 +1690,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 25
 baseline = "fargate"
 
 [[file]]
@@ -1825,7 +1704,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 10
 baseline = "fargate"
 
 [[file]]
@@ -1840,7 +1718,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 10
 baseline = "fargate"
 
 [[file]]
@@ -1853,7 +1730,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 5
 baseline = "fargate"
 
 [[file]]
@@ -1868,8 +1744,6 @@ needs_kirocrew = true
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 31
-hosted_min_executed = 24
 floor_reason = "hosted part only: the 7 cases that need a local Neptune Analytics container run on the trusted shard, which keeps the whole-file floor"
 baseline = "fargate"
 
@@ -1883,7 +1757,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 17
 baseline = "fargate"
 
 [[file]]
@@ -1896,7 +1769,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 49
 baseline = "new"
 
 [[file]]
@@ -1909,7 +1781,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 18
 baseline = "new"
 
 [[file]]
@@ -1922,7 +1793,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 33
 baseline = "fargate"
 
 [[file]]
@@ -1935,7 +1805,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 4
 baseline = "fargate"
 
 [[file]]
@@ -1948,7 +1817,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 20
 baseline = "static"
 
 [[file]]
@@ -1961,7 +1829,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 7
 baseline = "fargate"
 
 [[file]]
@@ -1974,7 +1841,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 32
 baseline = "fargate"
 
 [[file]]
@@ -1987,7 +1853,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 7
 baseline = "fargate"
 
 [[file]]
@@ -2000,7 +1865,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 5
 baseline = "fargate"
 
 [[file]]
@@ -2013,7 +1877,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 45
 baseline = "fargate"
 
 [[file]]
@@ -2026,7 +1889,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 1
 baseline = "fargate"
 
 [[file]]
@@ -2039,7 +1901,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 5
 baseline = "fargate"
 
 [[file]]
@@ -2054,7 +1915,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 7
 baseline = "fargate"
 
 [[file]]
@@ -2067,7 +1927,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 2
 baseline = "fargate"
 
 [[file]]
@@ -2082,7 +1941,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 13
 baseline = "fargate"
 
 [[file]]
@@ -2097,7 +1955,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 16
 baseline = "fargate"
 
 [[file]]
@@ -2110,7 +1967,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 28
 baseline = "fargate"
 
 [[file]]
@@ -2123,7 +1979,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 25
 baseline = "fargate"
 
 [[file]]
@@ -2138,7 +1993,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 7
 baseline = "fargate"
 
 [[file]]
@@ -2153,7 +2007,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 5
 baseline = "fargate"
 
 [[file]]
@@ -2168,7 +2021,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 7
 baseline = "fargate"
 
 [[file]]
@@ -2183,7 +2035,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 8
 baseline = "fargate"
 
 [[file]]
@@ -2196,7 +2047,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 11
 baseline = "fargate"
 
 [[file]]
@@ -2211,7 +2061,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 9
 baseline = "fargate"
 
 [[file]]
@@ -2224,7 +2073,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 12
 baseline = "fargate"
 
 [[file]]
@@ -2237,7 +2085,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 68
 baseline = "fargate"
 
 [[file]]
@@ -2250,7 +2097,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 3
 baseline = "fargate"
 
 [[file]]
@@ -2263,7 +2109,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 14
 baseline = "fargate"
 
 [[file]]
@@ -2278,7 +2123,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 4
 baseline = "fargate"
 
 [[file]]
@@ -2291,7 +2135,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 1
 baseline = "fargate"
 
 [[file]]
@@ -2304,7 +2147,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 1383
 baseline = "fargate"
 
 # Host requirement (T162): 10 cases need flock(1) from util-linux (the tmux
@@ -2320,7 +2162,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 66
 baseline = "fargate"
 
 [[file]]
@@ -2333,7 +2174,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 5
 baseline = "fargate"
 
 [[file]]
@@ -2346,7 +2186,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 53
 baseline = "fargate"
 
 [[file]]
@@ -2359,7 +2198,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 46
 baseline = "fargate"
 
 [[file]]
@@ -2372,7 +2210,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 30
 baseline = "fargate"
 
 [[file]]
@@ -2385,7 +2222,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 87
 baseline = "fargate"
 
 [[file]]
@@ -2400,7 +2236,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 5
 baseline = "fargate"
 
 [[file]]
@@ -2413,7 +2248,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 54
 baseline = "fargate"
 
 [[file]]
@@ -2426,7 +2260,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 16
 baseline = "fargate"
 
 [[file]]
@@ -2439,7 +2272,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 1
 floor_reason = "1 committed-model case moved to the internal edition (features/tlaplus and features/TOOLTRAP are not exported)"
 baseline = "fargate"
 
@@ -2453,7 +2285,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 14
 baseline = "fargate"
 
 [[file]]
@@ -2466,7 +2297,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 21
 baseline = "fargate"
 
 [[file]]
@@ -2481,7 +2311,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 6
 baseline = "fargate"
 
 [[file]]
@@ -2494,7 +2323,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 11
 baseline = "fargate"
 
 [[file]]
@@ -2507,7 +2335,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 35
 baseline = "fargate"
 
 [[file]]
@@ -2520,7 +2347,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 41
 baseline = "fargate"
 
 [[file]]
@@ -2533,7 +2359,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 40
 baseline = "fargate"
 
 [[file]]
@@ -2546,7 +2371,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 24
 baseline = "new"
 
 [[file]]
@@ -2559,7 +2383,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 5
 baseline = "new"
 
 [[file]]
@@ -2572,7 +2395,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 8
 baseline = "fargate"
 
 [[file]]
@@ -2584,7 +2406,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 20
 baseline = "static"
 
 [file.disposition]
@@ -2611,7 +2432,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 7
 baseline = "fargate"
 
 [[file]]
@@ -2626,7 +2446,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 3
 baseline = "fargate"
 
 [[file]]
@@ -2641,7 +2460,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 3
 baseline = "fargate"
 
 [[file]]
@@ -2656,7 +2474,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 3
 baseline = "fargate"
 
 [[file]]
@@ -2671,7 +2488,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 8
 baseline = "fargate"
 
 [[file]]
@@ -2686,7 +2502,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 6
 baseline = "fargate"
 
 [[file]]
@@ -2701,7 +2516,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 14
 baseline = "fargate"
 
 [[file]]
@@ -2714,7 +2528,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 5
 baseline = "fargate"
 
 [[file]]
@@ -2727,7 +2540,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 21
 baseline = "fargate"
 
 [[file]]
@@ -2742,7 +2554,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 1
 baseline = "fargate"
 
 [[file]]
@@ -2755,7 +2566,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 8
 baseline = "fargate"
 
 [[file]]
@@ -2768,7 +2578,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 15
 baseline = "fargate"
 
 [[file]]
@@ -2781,7 +2590,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 21
 baseline = "fargate"
 
 [[file]]
@@ -2796,7 +2604,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 14
 baseline = "fargate"
 
 [[file]]
@@ -2809,7 +2616,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 150
 baseline = "fargate"
 
 [[file]]
@@ -2822,7 +2628,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 6
 baseline = "new"
 
 [[file]]
@@ -2835,7 +2640,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 13
 baseline = "fargate"
 
 [[file]]
@@ -2850,7 +2654,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 11
 baseline = "fargate"
 
 [[file]]
@@ -2865,7 +2668,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 5
 baseline = "fargate"
 
 [[file]]
@@ -2880,7 +2682,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 13
 baseline = "fargate"
 
 [[file]]
@@ -2895,7 +2696,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 17
 baseline = "fargate"
 
 [[file]]
@@ -2910,7 +2710,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 37
 baseline = "fargate"
 
 [[file]]
@@ -2925,7 +2724,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 6
 baseline = "fargate"
 
 [[file]]
@@ -2940,7 +2738,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 7
 baseline = "fargate"
 
 [[file]]
@@ -2955,7 +2752,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 12
 baseline = "fargate"
 
 [[file]]
@@ -2970,7 +2766,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 10
 baseline = "fargate"
 
 [[file]]
@@ -2983,7 +2778,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 109
 baseline = "fargate"
 
 [[file]]
@@ -2998,7 +2792,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 85
 baseline = "fargate"
 
 [[file]]
@@ -3011,7 +2804,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 3
 baseline = "fargate"
 
 [[file]]
@@ -3026,7 +2818,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 5
 baseline = "fargate"
 
 [[file]]
@@ -3041,7 +2832,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 4
 baseline = "fargate"
 
 [[file]]
@@ -3056,7 +2846,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 4
 baseline = "fargate"
 
 [[file]]
@@ -3071,7 +2860,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 6
 baseline = "fargate"
 
 [[file]]
@@ -3086,7 +2874,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 4
 baseline = "fargate"
 
 [[file]]
@@ -3101,7 +2888,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 1
 baseline = "fargate"
 
 [[file]]
@@ -3116,7 +2902,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 5
 baseline = "fargate"
 
 [[file]]
@@ -3129,7 +2914,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 146
 baseline = "fargate"
 
 [[file]]
@@ -3142,7 +2926,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 5
 baseline = "new"
 
 [[file]]
@@ -3155,7 +2938,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 16
 baseline = "new"
 
 [[file]]
@@ -3168,7 +2950,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 4
 baseline = "fargate"
 
 [[file]]
@@ -3181,7 +2962,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 5
 baseline = "fargate"
 
 [[file]]
@@ -3194,7 +2974,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 12
 baseline = "fargate"
 
 [[file]]
@@ -3207,7 +2986,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 11
 baseline = "fargate"
 
 [[file]]
@@ -3220,7 +2998,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 36
 baseline = "fargate"
 
 [[file]]
@@ -3235,7 +3012,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 29
 baseline = "fargate"
 
 [[file]]
@@ -3250,7 +3026,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 25
 baseline = "fargate"
 
 [[file]]
@@ -3263,7 +3038,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 10
 baseline = "fargate"
 
 [[file]]
@@ -3278,7 +3052,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 8
 baseline = "fargate"
 
 [[file]]
@@ -3291,7 +3064,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 9
 baseline = "fargate"
 
 [[file]]
@@ -3306,7 +3078,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 18
 baseline = "fargate"
 
 [[file]]
@@ -3319,7 +3090,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 11
 baseline = "static"
 
 [[file]]
@@ -3332,7 +3102,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 7
 baseline = "fargate"
 
 [[file]]
@@ -3345,7 +3114,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 6
 baseline = "fargate"
 
 [[file]]
@@ -3358,7 +3126,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 8
 baseline = "fargate"
 
 [[file]]
@@ -3371,7 +3138,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 27
 baseline = "fargate"
 
 [[file]]
@@ -3386,7 +3152,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 15
 baseline = "fargate"
 
 [[file]]
@@ -3399,7 +3164,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 45
 baseline = "fargate"
 
 [[file]]
@@ -3414,8 +3178,6 @@ needs_kirocrew = true
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 55
-hosted_min_executed = 53
 floor_reason = "hosted part only: the live Bedrock and STS cases need AWS credentials, which no hosted job has; they run on the trusted shard, which keeps the whole-file floor"
 baseline = "fargate"
 
@@ -3431,7 +3193,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 13
 baseline = "fargate"
 
 [[file]]
@@ -3446,7 +3207,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 21
 baseline = "fargate"
 
 [[file]]
@@ -3459,7 +3219,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 4
 baseline = "fargate"
 
 [[file]]
@@ -3472,7 +3231,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 56
 baseline = "fargate"
 
 [[file]]
@@ -3487,7 +3245,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 17
 baseline = "fargate"
 
 [[file]]
@@ -3500,7 +3257,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 39
 baseline = "fargate"
 
 [[file]]
@@ -3515,7 +3271,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 1
 baseline = "fargate"
 
 [[file]]
@@ -3528,7 +3283,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 7
 baseline = "fargate"
 
 [[file]]
@@ -3541,7 +3295,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 32
 baseline = "fargate"
 
 [[file]]
@@ -3554,7 +3307,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 4
 baseline = "fargate"
 
 [[file]]
@@ -3567,7 +3319,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 101
 baseline = "fargate"
 
 [[file]]
@@ -3580,7 +3331,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 13
 baseline = "fargate"
 
 [[file]]
@@ -3595,8 +3345,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 50
-hosted_min_executed = 33
 floor_reason = "hosted part only: the 17 cases that need kiro-cli, the model key and a deployed agent config run on the trusted shard, which keeps the whole-file floor"
 baseline = "fargate"
 
@@ -3610,7 +3358,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 27
 baseline = "fargate"
 
 [[file]]
@@ -3623,7 +3370,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 41
 baseline = "fargate"
 
 [[file]]
@@ -3638,7 +3384,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "patched"
-min_executed = 15
 baseline = "fargate"
 
 [[file]]
@@ -3651,7 +3396,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 26
 baseline = "fargate"
 
 [[file]]
@@ -3664,7 +3408,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 5
 baseline = "fargate"
 
 [[file]]
@@ -3679,8 +3422,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 56
-hosted_min_executed = 55
 floor_reason = "hosted part only: the state-dir ownership case chowns to another uid and needs root, which the hosted runner is not; it runs on the trusted shard, which keeps the whole-file floor"
 baseline = "fargate"
 
@@ -3694,7 +3435,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 32
 baseline = "fargate"
 
 [[file]]
@@ -3709,7 +3449,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 2
 baseline = "fargate"
 
 [[file]]
@@ -3722,7 +3461,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 32
 baseline = "fargate"
 
 [[file]]
@@ -3737,7 +3475,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 56
 baseline = "fargate"
 
 [[file]]
@@ -3752,8 +3489,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 12
-hosted_min_executed = 11
 floor_reason = "hosted part only: the two cases (engine v2 and v3) that need kiro-cli with --agent-engine run on the trusted shard, which keeps the whole-file floor"
 baseline = "fargate"
 
@@ -3769,7 +3504,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 2
 baseline = "fargate"
 
 [[file]]
@@ -3781,7 +3515,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 1
 baseline = "static"
 
 [file.disposition]
@@ -3800,7 +3533,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 6
 baseline = "fargate"
 
 [[file]]
@@ -3813,7 +3545,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 8
 baseline = "fargate"
 
 [[file]]
@@ -3826,7 +3557,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 5
 baseline = "fargate"
 
 [[file]]
@@ -3839,7 +3569,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 4
 baseline = "fargate"
 
 [[file]]
@@ -3852,7 +3581,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 9
 baseline = "fargate"
 
 [[file]]
@@ -3865,7 +3593,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 25
 baseline = "fargate"
 
 [[file]]
@@ -3878,7 +3605,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 102
 baseline = "fargate"
 
 [[file]]
@@ -3893,7 +3619,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 12
 baseline = "fargate"
 
 [[file]]
@@ -3908,7 +3633,6 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-min_executed = 3
 baseline = "fargate"
 
 [[file]]
@@ -3921,7 +3645,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 14
 baseline = "fargate"
 
 [[file]]
@@ -3934,7 +3657,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 14
 baseline = "fargate"
 
 [[file]]
@@ -3947,7 +3669,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-min_executed = 30
 baseline = "fargate"
 
 [[file]]
@@ -3960,7 +3681,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-min_executed = 72
 baseline = "fargate"
 
 [[file]]
@@ -3973,7 +3693,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 42
 baseline = "new"
 
 [[file]]
@@ -3986,7 +3705,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 16
 baseline = "new"
 
 [[file]]
@@ -3999,7 +3717,19 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 8
+baseline = "new"
+
+[[file]]
+path = "test/ci/test_floors_baseline.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 25
 baseline = "new"
 
 [[file]]
@@ -4012,7 +3742,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 48
 baseline = "new"
 
 [[file]]
@@ -4025,7 +3754,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 1093
 baseline = "new"
 
 [[file]]
@@ -4038,7 +3766,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 2
 baseline = "new"
 
 [[file]]
@@ -4051,7 +3778,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 2
 baseline = "new"
 
 [[file]]
@@ -4064,7 +3790,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 23
 baseline = "new"
 
 [[file]]
@@ -4077,7 +3802,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 19
 baseline = "new"
 
 [[file]]
@@ -4090,7 +3814,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 24
 baseline = "new"
 
 [[file]]
@@ -4103,7 +3826,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 8
 baseline = "new"
 
 [[file]]
@@ -4116,7 +3838,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 19
 floor_reason = "1 nm-suite.json case moved to the internal edition (ci/fargate/nm-suite.json is not exported)"
 baseline = "new"
 
@@ -4130,7 +3851,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 7
 baseline = "new"
 
 [[file]]
@@ -4143,7 +3863,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 21
 baseline = "new"
 
 [[file]]
@@ -4156,7 +3875,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 66
 baseline = "new"
 
 [[file]]
@@ -4169,7 +3887,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 54
 baseline = "new"
 
 [[file]]
@@ -4181,7 +3898,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 3
 baseline = "new"
 
 [[file]]
@@ -4194,7 +3910,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 44
 baseline = "new"
 
 [[file]]
@@ -4207,7 +3922,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 29
 baseline = "new"
 
 [[file]]
@@ -4220,7 +3934,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 75
 baseline = "new"
 
 [[file]]
@@ -4233,7 +3946,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 77
 baseline = "new"
 
 [[file]]
@@ -4246,7 +3958,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 158
 baseline = "new"
 
 # Removed files: a registered file that left this registry, with the reason.

@@ -205,13 +205,19 @@ def test_hosted_tmux_group_runs_no_graph_suite():
     suites are lane T (the hosted runner has no engine; test-lane-map.md)."""
     from tests import registry_lib
 
-    matrix = json.loads(hl.UNIT_H_MATRIX.read_text(encoding="utf-8"))
+    matrix = hl.unit_h_matrix()
     hosted = {e["path"] for e in matrix["groups"].get("bin/tmux", [])}
     by_path = {e["path"]: e for e in registry_lib.entries(registry_lib.load())}
     graph_suites = {f"bin/tmux/test-{n}.sh" for n in (
         "agent-iri", "agent-scope", "lifecycle", "park", "template", "window")}
     assert hosted and not hosted & graph_suites, sorted(hosted & graph_suites)
     assert {by_path[p]["lane"] for p in graph_suites} == {"T"}
+
+
+def test_unit_h_matrix_is_generated_from_the_registry():
+    from tests import registry_gen, registry_lib
+
+    assert hl.unit_h_matrix() == registry_gen.unit_h_matrix(registry_lib.load(floors=False))
 
 
 def test_group_entries_reads_the_generated_matrix():

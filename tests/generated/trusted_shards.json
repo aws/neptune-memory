@@ -215,6 +215,7 @@
         "test/ci/test_codeowners.py",
         "test/ci/test_community_files.py",
         "test/ci/test_registry_generator.py",
+        "test/ci/test_floors_baseline.py",
         "test/ci/test_harness_parity.py",
         "test/ci/test_hosted_install_pinned.py",
         "test/ci/test_public_server_startup.py",

@@ -76,8 +76,10 @@ jobs:
           python -P -m pytest -q -p no:cacheprovider tests/hosted_lanes.py::test_reserved_paths
 
   generated-up-to-date:
-    # tests/check_generated.py in hosted mode: the unit-h matrix and the
-    # trusted shard lists equal what tests/registry.toml generates.
+    # tests/check_generated.py in hosted mode: the committed trusted shard
+    # lists equal what tests/registry.toml generates. The unit-h matrix is
+    # not committed (generated where it is read), and no floor is in any
+    # generated file, so a floor change never needs a regeneration.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -101,12 +103,14 @@ jobs:
           python -P -m pytest -q -p no:cacheprovider tests/hosted_lanes.py::test_generated_up_to_date
 
   unit-h:
-    # One job per public root with hosted files: the matrix is
-    # tests/generated/unit_h_matrix.json's, copied verbatim and checked by
+    # One job per public root with hosted files: the matrix is the one
+    # tests/registry.toml generates (tests/registry_gen.py unit_h_matrix,
+    # never committed), copied verbatim and checked by
     # test_unit_h_matrix_equals_generated_matrix. runs-on and python-version
     # are literals equal to the matrix's only os and python values (the
     # allowlist takes literal runner labels and inputs). Each file runs in
-    # its own child, then the per-file count gate checks the group's floors.
+    # its own child, then the per-file count gate checks the group's floors
+    # (tests/floors-baseline.toml merged with the registry).
     strategy:
       fail-fast: false
       matrix:

@@ -167,10 +167,15 @@ def test_current_tree_passes_in_both_modes(tmp_path):
 def test_registry_edit_without_regen_fails_hosted(tmp_path):
     root = _tree(tmp_path, internal=False)
     reg = root / registry_gen.PUBLIC_REGISTRY
+    # A floor is in no generated output: raising one needs no regeneration.
     reg.write_text(reg.read_text().replace("min_executed = 3", "min_executed = 4"))
     proc, _ = _run(root, tmp_path, "--mode", "hosted")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    # Moving a file to another shard does.
+    reg.write_text(reg.read_text().replace('shard = "nm-shard-1"', 'shard = "nm-shard-2"'))
+    proc, _ = _run(root, tmp_path, "--mode", "hosted")
     assert proc.returncode == 1, proc.stdout + proc.stderr
-    assert registry_gen.UNIT_H_MATRIX in proc.stdout
+    assert registry_gen.TRUSTED_SHARDS in proc.stdout
     assert "--mode hosted --write" in proc.stderr
     # Default mode in a tree without the internal registry is hosted.
     proc, _ = _run(root, tmp_path)
@@ -206,10 +211,12 @@ def test_internal_mode_detects_stale_nm_suite_shards(tmp_path):
 def test_internal_mode_checks_public_outputs_too(tmp_path):
     root = _tree(tmp_path)
     reg = root / registry_gen.PUBLIC_REGISTRY
-    reg.write_text(reg.read_text().replace("min_executed = 2", "min_executed = 5"))
+    old = 'path = "test/ci/test_b.py"\nlane = "H"\nshard = "nm-shard-2"'
+    assert old in reg.read_text()
+    reg.write_text(reg.read_text().replace(old, old.replace("nm-shard-2", "nm-shard-1")))
     proc, _ = _run(root, tmp_path, "--mode", "internal")
     assert proc.returncode == 1
-    assert registry_gen.UNIT_H_MATRIX in proc.stdout
+    assert registry_gen.TRUSTED_SHARDS in proc.stdout
 
 
 def test_internal_mode_without_internal_inputs_fails_closed(tmp_path):

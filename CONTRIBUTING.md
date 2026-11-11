@@ -53,8 +53,12 @@ The checks on a pull request (planned unless marked running):
   `tests/registry.toml` and fails on any difference. Run
   `python tests/registry_gen.py --write` and commit the result.
 - `unit-h`: the hosted-lane tests, plus a per-file count check: each test
-  file must execute at least the number of cases recorded for it in
-  `tests/registry.toml`. A new test file needs an entry there.
+  file must execute at least its floor, the number of cases recorded for it
+  in `tests/floors-baseline.toml`. Adding cases to a registered file changes
+  neither file. A new test file needs an entry in `tests/registry.toml`, with
+  `min_executed` set to its collected count; maintainers move that floor into
+  the baseline, and raise the floors of files that grew, once per release
+  with `python tests/registry_gen.py --refresh-floors`.
 - `oss-gate`: a content scan of the change, its commits and its pull
   request text. Its findings are explained in "Gate finding categories".
 - `trusted`: the trusted-lane tests. It runs in the merge queue, not on

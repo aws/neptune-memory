@@ -119,6 +119,7 @@ PROTECTED_PATHS = (
     # registry, tools lock, reserved paths, and the public-tree marker
     # setup.py requires before it builds a public tree
     "tests/registry.toml",
+    "tests/floors-baseline.toml",
     "tests/tools.lock",
     "RESERVED_PATHS",
     ".nm-public-export",
@@ -131,7 +132,6 @@ PROTECTED_PATHS = (
     "tests/check_generated.py",
     "tests/harness_parity.py",
     "tests/generated/trusted_shards.json",
-    "tests/generated/unit_h_matrix.json",
     "tests/generated/new_selection.json",
     "tests/install_tools.py",
     "tests/hosted-dev.lock",
