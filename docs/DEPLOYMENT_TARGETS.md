@@ -336,6 +336,8 @@ NEPTUNE_ANALYTICS_ENDPOINT_URL=http://localhost:9878 \
 AWS_DEFAULT_REGION=us-east-1 \
 NEPTUNE_MEMORY_S3_BUCKET=neptune-memory-local \
   python3 test/test_all.py
+# Requests to the local container are still SigV4-signed, so some AWS
+# credentials must be set, but any values work: no STS check is needed.
 
 # Individual target tests:
 python3 test/test_080_hooks_kiro_cli.py     # kiro-cli hooks

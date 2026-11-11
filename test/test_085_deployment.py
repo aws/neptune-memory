@@ -64,6 +64,24 @@ def _edition_deploy_names():
 
 EDITION_DOCS, EDITION_SKILLS = _edition_deploy_names()
 
+
+def _deployed_edition():
+    """Edition setup stamped into the deploy (bin/setup _deployed_edition_of)."""
+    import importlib.machinery
+    import importlib.util as _ilu
+    loader = importlib.machinery.SourceFileLoader(
+        "nm_setup_edition", os.path.join(PROJECT_DIR, "bin", "setup"))
+    spec = _ilu.spec_from_loader("nm_setup_edition", loader)
+    mod = _ilu.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod._deployed_edition_of(DEPLOY_DIR)
+
+
+DEPLOYED_EDITION = _deployed_edition()
+#: The edition's own docs are in the deploy only when it deployed that
+#: edition (the overlay stages them for amazon only, T149).
+EXPECTED_EDITION_DOCS = EDITION_DOCS if DEPLOYED_EDITION == "amazon" else []
+
 # ── Package deployment ─────────────────────────────────────────────────
 
 @test("_deploy_package: neptune-memory/ directory exists")
@@ -78,10 +96,49 @@ def _():
 
 @test("_deploy_package: contains skill sources and pyproject.toml")
 def _():
-    for f in ["ARCHITECTURE.md", "OPERATIONS.md", "AWS-CREDENTIALS.md",
-              "CRITICAL-THINKING.md", "pyproject.toml"] + EDITION_DOCS:
+    for f in ["ARCHITECTURE.md", "OPERATIONS.md",
+              "CRITICAL-THINKING.md", "pyproject.toml"] + EXPECTED_EDITION_DOCS:
         path = os.path.join(DEPLOY_DIR, f)
         assert os.path.isfile(path), f"Missing deployed file: {f}"
+
+@test("_deploy_package: the edition's docs are deployed for that edition only")
+def _():
+    """T149: an edition's own docs (the internal tree's credential guidance
+    among them) come from its deploy overlay, staged for that edition only.
+    A public deploy (no overlay, or the oss edition) has none of them, and
+    no deployed top-level file is missing from the source tree."""
+    core_docs = {"ARCHITECTURE.md", "OPERATIONS.md", "CRITICAL-THINKING.md"}
+    expected = core_docs | (set(EDITION_DOCS) if DEPLOYED_EDITION == "amazon" else set())
+    deployed = {f for f in os.listdir(DEPLOY_DIR)
+                if f.endswith(".md") and os.path.isfile(os.path.join(DEPLOY_DIR, f))}
+    assert deployed == expected, \
+        f"edition {DEPLOYED_EDITION}: deployed docs {sorted(deployed)}, expected {sorted(expected)}"
+
+@test("edition host setup: only a tree with a deploy overlay sets one up")
+def _():
+    """T151: bin/setup runs the tree's deploy overlay host setup
+    (install_host) for the edition it deployed. A public tree has no
+    overlay, so its run leaves HOME as it found it; an internal tree's
+    amazon run sets up what the overlay names, which its own suite checks
+    (edition/test/test_internal_install.py)."""
+    import importlib.util
+    overlay_path = os.path.join(PROJECT_DIR, "edition", "deploy_overlay.py")
+    if not os.path.isfile(overlay_path):
+        assert "host setup" not in r.stdout + r.stderr, r.stdout[-1500:]
+        return
+    spec = importlib.util.spec_from_file_location("_nm_085_overlay", overlay_path)
+    ov = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ov)
+    if not hasattr(ov, "install_host") or DEPLOYED_EDITION != "amazon":
+        return
+    home = os.path.expanduser("~")
+    link = os.path.join(home, ov.GH_GATED_LINK)
+    steer = os.path.join(home, ov.HOST_STEERING_DST)
+    assert os.path.islink(link), f"no {link}:\n{r.stdout[-1500:]}"
+    assert os.path.realpath(link) == os.path.realpath(
+        os.path.join(PROJECT_DIR, ov.GH_GATED)), os.path.realpath(link)
+    with open(steer, "rb") as a, open(os.path.join(PROJECT_DIR, ov.HOST_STEERING), "rb") as b:
+        assert a.read() == b.read(), steer
 
 @test("_deploy_package: no __pycache__ or .pyc files")
 def _():
@@ -661,17 +718,40 @@ def _():
             f"Validation regex accepted dangerous resume-id: {bad!r}"
 
 
-# ── Sandbox credential path ────────────────────────────────────────────
-# sandbox mode must not hard-fail at startup.
+# ── Credential session file path ───────────────────────────────────────
+# An edition's credential session file (EditionContext.credential_session,
+# T148) must not hard-fail startup. The public build has none; these cases
+# give the process a synthetic one. The internal edition's own session file
+# is covered by edition/test/test_companion_credentials.py.
 
-@test("sandbox: _in_credential_sandbox detects sbox-session")
-def _():
-    """Sandbox detection keys on AWS_SHARED_CREDENTIALS_FILE containing .sbox-session."""
-    from neptune_memory.graph import _in_credential_sandbox
-    saved = os.environ.get("AWS_SHARED_CREDENTIALS_FILE")
-    os.environ["AWS_SHARED_CREDENTIALS_FILE"] = "/home/user/.sbox-session/abc123/credentials"
+_SESSION = {"path_part": ".example-session", "child_env": ("EXAMPLE_BROKER_URL",),
+            "refresh_needs": "EXAMPLE_BROKER_URL"}
+
+
+def _with_session_edition(fn):
+    """Run fn with _SESSION as this process's edition's session file."""
+    from neptune_memory import plugins
+
+    class _Ctx(plugins.DefaultEditionContext):
+        credential_session = _SESSION
+
+    saved = plugins._current
+    plugins._current = _Ctx()
     try:
-        assert _in_credential_sandbox(), "Should detect sandbox"
+        return fn()
+    finally:
+        plugins._current = saved
+
+
+@test("session file: _credential_session_in_use detects the edition's session file")
+def _():
+    """Detection keys on AWS_SHARED_CREDENTIALS_FILE having the edition's
+    path_part as a directory component; the public build has none."""
+    from neptune_memory.graph import _credential_session_in_use
+    saved = os.environ.get("AWS_SHARED_CREDENTIALS_FILE")
+    os.environ["AWS_SHARED_CREDENTIALS_FILE"] = "/home/user/.example-session/abc123/credentials"
+    try:
+        assert _with_session_edition(_credential_session_in_use), "Should detect the session file"
     finally:
         if saved is not None:
             os.environ["AWS_SHARED_CREDENTIALS_FILE"] = saved
@@ -679,29 +759,32 @@ def _():
             os.environ.pop("AWS_SHARED_CREDENTIALS_FILE", None)
 
 
-@test("sandbox: _validate_credentials does not hard-fail in sandbox")
+@test("session file: _validate_credentials does not hard-fail on an empty session file")
 def _():
-    """Inside the sandbox, missing/expired credentials at startup is normal.
+    """With the edition's session file in use, missing/expired credentials at
+    startup are normal (the file is filled mid-session).
 
     _validate_credentials must log a warning and return, not raise.
-    This simulates the sandbox state: AWS_SHARED_CREDENTIALS_FILE points at
+    This simulates that state: AWS_SHARED_CREDENTIALS_FILE points at
     an empty file, AWS_PROFILE cleared, NEPTUNE_GRAPH_ID set.
     """
     saved_cred_file = os.environ.get("AWS_SHARED_CREDENTIALS_FILE")
     saved_profile = os.environ.get("NEPTUNE_MEMORY_AWS_PROFILE")
     saved_graph = os.environ.get("NEPTUNE_GRAPH_ID")
-    # Create a temporary sbox-session credentials file (empty — no creds yet)
-    sbox_dir = tempfile.mkdtemp(prefix="sbox-session-test-")
-    sbox_creds = os.path.join(sbox_dir, "credentials")
-    with open(sbox_creds, "w") as f:
-        f.write("")  # empty — agent hasn't vended yet
-    os.environ["AWS_SHARED_CREDENTIALS_FILE"] = sbox_creds
+    # An empty session credentials file (nothing filled in yet)
+    base_dir = tempfile.mkdtemp(prefix="session-file-test-")
+    session_dir = os.path.join(base_dir, ".example-session", "abc")
+    os.makedirs(session_dir)
+    session_creds = os.path.join(session_dir, "credentials")
+    with open(session_creds, "w") as f:
+        f.write("")
+    os.environ["AWS_SHARED_CREDENTIALS_FILE"] = session_creds
     os.environ.pop("NEPTUNE_MEMORY_AWS_PROFILE", None)
-    os.environ["NEPTUNE_GRAPH_ID"] = "g-sandbox-test"
+    os.environ["NEPTUNE_GRAPH_ID"] = "g-session-test"
     try:
         from neptune_memory.graph import _validate_credentials
-        # Must not raise — sandbox startup with empty creds is normal
-        _validate_credentials()
+        # Must not raise: startup with an empty session file is normal
+        _with_session_edition(_validate_credentials)
     finally:
         if saved_cred_file is not None:
             os.environ["AWS_SHARED_CREDENTIALS_FILE"] = saved_cred_file
@@ -714,20 +797,21 @@ def _():
         else:
             os.environ.pop("NEPTUNE_GRAPH_ID", None)
         import shutil
-        shutil.rmtree(sbox_dir, ignore_errors=True)
+        shutil.rmtree(base_dir, ignore_errors=True)
 
 
-@test("sandbox: _get_profile returns None in sandbox (ignores AWS_PROFILE)")
+@test("session file: _get_profile returns None while the session file is in use")
 def _():
-    """Inside the sandbox, AWS_PROFILE must be ignored — creds go to [default]."""
+    """The session file's credentials are in [default]: NEPTUNE_MEMORY_AWS_PROFILE
+    is ignored then, and honoured in the public build."""
     from neptune_memory.graph import _get_profile
     saved_cred_file = os.environ.get("AWS_SHARED_CREDENTIALS_FILE")
     saved_profile = os.environ.get("NEPTUNE_MEMORY_AWS_PROFILE")
-    os.environ["AWS_SHARED_CREDENTIALS_FILE"] = "/home/user/.sbox-session/test/credentials"
+    os.environ["AWS_SHARED_CREDENTIALS_FILE"] = "/home/user/.example-session/test/credentials"
     os.environ["NEPTUNE_MEMORY_AWS_PROFILE"] = "neptune-memory"
     try:
-        result = _get_profile()
-        assert result is None, f"Expected None in sandbox, got {result!r}"
+        result = _with_session_edition(_get_profile)
+        assert result is None, f"Expected None with the session file in use, got {result!r}"
     finally:
         if saved_cred_file is not None:
             os.environ["AWS_SHARED_CREDENTIALS_FILE"] = saved_cred_file

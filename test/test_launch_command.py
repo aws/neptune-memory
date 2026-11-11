@@ -31,6 +31,19 @@ BIN_TMUX = REPO / "bin" / "tmux"
 LIB_LAUNCH_COMMAND = BIN_TMUX / "lib-launch-command.sh"
 sys.path.insert(0, str(REPO))
 
+# Host requirement (T162): bin/tmux/tmux-agent-start and
+# lib-launch-command.sh's ensure_entry_session_id lock workspace.json with
+# flock(1) from util-linux. Linux hosts and the Fargate shard have it; macOS
+# does not, and there these cases fail at "flock: command not found" before
+# they reach what they test. They are skipped, not passed, so a host without
+# flock executes fewer cases than the registry floor and the count gate
+# reports it. The host requirement is also noted on this file's registry
+# entry.
+requires_flock = pytest.mark.skipif(
+    __import__("shutil").which("flock") is None,
+    reason="needs flock(1) (util-linux): the tmux launch scripts lock workspace.json with it",
+)
+
 
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
@@ -329,6 +342,7 @@ class TestEnsureEntrySessionIdConcurrentMinting:
     the workspace.json flock; all 8 end up with the same value.
     """
 
+    @requires_flock
     def test_single_mint_when_absent(self, tmp_path):
         """Missing session_id → minted once."""
         entry = {
@@ -367,6 +381,7 @@ ensure_entry_session_id '{ws_path}' '{lock_path}' 'TestAgent'
         ws = json.loads(Path(ws_path).read_text())
         assert ws["windows"][0]["session_id"] == "session/s-e1157000"
 
+    @requires_flock
     def test_concurrent_8_launches_same_id(self, tmp_path):
         """8 concurrent ensure_entry_session_id calls → exactly one id minted,
         all reads return the same value.
@@ -414,6 +429,7 @@ read_entry_session_id '{ws_path}' 'TestAgent'
         ws = json.loads(Path(ws_path).read_text())
         assert ws["windows"][0]["session_id"] == sid
 
+    @requires_flock
     def test_preserves_other_fields(self, tmp_path):
         """Minting session_id doesn't clobber other entry fields."""
         entry = {
@@ -439,6 +455,7 @@ ensure_entry_session_id '{ws_path}' '{lock_path}' 'TestAgent'
         assert w["group"] == "ddl"
         assert re.match(r"^session/s-[0-9a-f]{12}$", w["session_id"])
 
+    @requires_flock
     def test_no_two_entries_share_id(self, tmp_path):
         """Minting for two different entries produces different ids."""
         entries = [
@@ -520,6 +537,7 @@ class TestEnsureEntrySessionIdFailure:
     """AutoSDE r9: a mint failure is reported, releases the lock and does not
     abort a set -e caller; write_launch_state stays the launch gate."""
 
+    @requires_flock
     def test_corrupt_workspace_warns_and_continues(self, tmp_path):
         ws_path = tmp_path / "workspace.json"
         ws_path.write_text("{not json")
@@ -575,6 +593,7 @@ class TestAgentNameRuleBeforeSideEffects:
         assert ws_path.read_bytes() == before
 
     @pytest.mark.parametrize("name", BAD)
+    @requires_flock
     def test_agent_start_refuses_before_writing(self, tmp_path, name):
         entry = {"id": "W1", "label": "TestAgent", "title": "T", "directory": str(tmp_path),
                  "command": "kiro", "group": "cold", "agent": name}
@@ -615,6 +634,7 @@ class TestEnsureEntrySessionIdBoundedLock:
     """AutoSDE r11: a held workspace lock does not stall the launch forever;
     the mint is skipped with a warning and fd 8 is closed."""
 
+    @requires_flock
     def test_busy_lock_times_out_and_continues(self, tmp_path):
         ws_path, _ = _make_workspace(tmp_path, [{"id": "W1", "label": "TestAgent",
                                                  "title": "T", "directory": "~",
@@ -641,8 +661,11 @@ ensure_entry_session_id '{ws_path}' '{lock_path}' 'TestAgent'
 
 def test_every_sourcing_launcher_sets_strict_mode():
     """lib-launch-command.sh carries no set flags; each launcher that sources
-    it must run under set -euo pipefail before sourcing."""
+    it must run under set -euo pipefail before sourcing. Only scripts (a
+    shebang first line) are launchers: bin/tmux/README.md names the library
+    too and is not one."""
     srcs = [p for p in BIN_TMUX.iterdir() if p.is_file() and p.name != "lib-launch-command.sh"
+            and p.read_text(errors="replace").startswith("#!")
             and "lib-launch-command.sh" in p.read_text(errors="replace")
             and not p.name.startswith("test-")]
     assert {p.name for p in srcs} >= {"tmux-window-create", "tmux-agent-start",

@@ -2287,6 +2287,9 @@ needs_neptune = true
 min_executed = 1383
 baseline = "fargate"
 
+# Host requirement (T162): 10 cases need flock(1) from util-linux (the tmux
+# launch scripts lock workspace.json with it). They skip where flock is
+# missing (macOS), so such a host executes 56 of the 66-case floor.
 [[file]]
 path = "test/test_launch_command.py"
 lane = "H"
@@ -3068,6 +3071,19 @@ needs_kirocrew = false
 needs_neptune = true
 min_executed = 146
 baseline = "fargate"
+
+[[file]]
+path = "test/test_setup_check_only.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 5
+baseline = "new"
 
 [[file]]
 path = "test/test_setup_prompt_notes.py"
