@@ -19,7 +19,7 @@ What it does, for every test (pytest_runtest_protocol):
     file that os._exit discards.
   - It is a SIGALRM timer, not a thread (see Watch): adding a thread would
     raise the very fork-from-a-threaded-process risk it is meant to catch.
-  - SIGTERM (Package Builder or Fargate killing the run) also dumps all
+  - SIGTERM (the build system or Fargate killing the run) also dumps all
     threads before the default action.
 
 Children: os.register_at_fork makes every forked child (e.g. a

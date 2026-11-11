@@ -23,7 +23,7 @@ The scripts run in this process as ``__main__`` (``runpy``), with
 ``sys.argv[0]`` set to the script path, so a script that locates siblings
 from its own path (the supervisor starting ``bin/worker-loop``) finds them.
 The bash launchers in ``bin/`` and the paths ``bin/setup`` writes into
-agent configs are unchanged (features/github-oss/packaging-hook-paths.md).
+agent configs are unchanged.
 
 Standard library only: an entry point must load even when a dependency is
 broken, so the script itself reports what is missing.

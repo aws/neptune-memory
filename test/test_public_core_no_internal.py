@@ -96,12 +96,10 @@ INTERNAL_TOOL_PREFIX = b"@builder" + b"-mcp"
 #: installs the extra into a second venv and imports every module there.
 EXTRA_MODULES = {"neptune_memory.web": ("web", "fastapi")}
 
-#: Whole files and directories the coupling inventory
-#: (features/github-oss/research/coupling-inventory.md) marks KEEP-INTERNAL
-#: and that stay internal. Three of its KEEP-INTERNAL rows were scrubbed and
-#: exported instead, so they are not here: setup.cfg (internal build keys dropped,
-#: 3a1de945), integrations/kirocrew/test/test_admin.py (internal names
-#: removed, 190013a8) and designs/ (its row allows a scrub).
+#: Whole files and directories that stay internal. Three files once on this
+#: list were scrubbed and exported instead, so they are not here: setup.cfg
+#: (internal build keys dropped), integrations/kirocrew/test/test_admin.py
+#: (internal names removed) and designs/.
 KEEP_INTERNAL_FILES = (
     "Config",
     ".ci-p8-config.json",
