@@ -14,6 +14,11 @@ test/tlc_models.py and the expectations in test/fixtures/tlc-manifest.json:
      whether the models are valid. ``python3 test/tlc_models.py`` runs every
      cfg; ``NM_TLC_RUN=1 pytest test/test_model_01.py`` runs the fast "ci"
      group. Without NM_TLC_RUN the TLC test skips.
+
+The coverage check reads the committed models under features/, which the
+public export does not ship, so it lives in the internal edition,
+edition/test/test_model_01_tlaplus.py (registry ``split_from``). This file
+keeps the same case count in the internal tree and in the export.
 """
 from __future__ import annotations
 
@@ -37,28 +42,6 @@ def _tlc():
         pytest.skip(str(e))
     if not shutil.which("java"):
         pytest.skip("java not installed")
-
-
-def test_manifest_covers_every_committed_cfg():
-    """Needs neither TLC nor java: runs everywhere, so no committed model can
-    skip the gate."""
-    cfgs = set(tm.committed_cfgs())
-    manifest = tm.load_manifest()["cfgs"]
-    assert cfgs, "no committed cfgs found"
-    missing = sorted(cfgs - set(manifest))
-    stale = sorted(set(manifest) - cfgs)
-    assert not missing, f"cfgs without an expected outcome: {missing}"
-    assert not stale, f"manifest entries with no committed cfg: {stale}"
-    for c, e in manifest.items():
-        assert e.get("group") in ("ci", "full", "standalone"), f"{c}: group {e.get('group')!r}"
-        assert e.get("expect"), f"{c}: no expected outcome"
-        assert not str(e["expect"]).startswith("error"), f"{c}: expects {e['expect']}"
-        exp = str(e["expect"])
-        if exp.startswith("temporal:"):
-            # TLC 1.7.4 does not name the violated temporal property, so the
-            # expectation is only checkable when it is the cfg's sole property.
-            assert tm.cfg_properties(c) == [exp.split(":", 1)[1]], \
-                f"{c}: expects {exp} but lists properties {tm.cfg_properties(c)}"
 
 
 def test_unnamed_temporal_matches_only_a_sole_property(tmp_path, monkeypatch):

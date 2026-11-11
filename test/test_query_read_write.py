@@ -19,6 +19,8 @@ import unittest
 import unittest.mock
 from unittest.mock import patch, MagicMock
 
+import pytest
+
 # Ensure neptune_memory is importable
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -342,4 +344,6 @@ class TestCypherBatchBuild(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    # A script run goes through pytest, so every lane runs and counts
+    # the same cases (T190).
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))

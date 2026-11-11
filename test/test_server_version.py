@@ -24,11 +24,34 @@ sys.path.insert(0, ROOT)
 
 from neptune_memory import _identity  # noqa: E402
 from neptune_memory.server import ServerVersion, mcp  # noqa: E402
+from tests.pyproject_version import pyproject_version  # noqa: E402
 
 # The registered tool count before code identity was added. Code identity
 # must not add an MCP tool; change this only together with a reviewed tool
 # addition.
 EXPECTED_TOOL_COUNT = 56
+
+# setup.py's PUBLIC_EXPORT_MARKER: a build tree with no edition/ and no ci/
+# is built unfiltered only when it carries this file.
+_PUBLIC_EXPORT_MARKER = ".nm-public-export"
+
+
+def _write_public_marker(root):
+    """Give ``root`` the marker a public export carries, with the manifest
+    of every regular file in it (setup.write_public_marker): setup.py's
+    public path ships only files on that list."""
+    spec = importlib.util.spec_from_file_location(
+        "_nm_setup_marker", os.path.join(ROOT, "setup.py"))
+    nm_setup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(nm_setup)
+    rels = []
+    for d, dirs, names in os.walk(root):
+        dirs[:] = [x for x in dirs if x != ".git"]
+        for n in names:
+            p = os.path.join(d, n)
+            if os.path.isfile(p) and not os.path.islink(p):
+                rels.append(os.path.relpath(p, root).replace(os.sep, "/"))
+    nm_setup.write_public_marker(str(root), rels)
 
 
 def test_server_version_returns_valid_json():
@@ -199,6 +222,35 @@ def test_package_tree_matches_git_tree_algorithm(tmp_path):
         repo, "rev-parse", "HEAD:neptune_memory")
 
 
+def test_package_tree_skips_only_the_top_level_files_copy(tmp_path):
+    """M2: package_tree leaves out the package's own _files/ (the scripts
+    copy a built package carries, setup.py) and nothing else: a _files/
+    directory below the top level is hashed like any other."""
+    repo = tmp_path / "repo"
+    _make_repo(repo)
+    pkg = repo / "neptune_memory"
+    (pkg / "sub" / "_files").mkdir(parents=True)
+    (pkg / "sub" / "_files" / "data.txt").write_text("nested, tracked\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "nested _files")
+    want = _git(repo, "rev-parse", "HEAD:neptune_memory")
+    assert _identity.package_tree(str(pkg)) == want
+    (pkg / "_files" / "bin").mkdir(parents=True)
+    (pkg / "_files" / "bin" / "mcp-server").write_text("# shipped copy\n")
+    assert _identity.package_tree(str(pkg)) == want
+    (pkg / "sub" / "_files" / "data.txt").write_text("changed\n")
+    assert _identity.package_tree(str(pkg)) != want
+
+
+def test_git_tracks_nothing_under_the_files_copy():
+    """M2: the name package_tree skips is reserved: no tracked file may
+    live at neptune_memory/_files/, where it would be left out of the
+    identity of every install."""
+    if not os.path.exists(os.path.join(ROOT, ".git")):
+        pytest.skip("not a git checkout")
+    assert _git(ROOT, "ls-files", "--", "neptune_memory/_files") == ""
+
+
 def test_editable_install_reports_sha_and_package_tree(tmp_path):
     """An editable install runs the checkout: sha plus the live package tree."""
     repo = tmp_path / "repo"
@@ -231,6 +283,10 @@ def _wheel_fixture(path):
         'build-backend = "setuptools.build_meta"\n'
         '[project]\nname = "nm-fixture"\nversion = "0.0.1"\n'
         '[tool.setuptools.packages.find]\ninclude = ["neptune_memory"]\n')
+    # A public tree: setup.py builds one only when it carries this marker
+    # and RESERVED_PATHS, which every public export ships.
+    (path / "RESERVED_PATHS").write_text(open(os.path.join(ROOT, "RESERVED_PATHS")).read())
+    _write_public_marker(path)
     _git(path, "add", "-A")
     _git(path, "commit", "-q", "-m", "buildable")
     return _git(path, "rev-parse", "HEAD")
@@ -375,6 +431,228 @@ def test_site_packages_inside_unrelated_repo_is_not_misreported(tmp_path):
     empty.mkdir()
     gone = _identity.resolve(root=str(empty), source="auto", edition="oss")
     assert gone["source"] == "unknown" and gone["reason"]
+
+
+# ------------------------------------------- what a non-editable install ships
+
+# The files a real build reads (the rest of the checkout never reaches a wheel).
+#: RESERVED_PATHS: every public export ships it, and setup.py refuses a
+#: marked tree without it (unless it is an sdist).
+_REAL_BUILD_FILES = ("setup.py", "pyproject.toml", "setup.cfg", "LICENSE", "NOTICE",
+                     "RESERVED_PATHS")
+
+# Imports the installed copy only and reports what it loaded. -P keeps the
+# script's directory off sys.path; the extracted wheel goes first, so it wins
+# over an editable install of the checkout (setuptools appends its finder).
+_INSTALLED_PROBE = r"""
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import neptune_memory
+from neptune_memory import server, telemetry
+print(json.dumps({"module": neptune_memory.__file__,
+                  "instructions": server.mcp.instructions,
+                  "server_version": server._SERVER_VERSION,
+                  "telemetry_version": telemetry._SERVICE_VERSION,
+                  # The serverInfo.version MCP initialize sends.
+                  "initialize_version": server.mcp._mcp_server
+                      .create_initialization_options().server_version}))
+"""
+
+
+def _real_tree_copy(dest):
+    """Copy the real build inputs (no .git, as an export or sdist has none)."""
+    import shutil
+    dest.mkdir()
+    for name in _REAL_BUILD_FILES:
+        if os.path.exists(os.path.join(ROOT, name)):
+            (dest / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(os.path.join(ROOT, name), dest / name)
+    skip = shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store")
+    reserved = _reserved_ignore()
+
+    def ignore(d, names):
+        return set(skip(d, names)) | set(reserved(d, names))
+    shutil.copytree(os.path.join(ROOT, "neptune_memory"), dest / "neptune_memory",
+                    ignore=ignore)
+    # The copy stands in for a public export, which carries this marker;
+    # setup.py refuses a tree with no edition/, no ci/ and no marker.
+    _write_public_marker(dest)
+    return dest
+
+
+def _reserved_ignore():
+    """A copytree ignore callable dropping what RESERVED_PATHS reserves
+    (kiroom.py in the internal tree): a public tree holds none of it, and
+    setup.py's public path refuses it (setup.reserved_matching)."""
+    spec = importlib.util.spec_from_file_location(
+        "_nm_setup_reserved", os.path.join(ROOT, "setup.py"))
+    nm_setup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(nm_setup)
+    with open(os.path.join(ROOT, "RESERVED_PATHS"), encoding="utf-8") as f:
+        globs = nm_setup.parse_reserved(f.read())
+
+    def ignore(d, names):
+        rel = os.path.relpath(d, ROOT).replace(os.sep, "/")
+        return [n for n in names
+                if nm_setup.reserved_matching(n if rel == "." else f"{rel}/{n}", globs)]
+    return ignore
+
+
+def _pyproject_version():
+    return pyproject_version(ROOT)
+
+
+def test_wheel_of_real_tree_ships_the_whole_package(tmp_path):
+    """A wheel built from this tree carries every file of neptune_memory/.
+
+    Data files (the MCP instructions guide) live inside the package and are
+    declared as package data; a file the build drops is caught here by
+    comparing the installed tree with the source tree, before the hosted
+    install-smoke lane sees an import-time FileNotFoundError.
+    """
+    src = _real_tree_copy(tmp_path / "src")
+    site = _build_and_install_wheel(src, tmp_path, "real")
+    shipped = _identity.package_tree(str(site / "neptune_memory"))
+    assert shipped == _identity.package_tree(str(src / "neptune_memory")), sorted(
+        os.path.relpath(os.path.join(d, f), src / "neptune_memory")
+        for d, _, fs in os.walk(src / "neptune_memory") for f in fs
+        if "__pycache__" not in d and not f.endswith(".pyc")
+        and not (site / "neptune_memory" / os.path.relpath(
+            os.path.join(d, f), src / "neptune_memory")).exists())
+
+
+def test_installed_wheel_starts_without_the_checkout(tmp_path):
+    """The installed package imports, loads its instructions and reports its
+    version with no checkout beside it (no resources/, no pyproject.toml)."""
+    site = _build_and_install_wheel(_real_tree_copy(tmp_path / "src"), tmp_path, "start")
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("AWS_", "NEPTUNE_", "NM_")) and k != "PYTHONPATH"}
+    env.update(HOME=str(tmp_path), NEPTUNE_GRAPH_ID="local")
+    proc = subprocess.run([sys.executable, "-P", "-c", _INSTALLED_PROBE, str(site)],
+                          cwd=str(tmp_path), env=env, capture_output=True, text=True,
+                          timeout=300)
+    assert proc.returncode == 0, proc.stderr[-4000:]
+    report = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert os.path.realpath(report["module"]).startswith(os.path.realpath(str(site))), report
+    from neptune_memory import server
+    assert report["instructions"] == server._load_instructions()
+    assert "NeptuneMemory" in report["instructions"]
+    version = _pyproject_version()
+    assert (report["server_version"], report["telemetry_version"],
+            report["initialize_version"]) == (version, version, version)
+
+
+# Builds an sdist in a child through the setuptools backend directly, like
+# the wheel tests' --no-build-isolation: no network, no `build` package.
+_SDIST_BUILD = r"""
+import sys
+from setuptools import build_meta
+print(build_meta.build_sdist(sys.argv[1]))
+"""
+
+
+def _sdist_members(src, out):
+    import tarfile
+    env = {k: v for k, v in os.environ.items()
+           if k != "NEPTUNE_MEMORY_BUILD_EDITION"}
+    proc = subprocess.run([sys.executable, "-c", _SDIST_BUILD, str(out)], cwd=str(src),
+                          env=env, capture_output=True, text=True, timeout=300)
+    assert proc.returncode == 0, proc.stderr[-4000:]
+    name = proc.stdout.strip().splitlines()[-1]
+    with tarfile.open(out / name) as tar:
+        return {m.split("/", 1)[1] for m in tar.getnames() if "/" in m}
+
+
+def test_sdist_of_real_tree_ships_the_guide(tmp_path):
+    """The sdist carries neptune_memory/MCP_API_GUIDE.md, so a wheel built
+    from it (what `python -m build` and pip do from PyPI) has the MCP
+    instructions. The control build drops the package-data declaration and
+    must lose the guide, which shows the check can fail."""
+    members = _sdist_members(_real_tree_copy(tmp_path / "src"), tmp_path / "dist")
+    assert "neptune_memory/MCP_API_GUIDE.md" in members, sorted(members)
+
+    control = _real_tree_copy(tmp_path / "control")
+    pyproject = (control / "pyproject.toml").read_text()
+    stripped = pyproject.replace('neptune_memory = ["*.md"]\n', "")
+    assert stripped != pyproject, "pyproject.toml no longer declares the guide as package data"
+    (control / "pyproject.toml").write_text(stripped)
+    # The edited tree needs its own manifest: setup.py ships only listed bytes.
+    (control / _PUBLIC_EXPORT_MARKER).unlink()
+    _write_public_marker(control)
+    assert "neptune_memory/MCP_API_GUIDE.md" not in _sdist_members(
+        control, tmp_path / "dist-control")
+
+
+_FOREIGN_PYPROJECT = '[project]\nname = "some-other-project"\nversion = "9.9.9"\n'
+
+
+def test_installed_wheel_ignores_a_foreign_pyproject_beside_it(tmp_path):
+    """A pyproject.toml of another project next to the installed package
+    (site-packages, a ``pip --target`` dir) must not set the version: every
+    reader takes pyproject.toml only when its [project].name is ours."""
+    site = _build_and_install_wheel(_real_tree_copy(tmp_path / "src"), tmp_path, "foreign")
+    (site / "pyproject.toml").write_text(_FOREIGN_PYPROJECT)
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("AWS_", "NEPTUNE_", "NM_")) and k != "PYTHONPATH"}
+    env.update(HOME=str(tmp_path), NEPTUNE_GRAPH_ID="local")
+    probe = _INSTALLED_PROBE.replace(
+        '"telemetry_version": telemetry._SERVICE_VERSION',
+        '"telemetry_version": telemetry._SERVICE_VERSION, '
+        '"tool_version": json.loads(server.ServerVersion())["version"]')
+    proc = subprocess.run([sys.executable, "-P", "-c", probe, str(site)],
+                          cwd=str(tmp_path), env=env, capture_output=True, text=True,
+                          timeout=300)
+    assert proc.returncode == 0, proc.stderr[-4000:]
+    report = json.loads(proc.stdout.strip().splitlines()[-1])
+    version = _pyproject_version()
+    assert (report["server_version"], report["telemetry_version"],
+            report["tool_version"]) == (version, version, version), report
+
+
+def test_package_version_reads_only_our_pyproject(tmp_path, monkeypatch):
+    """The shared reader uses pyproject.toml when it names neptune-memory,
+    else the installed metadata, else "unknown"."""
+    import importlib.metadata as md
+    ours = tmp_path / "ours"
+    ours.mkdir()
+    (ours / "pyproject.toml").write_text('[project]\nname = "neptune-memory"\nversion = "1.2.3"\n')
+    assert _identity.package_version(root=str(ours)) == "1.2.3"
+
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    (foreign / "pyproject.toml").write_text(_FOREIGN_PYPROJECT)
+    monkeypatch.setattr(md, "version", lambda name: {"neptune-memory": "4.5.6"}[name])
+    assert _identity.package_version(root=str(foreign)) == "4.5.6"
+    assert _identity.package_version(root=str(tmp_path / "missing")) == "4.5.6"
+
+    def _absent(name):
+        raise md.PackageNotFoundError(name)
+    monkeypatch.setattr(md, "version", _absent)
+    assert _identity.package_version(root=str(foreign)) == "unknown"
+
+
+def test_package_version_without_a_toml_library(tmp_path, monkeypatch):
+    """Python 3.10 has no tomllib and tomli is not a declared dependency:
+    pyproject.toml must still answer when it names neptune-memory, and a
+    foreign one must still be ignored."""
+    import importlib.metadata as md
+    # None in sys.modules makes ``import tomllib`` / ``import tomli`` raise.
+    monkeypatch.setitem(sys.modules, "tomllib", None)
+    monkeypatch.setitem(sys.modules, "tomli", None)
+    monkeypatch.setattr(md, "version", lambda name: {"neptune-memory": "4.5.6"}[name])
+
+    ours = tmp_path / "ours"
+    ours.mkdir()
+    (ours / "pyproject.toml").write_text(
+        '[build-system]\nrequires = ["setuptools"]\n\n'
+        '[project]\nname = "neptune-memory"  # ours\nversion = "1.2.3"\n\n'
+        '[tool.other]\nversion = "0.0.0"\n')
+    assert _identity.package_version(root=str(ours)) == "1.2.3"
+
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    (foreign / "pyproject.toml").write_text(_FOREIGN_PYPROJECT)
+    assert _identity.package_version(root=str(foreign)) == "4.5.6"
 
 
 def test_tools_list_count_unchanged():

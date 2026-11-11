@@ -22,6 +22,13 @@
 # Test configuration and harness, at any depth
 **/conftest.py              @aws/neptune-memory
 **/pytest.ini               @aws/neptune-memory
+# Every other file pytest reads configuration from, at any depth
+**/.pytest.ini              @aws/neptune-memory
+**/pytest.toml              @aws/neptune-memory
+**/.pytest.toml             @aws/neptune-memory
+**/tox.ini                  @aws/neptune-memory
+**/setup.cfg                @aws/neptune-memory
+**/pyproject.toml           @aws/neptune-memory
 # A module named like the trusted shard's counting plugin
 **/nm_exec_proof.py         @aws/neptune-memory
 /test/harness.py            @aws/neptune-memory
@@ -36,6 +43,7 @@
 /test/ci/                   @aws/neptune-memory
 /test/test_all.py           @aws/neptune-memory
 /RESERVED_PATHS             @aws/neptune-memory
+/.nm-public-export          @aws/neptune-memory
 
 # Governance and legal files
 /LICENSE                    @aws/neptune-memory

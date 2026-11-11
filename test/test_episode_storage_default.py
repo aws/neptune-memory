@@ -8,7 +8,10 @@ by default. Every code path that reads the env var must default to 'local'.
 """
 import os
 import re
+import sys
 import unittest
+
+import pytest
 
 
 class TestEpisodeStorageDefault(unittest.TestCase):
@@ -124,4 +127,6 @@ class TestEpisodeStorageDefault(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    # A script run goes through pytest, so every lane runs and counts
+    # the same cases (T190).
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))

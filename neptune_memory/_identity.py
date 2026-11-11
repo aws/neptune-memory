@@ -27,8 +27,9 @@ open, so the identity source is the
 
 Every result also carries ``package_tree``: the git tree id of the
 ``neptune_memory/`` directory as installed, computed from the files with
-git's own tree algorithm (SHA-1 object ids; ``__pycache__``, ``*.pyc`` and
-the build stamp are skipped, as are empty directories, which git cannot
+git's own tree algorithm (SHA-1 object ids; ``__pycache__``, ``*.pyc``,
+the build stamp and a built package's ``_files/`` copy of ``bin/``,
+``hooks/`` and ``resources/`` are skipped, as are empty directories, which git cannot
 store). It needs no producer, so a ``git archive`` export (what Fargate
 ships) and an editable ``bin/setup`` install report a real value, and it
 equals ``git rev-parse <commit>:neptune_memory`` when the installed files
@@ -81,6 +82,11 @@ UPSTREAM_TRAILER = "Upstream-Commit"
 
 #: Names skipped when hashing installed files: build output and the stamp.
 _SKIP_DIRS = ("__pycache__",)
+#: Skipped at the package's top level only: the bin/, hooks/ and resources/
+#: copies a built package carries for its console scripts (setup.py,
+#: console_scripts.FILES_DIR). They are not neptune_memory/ in git, so
+#: hashing them would make package_tree differ from <commit>:neptune_memory.
+_SKIP_TOP_DIRS = ("_files",)
 _SKIP_SUFFIXES = (".pyc", ".pyo")
 _SKIP_NAMES = (STAMP_NAME, f"{STAMP_NAME}.tmp")
 
@@ -92,6 +98,67 @@ def _default_root():
     # The directory holding the neptune_memory package: the repo root for a
     # checkout or export, site-packages for an installed wheel.
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+PROJECT_NAME = "neptune-memory"
+
+_TOML_TABLE = re.compile(r"^\s*\[\s*([^\]\s]+)\s*\]\s*(#.*)?$")
+_TOML_STRING_KEY = re.compile(
+    r"""^\s*(name|version)\s*=\s*(["'])([^"']+)\2\s*(#.*)?$""")
+
+
+def _project_table(path):
+    """``name`` and ``version`` of ``[project]`` in a pyproject.toml.
+
+    Uses ``tomllib`` when present. Python 3.10 has none and ``tomli`` is not a
+    declared dependency, so there a minimal line reader takes plain one-line
+    quoted strings, which is how this project writes both keys. A value it
+    cannot read is simply absent, and the caller falls back to metadata.
+    """
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python 3.10
+        tomllib = None
+    if tomllib is not None:
+        with open(path, "rb") as f:
+            return tomllib.load(f).get("project") or {}
+    project, table = {}, None
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            m = _TOML_TABLE.match(line)
+            if m:
+                table = m.group(1)
+                continue
+            if table == "project":
+                m = _TOML_STRING_KEY.match(line)
+                if m:
+                    project.setdefault(m.group(1), m.group(3))
+    return project
+
+
+def package_version(root=None):
+    """The NeptuneMemory version this install runs, or ``"unknown"``.
+
+    A checkout or export has ``pyproject.toml`` beside the package and it is
+    always current, so it wins, but only when its ``[project].name`` is
+    ``neptune-memory``: an installed wheel sits in site-packages (or a
+    ``pip --target`` dir), where a ``pyproject.toml`` there belongs to
+    something else. Otherwise the installed distribution metadata answers.
+    Server telemetry, telemetry.py and the ``ServerVersion`` tool all call
+    this, so they cannot disagree.
+    """
+    path = os.path.join(root or _default_root(), "pyproject.toml")
+    try:
+        project = _project_table(path)
+        if project.get("name") == PROJECT_NAME and isinstance(project.get("version"), str):
+            return project["version"]
+    except Exception:
+        pass  # absent or unreadable: an installed package, use its metadata
+    try:
+        from importlib.metadata import version
+        return version(PROJECT_NAME)
+    except Exception:
+        return "unknown"
 
 
 def requested_source():
@@ -160,9 +227,10 @@ def _git_object(kind, data):
     return hashlib.sha1(b"%s %d\0" % (kind, len(data)) + data)
 
 
-def _tree_entries(path):
+def _tree_entries(path, skip_dirs=()):
     """Git tree entries of ``path``: (sort key, mode, name, raw id) tuples.
 
+    ``skip_dirs`` names directories skipped in ``path`` itself (not below).
     Returns None for a directory with nothing git could store.
     """
     entries = []
@@ -173,7 +241,7 @@ def _tree_entries(path):
             entries.append((name, b"120000", name,
                             _git_object(b"blob", target).digest()))
         elif entry.is_dir():
-            if name in _SKIP_DIRS:
+            if name in _SKIP_DIRS or name in skip_dirs:
                 continue
             sub = _tree_entries(entry.path)
             if sub is None:
@@ -200,11 +268,19 @@ def package_tree(pkg_dir):
     """The git tree id of the files in ``pkg_dir``, or None.
 
     Same result as ``git write-tree`` over those files (SHA-1 ids), minus
-    build output and the stamp. None when the directory is missing,
-    unreadable or holds nothing git could store.
+    build output, the stamp and the shipped-scripts copy (``_files/``, at
+    the top level only; a nested ``_files`` is hashed). None when the
+    directory is missing, unreadable or holds nothing git could store.
+
+    Not covered: the scripts the console entry points execute
+    (``_files/bin/mcp-server``, the capture and context launchers, the
+    worker supervisor and worker loop, neptune_memory/console_scripts.py)
+    are outside ``package_tree``, as ``bin/`` of a checkout always was. The
+    scripts never put ``_files/`` on sys.path, so modules they import come
+    from the hashed package, not from that copy.
     """
     try:
-        raw = _tree_entries(pkg_dir)
+        raw = _tree_entries(pkg_dir, _SKIP_TOP_DIRS)
     except OSError:
         return None
     return raw.hex() if raw else None

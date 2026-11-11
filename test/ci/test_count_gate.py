@@ -118,6 +118,20 @@ def test_shard_scope_checks_only_that_shards_files():
     assert not _gate(reg, {"test/test_a.py": 2}, shard="nm-shard-1").ok
 
 
+def test_files_scope_checks_only_those_files():
+    """unit-h (T56) checks one registry root's hosted files per matrix job."""
+    reg = _doc(_entry("test/test_a.py", 3), _entry("test/test_b.py", 2))
+    assert _gate(reg, {"test/test_a.py": 3}, files={"test/test_a.py"}).ok
+    assert not _gate(reg, {"test/test_a.py": 2}, files={"test/test_a.py"}).ok
+    # A listed file with no count is still a loss, and a count for a file
+    # outside the scope but in the registry is not a problem.
+    assert not _gate(reg, {}, files={"test/test_a.py"}).ok
+    assert _gate(reg, {"test/test_a.py": 3, "test/test_b.py": 0}, files={"test/test_a.py"}).ok
+    # Combined with a shard, both must hold.
+    reg = _doc(_entry("test/test_a.py", 3, shard="nm-shard-1"), _entry("test/test_b.py", 2, shard="nm-shard-1"))
+    assert _gate(reg, {"test/test_a.py": 3}, shard="nm-shard-1", files={"test/test_a.py"}).ok
+
+
 def test_negative_or_non_integer_counts_are_rejected():
     reg = _doc(_entry("test/test_a.py", 3))
     for bad in (-1, 3.5, "3", True):
@@ -519,3 +533,32 @@ def test_cli_ratchet_error_exits_2_without_traceback(tmp_path):
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__]))
+
+
+# --- hosted floors (per-part floors of H/T files) -----------------------------
+
+
+def test_hosted_run_holds_an_h_t_file_to_its_hosted_floor():
+    reg = _doc(_entry("test/test_a.py", 9, lane="H/T", hosted_min_executed=6),
+               _entry("test/test_b.py", 4))
+    assert _gate(reg, {"test/test_a.py": 6, "test/test_b.py": 4}, hosted=True).ok
+    low = _gate(reg, {"test/test_a.py": 5, "test/test_b.py": 4}, hosted=True)
+    assert low.problems == ["test/test_a.py: executed 5 < hosted_min_executed 6 with no "
+                            "disposition or quarantine"]
+    # The trusted lane keeps the whole-file floor.
+    assert not _gate(reg, {"test/test_a.py": 6, "test/test_b.py": 4}).ok
+    assert not _gate(reg, {"test/test_a.py": 6, "test/test_b.py": 3}, hosted=True).ok
+
+
+def test_hosted_ratchet_raises_the_hosted_floor_line():
+    reg = _doc(_entry("test/test_a.py", 9, lane="H/T", hosted_min_executed=6))
+    res = _gate(reg, {"test/test_a.py": 7}, hosted=True)
+    assert res.ok and res.ratchet == {"test/test_a.py": (6, 7)}
+    assert res.ratchet_fields == {"test/test_a.py": "hosted_min_executed"}
+    assert "raise hosted_min_executed" in res.warnings[0]
+    text = ('[[file]]\npath = "test/test_a.py"\nmin_executed = 9\n'
+            'hosted_min_executed = 6\n')
+    assert count_gate.apply_ratchet(text, res.ratchet, res.ratchet_fields) == (
+        '[[file]]\npath = "test/test_a.py"\nmin_executed = 9\nhosted_min_executed = 7\n')
+    with pytest.raises(ValueError):
+        count_gate.apply_ratchet(text, {"test/test_a.py": (6, 7)})  # min_executed is 9

@@ -1,0 +1,10 @@
+# Synthetic planted-bad fixture: violates exactly one policy (uses-not-pinned). The queue call at a tag, not main.
+name: uses-not-pinned--queue-call-other-ref
+on:
+  merge_group:
+permissions: {}
+jobs:
+  trusted-dispatch:
+    permissions:
+      id-token: write
+    uses: aws/neptune-memory/.github/workflows/trusted-dispatch.yml@v1

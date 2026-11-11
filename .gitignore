@@ -59,3 +59,6 @@ features/pr-*
 features/step6-*
 features/trident-epic-draft.md
 telemetry-upload.log
+# oss-sync export output (ci/sync/export.py). The export writes outside the
+# repository; this entry only guards a copy made here by hand.
+/oss-export/

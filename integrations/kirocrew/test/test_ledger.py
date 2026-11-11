@@ -33,7 +33,7 @@ sys.path.insert(0, str(APP_ROOT))
 
 from nmcore import ledger  # noqa: E402
 
-KEY = "elasticache-version-currency"
+KEY = "example-version-check"
 SCOPE = "scope/S-0000f00a"
 
 

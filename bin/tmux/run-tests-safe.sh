@@ -10,8 +10,21 @@
 #   2. PATH shim intercepts all tmux calls, strips -L/-S, forces our socket
 #   3. TMUX/TMUX_PANE unset (no env-based bypass)
 #
-# Usage: ./run-tests-safe.sh [heat|install|workspace-trust|...|all]
+# Usage: ./run-tests-safe.sh [SUITE...]   (default: all)
+#   SUITE is all or a suite name (heat, install, workspace-trust, ...); several
+#   names run in order on one isolated server. The hosted unit-h lane passes
+#   the hosted suites its registry group lists (tests/hosted_lanes.py); the
+#   trusted lane and make run all. Exit status: the number of failed suites.
 set -eu
+
+# Refuse an unknown suite before any server starts.
+for suite in "${@:-all}"; do
+    if [ "$suite" != all ] && { ! [[ "$suite" =~ ^[a-z][a-z-]*$ ]] \
+            || [ ! -f "$(dirname "$0")/test-$suite.sh" ]; }; then
+        echo "FATAL: unknown suite '$suite' (no bin/tmux/test-$suite.sh)" >&2
+        exit 1
+    fi
+done
 
 REAL_TMUX="$(command -v tmux)"
 SOCK="nm-test-$$"
@@ -153,50 +166,53 @@ echo ""
 
 # --- Run tests ---
 rc=0
-case "${1:-all}" in
+# One case per suite name. The case body keeps its indentation: TR-S00 in
+# test-workspace-trust.sh reads the "    all)" block by it.
+for suite in "${@:-all}"; do
+case "$suite" in
     heat)
         echo "=== Running heat test ==="
-        bash "$TEST_DIR/test-heat.sh" || rc=$?
+        bash "$TEST_DIR/test-heat.sh" || ((rc+=1))
         ;;
     install)
         echo "=== Running install test ==="
-        bash "$TEST_DIR/test-install.sh" || rc=$?
+        bash "$TEST_DIR/test-install.sh" || ((rc+=1))
         ;;
     pane-idle)
         echo "=== Running pane-idle test ==="
-        bash "$TEST_DIR/test-pane-idle.sh" || rc=$?
+        bash "$TEST_DIR/test-pane-idle.sh" || ((rc+=1))
         ;;
     bell-check)
         echo "=== Running bell-check test ==="
-        bash "$TEST_DIR/test-bell-check.sh" || rc=$?
+        bash "$TEST_DIR/test-bell-check.sh" || ((rc+=1))
         ;;
     bell)
         echo "=== Running bell test ==="
-        bash "$TEST_DIR/test-bell.sh" || rc=$?
+        bash "$TEST_DIR/test-bell.sh" || ((rc+=1))
         ;;
     bell-real)
         echo "=== Running bell-real test ==="
-        bash "$TEST_DIR/test-bell-real.sh" || rc=$?
+        bash "$TEST_DIR/test-bell-real.sh" || ((rc+=1))
         ;;
     bell-toggle)
         echo "=== Running bell-toggle test ==="
-        bash "$TEST_DIR/test-bell-toggle.sh" || rc=$?
+        bash "$TEST_DIR/test-bell-toggle.sh" || ((rc+=1))
         ;;
     bell-color)
         echo "=== Running bell-color test ==="
-        bash "$TEST_DIR/test-bell-color.sh" || rc=$?
+        bash "$TEST_DIR/test-bell-color.sh" || ((rc+=1))
         ;;
     bell-age)
         echo "=== Running bell-age test ==="
-        bash "$TEST_DIR/test-bell-age.sh" || rc=$?
+        bash "$TEST_DIR/test-bell-age.sh" || ((rc+=1))
         ;;
     window)
         echo "=== Running window test ==="
-        bash "$TEST_DIR/test-window.sh" || rc=$?
+        bash "$TEST_DIR/test-window.sh" || ((rc+=1))
         ;;
     setup)
         echo "=== Running setup test ==="
-        bash "$TEST_DIR/test-setup.sh" || rc=$?
+        bash "$TEST_DIR/test-setup.sh" || ((rc+=1))
         ;;
     all)
         echo "=== Running heat test ==="
@@ -263,52 +279,54 @@ case "${1:-all}" in
         ;;
     agent-iri)
         echo "=== Running agent-iri test ==="
-        bash "$TEST_DIR/test-agent-iri.sh" || rc=$?
+        bash "$TEST_DIR/test-agent-iri.sh" || ((rc+=1))
         ;;
     agent-scope)
         echo "=== Running agent-scope test ==="
-        bash "$TEST_DIR/test-agent-scope.sh" || rc=$?
+        bash "$TEST_DIR/test-agent-scope.sh" || ((rc+=1))
         ;;
     park)
         echo "=== Running park test ==="
-        bash "$TEST_DIR/test-park.sh" || rc=$?
+        bash "$TEST_DIR/test-park.sh" || ((rc+=1))
         ;;
     template)
         echo "=== Running template test ==="
-        bash "$TEST_DIR/test-template.sh" || rc=$?
+        bash "$TEST_DIR/test-template.sh" || ((rc+=1))
         ;;
     lifecycle)
         echo "=== Running lifecycle test ==="
-        bash "$TEST_DIR/test-lifecycle.sh" || rc=$?
+        bash "$TEST_DIR/test-lifecycle.sh" || ((rc+=1))
         ;;
     dispatch)
         echo "=== Running dispatch test ==="
-        bash "$TEST_DIR/test-dispatch.sh" || rc=$?
+        bash "$TEST_DIR/test-dispatch.sh" || ((rc+=1))
         ;;
     staging-dispatch)
         echo "=== Running staging dispatch test ==="
-        bash "$TEST_DIR/test-staging-dispatch.sh" || rc=$?
+        bash "$TEST_DIR/test-staging-dispatch.sh" || ((rc+=1))
         ;;
     dispatch-lands-clear)
         echo "=== Running dispatch-lands-clear test ==="
-        bash "$TEST_DIR/test-dispatch-lands-clear.sh" || rc=$?
+        bash "$TEST_DIR/test-dispatch-lands-clear.sh" || ((rc+=1))
         ;;
     dispatch-split)
         echo "=== Running dispatch-split test ==="
-        bash "$TEST_DIR/test-dispatch-split.sh" || rc=$?
+        bash "$TEST_DIR/test-dispatch-split.sh" || ((rc+=1))
         ;;
     human-active)
         echo "=== Running human-active test ==="
-        bash "$TEST_DIR/test-human-active.sh" || rc=$?
+        bash "$TEST_DIR/test-human-active.sh" || ((rc+=1))
         ;;
     workspace-trust)
         echo "=== Running workspace-trust test ==="
-        bash "$TEST_DIR/test-workspace-trust.sh" || rc=$?
+        bash "$TEST_DIR/test-workspace-trust.sh" || ((rc+=1))
         ;;
     *)
+        echo "FATAL: run-tests-safe.sh has no case for suite '$suite'" >&2
         exit 1
         ;;
 esac
+done
 
 echo ""
 echo "=== Test run complete (rc=$rc) ==="

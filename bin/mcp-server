@@ -10,7 +10,13 @@ import sys
 if sys.version_info < (3, 10):
     sys.exit("NeptuneMemory requires Python 3.10+")
 import os
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# An installed package's copy of bin/ (neptune_memory/_files/bin/, setup.py)
+# imports the installed package: its _files/ and _files/bin/ never go on
+# sys.path, so nothing outside the hashed package is imported (T42 A6).
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if not (os.path.basename(_ROOT) == "_files"
+        and os.path.isfile(os.path.join(os.path.dirname(_ROOT), "__init__.py"))):
+    sys.path.insert(0, _ROOT)
 from neptune_memory.server import mcp, _startup_credential_check, _startup_session_check
 
 if __name__ == "__main__":

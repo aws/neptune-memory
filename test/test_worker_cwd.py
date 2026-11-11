@@ -24,21 +24,22 @@ import tempfile
 import time
 from pathlib import Path
 
-_counts = {"pass": 0, "fail": 0}
+import pytest
+
+
+# Each @test case is registered here and runs as one pytest case
+# (test_case at the end of the file), in definition order. A script run goes
+# through pytest.main, so every lane runs and counts the same cases.
+_CASES = []
 
 
 def test(name):
     def decorator(fn):
-        try:
-            fn()
-            print(f"  ✓ {name}")
-            _counts["pass"] += 1
-        except Exception as e:
-            print(f"  ✗ {name}: {e}")
-            import traceback
-            traceback.print_exc()
-            _counts["fail"] += 1
+        _CASES.append((name, fn))
     return decorator
+
+
+test.__test__ = False  # the registering decorator, not a case
 
 
 # --- Helper: create a fake project workspace ---
@@ -379,13 +380,10 @@ print(f"done: {{worker_id}}")
             f"Expected exactly 1 modification to survive (race), got {len(lines)}: {final!r}"
 
 
-# ===========================================================================
-# Summary
-# ===========================================================================
+@pytest.mark.parametrize("fn", [fn for _, fn in _CASES], ids=[name for name, _ in _CASES])
+def test_case(fn):
+    fn()
 
-print(f"\n{'='*60}")
-print(f"  Results: {_counts['pass']} passed, {_counts['fail']} failed")
-print(f"{'='*60}\n")
 
-if _counts["fail"]:
-    sys.exit(1)
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))

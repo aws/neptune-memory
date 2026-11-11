@@ -76,7 +76,17 @@ TRUSTED_ROLES = frozenset({"write", "maintain", "admin"})
 MAX_EVENT_PAGES = 30
 
 _COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
-_PLACEHOLDER_RE = re.compile(r"(?i)(?:none|n/?a)(?:\W.*)?|-+")
+# A placeholder is a placeholder word on its own, or one followed by any
+# non-word continuation ("none, docs only", "N/A: tests", "none (docs)",
+# "None - docs", "none!", "N/A?", "None-", "none..."). Only two continuations
+# make a real line (T166): a following word ("None of the APIs changed") and a
+# compound ("NA-compatible build"). A word character straight after the
+# placeholder word ("Nonexistent", "NAT") never matches the placeholder at all.
+# Listing the accepted shapes, not the rejected separators, keeps every other
+# punctuation variant rejected (wave 7 review L2).
+_PLACEHOLDER_RE = re.compile(
+    r"(?i)(?:none|n/?a)(?:(?!\s*\w|-\w)\W.*)?|-+",
+    re.S)
 # A list marker the contributor may put before the line; not part of it.
 _BULLET_RE = re.compile(r"[-*+]\s+")
 

@@ -1,0 +1,48 @@
+# Hosted CHANGELOG check (T55 script, T56/T165 workflow; design 5.8, R9).
+# pull_request, never pull_request_target: the job runs the PR's own copy of
+# .github/scripts/changelog_field.py with the PR's read-only job token, so a
+# fork gains nothing by editing it (the .github/** CODEOWNERS rule and review
+# catch that). It re-runs when the body (edited) or the labels change, since
+# the no-changelog label exempts a PR only when a maintainer applied it.
+#
+# On merge_group the job is skipped, which a required check counts as
+# passing: the PR's own run already decided it.
+name: changelog
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+  merge_group:
+permissions: {}
+defaults:
+  run:
+    shell: bash
+jobs:
+  changelog:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Read only: the PR (contents, pull-requests), its issue events (who
+    # applied the label) and the collaborator permission of that user.
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          umask 022
+          python -P -m pip install --require-hashes --no-deps --only-binary :all: -r tests/hosted-dev.lock
+      - name: CHANGELOG field
+        timeout-minutes: 5
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          umask 022
+          python -P -m pytest -q -p no:cacheprovider tests/hosted_lanes.py::test_changelog_field

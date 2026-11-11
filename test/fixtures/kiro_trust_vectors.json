@@ -3,12 +3,12 @@
   "vectors": [
     {
       "root": "/home/user/ACR2",
-      "hash": "ad586643ac1a10fc",
+      "hash": "5ee3a9548931cfd6",
       "record": "permissions.yaml",
       "content": "rules: []\nworkspaceTrusted: true\n",
       "file_mode": "0600",
       "dir_mode": "0700",
-      "source": "real kiro-cli V3 on this host"
+      "source": "real kiro-cli V3 on a dev host, captured for a personal home path; the root was renamed to a generic one and its hash recomputed by the rule that capture showed (sha256 of the root, first 16 hex). The Fargate vector below is an unrenamed capture of the same rule."
     },
     {
       "root": "/tmp/nm-integ-kiro-vmn5q6_9",

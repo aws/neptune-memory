@@ -506,6 +506,34 @@ command a step. The edition comes from the NeptuneMemory checkout the app is
 paired with; an edition whose companion does not load adds nothing and the
 health report says why. See `nmcore/extensions.py`.
 
+## Credential handling: notes for developers
+
+Adapted from the developer notes on GitHub PR 4.
+
+- **The default setup is unchanged.** `bin/setup` works as before with any
+  standard AWS credential source: environment variables, a named profile,
+  SSO, `credential_process`, or a container or instance role.
+- **Host-specific credential handling lives in the edition, not the core.**
+  The core asks the edition through `EditionContext` (contract 6). An
+  edition that supports a host whose credentials file is filled by another
+  process after start names it in `credential_session` (`path_part`,
+  `child_env`, `refresh_needs`). The core decides in one place whether that
+  file is in use (`plugins.session_file_in_use`), and the server, the
+  worker and this app all use that answer.
+- **This app forwards the edition's variables.** The scope shim passes
+  `nmcore.passthrough_env()`: the standard AWS file variables plus the
+  edition's `credential_session.child_env`. The doctor's `aws_credentials`
+  row reads the helper the edition names in `host_tooling()
+  ["credential_helper"]`. The public edition names none, so the row is
+  "not checked".
+- **Core and companion must agree on the contract.** A companion declares
+  `contract_version` in its own class. A mismatch refuses to start and says
+  which side to update; re-running `bin/setup` from one checkout deploys
+  both halves together.
+- **Testing.** Core tests use the stub companion in `test/edition_contract/`
+  (`stub_companion.installed()` makes it the current edition for a block).
+  A companion carries its own tests.
+
 ---
 
 ## Findings from the live bring-up

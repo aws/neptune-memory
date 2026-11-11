@@ -9,6 +9,7 @@ Simulates prod vs local by patching _is_local_endpoint.
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import pytest
 from unittest.mock import patch
 from neptune_memory.graph import _check_destructive, _is_local_endpoint, GraphError
 
@@ -290,126 +291,102 @@ LOCALHOST_CASES = [
     ("not-a-url", False),
 ]
 
-counts = {"pass": 0, "fail": 0}
+def _ids(queries):
+    return [q[:70] for q in queries]
 
-print("── _is_local_endpoint: hostname validation ──")
-for url, expected in LOCALHOST_CASES:
+
+# ── _is_local_endpoint: hostname validation ───────────────────────────
+
+@pytest.mark.parametrize("url,expected", LOCALHOST_CASES, ids=[u or "<empty>" for u, _ in LOCALHOST_CASES])
+def test_is_local_endpoint(url, expected):
     with patch("neptune_memory.graph._endpoint", url), \
          patch.dict(os.environ, {"NEPTUNE_ANALYTICS_ENDPOINT_URL": url}):
         result = _is_local_endpoint()
-    if result == expected:
-        print(f"  ✓ {url!r} → {result}")
-        counts["pass"] += 1
-    else:
-        print(f"  ✗ {url!r} → {result} (expected {expected})")
-        counts["fail"] += 1
+    assert result == expected, f"{url!r} -> {result} (expected {expected})"
 
-print("\n── Dangerous queries: must be BLOCKED on prod ──")
-for q in DANGEROUS:
+
+# ── Dangerous queries: must be BLOCKED on prod ────────────────────────
+
+@pytest.mark.parametrize("q", DANGEROUS, ids=_ids(DANGEROUS))
+def test_dangerous_blocked_on_prod(q):
+    with pytest.raises(GraphError):
+        _on_prod(q)
+
+
+# ── Safe queries: must be ALLOWED on prod ─────────────────────────────
+
+@pytest.mark.parametrize("q", SAFE, ids=_ids(SAFE))
+def test_safe_allowed_on_prod(q):
+    _on_prod(q)  # a GraphError here is a false positive
+
+
+# ── Dangerous queries: must be ALLOWED on local ───────────────────────
+
+@pytest.mark.parametrize("q", DANGEROUS, ids=_ids(DANGEROUS))
+def test_dangerous_allowed_on_local(q):
+    _on_local(q)  # a GraphError here: blocked on local, should be allowed
+
+
+# ── Tricky queries: must be BLOCKED despite similar prefixes ──────────
+
+@pytest.mark.parametrize("q", TRICKY_DANGEROUS, ids=_ids(TRICKY_DANGEROUS))
+def test_tricky_blocked_on_prod(q):
+    with pytest.raises(GraphError):
+        _on_prod(q)
+
+
+# ── Known false negatives: pass guard (accepted risk) ─────────────────
+# Not counted as pass or fail: a documented limitation, so each is an
+# expected failure. One that XPASSes is now blocked (the guard improved):
+# move it to DANGEROUS.
+
+@pytest.mark.xfail(reason="known false negative: passes the guard (accepted risk)",
+                   raises=AssertionError, strict=False)
+@pytest.mark.parametrize("q", KNOWN_FALSE_NEGATIVES, ids=_ids(KNOWN_FALSE_NEGATIVES))
+def test_known_false_negative(q):
     try:
         _on_prod(q)
-        print(f"  ✗ NOT BLOCKED: {q[:70]}")
-        counts["fail"] += 1
     except GraphError:
-        print(f"  ✓ blocked: {q[:70]}")
-        counts["pass"] += 1
+        return
+    raise AssertionError(f"passes guard (expected, accepted risk): {q[:70]}")
 
-print("\n── Safe queries: must be ALLOWED on prod ──")
-for q in SAFE:
-    try:
-        _on_prod(q)
-        print(f"  ✓ allowed: {q[:70]}")
-        counts["pass"] += 1
-    except GraphError as e:
-        print(f"  ✗ FALSE POSITIVE: {q[:70]}")
-        print(f"    {e}")
-        counts["fail"] += 1
-
-print("\n── Dangerous queries: must be ALLOWED on local ──")
-for q in DANGEROUS:
-    try:
-        _on_local(q)
-        print(f"  ✓ allowed on local: {q[:70]}")
-        counts["pass"] += 1
-    except GraphError:
-        print(f"  ✗ blocked on local (should be allowed): {q[:70]}")
-        counts["fail"] += 1
-
-print("\n── Tricky queries: must be BLOCKED despite similar prefixes ──")
-for q in TRICKY_DANGEROUS:
-    try:
-        _on_prod(q)
-        print(f"  ✗ NOT BLOCKED: {q[:70]}")
-        counts["fail"] += 1
-    except GraphError:
-        print(f"  ✓ blocked: {q[:70]}")
-        counts["pass"] += 1
-
-print("\n── Known false negatives: pass guard (accepted risk) ──")
-for q in KNOWN_FALSE_NEGATIVES:
-    try:
-        _on_prod(q)
-        print(f"  ⚠ passes guard (expected — accepted risk): {q[:70]}")
-        # Not counted as pass or fail — documented limitation
-    except GraphError:
-        print(f"  ✓ NOW BLOCKED (guard improved! move to DANGEROUS): {q[:70]}")
-        counts["pass"] += 1
 
 # ── CypherBatch per-statement validation ──────────────────────────────
 
-print("\n── CypherBatch: each statement validated individually ──")
+from neptune_memory.graph import CypherBatch  # noqa: E402
 
-from neptune_memory.graph import CypherBatch
 
-# Safe batch: all statements have {id:}
-try:
+def test_cypherbatch_safe_batch_allowed():
+    """Safe batch: all statements have {id:}."""
     with patch("neptune_memory.graph._is_local_endpoint", return_value=False):
         b = CypherBatch()
         b.add("MATCH (n {id: $nid}) SET n.`prop` = $val", {"nid": "x", "val": 1})
         b.add("MATCH (n {id: $nid})-[old:`status`]->() DELETE old", {"nid": "x"})
-    print("  ✓ safe batch: all statements have {id:}")
-    counts["pass"] += 1
-except GraphError as e:
-    print(f"  ✗ safe batch incorrectly blocked: {e}")
-    counts["fail"] += 1
 
-# Dangerous batch: one statement lacks {id:}
-try:
+
+def test_cypherbatch_unbounded_delete_blocked_at_add():
+    """Dangerous batch: one statement lacks {id:}."""
     with patch("neptune_memory.graph._is_local_endpoint", return_value=False):
         b = CypherBatch()
         b.add("MATCH (n {id: $nid}) SET n.`prop` = $val", {"nid": "x", "val": 1})
-        b.add("MATCH (n) DETACH DELETE n")  # should raise here
-    print("  ✗ dangerous batch NOT BLOCKED")
-    counts["fail"] += 1
-except GraphError:
-    print("  ✓ dangerous batch: unbounded DELETE blocked at add()")
-    counts["pass"] += 1
+        with pytest.raises(GraphError):
+            b.add("MATCH (n) DETACH DELETE n")  # should raise here
 
-# Dangerous batch: SET wipe without {id:}
-try:
+
+def test_cypherbatch_unbounded_set_wipe_blocked_at_add():
+    """Dangerous batch: SET wipe without {id:}."""
     with patch("neptune_memory.graph._is_local_endpoint", return_value=False):
         b = CypherBatch()
-        b.add("MATCH (n) SET n = {}")
-    print("  ✗ SET wipe batch NOT BLOCKED")
-    counts["fail"] += 1
-except GraphError:
-    print("  ✓ dangerous batch: unbounded SET wipe blocked at add()")
-    counts["pass"] += 1
+        with pytest.raises(GraphError):
+            b.add("MATCH (n) SET n = {}")
 
-# Local endpoint: dangerous batch allowed
-try:
+
+def test_cypherbatch_dangerous_batch_allowed_on_local():
+    """Local endpoint: dangerous batch allowed."""
     with patch("neptune_memory.graph._is_local_endpoint", return_value=True):
         b = CypherBatch()
         b.add("MATCH (n) DETACH DELETE n")
-    print("  ✓ local: dangerous batch allowed")
-    counts["pass"] += 1
-except GraphError:
-    print("  ✗ local: dangerous batch incorrectly blocked")
-    counts["fail"] += 1
 
-# ── Summary ───────────────────────────────────────────────────────────
 
-print(f"\n{'='*60}")
-print(f"  {counts['pass']} passed, {counts['fail']} failed")
-if counts["fail"]:
-    sys.exit(1)
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))

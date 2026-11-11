@@ -56,10 +56,12 @@ ENTRY_POINT_GROUP = "neptune_memory.plugins"
 #:    (edition hooks v4, E1), validated at load.
 #: 5: host_session, the host thread a server serves when its launcher wrote
 #:    no session file (the core used to import an edition-only host module
-#:    for it, so the public server could not start), and the
-#:    credential_session attribute, the host's credential session file
-#:    (T148), validated at load.
-CONTRACT_VERSION = 5
+#:    for it, so the public server could not start).
+#: 6: the credential_session attribute, the host's credential session file
+#:    (T148), validated at load. It has a default (None), so a contract-5
+#:    companion would still load and silently lose session-file detection;
+#:    the bump makes that mixed deploy refuse to start instead.
+CONTRACT_VERSION = 6
 
 
 class EditionLoadError(RuntimeError):
@@ -87,8 +89,8 @@ class EditionContext(abc.ABC):
     #: refresh_credentials before its first graph call while the file holds
     #: no keys and before a credential retry (:func:`session_file_in_use`).
     #: Data with a default, not a method: the public default and a companion
-    #: for a host without such a file inherit None. Part of contract 5,
-    #: together with :meth:`host_session`. Validated at load
+    #: for a host without such a file inherit None. Added in contract 6
+    #: (contract 5 added :meth:`host_session`). Validated at load
     #: (:func:`validate_credential_session`).
     credential_session: Optional[dict[str, Any]] = None
 

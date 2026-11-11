@@ -345,7 +345,10 @@ class TestBothModeChainAfterALocalOnlyEpisode:
     @pytest.mark.parametrize("skip", ["no time left", "graph ids not made"])
     def test_next_graph_copy_links_to_the_graph_head(self, tmp_path, skip):
         from neptune_memory import graph
-        from test.test_capture_cli import _FakeChainGraph, _with_fake
+        # Bare sibling import (conftest puts test/ on sys.path): test/ has no
+        # __init__.py, so "test.test_capture_cli" resolves into the stdlib
+        # "test" package on Pythons that ship it (actions/setup-python).
+        from test_capture_cli import _FakeChainGraph, _with_fake
         real_append = graph.chain_append_episode
         g = _FakeChainGraph(head=self.E0)
 

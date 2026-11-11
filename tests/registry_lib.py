@@ -62,11 +62,19 @@ SKIP_DIRS = frozenset({"fixtures", "__pycache__", "node_modules", "build", "dist
 # NM_REGISTRY_BASE_FILE or NM_REGISTRY_BASE_REF is set.
 BASE_REFS = ("github-oss", "origin/github-oss", "origin/main", "main")
 
+# Lanes whose files the hosted unit-h job runs (registry_gen.HOSTED_LANES).
+HOSTED_LANES = ("H", "H/T", "H/I")
+# The one lane a hosted_min_executed may be recorded on: a file with a hosted
+# part and a trusted part, each with its own floor (test-plan, H/T row).
+SPLIT_FLOOR_LANE = "H/T"
+
 # A quarantine lasts at most this many days, since to expires (design 5.5).
 QUARANTINE_MAX_DAYS = 14
 
 # Collection runs with no graph and no AWS identity (see count_cases).
-_SCRUBBED_ENV = ("NEPTUNE_", "AWS_", "KIRO_API_KEY", "ANTHROPIC_")
+# NM_OSS_GATE_: the private ruleset inputs decide which cases
+# edition/test/test_ruleset_never_public_trusted.py collects.
+_SCRUBBED_ENV = ("NEPTUNE_", "AWS_", "KIRO_API_KEY", "ANTHROPIC_", "NM_OSS_GATE_")
 # A tmux assertion: a call of the suites' shared check() helper.
 _TMUX_CHECK = re.compile(r"^\s*check\s")
 # pytest exit codes of a clean collection: 0, and 5 "no tests collected".
@@ -193,6 +201,13 @@ def validate(registry, schema=None, today=None):
         moved_from = e.get("moved_from")
         if moved_from is not None and moved_from in listed:
             problems.append(f"{path}: moved_from {moved_from} is still a registered file")
+        if "hosted_min_executed" in e:
+            if e["lane"] != SPLIT_FLOOR_LANE:
+                problems.append(f"{path}: hosted_min_executed is for lane {SPLIT_FLOOR_LANE} files, "
+                                f"not lane {e['lane']}")
+            if e["hosted_min_executed"] > e["min_executed"]:
+                problems.append(f"{path}: hosted_min_executed {e['hosted_min_executed']} > "
+                                f"min_executed {e['min_executed']}")
         if "quarantine" in e:
             problems += _quarantine_problems(e, today or _utc_today())
     seen_removed = set()
@@ -204,6 +219,15 @@ def validate(registry, schema=None, today=None):
         seen_removed.add(r["path"])
     problems += split_problems(registry)
     return problems
+
+
+def hosted_floor(e):
+    """The floor ``e`` is held to on the hosted unit-h lane, or None when no
+    hosted lane runs it: ``hosted_min_executed`` for an H/T file that records
+    one, else ``min_executed``."""
+    if e["lane"] not in HOSTED_LANES:
+        return None
+    return e.get("hosted_min_executed", e["min_executed"])
 
 
 def parse_date(text):
@@ -261,7 +285,10 @@ def history_problems(base, head):
       ``[[removed]]`` record in ``head`` with a reason. A rename is a removal
       plus a new registration.
     - A floor that drops needs a ``floor_reason`` different from the one in
-      ``base``: an old reason never covers a new drop.
+      ``base``: an old reason never covers a new drop. This holds for
+      ``min_executed`` and for the hosted floor (``hosted_floor``): recording
+      a ``hosted_min_executed`` below what the hosted lane held the file to
+      is a drop too.
     - A file registered after the baseline is marked ``baseline = "new"``.
     - A file moved to a new path (its ``head`` entry has ``moved_from`` naming
       the base path) is the same file: its floor follows the floor rule above
@@ -290,12 +317,16 @@ def history_problems(base, head):
                     f"{path}: registered in the base revision but gone; add a [[removed]] record "
                     "with a reason (a rename removes the old path and registers the new one)")
             continue
-        if h["min_executed"] < b["min_executed"]:
-            reason = h.get("floor_reason")
-            if not reason or reason == b.get("floor_reason"):
-                problems.append(
-                    f"{h['path']}: min_executed lowered {b['min_executed']} -> {h['min_executed']} "
-                    "without a new floor_reason")
+        reason = h.get("floor_reason")
+        new_reason = bool(reason) and reason != b.get("floor_reason")
+        if h["min_executed"] < b["min_executed"] and not new_reason:
+            problems.append(
+                f"{h['path']}: min_executed lowered {b['min_executed']} -> {h['min_executed']} "
+                "without a new floor_reason")
+        hb, hh = hosted_floor(b), hosted_floor(h)
+        if hb is not None and hh is not None and hh < hb and not new_reason:
+            problems.append(
+                f"{h['path']}: hosted floor lowered {hb} -> {hh} without a new floor_reason")
     for e in new_entries(base, head):
         if e["baseline"] != "new":
             problems.append(f"{e['path']}: registered after the baseline, so baseline must be \"new\"")
@@ -455,8 +486,9 @@ def baseline_problems(registry, baseline_files):
     ``baseline_files`` is a list of ``{"file", "source", "count", "floor"}``
     mappings. For each one the registry entry must have ``min_executed`` plus
     the cases split out of it (``split_out``) minus the cases split into it
-    (``split_in``) equal to ``floor``, a floor above zero, and ``baseline``
-    equal to ``source``. Subtracting what a baselined receiver got keeps a
+    (``split_in``) at least ``floor``, a floor above zero, and ``baseline``
+    equal to ``source``. The baseline floor is a lower bound: a floor raised
+    above it (the ratchet) is accepted (T247). Subtracting what a baselined receiver got keeps a
     split from hiding a lost case: the split cases are counted once, on the
     donor, and the receiver must still hold its own floor (wave5-t18 N2).
     """
@@ -474,7 +506,7 @@ def baseline_problems(registry, baseline_files):
             continue
         if e.get("min_executed", 0) <= 0:
             problems.append(f"{b['file']}: min_executed {e.get('min_executed')} is a zero floor")
-        elif e["min_executed"] + split.get(e["path"], 0) - got.get(e["path"], 0) != b["floor"]:
+        elif e["min_executed"] + split.get(e["path"], 0) - got.get(e["path"], 0) < b["floor"]:
             # Cases split into another file (split_from on the receiver) still
             # count toward this file's baseline floor; cases this file received
             # count toward the donor's, not this one's. Nothing else does.
@@ -484,7 +516,7 @@ def baseline_problems(registry, baseline_files):
                 shown += f" + {out} split out"
             if inn:
                 shown += f" - {inn} split in"
-            problems.append(f"{b['file']}: min_executed {shown} != baseline floor {b['floor']}")
+            problems.append(f"{b['file']}: min_executed {shown} < baseline floor {b['floor']}")
         if e.get("baseline") != b["source"]:
             problems.append(f"{b['file']}: baseline {e.get('baseline')!r} != fixture source {b['source']!r}")
     return problems

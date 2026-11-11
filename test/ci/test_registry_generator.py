@@ -151,7 +151,9 @@ def test_unit_h_matrix_holds_only_hosted_lanes_with_floors():
     by_path = {e["path"]: e for e in registry_lib.entries(public)}
     for path, item in listed.items():
         assert by_path[path]["lane"] in registry_gen.HOSTED_LANES
-        assert item["min_executed"] == by_path[path]["min_executed"]
+        # The hosted floor: an H/T file's hosted_min_executed, else min_executed.
+        e = by_path[path]
+        assert item["min_executed"] == e.get("hosted_min_executed", e["min_executed"])
     public_roots = set(registry_lib.roots(public))
     for e in registry_lib.entries(public):
         hosted = e["lane"] in registry_gen.HOSTED_LANES and registry_lib.root_of(e["path"]) in public_roots
@@ -176,3 +178,18 @@ def test_trusted_shards_never_drop_a_scheduled_public_file():
             assert e["path"] not in on, e["path"]
         if e["lane"] == "I":
             assert e["path"] not in on
+
+
+def test_unit_h_matrix_holds_an_h_t_file_to_its_hosted_floor():
+    # Per-part floors (test-plan, H/T row): the hosted lane holds the hosted
+    # part's floor; the trusted shard list keeps the whole-file min_executed.
+    e = {"path": "test/test_split.py", "lane": "H/T", "shard": "nm-shard-1", "harness": "none",
+         "kiro_auth": False, "supervisor": False, "needs_claude": False,
+         "needs_kirocrew": False, "needs_neptune": True, "min_executed": 9,
+         "hosted_min_executed": 6, "baseline": "new"}
+    doc = {"schema_version": 1, "baseline_run": "r", "roots": {"paths": ["test"], "hosted": []},
+           "file": [e, {**e, "path": "test/test_whole.py", "lane": "H"}]}
+    doc["file"][1].pop("hosted_min_executed")
+    matrix = registry_gen.unit_h_matrix(doc)
+    assert matrix["groups"]["test"] == [{"path": "test/test_split.py", "min_executed": 6},
+                                         {"path": "test/test_whole.py", "min_executed": 9}]

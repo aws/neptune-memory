@@ -2944,6 +2944,11 @@ def _credentials_check(cfg: dict) -> dict:
         report = _load_cred_script(script).status(profile)
     except Exception as exc:  # noqa: BLE001 -- a diagnosis must not raise
         return {"name": name, "ok": None, "detail": f"not checked ({type(exc).__name__}: {exc})"}
+    if not isinstance(report, dict):
+        # A helper whose status() answers something other than a dict told
+        # us nothing; the row stays neutral rather than raising.
+        return {"name": name, "ok": None,
+                "detail": f"not checked (bad answer from {helper}: {type(report).__name__})"}
     state = str(report.get("state") or "")
     return {"name": name, "ok": state in _CRED_OK_STATES, "detail": str(report.get("detail") or state)}
 

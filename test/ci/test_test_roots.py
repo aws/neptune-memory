@@ -16,6 +16,8 @@ workflow runs exactly those roots. Which Fargate shard runs each file is
 checked by the internal ``edition/test/test_lane_schedule.py``.
 """
 import os
+import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -136,20 +138,137 @@ def test_hosted_roots_are_public_roots():
     assert any("hosted" in p for p in registry_lib.validate(bad))
 
 
+# --- reading pytest runs out of workflow steps (T164) ------------------------
+#
+# The reader recognises the pytest forms the workflow allowlist accepts:
+# ``python [opts] -m pytest`` (-P, -I, -u, -X/-W with values, attached
+# ``-mpytest``), ``uv [globals] run [opts] [--] <one of these>`` and a bare
+# ``pytest``. Commands are split at ``&&``, ``||``, ``;``, ``|`` and ``&``;
+# shell comments are dropped. A command that names pytest in any other form
+# (``env``, ``sh -c``, ``python -c``) raises ValueError, so a job cannot make
+# the other-jobs check vacuous by writing its pytest line differently
+# (wave-6 1c re-review r6, R6-2).
+
+_PYTHON = re.compile(r"python3?(?:\.\d+)?")
+_SEPARATORS = {"&&", "||", ";", "|", "&"}
+# pytest options whose value is the next word (so it is not a target).
+_PYTEST_VALUE_OPTS = frozenset({
+    "-p", "-k", "-m", "-c", "-o", "-W", "-r", "-n", "--deselect", "--ignore",
+    "--ignore-glob", "--rootdir", "--junitxml", "--junit-xml", "--basetemp",
+    "--confcutdir", "--maxfail", "--tb", "--durations", "--timeout", "--import-mode",
+    "--override-ini", "--log-level", "--capture",
+})
+# uv options whose value is the next word, global or of ``uv run``.
+_UV_VALUE_OPTS = frozenset({
+    "--directory", "--project", "--config-file", "--cache-dir", "--python", "-p",
+    "--with", "-w", "--with-editable", "--with-requirements", "--extra", "--group",
+    "--package", "--env-file", "--index", "--index-url", "--extra-index-url",
+    "--find-links", "-f", "--color",
+})
+_NAMES_PYTEST = re.compile(r"(?<![\w-])pytest(?![\w-])|^-mpytest$")
+
+
+def _strip_comment(line):
+    """*line* without its shell comment: a '#' that starts a word outside
+    quotes, as bash reads it."""
+    quote, prev = None, " "
+    for i, ch in enumerate(line):
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and (prev.isspace() or prev in ";&|"):
+            return line[:i]
+        prev = ch
+    return line
+
+
+def _commands(line):
+    """The commands of one shell line, each a word list (T164)."""
+    lex = shlex.shlex(_strip_comment(line), posix=True, punctuation_chars="&|;")
+    lex.whitespace_split = True
+    # shlex's own commenter ends the line at a '#' inside a word (a#b), which
+    # bash does not; _strip_comment applies bash's rule instead.
+    lex.commenters = ""
+    try:
+        tokens = list(lex)
+    except ValueError as exc:
+        raise ValueError(f"unreadable pytest step line ({exc}): {line}") from None
+    cmds, cur = [], []
+    for tok in tokens:
+        if tok in _SEPARATORS:
+            cmds.append(cur)
+            cur = []
+        else:
+            cur.append(tok)
+    cmds.append(cur)
+    return [c for c in cmds if c]
+
+
+def _pytest_args_targets(args):
+    """Target words of pytest *args*: not options, not option values."""
+    targets, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if a in _PYTEST_VALUE_OPTS:
+            i += 2
+            continue
+        if not a.startswith("-"):
+            targets.append(a)
+        i += 1
+    return targets
+
+
+def _pytest_run(words):
+    """pytest targets of command *words*, or None when it runs no pytest."""
+    if not words:
+        return None
+    name, args = words[0].rsplit("/", 1)[-1], words[1:]
+    if name in ("pytest", "py.test"):
+        return _pytest_args_targets(args)
+    if _PYTHON.fullmatch(name):
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "-m":
+                return _pytest_args_targets(args[i + 2:]) if args[i + 1:i + 2] == ["pytest"] else None
+            if a.startswith("-m") and not a.startswith("--"):
+                return _pytest_args_targets(args[i + 1:]) if a == "-mpytest" else None
+            if not a.startswith("-") or a.startswith("-c"):
+                return None  # a script or -c code: not a module run
+            i += 2 if a in ("-W", "-X", "--check-hash-based-pycs") else 1
+        return None
+    if name == "uv":
+        i = 0
+        while i < len(args) and args[i] != "run":
+            if not args[i].startswith("-"):
+                return None  # another uv subcommand
+            i += 2 if args[i] in _UV_VALUE_OPTS else 1
+        i += 1  # past "run"
+        while i < len(args) and args[i].startswith("-") and args[i] != "--":
+            i += 2 if args[i] in _UV_VALUE_OPTS else 1
+        if args[i:i + 1] == ["--"]:
+            i += 1
+        return _pytest_run(args[i:]) if i < len(args) else None
+    return None
+
+
 def _workflow_pytest_targets(doc, job_id=None):
-    """Path arguments of every ``python -m pytest`` line in a workflow's run
-    steps (of job *job_id* only, when given)."""
+    """Path arguments of every pytest run in a workflow's run steps (of job
+    *job_id* only, when given). Raises ValueError for a command that names
+    pytest in a form the reader does not know (T164, fail closed)."""
     targets = []
     jobs = doc.get("jobs") or {}
     for job in ([jobs[job_id]] if job_id else jobs.values()):
         for step in job.get("steps") or []:
             for line in str(step.get("run", "")).splitlines():
-                words = line.split()
-                # -P keeps the checkout off sys.path (wave-6 1c re-review 5, R5-1).
-                if words[1:2] == ["-P"]:
-                    words = words[:1] + words[2:]
-                if words[:3] == ["python", "-m", "pytest"]:
-                    targets += [w for w in words[3:] if not w.startswith("-") and w != "no:cacheprovider"]
+                for words in _commands(line):
+                    got = _pytest_run(words)
+                    if got is not None:
+                        targets += got
+                    elif any(_NAMES_PYTEST.search(w) for w in words):
+                        raise ValueError(f"unreadable pytest step command: {' '.join(words)}")
     return targets
 
 
@@ -167,6 +286,65 @@ def test_hosted_workflow_runs_exactly_the_hosted_roots():
 def test_a_workflow_that_drops_a_hosted_root_is_caught():
     doc = {"jobs": {"j": {"steps": [{"run": "python -m pytest -q -p no:cacheprovider test/ci"}]}}}
     assert sorted(_workflow_pytest_targets(doc)) != sorted(["test/ci", "test/edition_contract"])
+
+
+def _doc(line):
+    return {"jobs": {"j": {"steps": [{"run": line}]}}}
+
+
+@pytest.mark.parametrize("line", (
+    # T164 (re-review r6 R6-2): every pytest form the workflow allowlist
+    # accepts is read, so the other-jobs check validates its roots.
+    "python -m pytest -q test/ci",
+    "python -P -m pytest -q -p no:cacheprovider test/ci",
+    "python -I -m pytest -q test/ci",
+    "python -u -P -m pytest test/ci",
+    "python3 -X dev -P -m pytest test/ci",
+    "python -P -mpytest test/ci",
+    "uv run pytest test/ci",
+    "uv run --no-sync pytest -q test/ci",
+    "uv run --frozen -- pytest test/ci",
+    "uv -q run --no-sync -- python3 -u -P -m pytest test/ci",
+    "uv run --with pytest-xdist --no-sync pytest test/ci",
+    "pytest -q -k 'a and b' test/ci",
+    "cd x && python -P -m pytest test/ci",
+))
+def test_every_allowlisted_pytest_form_is_read(line):
+    assert _workflow_pytest_targets(_doc(line)) == ["test/ci"], line
+
+
+@pytest.mark.parametrize("line", (
+    "python -P -m pytest -q -p no:cacheprovider --deselect test/ci/a.py::t test/ci",
+    "python -P -m pytest -q -k slow -m 'not x' test/ci",
+))
+def test_pytest_option_values_are_not_targets(line):
+    assert _workflow_pytest_targets(_doc(line)) == ["test/ci"], line
+
+
+@pytest.mark.parametrize("line", (
+    "env FOO=1 python -P -m pytest test/elsewhere",
+    "python -c 'import pytest; pytest.main([\"test/elsewhere\"])'",
+    "sh -c 'python -m pytest test/elsewhere'",
+))
+def test_a_pytest_line_the_reader_cannot_parse_fails_closed(line):
+    # A step that runs pytest in a form the reader does not know is an
+    # error, not a line with no targets (which made the check vacuous).
+    with pytest.raises(ValueError, match="pytest"):
+        _workflow_pytest_targets(_doc(line))
+
+
+def test_comments_and_installs_are_not_pytest_runs():
+    doc = _doc("# python -m pytest test/elsewhere\necho done  # pytest/ shadowing\n")
+    assert _workflow_pytest_targets(doc) == []
+
+
+@pytest.mark.parametrize("line", (
+    "echo a#b && python -P -m pytest test/elsewhere",
+    "echo '# not a comment' && pytest test/elsewhere",
+))
+def test_a_hash_inside_a_word_or_quotes_does_not_hide_a_pytest_run(line):
+    # bash starts a comment only at a word's first character, outside quotes.
+    assert _workflow_pytest_targets(_doc(line)) == ["test/elsewhere"], line
 
 
 def test_every_file_under_a_hosted_root_is_registered_lane_h():

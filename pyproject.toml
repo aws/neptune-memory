@@ -12,7 +12,9 @@ version = "2.45.2"
 requires-python = ">=3.10,<3.14"
 dependencies = [
     "boto3>=1.35,<2",
-    "mcp[cli]>=1.0,<2",
+    # 1.3: FastMCP(instructions=...) and lowlevel Server.version (1.2.0 has
+    # the version but silently ignores instructions; 1.0-1.1 have no FastMCP).
+    "mcp[cli]>=1.3,<2",
     "detect-secrets>=1.4,<2",
     "pyyaml>=6.0,<7",
     "strands-agents>=1.50,<2",
@@ -37,8 +39,28 @@ Homepage = "https://github.com/aws/neptune-memory"
 Repository = "https://github.com/aws/neptune-memory"
 Issues = "https://github.com/aws/neptune-memory/issues"
 
+# The launchers, the episode-index daemon and the worker supervisor (R7f).
+# They run the scripts setup.py ships as package data in
+# neptune_memory/_files/, under the interpreter pip installed them for, so a
+# wheel install needs no <repo>/.venv (neptune_memory/console_scripts.py).
+# Internal-edition commands are not declared here: RESERVED_PATHS files never
+# ship in this package.
+[project.scripts]
+neptune-memory-mcp = "neptune_memory.console_scripts:mcp"
+neptune-memory-capture = "neptune_memory.console_scripts:capture"
+neptune-memory-context = "neptune_memory.console_scripts:context"
+neptune-memory-episode-index = "neptune_memory.console_scripts:episode_index"
+neptune-memory-worker-supervisor = "neptune_memory.console_scripts:worker_supervisor"
+
 [tool.setuptools.packages.find]
 include = ["neptune_memory", "neptune_memory.*"]
+
+# Data files the package reads at run time ship inside it, so a wheel or
+# non-editable install carries them: server.py loads MCP_API_GUIDE.md as the
+# MCP instructions at import. test/test_server_version.py builds a wheel and
+# fails if any file under neptune_memory/ is left out.
+[tool.setuptools.package-data]
+neptune_memory = ["*.md"]
 
 [project.optional-dependencies]
 web = ["fastapi>=0.100,<1", "uvicorn[standard]>=0.20,<1", "lxml>=5.0,<7"]

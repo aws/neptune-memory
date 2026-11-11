@@ -22,6 +22,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import pytest
+
 _TMP = tempfile.mkdtemp(prefix="nm-sup-rollup-")
 # Saved so the module-level overrides below don't leak into other test
 # modules collected in the same pytest process (they broke AWS-profile
@@ -961,20 +963,6 @@ def test_reconcile_keeps_killing_after_retry():
             f.unlink()
     assert kills == [424243], kills
 
-if __name__ == "__main__":
-    tests = [(n, f) for n, f in sorted(globals().items())
-             if n.startswith("test_") and callable(f)]
-    failed = 0
-    for name, fn in tests:
-        try:
-            fn()
-            print(f"PASS {name}")
-        except Exception as e:
-            failed += 1
-            print(f"FAIL {name}: {type(e).__name__}: {e}")
-    print(f"{len(tests) - failed}/{len(tests)} passed")
-    sys.exit(1 if failed else 0)
-
 
 # ── Dependency poll decisions (DispatchGen_v2 SupPick) ────
 
@@ -1283,3 +1271,10 @@ def test_tick_oldest_age_covers_files_the_scan_did_not_see(monkeypatch):
         assert stats["queue_depth"] == 1 and stats["oldest_pending_age_s"] >= 590
     finally:
         f.unlink()
+
+
+if __name__ == "__main__":
+    # A script run goes through pytest, so every lane runs and counts the
+    # same cases (T190). The old hand loop sat mid-file and ran only the
+    # cases defined above it.
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))

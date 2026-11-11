@@ -69,7 +69,12 @@ if __name__ == "__main__":
         os.environ["_NEPTUNE_MEMORY_REEXEC"] = "1"
         os.execv(_VENV_PY, [_VENV_PY, _REAL] + sys.argv[1:])
 
-sys.path.insert(0, _ROOT)
+# An installed package's copy of bin/ (neptune_memory/_files/bin/, setup.py)
+# imports the installed package: its _files/ and _files/bin/ never go on
+# sys.path, so nothing outside the hashed package is imported (T42 A6).
+if not (os.path.basename(_ROOT) == "_files"
+        and os.path.isfile(os.path.join(os.path.dirname(_ROOT), "__init__.py"))):
+    sys.path.insert(0, _ROOT)
 
 CONTRACT_VERSION = 1
 DEFAULT_MAX = 10

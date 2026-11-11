@@ -19,16 +19,6 @@
   "groups": {
     "bin/tmux": [
       {
-        "path": "bin/tmux/test-agent-iri.sh",
-        "min_executed": 63,
-        "via": "test/test_tmux_shell.py"
-      },
-      {
-        "path": "bin/tmux/test-agent-scope.sh",
-        "min_executed": 48,
-        "via": "test/test_tmux_shell.py"
-      },
-      {
         "path": "bin/tmux/test-bell-age.sh",
         "min_executed": 20,
         "via": "test/test_tmux_shell.py"
@@ -89,18 +79,8 @@
         "via": "test/test_tmux_shell.py"
       },
       {
-        "path": "bin/tmux/test-lifecycle.sh",
-        "min_executed": 22,
-        "via": "test/test_tmux_shell.py"
-      },
-      {
         "path": "bin/tmux/test-pane-idle.sh",
         "min_executed": 28,
-        "via": "test/test_tmux_shell.py"
-      },
-      {
-        "path": "bin/tmux/test-park.sh",
-        "min_executed": 49,
         "via": "test/test_tmux_shell.py"
       },
       {
@@ -114,21 +94,6 @@
         "via": "test/test_tmux_shell.py"
       },
       {
-        "path": "bin/tmux/test-template.sh",
-        "min_executed": 11,
-        "via": "test/test_tmux_shell.py"
-      },
-      {
-        "path": "bin/tmux/test-window.sh",
-        "min_executed": 39,
-        "via": "test/test_tmux_shell.py"
-      },
-      {
-        "path": "bin/tmux/test-workspace-trust-live.sh",
-        "min_executed": 5,
-        "via": "test/test_tmux_shell.py"
-      },
-      {
         "path": "bin/tmux/test-workspace-trust.sh",
         "min_executed": 91,
         "via": "test/test_tmux_shell.py"
@@ -137,7 +102,7 @@
     "integrations/kirocrew/test": [
       {
         "path": "integrations/kirocrew/test/test_admin.py",
-        "min_executed": 113,
+        "min_executed": 121,
         "via": "test/test_kirocrew_suite.py"
       },
       {
@@ -169,7 +134,7 @@
       },
       {
         "path": "test/test_010_tool_coverage.py",
-        "min_executed": 8
+        "min_executed": 1
       },
       {
         "path": "test/test_091_audit.py",
@@ -185,7 +150,7 @@
       },
       {
         "path": "test/test_bin_setup_bridge_hooks.py",
-        "min_executed": 24
+        "min_executed": 22
       },
       {
         "path": "test/test_bin_setup_cron.py",
@@ -202,10 +167,6 @@
       {
         "path": "test/test_bin_setup_kiro_memory.py",
         "min_executed": 36
-      },
-      {
-        "path": "test/test_bin_setup_kiro_memory_real.py",
-        "min_executed": 15
       },
       {
         "path": "test/test_capture_cli.py",
@@ -249,7 +210,7 @@
       },
       {
         "path": "test/test_display_name.py",
-        "min_executed": 31
+        "min_executed": 24
       },
       {
         "path": "test/test_dual_backend.py",
@@ -257,7 +218,7 @@
       },
       {
         "path": "test/test_edition_contract.py",
-        "min_executed": 47
+        "min_executed": 49
       },
       {
         "path": "test/test_edition_runtime.py",
@@ -373,7 +334,7 @@
       },
       {
         "path": "test/test_model_01.py",
-        "min_executed": 2
+        "min_executed": 1
       },
       {
         "path": "test/test_named_agent_engine.py",
@@ -398,6 +359,14 @@
       {
         "path": "test/test_onto_subcommands.py",
         "min_executed": 40
+      },
+      {
+        "path": "test/test_packaging_entry_points.py",
+        "min_executed": 23
+      },
+      {
+        "path": "test/test_public_core_no_internal.py",
+        "min_executed": 5
       },
       {
         "path": "test/test_placeholder.py",
@@ -426,6 +395,10 @@
       {
         "path": "test/test_redact.py",
         "min_executed": 150
+      },
+      {
+        "path": "test/test_readme_fresh_install.py",
+        "min_executed": 6
       },
       {
         "path": "test/test_ring_bell.py",
@@ -468,16 +441,8 @@
         "min_executed": 11
       },
       {
-        "path": "test/test_starter_kit_summaries.py",
-        "min_executed": 9
-      },
-      {
         "path": "test/test_steering.py",
         "min_executed": 36
-      },
-      {
-        "path": "test/test_steering_hook_subprocess.py",
-        "min_executed": 25
       },
       {
         "path": "test/test_steering_hook_wiring.py",
@@ -513,7 +478,7 @@
       },
       {
         "path": "test/test_strands_worker.py",
-        "min_executed": 55
+        "min_executed": 53
       },
       {
         "path": "test/test_supervisor_log.py",
@@ -521,15 +486,11 @@
       },
       {
         "path": "test/test_supervisor_rollup.py",
-        "min_executed": 34
+        "min_executed": 56
       },
       {
         "path": "test/test_telemetry_epic.py",
         "min_executed": 39
-      },
-      {
-        "path": "test/test_tla_view_sink.py",
-        "min_executed": 5
       },
       {
         "path": "test/test_tmux_install_link.py",
@@ -549,7 +510,7 @@
       },
       {
         "path": "test/test_token_tracking.py",
-        "min_executed": 50
+        "min_executed": 33
       },
       {
         "path": "test/test_tooltrap.py",
@@ -569,7 +530,7 @@
       },
       {
         "path": "test/test_usi_unit_19_20.py",
-        "min_executed": 56
+        "min_executed": 55
       },
       {
         "path": "test/test_usi_unit_gaps.py",
@@ -581,7 +542,7 @@
       },
       {
         "path": "test/test_worker_agent_config.py",
-        "min_executed": 12
+        "min_executed": 11
       },
       {
         "path": "test/test_worker_cwd.py",
@@ -627,7 +588,7 @@
     "test/ci": [
       {
         "path": "test/ci/test_count_gate.py",
-        "min_executed": 44
+        "min_executed": 45
       },
       {
         "path": "test/ci/test_execution_proof_shard.py",
@@ -655,7 +616,7 @@
       },
       {
         "path": "test/ci/test_test_roots.py",
-        "min_executed": 12
+        "min_executed": 33
       },
       {
         "path": "test/ci/test_tools_lock.py",
@@ -671,7 +632,7 @@
       },
       {
         "path": "test/ci/test_workflow_policy.py",
-        "min_executed": 84
+        "min_executed": 259
       },
       {
         "path": "test/ci/test_codeowners.py",
@@ -679,7 +640,7 @@
       },
       {
         "path": "test/ci/test_community_files.py",
-        "min_executed": 14
+        "min_executed": 16
       },
       {
         "path": "test/ci/test_registry_generator.py",
@@ -691,7 +652,7 @@
       },
       {
         "path": "test/ci/test_hosted_install_pinned.py",
-        "min_executed": 1029
+        "min_executed": 1093
       },
       {
         "path": "test/ci/test_public_server_startup.py",
@@ -719,7 +680,11 @@
       },
       {
         "path": "test/ci/test_derived_roles.py",
-        "min_executed": 20
+        "min_executed": 19
+      },
+      {
+        "path": "test/ci/test_docs_commands.py",
+        "min_executed": 7
       },
       {
         "path": "test/ci/test_engine_source.py",
@@ -730,6 +695,14 @@
         "min_executed": 66
       },
       {
+        "path": "test/ci/test_hosted_lanes.py",
+        "min_executed": 54
+      },
+      {
+        "path": "test/ci/test_public_index_only.py",
+        "min_executed": 3
+      },
+      {
         "path": "test/ci/test_public_lint.py",
         "min_executed": 44
       },
@@ -738,14 +711,22 @@
         "min_executed": 29
       },
       {
+        "path": "test/ci/test_ruleset_never_public.py",
+        "min_executed": 75
+      },
+      {
+        "path": "test/ci/test_key_scoping.py",
+        "min_executed": 77
+      },
+      {
         "path": "test/ci/test_hosted_scripts.py",
-        "min_executed": 134
+        "min_executed": 158
       }
     ],
     "test/edition_contract": [
       {
         "path": "test/edition_contract/test_contract_suite.py",
-        "min_executed": 33
+        "min_executed": 35
       }
     ]
   }

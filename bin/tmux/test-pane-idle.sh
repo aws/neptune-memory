@@ -95,14 +95,21 @@ check "planner/tangent hint after the placeholder on the input line is idle" "$(
 echo ""
 echo "=== Test: placeholder pinned to the installed kiro-cli TUI ==="
 # The idle test is an exact string match: if kiro rewords its prompt, bells
-# stop firing silently. Fail here instead (skipped where kiro isn't installed).
+# stop firing silently. Fail here instead. With kiro-cli installed the pin is
+# checked against its tui.js; without it, against the recorded stand-in
+# (test/fake-kiro.py, the prompt every dispatch suite drives), so a reworded
+# pin cannot pass without its fixture changing too.
 _tui="${KIRO_TUI_JS:-$HOME/.local/share/kiro-cli/tui.js}"
+_fake_kiro="$SCRIPT_DIR/../../test/fake-kiro.py"
+_ph_text="${_PANE_IDLE_PLACEHOLDER% ↵}"
 if [ -f "$_tui" ]; then
-  _ph_text="${_PANE_IDLE_PLACEHOLDER% ↵}"
-  check "installed kiro TUI still renders '$_ph_text' + enter glyph" "$(grep -qF "\`$_ph_text \${" "$_tui" && echo 1 || echo 0)"
+  _pin_src="installed kiro TUI ($_tui)"
+  _pin_ok=$(grep -qF "\`$_ph_text \${" "$_tui" && echo 1 || echo 0)
 else
-  echo "  - skipped: no kiro-cli tui.js at $_tui"
+  _pin_src="recorded stand-in test/fake-kiro.py (no kiro-cli tui.js)"
+  _pin_ok=$(grep -qF "print(\"›  $_ph_text\"" "$_fake_kiro" && echo 1 || echo 0)
 fi
+check "$_pin_src still renders '$_ph_text'" "$_pin_ok"
 
 echo ""
 echo "=== Test: human typing into the input ==="

@@ -199,7 +199,9 @@ def test_edition_is_build_constant_not_env_at_runtime(monkeypatch, tmp_path):
 # from sys.executable (--no-build-isolation keeps them offline).
 # ---------------------------------------------------------------------------
 
-_BUILD_FILES = ("setup.py", "pyproject.toml", "setup.cfg")
+#: RESERVED_PATHS: every public tree ships it, and setup.py refuses a
+#: marked tree without it.
+_BUILD_FILES = ("setup.py", "pyproject.toml", "setup.cfg", "RESERVED_PATHS")
 _SRC_EDITION = os.path.join(ROOT, "neptune_memory", "edition.py")
 
 
@@ -209,10 +211,31 @@ def _copy_tree(dest):
 
     dest.mkdir()
     for name in _BUILD_FILES:
+        (dest / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(os.path.join(ROOT, name), dest / name)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "_nm_setup_marker", os.path.join(ROOT, "setup.py"))
+    nm_setup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(nm_setup)
+    # A public tree holds nothing RESERVED_PATHS reserves (kiroom.py in the
+    # internal tree), and setup.py's public path refuses it.
+    with open(os.path.join(ROOT, "RESERVED_PATHS"), encoding="utf-8") as f:
+        globs = nm_setup.parse_reserved(f.read())
+    skip = shutil.ignore_patterns("__pycache__", "*.pyc")
+
+    def ignore(d, names):
+        rel = os.path.relpath(d, ROOT).replace(os.sep, "/")
+        return set(skip(d, names)) | {
+            n for n in names if nm_setup.reserved_matching(f"{rel}/{n}", globs)}
     shutil.copytree(
-        os.path.join(ROOT, "neptune_memory"), dest / "neptune_memory",
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        os.path.join(ROOT, "neptune_memory"), dest / "neptune_memory", ignore=ignore)
+    # The copy is a public tree (no edition/, no ci/); setup.py builds one
+    # only when it carries the marker a public export has.
+    # Its manifest lists every file the copy holds (setup.write_public_marker).
+    nm_setup.write_public_marker(str(dest), [
+        p.relative_to(dest).as_posix() for p in dest.rglob("*")
+        if p.is_file() and not p.is_symlink()])
     return dest
 
 
@@ -428,13 +451,10 @@ def test_v3_shaped_companion_declaring_4_cannot_start():
 # module; the edition names the host thread through the companion.
 
 
-def test_core_is_at_contract_5():
-    assert plugins.CONTRACT_VERSION == 5
-
-
-def test_v4_companion_is_refused_by_the_v5_core():
+def test_v4_companion_is_refused_by_the_current_core():
     with pytest.raises(EditionLoadError,
-                       match="contract_version 4 != core contract_version 5"):
+                       match="contract_version 4 != core contract_version "
+                             f"{plugins.CONTRACT_VERSION}"):
         load_edition_context(edition_name="amazon", entry_points=_eps(4))
 
 
@@ -445,7 +465,8 @@ def test_contract_mismatch_says_how_to_fix(monkeypatch):
     with pytest.raises(EditionLoadError) as old:
         load_edition_context(edition_name="amazon", entry_points=_eps(4))
     msg = str(old.value)
-    assert "update the companion to contract 5" in msg, msg
+    assert (f"update the companion to contract {plugins.CONTRACT_VERSION}"
+            in msg), msg
     assert "bin/setup" in msg, msg
     monkeypatch.setattr(plugins, "CONTRACT_VERSION", 3)
     with pytest.raises(EditionLoadError) as new:
@@ -455,16 +476,57 @@ def test_contract_mismatch_says_how_to_fix(monkeypatch):
     assert "update the companion to contract 3" in msg, msg
 
 
-def test_v4_shaped_companion_declaring_5_cannot_start():
-    """Declaring 5 without host_session leaves it abstract."""
+def test_v4_shaped_companion_declaring_current_cannot_start():
+    """Declaring the current contract without host_session leaves it
+    abstract."""
     v4_methods = {name: fn for name, fn in vars(DefaultEditionContext).items()
                   if callable(fn) and not name.startswith("_")
                   and name != "host_session"}
     OnlyV4 = type("OnlyV4", (EditionContext,),
-                  {**v4_methods, "contract_version": 5})
+                  {**v4_methods,
+                   "contract_version": plugins.CONTRACT_VERSION})
     with pytest.raises(EditionLoadError, match="cannot be instantiated"):
         load_edition_context(edition_name="amazon",
                              entry_points=[_FakeEntryPoint("v4", OnlyV4)])
+
+
+# Contract 6: the credential_session attribute. It has a
+# default (None), so without the bump a contract-5 companion would load and
+# silently lose credential session-file detection. The bump makes that mixed
+# deploy refuse to start, with a message that says how to fix it.
+
+
+def test_core_is_at_contract_6():
+    assert plugins.CONTRACT_VERSION == 6
+
+
+def test_v5_companion_is_refused_by_the_v6_core():
+    """A complete contract-5 companion (every method, host_session included,
+    no credential_session) is refused by a contract-6 core. The error names
+    both versions and the fix, so a mixed deploy fails loudly at load."""
+    class V5Companion(DefaultEditionContext):
+        contract_version = 5
+
+    assert "credential_session" not in V5Companion.__dict__
+    with pytest.raises(EditionLoadError) as exc:
+        load_edition_context(edition_name="amazon",
+                             entry_points=[_FakeEntryPoint("v5", V5Companion)])
+    msg = str(exc.value)
+    assert "companion 'v5' contract_version 5 != core contract_version 6" \
+        in msg, msg
+    assert "update the companion to contract 6" in msg, msg
+    assert "bin/setup" in msg, msg
+
+
+def test_v6_companion_is_refused_by_a_v5_core(monkeypatch):
+    """The other direction: a contract-6 companion against a core still at
+    5 is told the core is behind."""
+    monkeypatch.setattr(plugins, "CONTRACT_VERSION", 5)
+    with pytest.raises(EditionLoadError) as exc:
+        load_edition_context(edition_name="amazon", entry_points=_eps(6))
+    msg = str(exc.value)
+    assert "contract_version 6 != core contract_version 5" in msg, msg
+    assert "update the core to contract 6" in msg, msg
 
 
 def test_public_default_names_no_host_thread():
@@ -516,6 +578,8 @@ def _boom():
     ({"host_tooling": {"providers": [], "default_provider": "x"}},
      "default_provider"),
     ({"host_tooling": {"checkout_layouts": ["/abs"]}}, "checkout_layouts"),
+    ({"host_tooling": {"credential_helper": "/abs"}}, "credential_helper"),
+    ({"host_tooling": {"credential_helper": ["bin/x"]}}, "credential_helper"),
     ({"agent_instructions": {"create-graph#credentials": "x" * 4097}},
      "4096 bytes"),
     ({"agent_instructions": {"create-graph": "no section"}}, "<doc>#<section>"),

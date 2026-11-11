@@ -751,14 +751,17 @@ class TestDoctorCredentialsRow:
     """The aws_credentials row reads the checkout helper's status() in-process."""
 
     STUB = 'def status(profile):\n    return {"state": %r, "detail": "d-" + profile}\n'
+    #: The helper path an edition names (host_tooling ``credential_helper``).
+    HELPER = "bin/example-credential-helper"
 
     def _row(self, tmp_path, monkeypatch, source=None):
         co = tmp_path / "co"
         (co / "bin").mkdir(parents=True)
         (co / "bin" / "setup").write_text("", encoding="utf-8")
         if source is not None:
-            (co / "bin" / "ada-credential-process").write_text(source, encoding="utf-8")
+            (co / self.HELPER).write_text(source, encoding="utf-8")
         monkeypatch.setattr(nmcore, "_in_credential_sandbox", lambda: False)
+        monkeypatch.setattr(nmcore, "_tooling_or_public", lambda: {"credential_helper": self.HELPER})
         return nmcore._credentials_check({"install_path": str(co), "aws_profile": "neptune-memory"})
 
     @pytest.mark.parametrize("state", ["ok", "foreign", "static", "failing"])
@@ -776,9 +779,35 @@ class TestDoctorCredentialsRow:
         row = self._row(tmp_path, monkeypatch, "def status(:\n")
         assert row["ok"] is None and row["detail"].startswith("not checked (SyntaxError")
 
+    @pytest.mark.parametrize("answer", ['{"state": "brand-new-state", "detail": "d"}',
+                                        '{"state": 42}', '{"state": None}', "{}"])
+    def test_an_unknown_state_never_raises(self, tmp_path, monkeypatch, answer):
+        """A state this app does not know (a newer helper, or a bad value) is
+        not healthy and never raises."""
+        row = self._row(tmp_path, monkeypatch, "def status(profile):\n    return %s\n" % answer)
+        assert row["name"] == "aws_credentials" and row["ok"] is False
+
+    @pytest.mark.parametrize("answer", ["None", '"ok"', '["ok"]'])
+    def test_a_non_dict_answer_is_neutral(self, tmp_path, monkeypatch, answer):
+        """A status() that does not answer a dict checked nothing: neutral."""
+        row = self._row(tmp_path, monkeypatch, "def status(profile):\n    return %s\n" % answer)
+        assert row["ok"] is None and "bad answer" in row["detail"]
+
     def test_without_the_helper_it_is_not_checked(self, tmp_path, monkeypatch):
         row = self._row(tmp_path, monkeypatch, None)
         assert row["ok"] is None and row["detail"].startswith("not checked")
+        assert self.HELPER in row["detail"]
+
+    def test_an_edition_without_a_helper_is_not_checked(self, tmp_path, monkeypatch):
+        """T266: the helper's path is the edition's (host_tooling
+        ``credential_helper``); the public edition names none, so the row is
+        neutral without reading the checkout."""
+        monkeypatch.setattr(nmcore, "_in_credential_sandbox", lambda: False)
+        monkeypatch.setattr(nmcore, "_tooling_or_public", lambda: {})
+        assert nmcore.credential_helper() == ""
+        row = nmcore._credentials_check({"install_path": str(tmp_path), "aws_profile": "neptune-memory"})
+        assert row == {"name": "aws_credentials", "ok": None,
+                       "detail": "not checked (this edition has no credential helper)"}
 
     def test_inside_the_sandbox_the_row_is_neutral_not_green(self, tmp_path, monkeypatch):
         """"not checked inside the credential sandbox" read as

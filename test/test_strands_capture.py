@@ -34,6 +34,8 @@ from pathlib import Path
 import time
 from unittest.mock import patch  # patch.dict(os.environ, ...) only — env as input
 
+import pytest
+
 REPO = Path(__file__).resolve().parent.parent
 HOOKS = str(REPO / "hooks")
 
@@ -602,4 +604,6 @@ class TestTooltrapStrictDrops(unittest.TestCase):
         self.assertTrue(any("_exit_dropped" in ast.dump(h) for h in handlers))
 
 if __name__ == "__main__":
-    unittest.main()
+    # A script run goes through pytest, so every lane runs and counts
+    # the same cases (T190).
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))
