@@ -44,6 +44,7 @@
         "test/test_110_integration_kiro_cli.py",
         "test/test_game_day_live_dispatch.py",
         "test/test_kiro_live_dispatch.py",
+        "test/test_meaculpa_rca_live.py",
         "test/test_session_continuity.py",
         "test/test_worker_agent_config.py"
       ]
@@ -290,6 +291,11 @@
         "test/test_095_atomic_batch.py",
         "test/test_096_decision_provenance.py",
         "test/test_claude_parity.py",
+        "test/test_meaculpa.py",
+        "test/test_meaculpa_bootstrap.py",
+        "test/test_meaculpa_docs.py",
+        "test/test_meaculpa_setup_integ.py",
+        "test/test_scope_list_system.py",
         "test/test_steering_feedback.py",
         "test/test_steering_hook_subprocess.py",
         "test/test_steering_integration.py"

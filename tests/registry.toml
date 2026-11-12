@@ -2251,6 +2251,81 @@ needs_neptune = true
 baseline = "fargate"
 
 [[file]]
+path = "test/test_meaculpa.py"
+lane = "T"
+shard = "nm-shard-4"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 20
+baseline = "new"
+
+[[file]]
+path = "test/test_meaculpa_bootstrap.py"
+lane = "T"
+shard = "nm-shard-4"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 4
+baseline = "new"
+
+[[file]]
+path = "test/test_meaculpa_docs.py"
+lane = "T"
+shard = "nm-shard-4"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 5
+baseline = "new"
+
+[[file]]
+path = "test/test_meaculpa_rca_live.py"
+lane = "T"
+shard = "nm-shard-10b"
+harness = "kiro-cli"
+kiro_auth = true
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 2
+baseline = "new"
+
+[[file]]
+path = "test/test_meaculpa_setup_integ.py"
+lane = "T"
+shard = "nm-shard-4"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 1
+baseline = "new"
+
+[[file]]
 path = "test/test_merge_results.py"
 lane = "H"
 shard = "nm-shard-8b"
@@ -2779,6 +2854,21 @@ needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
 baseline = "fargate"
+
+[[file]]
+path = "test/test_scope_list_system.py"
+lane = "T"
+shard = "nm-shard-4"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 1
+baseline = "new"
 
 [[file]]
 path = "test/test_scope_walk.py"

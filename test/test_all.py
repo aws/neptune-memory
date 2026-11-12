@@ -294,6 +294,11 @@ SUITES = [
     ("test_human_active_heat_reset.py",    "Human-active heat reset",   "PYTEST"),
     ("test_steering_hook_subprocess.py",   "Steering hook subprocess",  None),
     ("test_steering_feedback.py",          "Steering feedback",         None),
+    ("test_meaculpa.py",                  "MeaCulpa tool",              None),
+    ("test_meaculpa_bootstrap.py",        "MeaCulpa bootstrap",         None),
+    ("test_meaculpa_setup_integ.py",      "MeaCulpa MI-05 real bin/setup bootstrap", None),
+    ("test_scope_list_system.py",         "ScopeList system scopes",    None),
+    ("test_meaculpa_docs.py",             "MeaCulpa docs",              None),
     ("test_steering_integration.py",       "Steering (integration)",    None),
     # Integration tests (pytest) — need daemon + graph
     ("test_episode_index_integration.py", "Episode index integration", "PYTEST"),
@@ -306,6 +311,7 @@ SUITES = [
     ("test_staging_dispatch.py",          "Staging dispatch (unit)",    None),
     ("test_game_day_live_dispatch.py",    "Game day live dispatch (E2E)", None),
     ("test_kiro_live_dispatch.py",       "Kiro-CLI live dispatch (real agent)", None),
+    ("test_meaculpa_rca_live.py",        "MeaCulpa MI-03/04 real RCA (supervisor + worker + kiro-cli)", "KIRO_CLI"),
     ("test_session_continuity.py",        "Session continuity (parked agent)", None),
     # USI integration gates (kiro-cli V2; cases in _sess_integration.py)
     ("test_sess_11.py",                   "USI T-SESS-11 interactive convergence", None),

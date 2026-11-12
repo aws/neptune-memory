@@ -105,6 +105,17 @@ Vocabulary IRI:  `http://aws.amazon.com/neptune/memory/vocab#` — shared across
     ToolAction        memory:ToolAction       resource/R-{hex8}           Tool call I/O record (rdfs:subClassOf Resource)
     Annotation        oa:Annotation           annotation/AN-{hex8}        Rating/comment on any entity, or steering
                                                                           feedback signal (via SKOS tags, no rating)
+    MeaCulpa          memory:MeaCulpa         annotation/AN-{hex8}        Agent's report of a fault in its own behaviour
+                                                                          (one label; graph only, not versioned,
+                                                                          written only by the filer)
+
+`memory:MeaCulpa rdfs:subClassOf oa:Annotation` is bootstrapped at setup.
+Its literal properties: `oa:bodyValue` (what went wrong, redacted),
+`memory:citedEpisodes` (JSON `[{id, summary, stored}]`: each cited episode's
+id, the caller's redacted summary, `local` or `graph`), `memory:priorEpisode`
+(the caller session's latest local episode id at filing time) and
+`memory:filedOnHost` (the RCA runs only on that host). Local episode text is
+never copied into the graph.
 
 ### Scopes (Projects & Work Structure)
 
@@ -253,6 +264,11 @@ accepted.
     dcterms:isPartOf           ToolAction → Episode               Tool call record belongs to episode
     dcterms:subject            (any) → Concept/Issue              Classification / aboutness
     oa:hasTarget               Annotation → (any)                 Annotation target
+    oa:hasTarget               MeaCulpa → Episode/Session         Cited graph-stored episodes; the caller's Session when none
+                                                                  (a local-only episode is never a target: its id is in
+                                                                  memory:citedEpisodes)
+    memory:reportedSeverity    MeaCulpa → Concept                 Filer's rating (memory:facet-meaculpa-severity)
+    memory:assessedSeverity    Issue → Concept                    RCA's rubric rating (same scheme), on the RCA Issue
     iana:latest-version        Procedure/Resource/Constraint/Decision → *Version  Current version pointer
     iana:predecessor-version   *Version → *Version                                 Version chain
     iana:version-history       *Version → Procedure/Resource/Constraint/Decision   Back-link to concept
@@ -470,6 +486,31 @@ do not confuse `s.dcterms:created` (when the session was created) with
 
       ConceptScheme: memory:facet-domain
         └── cross-scope-dependency      (cross-scope IBIS tag)
+
+  **MeaCulpa schemes** (bootstrapped at setup; open-world; concept IRIs
+  `memory:meaculpa-{facet}-{slug}`, severity `memory:meaculpa-severity-s1`..`s5`):
+
+      memory:facet-meaculpa-severity      S1 Critical, S2 High, S3 Medium, S4 Low,
+                                          S5 Informational (S1 most severe; order
+                                          documented, not stored)
+      memory:facet-meaculpa-failure-mode  execution slip, lapse, wrong model or frame,
+                                          violation, metacognitive failure, fabrication,
+                                          sycophancy, shortcutting, loop
+      memory:facet-meaculpa-conditions    context loss, steering gap, conflicting or
+                                          ambiguous instructions, misleading tool output,
+                                          coordination, environment fault
+      memory:facet-meaculpa-outcome       drift, scope creep, wrong artifact, unverified
+                                          claim shipped, repeat of a corrected mistake
+
+- **The `/__MCA` system scope.** One flat root workspace scope named `__MCA`
+  with the deterministic 12-hex id `ScopeCreate(ensure=True)` derives;
+  `bin/setup` creates it and `MeaCulpa` ensures it. Names starting with `__`
+  are reserved for system scopes; `ScopeList` marks them (`system: true`).
+  MeaCulpa RCA tasks run in `/__MCA` and write only there: an Issue with
+  `prov:wasDerivedFrom` → the filing, `memory:assessedSeverity`, facet tags.
+  A project's filings are found through their scope (`dcterms:isPartOf`);
+  their RCAs through `prov:wasDerivedFrom`. The RCA writes no steering-tagged
+  Resources, so its output never reaches injected context.
 
 - **SKOS hierarchy: narrower only.** `skos:broader` and `skos:narrower` are inverse
   properties — asserting one implies the other. We write only `skos:narrower`

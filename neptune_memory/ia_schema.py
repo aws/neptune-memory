@@ -107,6 +107,10 @@ _PROPS = {
         OA_BODY_VALUE, SCHEMA_RATING, SCHEMA_BEST_RATING, DCTERMS_CREATOR,
         MEMORY_CONTEXT,
     }),
+    # Agent self-reported fault (rdfs:subClassOf oa:Annotation). Not
+    # versioned; only the filer writes it.
+    MEMORY_MEACULPA:  frozenset({OA_BODY_VALUE, MEMORY_CITED_EPISODES,
+                                 MEMORY_PRIOR_EPISODE, MEMORY_FILED_ON_HOST}),
     # Source registry entry — rdfs:subClassOf memory:Resource. Carries every
     # plain-Resource property PLUS the per-stream registry fields, which are
     # allowlisted on the subtype ONLY so a cataloged document can never
@@ -172,7 +176,10 @@ EDGE_SCHEMA = {
     DCTERMS_IS_PART_OF: (None, None),
     DCTERMS_REQUIRES:  (frozenset({MEMORY_TASK, MEMORY_BUG}), frozenset({MEMORY_TASK, MEMORY_BUG, MEMORY_RESOURCE, MEMORY_CONSTRAINT})),
     DCTERMS_SUBJECT:   (None, frozenset({SKOS_CONCEPT, IBIS_ISSUE})),
-    OA_HAS_TARGET:     (frozenset({OA_ANNOTATION}), None),
+    OA_HAS_TARGET:     (frozenset({OA_ANNOTATION, MEMORY_MEACULPA}), None),
+    # MeaCulpa severities: the filer's rating on the filing, the RCA's on its Issue.
+    MEMORY_REPORTED_SEVERITY: (frozenset({MEMORY_MEACULPA}), frozenset({SKOS_CONCEPT})),
+    MEMORY_ASSESSED_SEVERITY: (frozenset({IBIS_ISSUE}), frozenset({SKOS_CONCEPT})),
     IANA_LATEST_VER:   (frozenset({MEMORY_PROCEDURE, MEMORY_RESOURCE, MEMORY_CONSTRAINT, MEMORY_DECISION}), frozenset({MEMORY_PROC_VER, MEMORY_RESOURCE_VER, MEMORY_CONSTRAINT_VER, MEMORY_DECISION_VER})),
     IANA_PRED_VER:     (frozenset({MEMORY_PROC_VER, MEMORY_RESOURCE_VER, MEMORY_CONSTRAINT_VER, MEMORY_DECISION_VER}), frozenset({MEMORY_PROC_VER, MEMORY_RESOURCE_VER, MEMORY_CONSTRAINT_VER, MEMORY_DECISION_VER})),
     IANA_VER_HISTORY:  (frozenset({MEMORY_PROC_VER, MEMORY_RESOURCE_VER, MEMORY_CONSTRAINT_VER, MEMORY_DECISION_VER}), frozenset({MEMORY_PROCEDURE, MEMORY_RESOURCE, MEMORY_CONSTRAINT, MEMORY_DECISION})),

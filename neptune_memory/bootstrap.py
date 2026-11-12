@@ -20,7 +20,10 @@ from neptune_memory.vocab import (MEMORY, RDFS, SKOS, MEMORY_GRAPH_VERSION,
                    MEMORY_TOOL_ACTION, MEMORY_RESOURCE,
                    MEMORY_SOURCE_REGISTRATION,
                    MEMORY_ROOM, ORG_ORGANIZATION,
-                   FACET_DOMAIN, FACET_LIFECYCLE)
+                   FACET_DOMAIN, FACET_LIFECYCLE,
+                   MEMORY_MEACULPA, OA_ANNOTATION, DCTERMS_CREATED,
+                   MEACULPA_SCHEMES, meaculpa_concept_iri,
+                   MCA_SCOPE_NAME, mca_scope_local)
 
 STATUSES = [
     "open", "resolved", "superseded",
@@ -156,8 +159,56 @@ def bootstrap(q, embedding_model=None):
               f"MERGE (p)-[:`{SKOS_NARROWER}`]->(c)",
               {"pid": cid, "cid": child_cid})
 
+    bootstrap_meaculpa(q)
+
     return {"graph_version": GRAPH_VERSION_ID, "status_count": len(STATUSES),
             "embedding_model": model}
+
+
+def mca_scope_iri():
+    """Full IRI of the /__MCA system scope (same id ScopeCreate(ensure) derives)."""
+    from neptune_memory.graph import _iri
+    return _iri("scope", mca_scope_local())
+
+
+def bootstrap_meaculpa(q):
+    """MeaCulpa vocabulary and the /__MCA scope.
+
+    Four SKOS schemes with their concepts, memory:MeaCulpa rdfs:subClassOf
+    oa:Annotation, and the /__MCA workspace scope. Idempotent: MERGE only,
+    and the scope's created timestamp is set ON CREATE. Batched (UNWIND) so
+    the per-test preamble stays cheap.
+    """
+    schemes = [{"id": sch, "lbl": sch[len(MEMORY):]} for sch in MEACULPA_SCHEMES]
+    concepts = [{"cid": meaculpa_concept_iri(sch, lbl), "lbl": lbl, "sch": sch}
+                for sch, lbls in MEACULPA_SCHEMES.items() for lbl in lbls]
+    q(f"UNWIND $rows AS r MERGE (s:`{SKOS_CONCEPT_SCHEME}` {{id: r.id}}) "
+      f"SET s.`{RDFS_LABEL}` = r.lbl", {"rows": schemes})
+    q(f"UNWIND $rows AS r MERGE (c:`{SKOS_CONCEPT}` {{id: r.cid}}) "
+      f"SET c.`{SKOS_PREF_LABEL}` = r.lbl, c.`{RDFS_LABEL}` = r.lbl", {"rows": concepts})
+    q(f"UNWIND $rows AS r MATCH (c {{id: r.cid}}), (s {{id: r.sch}}) "
+      f"MERGE (c)-[:`{SKOS_IN_SCHEME}`]->(s)", {"rows": concepts})
+
+    q(f"MERGE (c {{id: $c}}) MERGE (p {{id: $p}}) "
+      f"MERGE (c)-[:`{RDFS_SUB_CLASS_OF}`]->(p)",
+      {"c": MEMORY_MEACULPA, "p": OA_ANNOTATION})
+
+    # The scope IRI needs the graph endpoint. A caller whose q reaches a real
+    # graph has already resolved it; only a recording q with no graph (the
+    # bootstrap surface capture) lands here without one. The MeaCulpa tool
+    # ensures /__MCA on first use either way.
+    try:
+        mca_iri = mca_scope_iri()
+    except Exception as e:  # noqa: BLE001
+        import sys
+        print(f"bootstrap: /__MCA scope skipped, no graph endpoint ({type(e).__name__})",
+              file=sys.stderr)
+        return
+    import datetime as _dt
+    q(f"MERGE (m:`{MEMORY_WORKSPACE}`:`{MEMORY_SCOPE_TYPE}` {{id: $mca}}) "
+      f"ON CREATE SET m.`{RDFS_LABEL}` = $name, m.`{DCTERMS_CREATED}` = datetime($ts)",
+      {"mca": mca_iri, "name": MCA_SCOPE_NAME,
+       "ts": _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
 
 
 # -- Verify -------------------------------------------------------------------
