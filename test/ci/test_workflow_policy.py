@@ -1041,9 +1041,9 @@ def test_violation_report_is_json_serialisable() -> None:
 # generated-up-to-date, unit-h (the generated matrix, with the per-file count
 # check), install smoke, the KiroCrew app install-path test, and the
 # CHANGELOG check. public-lint is part of that lane too, but its job lives in
-# public-lint.yml: ruleset 26510117 requires the check names ``public-lint``
-# and ``test-roots``, so each stays produced by exactly one job (the one in
-# its own file) and ci.yml adds no job of either name.
+# public-lint.yml: ruleset 26510117 requires the check names ``public-lint``,
+# ``test-roots`` and ``gitleaks``, so each stays produced by exactly one job
+# (the one in its own file) and ci.yml adds no job of those names.
 
 CI_YML = WORKFLOWS_DIR / "ci.yml"
 CHANGELOG_YML = WORKFLOWS_DIR / "changelog.yml"
@@ -1064,7 +1064,8 @@ def _generated_unit_h_matrix() -> dict:
 HOSTED_LANES = REPO_ROOT / "tests" / "hosted_lanes.py"
 # Required status checks of ruleset 26510117 (GitHub Actions app 15368) and
 # the one workflow file whose job produces each.
-RULESET_REQUIRED_CHECKS = {"public-lint": "public-lint.yml", "test-roots": "test-roots.yml"}
+RULESET_REQUIRED_CHECKS = {"public-lint": "public-lint.yml", "test-roots": "test-roots.yml",
+                           "gitleaks": "gitleaks.yml"}
 # The ci.yml jobs (check names) of the design 5.5 pull_request lane.
 CI_JOBS = frozenset({"lint", "reserved-paths", "generated-up-to-date", "unit-h",
                      "install-smoke", "kirocrew-install-path"})
