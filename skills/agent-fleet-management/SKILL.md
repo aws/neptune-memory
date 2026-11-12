@@ -69,7 +69,24 @@ tmux-window-park LABEL
 - Sends `/quit`, captures resume-id, writes to workspace.json, kills window
 - Agent must be idle (not mid-turn)
 - Checks `.worker-lock` — refuses to park if a headless task is running
+- Records the agent's context level first (see "Find an Agent's Context Level")
 - Parked agents can still receive headless work via named workers
+
+### Find an Agent's Context Level
+
+Park and stop type `/context` into the idle agent and store the level in
+`~/.local/state/nm-agent-context/<entry id>.json` (not workspace.json).
+
+```bash
+nm-agent-context list            # parked agents
+nm-agent-context list --all      # stopped agents too
+nm-agent-context list --min 45   # candidates for a compact
+tmux-heat --ctx                  # CTX column: p parked, s stopped, ? unknown or stale
+```
+
+- A parked headless dispatch marks the level stale: treat it as unknown
+- Agents parked before context capture was added show `?` until parked or stopped again
+- `TMUX_CONTEXT_CAPTURE=0` skips `/context` (status-bar level only)
 
 ### Resume a Parked Agent
 

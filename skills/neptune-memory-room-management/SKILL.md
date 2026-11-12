@@ -37,7 +37,7 @@ Only when `Submit()` cannot be used:
 2. Live member: scrape its pane. For a breakdown, send `/context` + Enter (only when the member is idle; check first), scrape, then send `Escape` to close the panel. Confirm afterwards that the member is back at its prompt.
    - kiro-cli 2.29, may change: the output looks like `40% context used` / `Agent files 3.9%   Tools 2.2%   Kiro responses 33.6%   Your prompts 0.5%`, and the status line shows usage (`… · ◑ 40% · …`).
    - Claude Code: use `/context`; screen usage is not shown. `agent-bridge-for-slack/context-scrape.sh` (Slack `!context`) scrapes all panes. All of this is unreliable: the format can change, and the line is missing while the screen is scrolled or a dialog is open. Treat it as a hint.
-3. Parked member: no reliable context-level source is known. Treat its context as unknown, and prefer bounded `Submit()` tasks that each start from the task description.
+3. Parked member: read the level stored at park with `nm-agent-context list` or `tmux-heat --ctx` (`agent-fleet-management`). A stale or `?` level is unknown: prefer bounded `Submit()` tasks that each start from the task description.
 4. Compact or clear when a member's context reaches about 45-50%, or before you hand it unrelated work, and only between units of work:
    - Use `/compact` when the current thread of work continues and the history still matters.
    - Use `/clear` when switching to unrelated work, or when the history is stale or misleading.
