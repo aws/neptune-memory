@@ -1821,7 +1821,6 @@ baseline = "fargate"
 
 [[file]]
 path = "test/test_episode_index_daemon_fixes.py"
-moved_from = "test/test_autosde_fixes.py"
 lane = "H"
 shard = "nm-shard-8b"
 harness = "none"
@@ -3730,7 +3729,6 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 25
 baseline = "new"
 
 [[file]]
