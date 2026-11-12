@@ -79,16 +79,17 @@ F12 acknowledges the current window regardless of index.
 | `tmux-bell-check` | Cron: fire pending bells when pane is idle |
 | `tmux-bell-color` | Compute and apply color from active_mins |
 | `tmux-bell-toggle` | Ack/unack a window (clear/restore color) |
-| `tmux-heat` | Show heat analytics for all windows |
+| `tmux-heat` | Show heat analytics for all windows (`--ctx`: context level, live or stored at park/stop) |
 | `tmux-setup` | Create tmux session from workspace.json |
 | `tmux-window-create` | Create a workspace window with durable identity (`@nm_id`) and graph identity (`agent_iri`; registration failure exits non-zero) |
 | `tmux-window-remove` | Remove a window and its workspace.json entry |
-| `tmux-window-park` | Park an agent: /quit, capture resume-id, remove window |
+| `tmux-window-park` | Park an agent: `/context` (level stored by `nm-agent-context`), /quit, capture resume-id, remove window |
 | `tmux-window-resume` | Resume a parked agent from workspace.json resume-id |
 | `tmux-tag-windows` | One-shot: set `@nm_id` on existing windows from workspace.json |
 | `pane-has-agent` | Detect whether a pane has a running kiro agent |
 | `tmux-agent-checkpoint` | Checkpoint one agent: scrape + prompt text + `/chat save` |
-| `tmux-agent-stop` | Stop one agent: /quit + capture resume-id to workspace.json |
+| `tmux-agent-stop` | Stop one agent: `/context` (level stored by `nm-agent-context`), /quit + capture resume-id to workspace.json |
+| `nm-agent-context` | Per-agent context level at park/stop, `~/.local/state/nm-agent-context/<id>.json` (not workspace.json); `list` shows parked agents |
 | `tmux-agent-start` | Start one agent: launch with `--resume-id` from workspace.json |
 | `tmux-agent-restore` | Restore one agent: welcome banner detection + `/chat load` if needed |
 | `tmux-checkpoint-all` | Checkpoint all idle agents in the fleet |

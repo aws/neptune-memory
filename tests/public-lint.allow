@@ -128,6 +128,7 @@ host 169.254.169.254  # EC2 instance metadata endpoint (documented AWS address)
 host 192.0.2.1  # RFC 5737 documentation address
 host ::1  # IPv6 loopback
 host 127.1  # loopback shorthand
+host kiro.dev  # kiro-cli welcome banner ("Learn more") in the captured kiro-cli screen fixtures
 
 # --- Slack public API (agent-bridge-for-slack, exported when OD-9 is public) --
 host slack.com  # Slack Web API base (https://slack.com/api/...) called by the bridge scripts

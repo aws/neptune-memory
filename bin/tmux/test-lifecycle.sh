@@ -56,6 +56,7 @@ FAKE_KIRO="$TMPDIR_TEST/fake-kiro"
 cat > "$FAKE_KIRO" <<'SCRIPT'
 #!/bin/bash
 # Fake kiro-cli: idle prompt, responds to /quit and /chat save
+stty -echo 2>/dev/null  # like kiro's TUI: keys are not echoed
 PROJ_DIR="${1:-.}"
 echo ""
 echo "›  ask a question or describe a task ↵"
@@ -162,11 +163,16 @@ REDRAW_IDX=$(tmux list-windows -t work -F '#{window_index} #{window_name}' \
 REDRAW_SCRIPT="$TMPDIR_TEST/redraw.sh"
 cat > "$REDRAW_SCRIPT" <<'REOF'
 #!/bin/bash
+stty -echo 2>/dev/null
 echo "›  Kiro is working · 9s · Type to steer · Ctrl+S to queue"
 sleep 3
 clear
 echo "›  ask a question or describe a task ↵"
-read -r _ 2>/dev/null
+# /context (sent by stop before /quit) leaves kiro idle.
+while IFS= read -r line 2>/dev/null; do
+  case "$line" in *"/quit"*) break ;; esac
+  echo "›  ask a question or describe a task ↵"
+done
 echo "Resume with: kiro-cli --resume-id redraw-resume-1"
 sleep 300
 REOF

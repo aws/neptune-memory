@@ -226,6 +226,7 @@ SUITES = [
     ("test_graphquery_audit.py",         "GraphQuery mutation audit",  "PYTEST"),
     ("test_procinfo.py",                 "Process ancestry (procfs/ps)", "PYTEST"),
     ("test_tmux_pane_owned.py",          "Hook pane ownership (bells)", "PYTEST"),
+    ("test_tmux_context_capture.py",     "Context level at park/stop", "PYTEST"),
     ("test_start_budget.py",             "Episode-index launchd start budget", "PYTEST"),
     ("test_slack_bridge_skill.py",       "Slack bridge skill",         "PYTEST"),
     ("test_episode_index_client.py",     "Episode index client",       "PYTEST"),

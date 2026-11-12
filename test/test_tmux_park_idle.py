@@ -25,11 +25,16 @@ pytestmark = pytest.mark.skipif(not (shutil.which("tmux") and shutil.which("jq")
                                 reason="needs tmux and jq")
 
 IDLE_STALE = f"""#!/bin/bash
+stty -echo  # like kiro's TUI: keys are not echoed
 echo "earlier output quoted the busy line:"
 echo "  ›  Kiro is working · 12s · Type to steer · Ctrl+S to queue"
 echo ""
 echo "›  ask a question or describe a task ↵"
-read -r _
+# park and stop send /context before /quit; it leaves kiro idle.
+while IFS= read -r line; do
+  case "$line" in *"/quit"*) break ;; esac
+  echo "›  ask a question or describe a task ↵"
+done
 echo "Resume with: kiro-cli --resume-id {RID}"
 exec bash --norc --noprofile
 """

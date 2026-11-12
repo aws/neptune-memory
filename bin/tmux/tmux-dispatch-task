@@ -555,6 +555,17 @@ if changed:
     echo "ERROR: session file not written for '$LABEL' — not dispatched" >&2
     exit 1
   fi
+  # A headless run grows the parked conversation. Marked
+  # before launch on purpose: a dispatch that aborts later only costs a
+  # "?" (unknown) level, while a mark after launch could be missed and
+  # leave a wrong level on record.
+  _CTX_TOOL="$(dirname "$0")/nm-agent-context"
+  [ -x "$_CTX_TOOL" ] || _CTX_TOOL="$HOME/.neptune-memory/bin/nm-agent-context"
+  if [ -x "$_CTX_TOOL" ]; then
+    "$_CTX_TOOL" mark-stale --label "$LABEL" --reason parked-dispatch \
+      --workspace "${NEPTUNE_MEMORY_WORKSPACE:-$HOME/.neptune-memory/workspace.json}" \
+      || echo "WARN: stored context level of '$LABEL' not marked stale" >&2
+  fi
   "$_RUN_STATE" agent-iri --dir "$AGENT_DIR" --label "$LABEL" \
     --workspace "${NEPTUNE_MEMORY_WORKSPACE:-$HOME/.neptune-memory/workspace.json}" || true
   # Agent scope: the hooks read it from the run dir every turn.

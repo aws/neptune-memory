@@ -54,10 +54,15 @@ FAKE_KIRO="$TMPDIR_TEST/fake-kiro"
 cat > "$FAKE_KIRO" <<'SCRIPT'
 #!/bin/bash
 # Fake kiro-cli: shows idle prompt, waits for /quit, prints resume-id
+stty -echo 2>/dev/null  # like kiro's TUI: keys are not echoed
 echo ""
 echo "›  ask a question or describe a task ↵"
-# Read one line (simulates receiving /quit)
-read -r _input 2>/dev/null || true
+# /context (sent by park before /quit) leaves kiro idle;
+# /quit exits.
+while IFS= read -r _input 2>/dev/null; do
+  case "$_input" in *"/quit"*) break ;; esac
+  echo "›  ask a question or describe a task ↵"
+done
 RESUME_ID="12345678-abcd-ef01-2345-678901234567"
 echo ""
 echo "Resume with: kiro-cli --resume-id $RESUME_ID"

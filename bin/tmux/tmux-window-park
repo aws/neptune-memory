@@ -119,6 +119,15 @@ if ! _pane_wait_idle "$PANE_TARGET"; then
   exit 1
 fi
 
+# --- Context level before /quit: Escape, /context, read the
+# screen, Escape. Then park as before: the same idle check guards /quit.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-context-capture.sh"
+_capture_context "$PANE_TARGET"
+if ! _pane_wait_idle "$PANE_TARGET"; then
+  echo "Error: agent '$LABEL' is busy (mid-turn). Wait for it to finish." >&2
+  exit 1
+fi
+
 # --- Signal trap: attempt resume-id capture on interrupt ---
 QUIT_SENT=0
 RESUME_ID=""
@@ -303,5 +312,9 @@ fi
 
 # --- Release lock ---
 flock -u 9
+
+# --- Context level, 1:1 with the entry id, outside workspace.json; written
+# after the lock is released (it does not touch workspace.json) ---
+_store_context "$WS_ENTRY" "$LABEL" "$RESUME_ID" park
 
 echo "Parked $LABEL (resume_id=$RESUME_ID)"

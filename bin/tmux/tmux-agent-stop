@@ -41,6 +41,14 @@ done
 tmux list-windows -t "$SESSION" -F '#{window_name}' | grep -qxF "$LABEL" \
   || { echo "Error: no window named '$LABEL'" >&2; exit 1; }
 
+# A dot in the label would be read as a pane index; the keys
+# this script sends (/context, Escape, /quit) must reach the right pane.
+if [[ "$LABEL" == *.* ]]; then
+  echo "Error: label '$LABEL' contains a dot — cannot safely target by name." >&2
+  echo "  Rename the window (tmux rename-window) to remove dots before stopping." >&2
+  exit 1
+fi
+
 TARGET="$SESSION:=$LABEL.0"
 
 # --- Check .worker-lock (headless task may be running) ---
@@ -64,6 +72,15 @@ fi
 # The input line, not a screen grep (lib-pane-idle.sh); waits
 # briefly so the redraw after a turn ends is not read as busy.
 source "$(dirname "${BASH_SOURCE[0]}")/lib-pane-idle.sh"
+if ! _pane_wait_idle "$TARGET"; then
+  echo "Error: agent '$LABEL' is busy. Wait for it to finish." >&2
+  exit 1
+fi
+
+# --- Context level before /quit: Escape, /context, read the
+# screen, Escape. Then park as before: the same idle check guards /quit.
+source "$(dirname "${BASH_SOURCE[0]}")/lib-context-capture.sh"
+_capture_context "$TARGET"
 if ! _pane_wait_idle "$TARGET"; then
   echo "Error: agent '$LABEL' is busy. Wait for it to finish." >&2
   exit 1
@@ -194,5 +211,13 @@ except Exception:
     raise
 PYEOF
 flock -u 9
+
+# --- Context level, 1:1 with the entry id, outside workspace.json ---
+_WS_ID=$(jq -r --arg l "$LABEL" '.windows[] | select(.label == $l) | .id // empty' "$WORKSPACE" 2>/dev/null | head -1)
+if [ -n "$_WS_ID" ]; then
+  _store_context "$_WS_ID" "$LABEL" "$RESUME_ID" stop
+else
+  echo "Warning: no id for '$LABEL' in workspace.json; context level not recorded" >&2
+fi
 
 echo "Stopped $LABEL (resume_id=$RESUME_ID)"

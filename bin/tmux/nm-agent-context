@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""nm-agent-context: per-agent context-level state.
+
+The context level an agent had when it was parked or stopped. Dynamic state,
+so it is NOT kept in workspace.json (configuration): one file per agent,
+1:1 with its workspace.json entry id (the window's durable @nm_id),
+
+    ${XDG_STATE_HOME:-~/.local/state}/nm-agent-context/<id>.json
+
+written atomically (temp file, fsync, rename) in a 0700 directory, mode 0600.
+stdlib only: it runs from ~/.neptune-memory/bin under any python3.
+
+Subcommands:
+  parse  --pre FILE --panel FILE   screen captures -> JSON on stdout
+  write  --id ID --label L --resume-id R --event park|stop [--kiro-version V]
+         (JSON from parse on stdin)
+  mark-stale (--id ID | --label L) --reason WHY   a parked headless dispatch
+         grew the conversation, so the stored level no longer describes it
+  get    --id ID
+  list   [--min N] [--all]  stored levels joined with workspace.json
+
+Staleness key: the record's resume_id. A record describes the conversation
+only while the entry's resume_id equals it and no parked dispatch has marked it stale.
+Exit codes: 0 ok, 1 usage or bad input, 2 I/O error.
+"""
+import argparse
+import datetime
+import json
+import os
+import re
+import stat
+import sys
+import tempfile
+
+ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
+# kiro-cli 2.37.1 and 3.0.0 (V3 TUI), measured 2026-11-04 on this host:
+#   " Current context window:"
+#   " ████… 6% context used"
+#   "  Agent files 5.2%   Tools 1.1%   Kiro responses 0.0%   Your prompts 0.0%"
+TOTAL_RE = re.compile(r"(\d{1,3})% context used")
+LABELS = (("agent_files_pct", "Agent files"), ("tools_pct", "Tools"),
+          ("responses_pct", "Kiro responses"), ("prompts_pct", "Your prompts"))
+# Status bar: "NeptuneMemory · claude-opus-5.5 · low · ◑ 33%"
+STATUS_RE = re.compile(r"[◔◑◕●○] (\d{1,3})%")
+EVENTS = ("park", "stop")
+
+
+def state_dir():
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    return os.path.join(base, "nm-agent-context")
+
+
+def _die(msg, code=1):
+    print(f"nm-agent-context: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def _check_id(i):
+    if not isinstance(i, str) or not ID_RE.match(i):
+        _die(f"invalid id {i!r} (expected [A-Za-z0-9_-]{{1,64}})")
+    return i
+
+
+def _now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _clean(text):
+    return ANSI_RE.sub("", text or "")
+
+
+def parse_screens(pre, panel):
+    """Context level from the /context panel, else the status bar of *pre*."""
+    panel = _clean(panel)
+    rec = {"total_pct": None, **{k: None for k, _ in LABELS}, "method": "none"}
+    m = TOTAL_RE.findall(panel)
+    if m:
+        rec["total_pct"] = int(m[-1])
+        rec["method"] = "context_cmd"
+        for key, label in LABELS:
+            lm = re.findall(re.escape(label) + r" (\d{1,3}(?:\.\d+)?)%", panel)
+            rec[key] = float(lm[-1]) if lm else None
+        return rec
+    s = STATUS_RE.findall(_clean(pre))
+    if s:
+        rec["total_pct"] = int(s[-1])
+        rec["method"] = "statusbar"
+    return rec
+
+
+def _ensure_dir(d):
+    try:
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        st = os.lstat(d)
+    except OSError as e:
+        _die(f"cannot create {d}: {e}", 2)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        _die(f"refusing {d}: not a directory owned by this user", 2)
+    if st.st_mode & 0o077:
+        os.chmod(d, 0o700)
+
+
+def _path(i):
+    return os.path.join(state_dir(), _check_id(i) + ".json")
+
+
+def _read(i):
+    p = _path(i)
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "r") as f:
+            fd = None
+            rec = json.load(f)
+        # A well-formed file that is not an object (a list, a number) is as
+        # unreadable as a corrupt one: callers index it as a dict.
+        return rec if isinstance(rec, dict) else None
+    except (OSError, ValueError):
+        return None
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _write(i, rec):
+    d = state_dir()
+    _ensure_dir(d)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=f".{i}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            os.fchmod(f.fileno(), 0o600)
+            json.dump(rec, f, indent=2, sort_keys=True)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.rename(tmp, _path(i))
+    except OSError as e:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        _die(f"write failed for {i}: {e}", 2)
+    # The record is in place; the directory fsync only makes the rename
+    # durable, so its failure must not report the write as failed.
+    try:
+        dfd = os.open(d, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
+
+
+def _workspace():
+    return os.environ.get("NEPTUNE_MEMORY_WORKSPACE") or os.path.join(
+        os.path.expanduser("~"), ".neptune-memory", "workspace.json")
+
+
+def _entries(ws_path=None):
+    try:
+        with open(ws_path or _workspace()) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return []
+    # A workspace.json whose root, or whose windows, has the wrong JSON type
+    # lists nothing instead of crashing; non-object entries are skipped.
+    wins = data.get("windows", []) if isinstance(data, dict) else []
+    return [w for w in wins if isinstance(w, dict)] if isinstance(wins, list) else []
+
+
+def cmd_parse(a):
+    def rd(p):
+        try:
+            with open(p, errors="replace") as f:
+                return f.read()
+        except OSError:
+            return ""
+    print(json.dumps(parse_screens(rd(a.pre), rd(a.panel))))
+
+
+def cmd_write(a):
+    _check_id(a.id)
+    try:
+        rec = json.load(sys.stdin)
+    except ValueError:
+        _die("stdin is not JSON from `parse`")
+    if not isinstance(rec, dict) or rec.get("method") not in ("context_cmd", "statusbar", "none"):
+        _die("stdin is not a parse record")
+    out = {k: rec.get(k) for k in ("total_pct", "method", *(k for k, _ in LABELS))}
+    out.update({"id": a.id, "label": a.label, "resume_id": a.resume_id, "event": a.event,
+                "kiro_version": a.kiro_version or None, "measured_at": _now(), "stale": False})
+    _write(a.id, out)
+
+
+def cmd_mark_stale(a):
+    i = a.id
+    if not i:
+        for w in _entries(a.workspace):
+            if w.get("label") == a.label:
+                i = w.get("id")
+                break
+    if not isinstance(i, str) or not ID_RE.match(i):
+        return  # no entry or no stored level: nothing to mark
+    rec = _read(i)
+    if not rec or rec.get("stale"):
+        return
+    rec.update({"stale": True, "stale_reason": a.reason, "stale_at": _now()})
+    _write(i, rec)
+
+
+def cmd_get(a):
+    rec = _read(_check_id(a.id))
+    if rec is None:
+        sys.exit(1)
+    print(json.dumps(rec))
+
+
+def freshness(rec, entry):
+    """'fresh', or why the record does not describe the conversation now."""
+    if not rec:
+        return "none"
+    if rec.get("stale"):
+        return "stale"
+    if rec.get("resume_id") != entry.get("resume_id"):
+        return "other-conversation"
+    pct = rec.get("total_pct")
+    # Only a number is a level; anything else (a string from a hand edit)
+    # would break list's comparisons and sort for every agent.
+    if isinstance(pct, bool) or not isinstance(pct, (int, float)):
+        return "unmeasured"
+    return "fresh"
+
+
+def _age(ts):
+    try:
+        t = datetime.datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    except (TypeError, ValueError):
+        return "?"
+    s = int((datetime.datetime.now(datetime.timezone.utc) - t).total_seconds())
+    return f"{s // 60}m" if s < 3600 else (f"{s // 3600}h" if s < 172800 else f"{s // 86400}d")
+
+
+def cmd_list(a):
+    rows = []
+    for w in _entries(a.workspace):
+        i = w.get("id")
+        if not isinstance(i, str) or not ID_RE.match(i):
+            continue
+        if not a.all and not w.get("parked"):
+            continue
+        rec = _read(i)
+        f = freshness(rec, w)
+        pct = rec.get("total_pct") if f == "fresh" else None
+        if a.min is not None and (pct is None or pct < a.min):
+            continue
+        rows.append((pct if pct is not None else -1, i, w.get("label", "?"),
+                     "parked" if w.get("parked") else "stopped",
+                     f, (rec or {}).get("method", "-"), _age((rec or {}).get("measured_at"))))
+    rows.sort(key=lambda r: -r[0])
+    if a.json:
+        print(json.dumps([dict(zip(("total_pct", "id", "label", "state", "freshness", "method", "age"),
+                                   (None if r[0] < 0 else r[0], *r[1:]))) for r in rows]))
+        return
+    for r in rows:
+        pct = "?" if r[0] < 0 else f"{r[0]}%"
+        print(f"{pct} {r[2]} {r[3]} measured {r[6]} ago ({r[5]}, {r[4]})")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="nm-agent-context", description=__doc__.split("\n")[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("parse"); s.add_argument("--pre", required=True); s.add_argument("--panel", required=True)
+    s.set_defaults(fn=cmd_parse)
+    s = sub.add_parser("write")
+    s.add_argument("--id", required=True); s.add_argument("--label", required=True)
+    s.add_argument("--resume-id", required=True); s.add_argument("--event", required=True, choices=EVENTS)
+    s.add_argument("--kiro-version", default="")
+    s.set_defaults(fn=cmd_write)
+    s = sub.add_parser("mark-stale")
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--id"); g.add_argument("--label")
+    s.add_argument("--reason", required=True); s.add_argument("--workspace")
+    s.set_defaults(fn=cmd_mark_stale)
+    s = sub.add_parser("get"); s.add_argument("--id", required=True); s.set_defaults(fn=cmd_get)
+    s = sub.add_parser("list")
+    s.add_argument("--min", type=int); s.add_argument("--all", action="store_true",
+                                                    help="stopped (not parked) entries too")
+    s.add_argument("--json", action="store_true"); s.add_argument("--workspace")
+    s.set_defaults(fn=cmd_list)
+    a = p.parse_args(argv)
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()

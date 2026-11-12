@@ -3,21 +3,25 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # tmux-heat: Query interaction heat per window.
-# Usage: tmux-heat [--sort] [--window ID]
+# Usage: tmux-heat [--sort] [--window ID] [--ctx]
 #
-# Output: ID LABEL 1h 4h 24h 7d
+# Output: ID LABEL 1h 4h 24h 7d [CTX]
+# --ctx adds the context level: a live window's status bar ("41%"), else the
+# level stored at park/stop by nm-agent-context ("41%p" parked, "41%s"
+# stopped; "?" when unknown or stale).
 
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/tmux-bell"
 WORKSPACE="${NEPTUNE_MEMORY_WORKSPACE:-$HOME/.neptune-memory/workspace.json}"
 HEAT_LOG="$STATE_DIR/heat.log"
 HEAT_DAILY="$STATE_DIR/heat-daily.log"
 
-SORT=0; FILTER=""
+SORT=0; FILTER=""; CTX=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --sort) SORT=1 ;;
-    --window) [ -z "${2:-}" ] && { echo "Usage: tmux-heat [--sort] [--window ID]" >&2; exit 1; }; FILTER="$2"; shift ;;
-    *) echo "Usage: tmux-heat [--sort] [--window ID]" >&2; exit 1 ;;
+    --ctx) CTX=1 ;;
+    --window) [ -z "${2:-}" ] && { echo "Usage: tmux-heat [--sort] [--window ID] [--ctx]" >&2; exit 1; }; FILTER="$2"; shift ;;
+    *) echo "Usage: tmux-heat [--sort] [--window ID] [--ctx]" >&2; exit 1 ;;
   esac
   shift
 done
@@ -57,6 +61,33 @@ if [ -f "$HEAT_DAILY" ] && [ -n "$cutoff_hour" ]; then
   done < "$HEAT_DAILY"
 fi
 
+# Context level per entry id (--ctx): live status bar first, else stored.
+declare -A ctx
+if [ "$CTX" = "1" ]; then
+  SESSION="${TMUX_BELL_SESSION:-work}"
+  declare -A live
+  while IFS=$'\t' read -r wname wpane; do
+    [ -n "$wname" ] && live[$wname]="$wpane"
+  done < <(tmux list-windows -t "$SESSION" -F '#{window_name}	#{pane_id}' 2>/dev/null || true)
+  CTX_TOOL="$(dirname "${BASH_SOURCE[0]}")/nm-agent-context"
+  [ -x "$CTX_TOOL" ] || CTX_TOOL="$HOME/.neptune-memory/bin/nm-agent-context"
+  declare -A stored
+  if [ -x "$CTX_TOOL" ]; then
+    while IFS=$'\t' read -r sid spct sstate; do
+      [ -n "$sid" ] && stored[$sid]="${spct}${sstate:0:1}"
+    done < <("$CTX_TOOL" list --all --json 2>/dev/null | jq -r '.[] | select(.freshness == "fresh") | [.id, (.total_pct|tostring + "%"), .state] | @tsv' 2>/dev/null || true)
+  fi
+  while IFS=$'\t' read -r id label; do
+    [ -n "$FILTER" ] && [ "$id" != "$FILTER" ] && continue
+    v=""
+    if [ -n "${live[$label]:-}" ]; then
+      v=$(tmux capture-pane -p -t "${live[$label]}" 2>/dev/null | grep -oE '[◔◑◕●○] [0-9]+%' | tail -1 | grep -oE '[0-9]+%' || true)
+    fi
+    [ -z "$v" ] && v="${stored[$id]:-?}"
+    ctx[$id]="$v"
+  done < <(jq -r '.windows[] | [.id, .label] | @tsv' "$WORKSPACE" 2>/dev/null)
+fi
+
 # Merge: 7d total = 24h events + daily rollup
 # Get all known IDs from workspace
 output=""
@@ -70,14 +101,26 @@ while IFS=$'\t' read -r id label; do
 done < <(jq -r '.windows[] | [.id, .label] | @tsv' "$WORKSPACE" 2>/dev/null)
 
 # Header + output
-printf '%-8s %-12s %4s %4s %5s %5s\n' "ID" "LABEL" "1h" "4h" "24h" "7d"
-printf '%-8s %-12s %4s %4s %5s %5s\n' "------" "----------" "---" "---" "----" "----"
+if [ "$CTX" = "1" ]; then
+  printf '%-8s %-12s %4s %4s %5s %5s %5s\n' "ID" "LABEL" "1h" "4h" "24h" "7d" "CTX"
+  printf '%-8s %-12s %4s %4s %5s %5s %5s\n' "------" "----------" "---" "---" "----" "----" "----"
+else
+  printf '%-8s %-12s %4s %4s %5s %5s\n' "ID" "LABEL" "1h" "4h" "24h" "7d"
+  printf '%-8s %-12s %4s %4s %5s %5s\n' "------" "----------" "---" "---" "----" "----"
+fi
+_row() {
+  if [ "$CTX" = "1" ]; then
+    printf '%-8s %-12s %4d %4d %5d %5d %5s\n' "$1" "$2" "$3" "$4" "$5" "$6" "${ctx[$1]:-?}"
+  else
+    printf '%-8s %-12s %4d %4d %5d %5d\n' "$1" "$2" "$3" "$4" "$5" "$6"
+  fi
+}
 if [ "$SORT" = "1" ]; then
   echo -n "$output" | sort -t$'\t' -k6 -rn | while IFS=$'\t' read -r id label v1 v4 v24 v7d; do
-    printf '%-8s %-12s %4d %4d %5d %5d\n' "$id" "$label" "$v1" "$v4" "$v24" "$v7d"
+    _row "$id" "$label" "$v1" "$v4" "$v24" "$v7d"
   done
 else
   echo -n "$output" | while IFS=$'\t' read -r id label v1 v4 v24 v7d; do
-    printf '%-8s %-12s %4d %4d %5d %5d\n' "$id" "$label" "$v1" "$v4" "$v24" "$v7d"
+    _row "$id" "$label" "$v1" "$v4" "$v24" "$v7d"
   done
 fi

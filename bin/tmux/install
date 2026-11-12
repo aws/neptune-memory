@@ -81,6 +81,8 @@ SCRIPTS=(
   lib-launch-command.sh  # sourced by the installed launchers (USI)
   # Run-dir state writer (agent-iri)
   nm-run-state
+  # Per-agent context level at park/stop
+  nm-agent-context lib-context-capture.sh
   # Session tools
   nm-session-list pane-has-agent
   # Agent lifecycle

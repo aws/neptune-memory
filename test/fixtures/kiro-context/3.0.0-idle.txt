@@ -1,0 +1,39 @@
+                            
+          ⣀⣤⣤⣶⣶⣤⣤⣄⡀         
+        ⢠⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣶⣄       
+        ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡄      
+       ⢸⣿⣿⣿⣿⣿⣿⠁⢹⣿⠁⢹⣿⣿⣧        Welcome to Kiro CLI V3
+       ⢸⣿⣿⣿⣿⣿⣿⣄⣼⣿⣄⣼⣿⣿⣿        Learn more: https://kiro.dev/docs/cli/v3/
+       ⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿         
+      ⢰⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿        kiro-cli --v2   Launch the previous experience instead
+      ⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⠃      
+        ⠸⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡿⠁       
+         ⠙⠛⠛⠛⠋⠁⠙⠛⠛⠉         
+                            
+
+● Kiro CLI notices:
+  • builder-mcp's SkillsTool is deprecated and will be removed 2026-10-30 — Kiro CLI now
+  loads skills natively via progressive disclosure. Remove SkillsTool from your agent
+  specs.
+
+• Your default model `claude-opus-4.6-1m` isn't available, so this session uses auto.
+  Change your default with /model.
+
+
+▸ What's new   ctrl+o to expand
+  Approve for me, cloud sessions, memory, workflows, local sandbox and specs.
+
+──────────────────────────────────────────────────────────────────────────────────────────
+NeptuneMemory · auto · ◔ 6%                                 /home/u/proj
+
+›  ask a question or describe a task ↵
+                                                 /sessions to resume · /copy to clipboard
+
+
+
+
+
+
+
+
+
