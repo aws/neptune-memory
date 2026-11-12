@@ -5,7 +5,7 @@
   "iconPath": "assets/icon.png",
   "description": "Long-term memory for your agents, shared across the team. Most agents lose everything between sessions; NeptuneMemory keeps decisions, procedures and project history in a knowledge graph on Amazon Neptune Analytics, in your own AWS account. Bind a chat or a folder to a project scope: every turn is captured as an episode, working fixes become versioned, rated procedures, and the scope\u2019s decisions and constraints are injected into each prompt \u2014 so Bob\u2019s agent finds the decision Alice\u2019s agent recorded, with its full reasoning chain. Per-chat exclusion and a private mode. Enabling the app installs NeptuneMemory for you.",
   "author": "Amazon Neptune",
-  "license": "",
+  "license": "Apache-2.0",
   "tags": [
     "memory",
     "graph",

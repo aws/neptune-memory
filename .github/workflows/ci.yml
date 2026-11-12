@@ -1,8 +1,8 @@
 # Hosted pull_request lane (T56; design 5.5, R10a): lint, reserved-paths,
 # generated-up-to-date, unit-h (the generated matrix, with the per-file count
-# check), install smoke and the KiroCrew app install-path test. public-lint
-# and test-roots keep their own workflow files: ruleset 26510117 requires
-# those two check names, so each stays produced by exactly one job
+# check), install smoke and the KiroCrew app install-path test. public-lint,
+# test-roots and gitleaks keep their own workflow files: ruleset 26510117
+# requires those check names, so each stays produced by exactly one job
 # (test/ci/test_workflow_policy.py). The CHANGELOG check is changelog.yml,
 # which also runs when the PR body or labels change.
 #

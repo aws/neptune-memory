@@ -34,6 +34,8 @@ Lanes:
   schema; no gitlinks at HEAD.
 - ``test_reserved_paths``: ``.github/scripts/reserved_paths.py`` over the
   event's range (``diff_base`` ... HEAD).
+- ``test_gitleaks`` (gitleaks.yml): gitleaks from ``tests/tools.lock`` over
+  the full history of HEAD, findings redacted.
 - ``test_generated_up_to_date``: ``tests/check_generated.py`` in hosted mode.
 - ``test_unit_h_group``: every hosted file of one registry root (a group of
   the unit-h matrix, generated here from ``tests/registry.toml``; it is never
@@ -76,6 +78,11 @@ RUFF_CI_PATHS = (".",)
 # happen to be on PATH, so a local and a hosted run would differ; they are
 # off, and the hosted allowlist already bounds what a run: step may hold.
 ACTIONLINT_FLAGS = ("-shellcheck=", "-pyflakes=")
+# gitleaks over the history of HEAD, default rules. --redact: the job log is
+# public and a finding may be a live secret, so the matched value is never
+# printed (the rule, file, line and commit are). --exit-code 1 on a finding.
+GITLEAKS_FLAGS = ("--log-opts=HEAD", "--redact", "--verbose", "--no-banner", "--no-color",
+                  "--exit-code", "1")
 CHILD_TIMEOUT = 1200
 _SHA = re.compile(r"[0-9a-f]{40}")
 _GROUP = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]*")
@@ -461,6 +468,27 @@ def test_lint():
     head = git("rev-parse", "HEAD")
     assert _script("no_gitlinks").main(["--git-dir", git("rev-parse", "--absolute-git-dir"),
                                         "--commit", head]) == 0
+
+
+def test_gitleaks():
+    from tests import install_tools
+
+    # The full history of HEAD, never --all: actions/checkout with
+    # fetch-depth 0 also fetches every branch, and a finding on another
+    # branch is not this change's. On pull_request HEAD is the merge commit,
+    # so the PR's own commits are in it.
+    git("rev-parse", "--verify", "HEAD^{commit}")
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp) / "bin"
+        assert install_tools.main(["--dest", str(dest), "gitleaks"]) == 0
+        argv = [str(dest / "gitleaks"), "git", *GITLEAKS_FLAGS, "."]
+        proc = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True,
+                              timeout=CHILD_TIMEOUT, check=False)
+    print(proc.stdout[-20000:], proc.stderr[-4000:], sep="\n")
+    assert proc.returncode == 0, (
+        f"gitleaks exit {proc.returncode}: see the redacted findings above. Remove the "
+        "value from every commit of the change (a later commit that deletes it is not "
+        "enough), or build a test fixture from pieces at run time.")
 
 
 def test_reserved_paths():

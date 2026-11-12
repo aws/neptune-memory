@@ -14,10 +14,11 @@
   2026-11-03, since superseded: both are now in the tree, and their hashes
   stay ``pending`` until the review); an absent file must still be
   ``pending``.
-* A change to ``.license-hashes`` carries an IP-review or OSPO evidence link:
-  in the file itself once a hash is recorded, and in the PR description when
-  a PR changes the file. A file that still records nothing (every hash and
-  the evidence ``pending``, the default LICENSE parameter) needs no link.
+* A change to ``.license-hashes`` names the IP-review or OSPO approval (a
+  link is optional): in the file itself once a hash is recorded, and in the
+  PR description when a PR changes the file. A file that still records
+  nothing (every hash and the evidence ``pending``, the default LICENSE
+  parameter) needs neither.
 * The shipped dependency closure (runtime plus the non-dev extras) passes the
   licence policy: no strong copyleft, every licence identifiable, and every
   weak-copyleft dependency attributed in NOTICE.
@@ -87,8 +88,10 @@ PUBLIC_GOVERNANCE_FILES = (
     "test/ci/test_governance_files.py",
 )
 
-# Evidence is a line naming the IP review or OSPO and carrying an https link.
-EVIDENCE_RE = re.compile(r"(?i)\b(ip[ -]?review|ospo)\b[^\n]*https://\S+")
+# Evidence is a line naming the IP review or OSPO approval. A link is optional:
+# the approval record itself may be internal, and an internal URL must not be
+# published.
+EVIDENCE_RE = re.compile(r"(?i)\b(ip[ -]?review|ospo)\b[^\n]*\b(approv\w*|closed|record\w*)\b")
 
 
 # --- helpers ----------------------------------------------------------------
@@ -216,7 +219,7 @@ def evidence_problems(record, changed, pr_body):
     recorded = any(record[n] != PENDING for n in HASHED_FILES)
     if recorded and not EVIDENCE_RE.search(record["evidence"]):
         problems.append(
-            "a hash is recorded but 'evidence' is not an IP-review/OSPO https link"
+            "a hash is recorded but 'evidence' does not name an IP-review/OSPO approval"
         )
     if changed and not records_nothing(record):
         if pr_body is None:
@@ -226,7 +229,7 @@ def evidence_problems(record, changed, pr_body):
         elif not EVIDENCE_RE.search(pr_body):
             problems.append(
                 ".license-hashes changed but the PR description has no "
-                "IP-review/OSPO https link"
+                "IP-review/OSPO approval"
             )
     return problems
 
@@ -483,6 +486,11 @@ def test_license_hashes_change_carries_evidence_link():
     assert evidence_problems(rec, changed=False, pr_body=None)  # recorded, no link
     assert evidence_problems({**rec, "evidence": link}, changed=False, pr_body=None) == []
     assert evidence_problems({**rec, "evidence": "https://example.org"}, False, None)
+    # No link: naming the approval is enough.
+    assert evidence_problems({**rec, "evidence": "IP review approved"}, False, None) == []
+    assert evidence_problems({**rec, "evidence": "IP review"}, False, None)
+    assert evidence_problems({**rec, "evidence": "IP review approved"}, changed=True,
+                             pr_body="Records the hashes; IP review approved.") == []
     # A PR that changes a file with a recorded value needs the link; a file
     # that records nothing does not (test_license_hashes_pending_change_*).
     rec_ev = {**rec, "evidence": link}
