@@ -481,6 +481,7 @@
         "test/test_supervisor_rollup.py",
         "test/test_telemetry_epic.py",
         "test/test_tmux_context_capture.py",
+        "test/test_tmux_dotted_label.py",
         "test/test_tmux_pane_owned.py",
         "test/test_tmux_park_idle.py",
         "test/test_tooltrap_stage.py",

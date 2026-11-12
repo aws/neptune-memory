@@ -40,6 +40,14 @@ done
 tmux list-windows -t "$SESSION" -F '#{window_name}' | grep -qxF "$LABEL" \
   || { echo "Error: no window named '$LABEL'" >&2; exit 1; }
 
+# A dot in the label would be read as a pane index: the keys
+# this script sends must reach this window's pane, as in park and stop.
+if [[ "$LABEL" == *.* ]]; then
+  echo "Error: label '$LABEL' contains a dot — cannot safely target by name." >&2
+  echo "  Rename the window (tmux rename-window) to remove dots before checkpointing." >&2
+  exit 1
+fi
+
 TARGET="$SESSION:=$LABEL.0"
 
 # --- Check staging dispatch ---

@@ -3377,6 +3377,19 @@ min_executed = 41
 baseline = "new"
 
 [[file]]
+path = "test/test_tmux_dotted_label.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 5
+baseline = "new"
+
+[[file]]
 path = "test/test_tmux_install_link.py"
 lane = "H"
 shard = "nm-shard-7"
