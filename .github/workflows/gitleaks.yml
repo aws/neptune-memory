@@ -1,0 +1,47 @@
+# Hosted secret scan: gitleaks (pinned by checksum in tests/tools.lock) over
+# the full history of HEAD with its default rules. On pull_request HEAD is
+# the merge commit, so every commit of the PR is scanned, including a secret
+# a later commit deletes. Findings are redacted: the log is public.
+#
+# The job runs one test function of tests/hosted_lanes.py by node id: the
+# hosted install policy (test/ci/test_hosted_install_pinned.py) allows only
+# `python -P -m pip` in the hashed forms and `python -P -m pytest` with
+# literal arguments in a run: step. No secret, no OIDC token, no environment.
+name: gitleaks
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions: {}
+# Plain bash (bash --noprofile --norc -eo pipefail {0}): the only shell the
+# hosted allowlist accepts. Each run step starts with umask 022 instead.
+defaults:
+  run:
+    shell: bash
+jobs:
+  gitleaks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      # Full history: the scan reads every commit reachable from HEAD.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Install
+        # Hashed pins only, as in ci.yml: tests/hosted-dev.lock.
+        run: |
+          umask 022
+          python -P -m pip install --require-hashes --no-deps --only-binary :all: -r tests/hosted-dev.lock
+      - name: Scan history
+        timeout-minutes: 10
+        run: |
+          umask 022
+          python -P -m pytest -q -p no:cacheprovider tests/hosted_lanes.py::test_gitleaks
