@@ -66,6 +66,14 @@ done
 
 [ -z "$LABEL" ] && { echo "Error: --label required" >&2; exit 1; }
 [ -z "$TASK_ID" ] && { echo "Error: --task required" >&2; exit 1; }
+# A dot in the label would be read as a pane index: the task
+# text this script pastes must reach this window's pane. Refused before any
+# side effect (staging slot, swap-out), so swap-back never sees such a label.
+if [[ "$LABEL" == *.* ]]; then
+  echo "Error: label '$LABEL' contains a dot — cannot safely target by name." >&2
+  echo "  Rename the window (tmux rename-window) to remove dots before dispatching." >&2
+  exit 1
+fi
 if [ "$PARKED" -eq 1 ] && [ -z "$AGENT_DIR" ]; then
   echo "Error: --agent-dir required with --parked" >&2; exit 1
 fi

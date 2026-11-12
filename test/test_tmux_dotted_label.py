@@ -5,8 +5,9 @@
 
 tmux reads the dot in `=a.b.0` as a pane separator, so keys meant for the
 window "a.b" could reach another pane. Park and stop refused such
-a label; checkpoint, restore and start now do too. Each script
-must refuse before it sends a key. A real tmux server on a private socket.
+a label; checkpoint, restore and start do too, and
+tmux-dispatch-task refuses before it takes a staging slot. Each script must
+refuse before it sends a key. A real tmux server on a private socket.
 """
 import json
 import os
@@ -64,3 +65,17 @@ def test_a_dotted_label_is_refused_before_any_key_is_sent(env, script):
     assert "contains a dot" in r.stderr, r.stderr
     time.sleep(0.3)
     assert log.read_text() == "", f"{script} sent keys: {log.read_text()!r}"
+
+
+def test_dispatch_refuses_a_dotted_label_before_any_side_effect(env):
+    e, log = env
+    r = subprocess.run([os.path.join(BIN, "tmux-dispatch-task"), "--label", LABEL,
+                        "--task", "T-00000000", "--session", SESSION], env=e,
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert "contains a dot" in r.stderr, r.stderr
+    time.sleep(0.3)
+    assert log.read_text() == ""
+    staging = subprocess.run(["tmux", "list-sessions", "-F", "#{session_name}"],
+                             env=e, capture_output=True, text=True).stdout.split()
+    assert staging == [SESSION], staging  # no staging session was created
