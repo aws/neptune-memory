@@ -250,10 +250,11 @@ def test_a_workspace_of_the_wrong_shape_lists_nothing(env, ws_body):
     assert m.returncode == 0, m.stderr
 
 
-def _capture_with_trust_probe(env, td, tmp_path):
-    # _capture_context with a fake tmux on PATH (no tmux server; `timeout`
-    # needs an executable) and the trust-dialog probe stubbed: the pane shows
-    # the 3.1.0 idle screen, and send-keys is logged.
+def _capture_with_trust_probe(env, td, tmp_path, path=None):
+    # _capture_context with a fake tmux on PATH (no tmux server) and the
+    # trust-dialog probe stubbed: the pane shows the 3.1.0 idle screen, and
+    # send-keys is logged. ``path`` replaces the PATH the fake tmux is put
+    # in front of.
     keys, fake = tmp_path / "keys", tmp_path / "fakebin"
     fake.mkdir()
     (fake / "tmux").write_text(f'''#!/bin/bash
@@ -269,10 +270,37 @@ source "{BIN}/lib-pane-idle.sh"; source "{BIN}/lib-context-capture.sh"
 pane_at_trust_dialog() {{ return {td}; }}
 _capture_context "work:=X.0"; echo "rc=$?"; echo "$CTX_JSON"
 '''
-    e = {**env[0], "PATH": f"{fake}:{env[0]['PATH']}"}
+    e = {**env[0], "PATH": f"{fake}:{path if path is not None else env[0]['PATH']}"}
     r = subprocess.run(["bash", "-c", script], env=e, capture_output=True, text=True, timeout=60)
     out = r.stdout.splitlines()
     return out[0], json.loads(out[1]), (keys.read_text() if keys.exists() else "")
+
+
+def _path_without(tmp_path, names):
+    """A PATH holding links to every command on the current PATH except
+    ``names`` (first match wins, as a shell lookup does)."""
+    d = tmp_path / "path-without"
+    d.mkdir()
+    for p in os.environ.get("PATH", "").split(os.pathsep):
+        if not p or not os.path.isdir(p):
+            continue
+        for n in os.listdir(p):
+            src = os.path.join(p, n)
+            if n in names or (d / n).exists() or not os.access(src, os.X_OK):
+                continue
+            if os.path.isfile(src):
+                (d / n).symlink_to(src)
+    return str(d)
+
+
+def test_capture_reads_the_screen_without_timeout_on_path(env, tmp_path):
+    # Stock macOS has no timeout(1) (GNU coreutils); Homebrew names it
+    # gtimeout. With neither, the screen is still read, with no time limit.
+    path = _path_without(tmp_path, {"timeout", "gtimeout"})
+    rc, rec, keys = _capture_with_trust_probe(env, 2, tmp_path, path=path)
+    assert rc == "rc=0"
+    assert rec["method"] == "statusbar" and rec["total_pct"] == MEASURED["3.1.0"][0]
+    assert keys == ""
 
 
 def test_a_pane_with_no_kiro_process_is_safe_under_the_callers_strict_mode(env, tmp_path):

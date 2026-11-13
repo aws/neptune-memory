@@ -22,6 +22,16 @@
 # screen is what is parsed; no older panel can be matched.
 # TMUX_CONTEXT_CAPTURE=0 skips /context (status bar only).
 
+# timeout(1) is GNU coreutils: Linux has it, stock macOS does not (Homebrew's
+# coreutils installs it as gtimeout). Without either the command runs with
+# no time limit, rather than failing, which would leave every capture empty.
+_ctx_timeout() {
+  local secs="$1"; shift
+  if command -v timeout >/dev/null 2>&1; then timeout "$secs" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$secs" "$@"
+  else "$@"; fi
+}
+
 _ctx_tool() {
   local d
   d="$(dirname "${BASH_SOURCE[0]}")"
@@ -42,14 +52,14 @@ _ctx_kiro_version() {
     next=()
     for pid in "${queue[@]}"; do
       exe=$(readlink "/proc/$pid/exe" 2>/dev/null || true)
-      # A toolbox update deletes the old install while agents still run it.
+      # An update can delete the old install while agents still run it.
       exe="${exe% (deleted)}"
       case "$exe" in
         */kiro-cli|*/kiro-cli-chat)
-          # Toolbox installs carry the version in the path
+          # Some installs carry the version in the path
           # (…/kiro-cli/2.37.1-standalone-stable/kiro-cli); else ask the binary.
           v=$(printf '%s' "$exe" | grep -oE '/[0-9]+\.[0-9]+\.[0-9]+-' | tr -d '/-' | tail -1 || true)
-          [ -n "$v" ] || v=$(timeout 3 "$exe" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
+          [ -n "$v" ] || v=$(_ctx_timeout 3 "$exe" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
           [ -n "$v" ] && { echo "$v"; return 0; }
           ;;
       esac
@@ -69,7 +79,7 @@ _capture_context() {
   CTX_KIRO_VERSION=""
   tool=$(_ctx_tool) || { echo "Warning: nm-agent-context not found; context level not recorded" >&2; return 0; }
   tmp=$(mktemp -d) || return 0
-  timeout 5 tmux capture-pane -J -p -t "$pane" > "$tmp/pre" 2>/dev/null || true
+  _ctx_timeout 5 tmux capture-pane -J -p -t "$pane" > "$tmp/pre" 2>/dev/null || true
   : > "$tmp/panel"
   CTX_KIRO_VERSION=$(_ctx_kiro_version "$pane")
   if [ "${TMUX_CONTEXT_CAPTURE:-1}" != "0" ]; then
@@ -99,7 +109,7 @@ _capture_context() {
     deadline=$(( $(date +%s) + wait_s ))
     while :; do
       sleep 0.5
-      timeout 5 tmux capture-pane -J -p -t "$pane" > "$tmp/panel" 2>/dev/null || true
+      _ctx_timeout 5 tmux capture-pane -J -p -t "$pane" > "$tmp/panel" 2>/dev/null || true
       grep -qE '[0-9]+% context used' "$tmp/panel" && break
       [ "$(date +%s)" -ge "$deadline" ] && break
     done
