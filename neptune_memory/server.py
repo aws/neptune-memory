@@ -762,12 +762,134 @@ def ServerVersion() -> str:
                        "identity": _code_identity()})
 
 
+# ── IBIS scope placement ──
+#
+# Folder model: a node goes where it naturally lives; anything else is explicit.
+#   explicit  - the caller's scope_id (str or list) is the whole scope set
+#   inherited - a node hanging off an anchor (Position -> Issue, Argument ->
+#               Position/Argument, Evidence -> Argument, sub-Issue -> parent,
+#               Decision -> rationale Issue) takes ALL the anchor's scopes
+#   current   - a root node, or an anchor that has no scope, goes into the
+#               caller's active scope (run_scope.resolve_scope_id(cwd))
+# With none of these the tool writes nothing and returns scope_required.
+# Scopes are isPartOf targets carrying a scope-kind label: isPartOf also points
+# at Sessions, parent Tasks and Episodes, which are never copied.
+
+_SCOPE_REQUIRED_MSG = (
+    "No scope for this node: pass scope_id (a scope id or a list), give it an "
+    "anchor that is in a scope, or set the agent's active scope "
+    "(tmux-agent-scope LABEL --scope S-...).")
+
+_SCOPE_RESULT_CONTEXT = {
+    "scope_ids": {"@id": DCTERMS_IS_PART_OF, "@type": "@id"},
+    "scope_source": f"{MEMORY}scope_source",
+}
+
+
+def _scope_set(node_iri: str) -> list[str]:
+    """Scopes of a node: isPartOf targets with a scope-kind label only."""
+    rows = _query_read(
+        f"MATCH (n {{id: $id}})-[:`{DCTERMS_IS_PART_OF}`]->(s) "
+        f"WHERE any(l IN labels(s) WHERE l IN $labels) "
+        f"RETURN DISTINCT s.id AS sid",
+        {"id": node_iri, "labels": list(SCOPE_KIND_LABELS.values())}) or []
+    return sorted(r["sid"] for r in rows if r.get("sid"))
+
+
+def _scope_set_many(node_iris: list[str]) -> list[str]:
+    """Union of the scopes of several anchors."""
+    out: set[str] = set()
+    for n in node_iris:
+        out.update(_scope_set(n))
+    return sorted(out)
+
+
+def _explicit_scope_iris(scope_id) -> tuple[list[str], Optional[dict]]:
+    """Resolve and check an explicit scope_id (str or list). Returns
+    (iris, None) or ([], error_dict). Every id must name a scope node."""
+    raw = [scope_id] if isinstance(scope_id, str) else list(scope_id or [])
+    iris: list[str] = []
+    for x in raw:
+        if not isinstance(x, str) or not x.strip():
+            return [], {"error": "invalid_input",
+                        "message": f"Invalid scope id: {x!r} (omit scope_id to use the default placement)"}
+        iri = _resolve_id(x.strip())
+        if iri not in iris:
+            iris.append(iri)
+    if not iris:
+        return [], {"error": "invalid_input",
+                    "message": "scope_id is empty: omit it to use the default placement"}
+    rows = _query_read(
+        "UNWIND $ids AS i MATCH (s {id: i}) "
+        "WHERE any(l IN labels(s) WHERE l IN $labels) RETURN s.id AS sid",
+        {"ids": iris, "labels": list(SCOPE_KIND_LABELS.values())}) or []
+    found = {r["sid"] for r in rows}
+    missing = [i for i in iris if i not in found]
+    if missing:
+        return [], {"error": "not_found",
+                    "message": "Scope not found: " + ", ".join(_compact_iri(m) for m in missing)}
+    return iris, None
+
+
+def _current_scope_iri() -> Optional[str]:
+    """The caller's active scope (env NEPTUNE_MEMORY_SCOPE_ID, then the run
+    directory's neptune-memory-state/scope-id), if it names a scope node."""
+    from neptune_memory.run_scope import resolve_scope_id
+    try:
+        sid = resolve_scope_id(os.getcwd())
+    except Exception:  # noqa: BLE001 - an unreadable cwd means no active scope
+        return None
+    if not sid:
+        return None
+    iri = _resolve_id(sid)
+    rows = _query_read(
+        "MATCH (s {id: $id}) WHERE any(l IN labels(s) WHERE l IN $labels) RETURN s.id AS sid",
+        {"id": iri, "labels": list(SCOPE_KIND_LABELS.values())})
+    return iri if rows else None
+
+
+def _place_scopes(scope_id, anchors: list[str]) -> tuple[list[str], str, Optional[dict]]:
+    """Decide a new node's scope set. Returns (iris, source, error).
+
+    An explicit scope_id, even an empty one, is never treated as omitted (an
+    empty value is invalid_input, not "use the default"). An anchor that does
+    not exist is not_found, not scope_required, with or without an explicit
+    scope_id (an explicit scope_id must not bypass it)."""
+    if anchors:
+        rows = _query_read("UNWIND $ids AS i MATCH (n {id: i}) RETURN n.id AS id",
+                           {"ids": anchors}) or []
+        missing = sorted(set(anchors) - {r["id"] for r in rows})
+        if missing:
+            return [], "none", {"error": "not_found",
+                                "message": "Not found: " + ", ".join(_compact_iri(m) for m in missing)}
+    if scope_id is not None:
+        iris, err = _explicit_scope_iris(scope_id)
+        return iris, "explicit", err
+    if anchors:
+        inherited = _scope_set_many(anchors)
+        if inherited:
+            return inherited, "inherited", None
+    cur = _current_scope_iri()
+    if cur:
+        # A run scope (ProcedureRun, __execution/...) also places the node in
+        # the scope the work was requested from;
+        # the run scope stays attached for now.
+        return _context_chain(cur), "current", None
+    return [], "none", {"error": "scope_required", "message": _SCOPE_REQUIRED_MSG}
+
+
+def _with_scope_result(result: dict, iris: list[str], source: str) -> dict:
+    result["scope_ids"] = iris
+    result["scope_source"] = source
+    return result
+
+
 @mcp.tool()
 @_telemetry
 @_audited
 @_handle_graph_errors
 def IBISCreateIssue(text: str, status: str = "open", parent_issue: Optional[str] = None,
-                    scope_id: Optional[str] = None,
+                    scope_id: Optional[Union[str, list[str]]] = None,
                     echo: bool = False, validate: bool = True) -> str:
     """Create an IBIS issue — a question or problem needing deliberation.
 
@@ -781,32 +903,38 @@ def IBISCreateIssue(text: str, status: str = "open", parent_issue: Optional[str]
         text: The question or problem statement
         status: open | resolved | superseded
         parent_issue: ID of parent issue for sub-issues
-        scope_id: Project or feature scope to add this issue to
+        scope_id: Scope id, or a list of scope ids, for this issue. If omitted,
+            a sub-issue takes ALL scopes of parent_issue; otherwise the issue
+            goes into the agent's active scope. With neither, nothing is
+            written and the result is {"error": "scope_required"}. The result
+            carries scope_ids and scope_source (explicit | inherited | current).
         echo: If false, omit echo (graph operations) from response
         validate: If false, skip vocabulary validation
     """
     warnings = []
     if validate:
         warnings = _validate_status(status)
-    doc = {"@type": "ibis:Issue", "description": text}
+    parent_iri = _resolve_id(parent_issue) if parent_issue else None
+    scopes, source, err = _place_scopes(scope_id, [parent_iri] if parent_iri else [])
+    if err:
+        return json.dumps(err)
+    doc = {"@type": "ibis:Issue", "description": text, "dcterms:isPartOf": scopes}
     result = _store_jsonld(doc, validate=validate)
     _set_status(result["id"], status)
-    if parent_issue:
-        parent_iri = _resolve_id(parent_issue)
+    if parent_iri:
         _store_edge(result["id"], IBIS_SPECIALIZES, parent_iri, validate=validate)
-    if scope_id:
-        scope_iri = _resolve_id(scope_id)
-        _store_edge(result["id"], DCTERMS_IS_PART_OF, scope_iri, validate=validate)
     result["description"] = text
+    _with_scope_result(result, scopes, source)
     if warnings:
         result["warnings"] = warnings
-    return _jsonld(result, echo=echo)
+    return _jsonld(result, echo=echo, extra_context=_SCOPE_RESULT_CONTEXT)
 
 @mcp.tool()
 @_telemetry
 @_audited
 @_handle_graph_errors
 def IBISAddPosition(text: str, addresses: str, status: str = "exploring",
+                    scope_id: Optional[Union[str, list[str]]] = None,
                     echo: bool = False, validate: bool = True) -> str:
     """Add a position (proposed answer) to an issue.
 
@@ -817,15 +945,22 @@ def IBISAddPosition(text: str, addresses: str, status: str = "exploring",
         text: The proposed answer or solution
         addresses: Issue ID this position addresses
         status: adopted | rejected | exploring
+        scope_id: Scope id or list. If omitted, the position takes ALL scopes
+            of the issue it addresses (the agent's active scope if the issue
+            has none). Pass it only to place the position differently.
         echo: If false, omit echo (graph operations) from response
         validate: If false, skip vocabulary validation
     """
-    doc = {"@type": "ibis:Position", "description": text}
+    issue_iri = _resolve_id(addresses)
+    scopes, source, err = _place_scopes(scope_id, [issue_iri])
+    if err:
+        return json.dumps(err)
+    doc = {"@type": "ibis:Position", "description": text, "dcterms:isPartOf": scopes}
     result = _store_jsonld(doc, validate=validate)
     _set_status(result["id"], status)
-    issue_iri = _resolve_id(addresses)
     _store_edge(result["id"], IBIS_RESPONDS_TO, issue_iri, validate=validate)
-    return _jsonld(result, echo=echo)
+    _with_scope_result(result, scopes, source)
+    return _jsonld(result, echo=echo, extra_context=_SCOPE_RESULT_CONTEXT)
 
 @mcp.tool()
 @_telemetry
@@ -840,6 +975,7 @@ def IBISAddArgument(
     warrant: Optional[str] = None,
     qualifier: str = "probably",
     rebuttal: Optional[str] = None,
+    scope_id: Optional[Union[str, list[str]]] = None,
                     echo: bool = False, validate: bool = True,
 ) -> str:
     """Add a Toulmin argument supporting or opposing a position or argument.
@@ -857,12 +993,21 @@ def IBISAddArgument(
         warrant: Why the evidence supports the claim
         qualifier: definitely | probably | possibly | presumptively
         rebuttal: Conditions where the argument fails
+        scope_id: Scope id or list. If omitted, the argument takes ALL scopes
+            of the position or argument it supports/opposes (the agent's active
+            scope if that target has none). Evidence listed in grounds/backing
+            joins the argument's scopes (added; its other scopes stay).
         echo: If false, omit echo (graph operations) from response
         validate: If false, skip vocabulary validation
     """
     if not supports and not opposes:
         return json.dumps({"error": "Must specify supports or opposes"})
-    doc = {"@type": "ibis:Argument", "claim": claim, "qualifier": qualifier}
+    targets = [_resolve_id(t) for t in (supports, opposes) if t]
+    scopes, source, err = _place_scopes(scope_id, targets)
+    if err:
+        return json.dumps(err)
+    doc = {"@type": "ibis:Argument", "claim": claim, "qualifier": qualifier,
+           "dcterms:isPartOf": scopes}
     if warrant: doc["warrant"] = warrant
     if rebuttal: doc["rebuttal"] = rebuttal
     result = _store_jsonld(doc, validate=validate)
@@ -870,13 +1015,16 @@ def IBISAddArgument(
         _store_edge(result["id"], IBIS_SUPPORTS, _resolve_id(supports), validate=validate)
     if opposes:
         _store_edge(result["id"], IBIS_OPPOSES, _resolve_id(opposes), validate=validate)
-    for eid in (grounds or []):
+    for eid, edge_iri in ([(e, MEMORY_GROUNDS) for e in (grounds or [])]
+                          + [(e, MEMORY_BACKS) for e in (backing or [])]):
         eid_iri = _resolve_id(eid)
-        _store_edge(eid_iri, MEMORY_GROUNDS, result["id"], validate=validate)
-    for eid in (backing or []):
-        eid_iri = _resolve_id(eid)
-        _store_edge(eid_iri, MEMORY_BACKS, result["id"], validate=validate)
-    return _jsonld(result, echo=echo)
+        _store_edge(eid_iri, edge_iri, result["id"], validate=validate)
+        # Linked Evidence lives with this argument's thread too (additive).
+        for s in scopes:
+            _store_edge(eid_iri, DCTERMS_IS_PART_OF, s, validate=validate,
+                        edge_props={DCTERMS_CREATED: _now()})
+    _with_scope_result(result, scopes, source)
+    return _jsonld(result, echo=echo, extra_context=_SCOPE_RESULT_CONTEXT)
 
 @mcp.tool()
 @_telemetry
@@ -889,6 +1037,7 @@ def IBISAddEvidence(
     relevance: str = "medium",
     argument_id: Optional[str] = None,
     edge_type: str = "grounds",
+    scope_id: Optional[Union[str, list[str]]] = None,
                     echo: bool = False, validate: bool = True,
 ) -> str:
     """Store evidence (data, code, observation) in the IBIS graph.
@@ -905,6 +1054,10 @@ def IBISAddEvidence(
         relevance: high | medium | low
         argument_id: Optional Argument ID to link to immediately
         edge_type: grounds (default) | backs — requires argument_id
+        scope_id: Scope id or list. If omitted, evidence linked via argument_id
+            takes ALL scopes of that argument; unlinked evidence goes into the
+            agent's active scope. With neither, nothing is written and the
+            result is {"error": "scope_required"}.
         echo: If false, omit echo (graph operations) from response
         validate: If false, skip vocabulary validation
     """
@@ -914,14 +1067,19 @@ def IBISAddEvidence(
         return json.dumps({"error": f"edge_type must be 'grounds' or 'backs', got '{edge_type}'"})
     if argument_id:
         argument_id = _resolve_id(argument_id)
+    scopes, source, err = _place_scopes(scope_id, [argument_id] if argument_id else [])
+    if err:
+        return json.dumps(err)
     type_list = [MEMORY_EVIDENCE] + [_expand_term(t, _JSONLD_CONTEXT) for t in (types or [])]
-    doc = {"@type": type_list, "description": summary, "relevance": relevance}
+    doc = {"@type": type_list, "description": summary, "relevance": relevance,
+           "dcterms:isPartOf": scopes}
     if uri: doc["uri"] = uri
     result = _store_jsonld(doc, validate=validate)
     if argument_id:
         edge_iri = MEMORY_GROUNDS if edge_type == "grounds" else MEMORY_BACKS
         _store_edge(result["id"], edge_iri, argument_id, validate=validate)
-    return _jsonld(result, echo=echo)
+    _with_scope_result(result, scopes, source)
+    return _jsonld(result, echo=echo, extra_context=_SCOPE_RESULT_CONTEXT)
 
 @mcp.tool()
 @_telemetry
@@ -1956,6 +2114,42 @@ def _graphquery_audit_context() -> dict:
     return ctx
 
 
+def _context_scope_next(scope_iri: str) -> Optional[str]:
+    """The one memory:contextScope target of a scope (run scope -> the scope
+    the work was requested from), or None. Shared by _resolve_walk_scopes and
+    _context_chain so reads and IBIS placement follow the same link."""
+    rows = _query_read(
+        f"MATCH (s {{id: $sid}})-[:`{MEMORY_CONTEXT_SCOPE}`]->(ctx) "
+        f"RETURN ctx.id AS sid LIMIT 1",
+        {"sid": scope_iri})
+    return rows[0]["sid"] if rows and rows[0].get("sid") else None
+
+
+def _context_chain(scope_iri: str) -> list[str]:
+    """scope_iri followed by every scope reached over memory:contextScope, in
+    order, with the same rule as _resolve_walk_scopes(scope_walk="up"): one
+    edge per hop, stop on a cycle; the walk checks its depth bound on entry and
+    still includes the scope it entered with, so it reaches hop MAX_SCOPE_DEPTH+1
+    and so does this. For a run scope this is [run, ..., origin];
+    for any other scope it is [scope_iri]. Only nodes with a scope-kind label
+    are returned, as in _explicit_scope_iris and _scope_set: a contextScope
+    target that is not a scope is walked through but never placed into."""
+    chain = [scope_iri]
+    while len(chain) <= MAX_SCOPE_DEPTH + 1:
+        nxt = _context_scope_next(chain[-1])
+        if not nxt or nxt in chain:
+            break
+        chain.append(nxt)
+    if len(chain) == 1:
+        return chain
+    rows = _query_read(
+        "UNWIND $ids AS i MATCH (s {id: i}) "
+        "WHERE any(l IN labels(s) WHERE l IN $labels) RETURN s.id AS sid",
+        {"ids": chain[1:], "labels": list(SCOPE_KIND_LABELS.values())}) or []
+    scoped = {r["sid"] for r in rows if r.get("sid")}
+    return [chain[0]] + [c for c in chain[1:] if c in scoped]
+
+
 def _resolve_walk_scopes(scope_id: str, scope_walk: str,
                          _depth: int = 0, _visited: set | None = None) -> set:
     """Return set of scope IDs reachable from scope_id via scope_walk direction.
@@ -1986,12 +2180,9 @@ def _resolve_walk_scopes(scope_id: str, scope_walk: str,
             {"sid": scope_id})
         result = {r["sid"] for r in rows}
         # Follow memory:contextScope if present (execution namespace → governance scope)
-        ctx_rows = _query_read(
-            f"MATCH (s {{id: $sid}})-[:`{MEMORY_CONTEXT_SCOPE}`]->(ctx) "
-            f"RETURN ctx.id AS sid LIMIT 1",
-            {"sid": scope_id})
-        if ctx_rows and ctx_rows[0]["sid"] not in _visited:
-            result |= _resolve_walk_scopes(ctx_rows[0]["sid"], "up", _depth + 1, _visited)
+        ctx = _context_scope_next(scope_id)
+        if ctx and ctx not in _visited:
+            result |= _resolve_walk_scopes(ctx, "up", _depth + 1, _visited)
         return result
     elif scope_walk == "down":
         rows = _vlp_query_read(
@@ -4470,7 +4661,7 @@ def DecisionRecord(
     question: str,
     answer: str,
     human_statement: str,
-    scope_id: Optional[str] = None,
+    scope_id: Optional[Union[str, list[str]]] = None,
     precedent: Optional[str] = None,
     approved_by: Optional[str] = None,
     overrides: Optional[str] = None,
@@ -4493,7 +4684,10 @@ def DecisionRecord(
         question: What was being decided
         answer: What was decided
         human_statement: The human's actual words (minimum 10 chars)
-        scope_id: Project scope
+        scope_id: Scope id or list. Applied to all five nodes (Decision,
+            Issue, Position, Argument, Evidence). If omitted, the agent's
+            active scope; with neither, nothing is written and the result is
+            {"error": "scope_required"}.
         precedent: Decision ID that served as precedent
         approved_by: Who approved (for exceptions/overrides)
         overrides: Constraint ID that this decision overrides
@@ -4527,17 +4721,16 @@ def DecisionRecord(
     if approved_by:
         approved_by, _ = _redact_secrets(approved_by)
 
+    # ── Scope placement (all five scaffold nodes; DESIGN §2.2) ────────
+    # Before the pre-warm: a scope_required call must write nothing.
+    scope_iris, scope_source, scope_err = _place_scopes(scope_id, [])
+    if scope_err:
+        return json.dumps(scope_err)
+
     # ── Pre-warm caches ───────────────────────────────────────────────
     _ensure_agent_node()
     _ensure_person_node()
     _get_session_id()
-
-    # ── Pre-validate scope ────────────────────────────────────────────
-    scope_iri = _resolve_id(scope_id) if scope_id else None
-    if scope_iri:
-        rows = _query_read("MATCH (n {id: $id}) RETURN n.id AS id", {"id": scope_iri})
-        if not rows:
-            return json.dumps({"error": "not_found", "message": f"Scope not found: {scope_id}"})
     prec_iri = None
     if precedent:
         prec_iri = _resolve_id(precedent)
@@ -4628,10 +4821,10 @@ def DecisionRecord(
         _set_status_deferred(batch, pos_id, "adopted")
         _set_status_deferred(batch, dec_id, "active")
 
-        # Phase 4: Scope membership
-        if scope_iri:
-            _store_edge_deferred(batch, dec_id, DCTERMS_IS_PART_OF, scope_iri)
-            _store_edge_deferred(batch, iss_id, DCTERMS_IS_PART_OF, scope_iri)
+        # Phase 4: Scope membership: every scaffold node, every scope
+        for _node in (dec_id, iss_id, pos_id, arg_id, ev_id):
+            for _s in scope_iris:
+                _store_edge_deferred(batch, _node, DCTERMS_IS_PART_OF, _s)
 
         # Phase 5: Optional edges (precedent, overrides)
         if prec_iri:
@@ -4692,7 +4885,8 @@ def DecisionRecord(
         result["interaction"] = iid_used
     if approved_by:
         result["approvedBy"] = approved_by
-    return _jsonld(result, echo=echo)
+    _with_scope_result(result, scope_iris, scope_source)
+    return _jsonld(result, echo=echo, extra_context=_SCOPE_RESULT_CONTEXT)
 
 
 @mcp.tool()
@@ -4707,7 +4901,7 @@ def DecisionCreate(
     precedent: Optional[str] = None,
     approved_by: Optional[str] = None,
     overrides: Optional[str] = None,
-    scope_id: Optional[str] = None,
+    scope_id: Optional[Union[str, list[str]]] = None,
                     echo: bool = False, validate: bool = True,
 ) -> str:
     """Record an agent decision backed by a resolved IBIS deliberation.
@@ -4730,7 +4924,8 @@ def DecisionCreate(
         precedent: Decision ID that served as precedent
         approved_by: Who approved (for exceptions/overrides)
         overrides: Constraint ID that this decision overrides
-        scope_id: Project scope
+        scope_id: Scope id or list. If omitted, the decision takes ALL scopes
+            of rationale_issue (the agent's active scope if it has none).
         echo: If false, omit echo (graph operations) from response
         validate: If false, skip vocabulary validation
     """
@@ -4760,12 +4955,6 @@ def DecisionCreate(
     if approved_by:
         approved_by, _ = _redact_secrets(approved_by)
 
-    # ── Pre-validate scope ────────────────────────────────────────────
-    scope_iri = _resolve_id(scope_id) if scope_id else None
-    if scope_iri:
-        rows = _query_read("MATCH (n {id: $id}) RETURN n.id AS id", {"id": scope_iri})
-        if not rows:
-            return json.dumps({"error": "not_found", "message": f"Scope not found: {scope_id}"})
     p_iri = o_iri = None
     if precedent:
         p_iri = _resolve_id(precedent)
@@ -4850,6 +5039,12 @@ def DecisionCreate(
                            "issue": rationale_issue,
                            "adopted_position": _compact_iri(adopted_pos)})
 
+    # ── Scope placement: explicit, else the rationale Issue's scopes ──
+    scope_iris, scope_source, scope_err = _place_scopes(
+        scope_id, [ri_iri])
+    if scope_err:
+        return json.dumps(scope_err)
+
     # ── Chain validated — create decision (atomic batch with retry) ─────
     doc = {"@type": "memory:Decision", "question": question, "answer": answer}
     if approved_by: doc["approvedBy"] = approved_by
@@ -4878,8 +5073,8 @@ def DecisionCreate(
             _store_edge_deferred(batch, dec_id, MEMORY_PRECEDED_BY, p_iri)
         if overrides:
             _store_edge_deferred(batch, dec_id, MEMORY_OVERRIDES, o_iri)
-        if scope_iri:
-            _store_edge_deferred(batch, dec_id, DCTERMS_IS_PART_OF, scope_iri)
+        for _s in scope_iris:
+            _store_edge_deferred(batch, dec_id, DCTERMS_IS_PART_OF, _s)
         # Status (atomic with node creation)
         _set_status_deferred(batch, dec_id, "active")
         return batch, iid
@@ -4907,7 +5102,8 @@ def DecisionCreate(
     result = {"id": dec_id, "type": MEMORY_DECISION,
               "question": question, "answer": answer,
               "interaction": iid}
-    return _jsonld(result, echo=echo)
+    _with_scope_result(result, scope_iris, scope_source)
+    return _jsonld(result, echo=echo, extra_context=_SCOPE_RESULT_CONTEXT)
 
 
 @mcp.tool()

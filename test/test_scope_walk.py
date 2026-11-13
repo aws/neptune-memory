@@ -110,7 +110,7 @@ def setup():
 
     # Create a decision to serve as provenance source for constraints
     _dec = call_tool(DecisionRecord, question="Scope walk test?", answer="Yes",
-                     human_statement="Decision for scope walk constraint test")
+                     human_statement="Decision for scope walk constraint test", scope_id=ws_id)
     _dec_id = _dec["id"]
 
     # Create constraints at various levels

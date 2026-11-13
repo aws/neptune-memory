@@ -86,7 +86,7 @@ def main():
     issue_id = issue["id"].split("/")[-1]
     pos = call_tool(IBISAddPosition, text="Test position", addresses=issue_id, status="adopted")
     pos_id = pos["id"].split("/")[-1]
-    ev = call_tool(IBISAddEvidence, summary="Test evidence for context scope test")
+    ev = call_tool(IBISAddEvidence, summary="Test evidence for context scope test", scope_id=project_id)
     ev_id = ev["id"].split("/")[-1]
     arg = call_tool(IBISAddArgument, claim="Test claim", supports=pos_id,
                     warrant="Test warrant", grounds=[ev_id])

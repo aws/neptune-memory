@@ -89,8 +89,12 @@ A context graph memory system for AI agents supporting:
 ## Rules
 
 - Search before creating — check if the topic is already tracked
-- Always pass scope_id to IBISCreateIssue, IBISListIssues, and TaskList
-- Always ScopeAddMember new tasks or issues to your project scope
+- Always pass scope_id to IBISListIssues and TaskList
+- IBIS nodes are placed like files in folders (see "IBIS scope placement"): a
+  Position, Argument or Evidence lives with its thread; a root Issue, unlinked
+  Evidence or DecisionRecord goes into your active scope. Pass scope_id only to
+  place a node somewhere else. ScopeAddMember is for adding an existing node to
+  another scope.
 - Use GraphSearch(include_s3=True) when searching for large tiered content
 - GraphSearch returns full text by default. Use max_text_length=200 for compact
   results when browsing, or any non-negative integer to cap text field length.
@@ -175,7 +179,8 @@ Parameters (DecisionRecord):
     question         Required. What was being decided.
     answer           Required. What was decided.
     human_statement  Required (min 10 chars). The human's actual words — stored as Evidence.
-    scope_id         Optional. Project scope for membership.
+    scope_id         Optional. Scope id or list; applied to all five nodes. Default:
+                     the agent's active scope.
     precedent        Optional. Decision ID that served as precedent.
     overrides        Optional. Constraint ID this decision overrides.
     approved_by      Optional. Who approved (for exceptions/overrides).
@@ -192,12 +197,15 @@ Response (DecisionRecord):
     scaffold_evidence  Auto-created Evidence IRI (human's words)
     interaction        Provenance interaction IRI
     approvedBy         Present only if approved_by was provided
+    scope_ids          Scopes of all five nodes
+    scope_source       explicit | current
 
 Errors (DecisionRecord):
 
     {error: "invalid_input"}  — question/answer empty, human_statement < 10 chars,
                                 or any field exceeds 50,000 characters
     {error: "not_found"}      — scope_id, precedent, or overrides doesn't exist
+    {error: "scope_required"} — no scope_id and no active scope; nothing written
 
 Parameters (DecisionCreate):
 
@@ -206,7 +214,7 @@ Parameters (DecisionCreate):
     rationale_issue  Required. IBIS Issue ID — must be resolved with complete chain.
     precedent        Optional. Decision ID that served as precedent.
     overrides        Optional. Constraint ID this decision overrides.
-    scope_id         Optional. Project scope for membership.
+    scope_id         Optional. Scope id or list. Default: ALL scopes of rationale_issue.
     approved_by      Optional. Who approved (for exceptions/overrides).
 
 Response (DecisionCreate):
@@ -216,6 +224,8 @@ Response (DecisionCreate):
     question         The question (after redaction)
     answer           The answer (after redaction)
     interaction      Provenance interaction IRI
+    scope_ids        The decision's scopes
+    scope_source     explicit | inherited | current
 
 Errors (DecisionCreate):
 
@@ -733,6 +743,44 @@ declaring them):
 
     # 3. Await completion (all tasks in DAG)
     result = TaskAwait(task_id=run["root_tasks"][0]["id"], mode="all", timeout=3600)
+
+## IBIS scope placement
+
+Every IBIS node (Issue, Position, Argument, Evidence) and every Decision is in
+one or more scopes. Scope is the unit of access, so a
+node with no scope is not access controlled. Placement works like folders:
+
+    Node                                  Scopes when scope_id is omitted
+    ──────────────────────────────────    ─────────────────────────────────────────
+    IBISCreateIssue with parent_issue     ALL scopes of the parent Issue
+    IBISCreateIssue (root)                your active scope
+    IBISAddPosition                       ALL scopes of the Issue it addresses
+    IBISAddArgument                       ALL scopes of the Position/Argument it
+                                          supports or opposes
+    IBISAddEvidence with argument_id      ALL scopes of that Argument
+    IBISAddEvidence (unlinked)            your active scope
+    DecisionRecord                        your active scope, on all five nodes
+    DecisionCreate                        ALL scopes of rationale_issue
+
+- scope_id (a scope id or a list) replaces the default: that is how a node is
+  placed somewhere other than its thread.
+- An anchor with no scope (legacy data) falls back to your active scope.
+- Evidence listed in IBISAddArgument grounds/backing also joins the argument's
+  scopes (added; its other scopes stay).
+- Your active scope is your run directory's scope (`tmux-agent-scope LABEL
+  --scope S-...`; workers get NEPTUNE_MEMORY_SCOPE_ID). The server never picks a
+  narrower or wider scope. Subdivisions are separate scopes: switch the active
+  scope, or pass scope_id.
+- When the active scope is a run scope (ProcedureRun, `__execution/...`), the
+  node is also placed in the scope the work was requested from: the server
+  follows `memory:contextScope` exactly as `scope_walk="up"` does (one edge per
+  hop, stop on a cycle or after MAX_SCOPE_DEPTH hops) and places the node in
+  every scope on that chain, run scopes included. An explicit
+  scope_id is never expanded.
+- With no scope_id, no anchor in a scope and no active scope, the tool writes
+  nothing and returns `{error: "scope_required"}`.
+- Every response carries `scope_ids` and `scope_source` (explicit | inherited | current).
+- A node and all its scope edges are written in one statement: no partial set.
 
 ## Evidence: When and How
 

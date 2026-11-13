@@ -2131,6 +2131,34 @@ needs_neptune = true
 baseline = "fargate"
 
 [[file]]
+path = "test/test_ibis_scope_placement.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 40
+baseline = "new"
+
+[[file]]
+path = "test/test_ibis_scope_placement_integ.py"
+lane = "T"
+shard = "nm-shard-4"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 12
+baseline = "new"
+
+[[file]]
 path = "test/test_jsonld_uri_property_validation.py"
 lane = "H"
 shard = "nm-shard-8b"

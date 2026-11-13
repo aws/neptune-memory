@@ -604,9 +604,13 @@ def _send(sb, label, text):
 
 def _turn_prompt(marker):
     # Two graph WRITE tools (reads record no Interaction) and one built-in.
+    # The sandbox agents have no active scope, so the prompt names one
+    # (IBIS nodes need a scope; test/_live_scope.py).
+    from _live_scope import ensure_live_scope
+    scope = ensure_live_scope(_q)
     return (f"Do exactly these three steps in order, then reply DONE. "
-            f"1) Call the IBISCreateIssue tool with text '{marker} first'. "
-            f"2) Call the IBISCreateIssue tool with text '{marker} second'. "
+            f"1) Call the IBISCreateIssue tool with text '{marker} first' and scope_id '{scope}'. "
+            f"2) Call the IBISCreateIssue tool with text '{marker} second' and scope_id '{scope}'. "
             f"3) Run the shell command: echo {marker}")
 
 

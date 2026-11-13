@@ -35,6 +35,8 @@ MEMORY = "http://aws.amazon.com/neptune/memory/vocab#"
 DCTERMS = "http://purl.org/dc/terms/"
 PROV = "http://www.w3.org/ns/prov#"
 
+from _live_scope import ensure_live_scope  # noqa: E402  (IBIS nodes need a scope)
+
 def _query(cypher, params=None):
     import boto3; from botocore.config import Config
     ckw = {}
@@ -154,7 +156,7 @@ print(f"Tooltrap hooks registered: {has_tooltrap}")
 @test("T1.1: Single MCP tool call creates ToolAction in graph (both mode)")
 def _():
     marker = f"{MARKER}-t1-single"
-    prompt = (f"Call IBISCreateIssue with text='{marker}'. "
+    prompt = (f"Call IBISCreateIssue with text='{marker}' and scope_id='{ensure_live_scope(_query)}'. "
               f"Return only the issue ID, nothing else.")
     stdout, stderr, rc = _run_kiro(
         SANDBOX, prompt, "IBISCreateIssue,GraphSearch,GraphQuery",
@@ -189,7 +191,7 @@ def _():
 def _():
     marker = f"{MARKER}-t1-chain"
     prompt = (f"First call ServerVersion. "
-              f"Then call IBISCreateIssue with text='{marker}'. "
+              f"Then call IBISCreateIssue with text='{marker}' and scope_id='{ensure_live_scope(_query)}'. "
               f"Return both results.")
     stdout, stderr, rc = _run_kiro(
         SANDBOX, prompt, "ServerVersion,IBISCreateIssue,GraphSearch,GraphQuery",
@@ -300,7 +302,7 @@ def _():
     marker2 = f"{MARKER}-t2-ep2"
 
     # Turn 1
-    prompt1 = (f"Call IBISCreateIssue with text='{marker1}'. "
+    prompt1 = (f"Call IBISCreateIssue with text='{marker1}' and scope_id='{ensure_live_scope(_query)}'. "
                f"Return only the issue ID.")
     stdout1, _, _ = _run_kiro(
         SANDBOX, prompt1, "IBISCreateIssue,GraphSearch,GraphQuery",
@@ -308,7 +310,7 @@ def _():
     time.sleep(3)
 
     # Turn 2 (same sandbox = same session state)
-    prompt2 = (f"Call IBISCreateIssue with text='{marker2}'. "
+    prompt2 = (f"Call IBISCreateIssue with text='{marker2}' and scope_id='{ensure_live_scope(_query)}'. "
                f"Return only the issue ID.")
     stdout2, _, _ = _run_kiro(
         SANDBOX, prompt2, "IBISCreateIssue,GraphSearch,GraphQuery",

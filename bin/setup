@@ -1446,6 +1446,7 @@ Two sessions once created the same decision independently. Always `GraphSearch(<
 - **`TaskCreate` takes** `title`/`description`/`priority`/`scope_id`/`implements`/`depends_on`/`parent_task`/`assigned_to`/`types`; use `depends_on` for DAG ordering. Keep the `title` self-contained.
 - **Tags use a closed facet vocabulary**: `domain`, `task-type`, `lifecycle`. There is **no `subsystem` facet** (the server rejects it) — put technical-area tags under `domain`.
 - **Scope hygiene** — give every new entity the `scope_id` of the relevant **project** scope so it's discoverable via `ScopeGetIssues`/`TaskList`. Use `ScopeAddMember` for entities created without `scope_id`. General agent-behavior rules belong in **global** constraints (no scope_id).
+- **IBIS nodes and Decisions are always scoped, like files in folders.** A Position, Argument or Evidence takes all scopes of what it hangs off; a root `IBISCreateIssue`, unlinked `IBISAddEvidence` or `DecisionRecord` goes into your active scope (your run directory's scope). Pass `scope_id` (one id or a list) only to place a node somewhere else. With no scope at all the tool returns `scope_required` and writes nothing: pass `scope_id`.
 
 ## What NOT to capture
 

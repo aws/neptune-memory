@@ -117,7 +117,8 @@ def phase1():
     def _():
         r = _call("DecisionRecord", {"question": "Security requirements?",
                                       "answer": "TLS required, p99 < 200ms",
-                                      "human_statement": "We decided all endpoints must use TLS and latency p99 must be under 200ms"})
+                                      "human_statement": "We decided all endpoints must use TLS and latency p99 must be under 200ms",
+                                      "scope_id": IDS["S1"]})
         IDS["D1"] = r["id"]
 
     @test("1.5 ConstraintAdd with verification")
@@ -158,7 +159,8 @@ def phase2():
 
     @test("2.1 IBISCreateIssue")
     def _():
-        r = _call("IBISCreateIssue", {"text": "JWT or session cookies for auth?"})
+        r = _call("IBISCreateIssue", {"text": "JWT or session cookies for auth?",
+                                      "scope_id": IDS["S1"]})
         IDS["I1"] = r["id"]
 
     @test("2.2 ScopeAddMember issue to project")
@@ -195,7 +197,8 @@ def phase2():
     def _():
         r = _call("IBISAddEvidence", {
             "summary": "OWASP JWT Security Cheat Sheet",
-            "uri": "https://cheatsheetseries.owasp.org/cheatsheets/JSON_Web_Token_for_Java_Cheat_Sheet.html"})
+            "uri": "https://cheatsheetseries.owasp.org/cheatsheets/JSON_Web_Token_for_Java_Cheat_Sheet.html",
+            "scope_id": IDS["S1"]})
         IDS["EV1"] = r["id"]
 
     @test("2.8 IBISAddArgument with evidence grounds")
@@ -466,7 +469,7 @@ def phase6():
             "question": "Add rate limiting?",
             "answer": "Yes, 100 req/s per user",
             "human_statement": "Following our auth decision precedent, we should add rate limiting at 100 req/s per user",
-            "precedent": IDS["D1"]})
+            "precedent": IDS["D1"], "scope_id": IDS["S1"]})
         IDS["D3"] = r["id"]
         edges = _raw_query(
             f"MATCH (d {{id: $did}})-[:`{MEMORY}precededBy`]->(p) RETURN p.id AS pid",

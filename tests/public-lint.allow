@@ -151,3 +151,22 @@ value foo.github.io  # placeholder host in tests
 value new.url  # placeholder host in tests
 value db.host  # placeholder host in tests
 email evil.com  # attacker address in redaction tests
+
+# --- synthetic ids in the IBIS scope placement tests --------------------------
+value EV-11111111  # synthetic entity id in the IBIS scope placement test fixtures
+value EV-22222222  # synthetic entity id in the IBIS scope placement test fixtures
+value I-0badf00d  # synthetic entity id in the IBIS scope placement test fixtures
+value I-11111111  # synthetic entity id in the IBIS scope placement test fixtures
+value I-22222222  # synthetic entity id in the IBIS scope placement test fixtures
+value I-99999999  # synthetic entity id in the IBIS scope placement test fixtures
+value S-7e57ac7e0000  # synthetic entity id in the IBIS scope placement test fixtures
+value S-7e57ac7e0001  # synthetic entity id in the IBIS scope placement test fixtures
+value S-aaaaaaaa  # synthetic entity id in the IBIS scope placement test fixtures
+value S-bbbbbbbb  # synthetic entity id in the IBIS scope placement test fixtures
+value S-cccccccc  # synthetic entity id in the IBIS scope placement test fixtures
+value S-dddddddd  # synthetic entity id in the IBIS scope placement test fixtures
+value S-deadbeef  # synthetic entity id in the IBIS scope placement test fixtures
+value S-e0000000  # synthetic entity id in the IBIS scope placement test fixtures
+value S-e1111111  # synthetic entity id in the IBIS scope placement test fixtures
+value S-e2222222  # synthetic entity id in the IBIS scope placement test fixtures
+value S-e3333333  # synthetic entity id in the IBIS scope placement test fixtures

@@ -144,6 +144,33 @@ def _quick_decision(question="Test constraint source?", answer="Yes"):
         human_statement=f"Test decision: {answer}"))
     return r["id"]
 
+
+# ── Active scope for in-process tool calls ──
+# Root IBIS nodes and Decisions go into the caller's active scope; with none,
+# the tools return scope_required and write nothing. An agent has its active
+# scope in its run directory; a test process has none, so in-process calls get
+# this test scope instead. It is MERGEd on first use (after each wipe), so a
+# suite that never creates a root node sees no extra scope. Subprocess servers
+# and hooks are not affected. test_ibis_scope_placement*.py restore the real
+# resolver when they test it.
+TEST_ACTIVE_SCOPE = _graph._iri("scope", "S-7e57ac7e0000")
+# harness may be imported twice (as harness and as test.harness); keep the
+# server's own resolver once, for the tests that exercise it.
+if not hasattr(_server, "_real_current_scope_iri"):
+    _server._real_current_scope_iri = _server._current_scope_iri
+
+
+def _test_current_scope_iri():
+    _server._raw_query(
+        f"MERGE (s:`{MEMORY_WORKSPACE}` {{id: $id}}) "
+        f"ON CREATE SET s.`{RDFS}label` = 'test active scope', "
+        f"s.`{DCTERMS}created` = datetime($ts)",
+        {"id": TEST_ACTIVE_SCOPE, "ts": _graph._now()})
+    return TEST_ACTIVE_SCOPE
+
+
+_server._current_scope_iri = _test_current_scope_iri
+
 # __all__ — export everything including underscore names
 def cv(entity_id):
     """Current version of an entity as the public read tools report it

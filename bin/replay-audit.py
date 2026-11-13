@@ -313,6 +313,27 @@ def _dispatch_replay(op: str, req: dict, res: dict, original_id: str | None,
 # Each mirrors the actual tool implementation: create node, set status, create edges.
 # ---------------------------------------------------------------------------
 
+def _placed_scopes(req, res):
+    """The scopes a replayed IBIS/Decision node was placed in.
+
+    Since IBIS scope placement the response carries
+    the full set (``scope_ids``: explicit, inherited or the active scope).
+    Older records have only the request's ``scope_id``, a string or a list.
+    """
+    ids = (res or {}).get("scope_ids") if isinstance(res, dict) else None
+    if ids:
+        return list(ids)
+    sid = (req or {}).get("scope_id")
+    if not sid:
+        return []
+    return [sid] if isinstance(sid, str) else [x for x in sid if x]
+
+
+def _scope_refs(req, res):
+    from neptune_memory.vocab import DCTERMS_IS_PART_OF
+    return [(DCTERMS_IS_PART_OF, s) for s in _placed_scopes(req, res)]
+
+
 def _link_refs(oid, refs, op_name):
     """Link replayed reference edges after the node is stored, each only
     when its target exists.
@@ -391,7 +412,7 @@ def _replay_ibis_create_issue(req, res, oid, validate):
     from neptune_memory.vocab import IBIS_SPECIALIZES, DCTERMS_IS_PART_OF
     doc = {"@type": "ibis:Issue", "@id": oid, "description": req.get("text", "")}
     _store_jsonld(doc, validate=validate)
-    _link_refs(oid, [(DCTERMS_IS_PART_OF, req.get("scope_id"))], "IBISCreateIssue")
+    _link_refs(oid, _scope_refs(req, res), "IBISCreateIssue")
     _set_status(oid, req.get("status", "open"))
     if req.get("parent_issue"):
         _store_edge(oid, IBIS_SPECIALIZES, _resolve_id(req["parent_issue"]),
@@ -407,6 +428,7 @@ def _replay_ibis_add_position(req, res, oid, validate):
     if req.get("addresses"):
         _store_edge(oid, IBIS_RESPONDS_TO, _resolve_id(req["addresses"]),
                     validate=False, merge=True)
+    _link_refs(oid, _scope_refs(req, res), "IBISAddPosition")
 
 
 def _replay_ibis_add_argument(req, res, oid, validate):
@@ -430,6 +452,10 @@ def _replay_ibis_add_argument(req, res, oid, validate):
         _store_edge(_resolve_id(g), MEMORY_GROUNDS, oid, validate=False, merge=True)
     for b in (req.get("backing") or []):
         _store_edge(_resolve_id(b), MEMORY_BACKS, oid, validate=False, merge=True)
+    refs = _scope_refs(req, res)
+    _link_refs(oid, refs, "IBISAddArgument")
+    for e in list(req.get("grounds") or []) + list(req.get("backing") or []):
+        _link_refs(_resolve_id(e), refs, "IBISAddArgument")
 
 
 def _replay_ibis_add_evidence(req, res, oid, validate):
@@ -445,6 +471,7 @@ def _replay_ibis_add_evidence(req, res, oid, validate):
         edge_type = MEMORY_BACKS if req.get("edge_type") == "backs" else MEMORY_GROUNDS
         _store_edge(oid, edge_type, _resolve_id(req["argument_id"]),
                     validate=False, merge=True)
+    _link_refs(oid, _scope_refs(req, res), "IBISAddEvidence")
 
 
 def _replay_ibis_resolve_issue(req, res, oid, validate):
@@ -491,7 +518,7 @@ def _replay_decision_create(req, res, oid, validate):
     _link_refs(oid, [(MEMORY_RATIONALE_IN, req.get("rationale_issue")),
                      (MEMORY_PRECEDED_BY, req.get("precedent")),
                      (MEMORY_OVERRIDES, req.get("overrides")),
-                     (DCTERMS_IS_PART_OF, req.get("scope_id"))], "DecisionCreate")
+                     ] + _scope_refs(req, res), "DecisionCreate")
     _set_status(oid, "active")
 
 
@@ -591,11 +618,16 @@ def _replay_decision_record(req, res, oid, validate):
         _store_edge(oid, MEMORY_PRECEDED_BY, _resolve_id(req["precedent"]), validate=False, merge=True)
     if req.get("overrides"):
         _store_edge(oid, MEMORY_OVERRIDES, _resolve_id(req["overrides"]), validate=False, merge=True)
-    if req.get("scope_id"):
-        scope_iri = _resolve_id(req["scope_id"])
-        _store_edge(oid, DCTERMS_IS_PART_OF, scope_iri, validate=False, merge=True)
-        if iss_id:
-            _store_edge(iss_id, DCTERMS_IS_PART_OF, scope_iri, validate=False, merge=True)
+    refs = _scope_refs(req, res)
+    # A record from after IBIS scope placement carries scope_ids and scoped all
+    # five scaffold nodes; an older record (request scope_id only) scoped just
+    # the Decision and its Issue, so replay must not invent the other three
+    # edges.
+    has_response_scopes = isinstance(res, dict) and bool(res.get("scope_ids"))
+    targets = (oid, iss_id, pos_id, arg_id, ev_id) if has_response_scopes else (oid, iss_id)
+    for node in targets:
+        if node:
+            _link_refs(node, refs, "DecisionRecord")
 
 
 def _replay_decision_update(req, res, oid, validate):
