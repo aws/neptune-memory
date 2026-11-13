@@ -81,6 +81,7 @@ A context graph memory system for AI agents supporting:
     STEERING line already known      SteeringFeedback(signal="known")  Relevant, but you were aware of it
     STEERING line irrelevant         SteeringFeedback(signal="noise")  Tunes targeting; MCA lines are rated the same way
     STEERING line wrong              SteeringFeedback(signal="wrong")  reason required — what is incorrect
+    Recording a fault in your own behaviour   MeaCulpa   severity: S1 Critical | S2 High | S3 Medium | S4 Low | S5 Informational
     Project needs a scope            ScopeCreate(ensure=True)          Create-or-adopt — never duplicates
     Run a procedure unattended       ProcedureRun                      Task DAG; run_key makes retries idempotent
     Starting on a project at all     neptune-memory-bootstrap CLI      preflight | registry-list | report-emit

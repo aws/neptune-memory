@@ -40,7 +40,7 @@ TOOLS = [
     "Submit", "Claim", "TaskAwait", "TaskCancel",
     "EpisodeCreate", "EpisodeGet", "RoomPost", "DecisionCreate", "DecisionRecord", "DecisionUpdate",
     "ProcedureCreate", "ProcedureUpdate", "ProcedureGet", "ProcedureRun", "ResourceCreate", "ResourceGet", "ResourceUpdate",
-    "AnnotationCreate", "SteeringRuleCreate", "SteeringFeedback", "TagCreate", "TagSearch",
+    "AnnotationCreate", "SteeringRuleCreate", "SteeringFeedback", "MeaCulpa", "TagCreate", "TagSearch",
     "CreateEntity", "GraphQuery",
     "ActorCreate", "ActorAddMember", "ActorRemoveMember", "ActorAddChild", "ActorRemoveChild",
     "FocusGet",

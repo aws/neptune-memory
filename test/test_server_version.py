@@ -29,7 +29,7 @@ from tests.pyproject_version import pyproject_version  # noqa: E402
 # The registered tool count before code identity was added. Code identity
 # must not add an MCP tool; change this only together with a reviewed tool
 # addition.
-EXPECTED_TOOL_COUNT = 56
+EXPECTED_TOOL_COUNT = 57
 
 # setup.py's PUBLIC_EXPORT_MARKER: a build tree with no edition/ and no ci/
 # is built unfiltered only when it carries this file.

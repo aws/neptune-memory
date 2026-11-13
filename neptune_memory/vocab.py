@@ -312,3 +312,54 @@ MEMORY_FETCH_COUNT        = f"{MEMORY}fetchCount"
 # Max characters of text sent to the embedding model per call (Titan V2).
 # graph._embed and hook-side steering queries share this one bound.
 EMBED_INPUT_MAX_CHARS = 8000
+
+# ── MeaCulpa (agent self-reported faults) ──
+
+MEMORY_MEACULPA           = f"{MEMORY}MeaCulpa"           # rdfs:subClassOf oa:Annotation
+MEMORY_REPORTED_SEVERITY  = f"{MEMORY}reportedSeverity"   # MeaCulpa → severity concept (caller's rating)
+MEMORY_ASSESSED_SEVERITY  = f"{MEMORY}assessedSeverity"   # RCA Issue → severity concept (rubric rating)
+MEMORY_CITED_EPISODES     = f"{MEMORY}citedEpisodes"      # MeaCulpa: JSON [{id, summary, stored}]; local ids are literals
+MEMORY_PRIOR_EPISODE      = f"{MEMORY}priorEpisode"       # MeaCulpa: caller session's latest local episode id (literal)
+MEMORY_FILED_ON_HOST      = f"{MEMORY}filedOnHost"        # MeaCulpa: host the filing was made on (RCA host pin)
+FACET_MEACULPA_SEVERITY     = f"{MEMORY}facet-meaculpa-severity"
+FACET_MEACULPA_FAILURE_MODE = f"{MEMORY}facet-meaculpa-failure-mode"
+FACET_MEACULPA_CONDITIONS   = f"{MEMORY}facet-meaculpa-conditions"
+FACET_MEACULPA_OUTCOME      = f"{MEMORY}facet-meaculpa-outcome"
+
+# Scheme → ordered concept labels. Concept IRIs are vocabulary terms:
+# {MEMORY}{scheme local name minus "facet-"}-{slug(label)}. S1 is the most
+# severe; the order is documented, not stored.
+MEACULPA_SCHEMES = {
+    FACET_MEACULPA_SEVERITY: (
+        "S1 Critical", "S2 High", "S3 Medium", "S4 Low", "S5 Informational"),
+    FACET_MEACULPA_FAILURE_MODE: (
+        "execution slip", "lapse", "wrong model or frame", "violation",
+        "metacognitive failure", "fabrication", "sycophancy", "shortcutting", "loop"),
+    FACET_MEACULPA_CONDITIONS: (
+        "context loss", "steering gap", "conflicting or ambiguous instructions",
+        "misleading tool output", "coordination", "environment fault"),
+    FACET_MEACULPA_OUTCOME: (
+        "drift", "scope creep", "wrong artifact", "unverified claim shipped",
+        "repeat of a corrected mistake"),
+}
+
+
+def meaculpa_concept_iri(scheme_iri, label):
+    """Vocabulary IRI of a MeaCulpa taxonomy concept (merge-safe)."""
+    stem = scheme_iri[len(MEMORY):].replace("facet-", "", 1)
+    slug = "-".join(label.lower().split())
+    if scheme_iri == FACET_MEACULPA_SEVERITY:
+        slug = label.split()[0].lower()          # s1 .. s5
+    return f"{MEMORY}{stem}-{slug}"
+
+
+# The /__MCA system scope: a workspace scope with the deterministic id that
+# ScopeCreate(ensure=True) derives from (kind, name).
+MCA_SCOPE_NAME = "__MCA"
+MCA_SCOPE_KIND = "workspace"
+
+
+def mca_scope_local():
+    import hashlib
+    return "S-" + hashlib.md5(
+        f"{MCA_SCOPE_KIND}\x1f{MCA_SCOPE_NAME}".encode()).hexdigest()[:12]

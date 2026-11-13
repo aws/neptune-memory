@@ -486,6 +486,10 @@ def _classify_tool_result(name, parsed):
                 # Full IRI: local names alias across merged graphs.
                 extra["steering_target"] = parsed["target"]
             return "success", extra
+        if name == "MeaCulpa":
+            # The reported severity term only: no body text, ids or scope.
+            if isinstance(parsed.get("severity"), str):
+                return "success", {"meaculpa_severity": parsed["severity"]}
         return "success", {}
     code = parsed.get("error")
     code_s = code if isinstance(code, str) else ""
@@ -2917,6 +2921,9 @@ def ScopeList(kind: Optional[str] = None,
                     echo: bool = False, validate: bool = True) -> str:
     """List scope containers, optionally filtered by kind.
 
+    Each entry carries ``system``: true for system scopes, whose names
+    start with ``__`` (reserved, e.g. ``__MCA``); false otherwise.
+
     Args:
         kind: workspace | project | feature | component | focus |
               initiative | epic | sprint | milestone.
@@ -2943,6 +2950,9 @@ def ScopeList(kind: Optional[str] = None,
         results = all_results[:limit + 1]
     has_more = len(results) > limit
     if has_more: results = results[:limit]
+    # `__` names are reserved for system scopes (e.g. /__MCA).
+    for r in results:
+        r["system"] = (r.get("name") or "").startswith("__")
     return _jsonld({"scopes": results, "count": len(results), "has_more": has_more}, echo=echo)
 
 @mcp.tool()
@@ -7835,6 +7845,253 @@ def SteeringFeedback(
         "signal_concept": {"@id": DCTERMS_SUBJECT, "@type": "@id"},
         "target": {"@id": OA_HAS_TARGET, "@type": "@id"},
     })
+
+
+_MEACULPA_RCA_PROC = "MeaCulpaRCAProc.md"
+
+
+def _ensure_mca_scope() -> Optional[str]:
+    """Ensure the /__MCA system scope exists (ScopeCreate(ensure=True), a
+    MERGE on its deterministic id). Returns its full IRI, or None on failure."""
+    try:
+        r = json.loads(_scope_ensure(MCA_SCOPE_NAME, MCA_SCOPE_KIND,
+                                     _SCOPE_LABELS[MCA_SCOPE_KIND], None, echo=False))
+    except Exception:  # noqa: BLE001 — the filing must not depend on it
+        return None
+    if "error" in r or not r.get("id"):
+        return None
+    return _resolve_id(r["id"])
+
+
+@mcp.tool()
+@_telemetry
+@_audited
+@_handle_graph_errors
+def MeaCulpa(
+    severity: str,
+    what_went_wrong: str,
+    episodes: Optional[list[dict]] = None,
+    echo: bool = False, validate: bool = True,
+) -> str:
+    """Record a fault in your own behaviour (MCA self-report).
+
+    Systematic data about how agents fail, so recurring failures can be
+    found and prevented, worked around or compensated for. A filing is not
+    a bug report and not an escalation: a defect in a tool or system is
+    still filed as a Bug or Issue.
+
+    File when your behaviour departed from what you knew or should have
+    checked (guessing, forgetting, drifting, not verifying), at any
+    severity. Do not file expected outcomes: a failing test on work in
+    progress, ordinary exploration, an outage, a question the user
+    answered. File at the next pause, not mid-fix. File a repeated
+    identical slip once. Filing does not escalate: if a person should
+    know, escalate yourself, right after filing.
+
+    Severity (S1 is the most severe; a rough first rating, re-rated by the
+    root-cause analysis):
+        S1 Critical       customer or production impact, a significant
+                          security exposure, or permanent loss of data or
+                          work; no workaround
+        S2 High           serious damage to shared state or others' work (a
+                          bad graph write, a defect pushed to a shared
+                          branch) that needs a human to repair
+        S3 Medium         limited impact on others: another agent or a
+                          human redid work, or a short delay
+        S4 Low            only your own effort was wasted, and you fully
+                          reversed it
+        S5 Informational  no impact: a near miss caught before any effect
+
+    The filing is one graph write (memory:MeaCulpa, graph only). A
+    root-cause analysis task is then queued in /__MCA with Submit(); if
+    queueing fails the filing stays and rca_queued is false.
+
+    Args:
+        severity: S1 | S2 | S3 | S4 | S5 (required)
+        what_went_wrong: In your own words: what happened and what you
+            should have done (required). Secrets are redacted.
+        episodes: Earlier episodes the fault spans (optional), each
+            {"id": "E-xxxxxxxx", "summary": "..."}. The summary is required:
+            your own short account of that episode, redacted. A local
+            episode stays local: only its id and your summary are recorded.
+            With no graph-stored episode cited, the filing targets your
+            current Session (a filing about this turn cites none).
+        echo: If false, omit echo (graph operations) from response
+        validate: If false, skip vocabulary validation
+    """
+    # ── Validation: nothing is written on any failure here ────────────
+    sev = (severity or "").strip().upper()
+    m = _re.fullmatch(r"(S[1-5])(?:\s+([A-Z]+))?", sev)
+    if m and m.group(2):
+        full = next(l for l in MEACULPA_SCHEMES[FACET_MEACULPA_SEVERITY]
+                    if l.startswith(m.group(1)))
+        if full.upper() != f"{m.group(1)} {m.group(2)}":
+            m = None
+    if not m:
+        return json.dumps({"error": "invalid_severity",
+                           "message": "severity must be one of S1, S2, S3, S4, S5"})
+    sev = m.group(1)
+    if not what_went_wrong or not what_went_wrong.strip():
+        return json.dumps({"error": "empty_what_went_wrong",
+                           "message": "what_went_wrong is required"})
+    body, redact_warnings = _redact_secrets(what_went_wrong.strip())
+
+    sev_label = next(l for l in MEACULPA_SCHEMES[FACET_MEACULPA_SEVERITY]
+                     if l.startswith(sev))
+    sev_cid = meaculpa_concept_iri(FACET_MEACULPA_SEVERITY, sev_label)
+    if not _query_read(
+            f"MATCH (c:`{SKOS_CONCEPT}` {{id: $cid}})-[:`{SKOS_IN_SCHEME}`]->"
+            f"(s {{id: $sid}}) RETURN c.id AS id",
+            {"cid": sev_cid, "sid": FACET_MEACULPA_SEVERITY}):
+        return json.dumps({"error": "severity_concept_missing",
+                           "message": f"{sev_label} not found — run bootstrap"})
+
+    targets = []
+    cited = []
+    for e in episodes or []:
+        if not isinstance(e, dict) or not isinstance(e.get("id"), str):
+            return json.dumps({"error": "invalid_episode",
+                               "message": "each episode is {id, summary}"})
+        summ = e.get("summary")
+        if not isinstance(summ, str) or not summ.strip():
+            return json.dumps({"error": "episode_summary_required",
+                               "message": f"summary required for {e['id']}"})
+        from neptune_memory.episodes import episode_get, _episode_suffix
+        suffix = _episode_suffix(e["id"])
+        if suffix is None:
+            return json.dumps({"error": "invalid_episode", "message": f"bad id: {e['id']}"})
+        if any(c["id"] == f"episode/{suffix}" for c in cited):
+            continue
+        s_red, s_warn = _redact_secrets(summ.strip())
+        redact_warnings = list(redact_warnings or []) + list(s_warn or [])
+        # A graph-stored episode gets an oa:hasTarget edge. One stored only
+        # locally stays local: its id is a literal, never an
+        # edge or a node.
+        full = _resolve_id(f"episode/{suffix}")
+        if _query_read(
+                f"MATCH (e:`{MEMORY_EPISODE}` {{id: $id}}) RETURN e.id AS id",
+                {"id": full}):
+            stored = "graph"
+            targets.append(full)
+        elif episode_get(suffix) is not None:
+            stored = "local"
+        else:
+            return json.dumps({"error": "episode_not_found",
+                               "missing": [f"episode/{suffix}"]})
+        cited.append({"id": f"episode/{suffix}", "summary": s_red, "stored": stored})
+    session = None
+    if not targets:
+        session = _ensure_session_node()
+        if not session:
+            return json.dumps({"error": "no_target",
+                               "message": "no graph episode cited and no session"})
+        targets = [session]
+
+    # The caller session's latest local episode: the RCA's starting point
+    # for the current turn, which has no episode yet.
+    prior = None
+    try:
+        from neptune_memory.episodes import episode_search
+        sid = (session or _get_session_id() or "").rsplit("/", 1)[-1]
+        if sid:
+            hits, _ = episode_search(session=sid, limit=1)
+            if hits and hits[0].get("@id"):
+                prior = "episode/" + hits[0]["@id"].rsplit("/", 1)[-1]
+    except Exception:  # noqa: BLE001 — a starting point, not the filing's fate
+        prior = None
+    from neptune_memory.episodes import _HOST as filed_host
+
+    scope_iri = None
+    # Worker: NEPTUNE_MEMORY_SCOPE_ID; interactive agent: its run dir's
+    # neptune-memory-state/scope-id file (the hooks read the same pair).
+    from neptune_memory.run_scope import read_scope_id
+    scope_env = os.environ.get("NEPTUNE_MEMORY_SCOPE_ID") or read_scope_id(os.getcwd())
+    if scope_env:
+        try:
+            cand = _resolve_id(scope_env)
+            if _query_read(
+                    "MATCH (s {id: $s}) WHERE any(l IN labels(s) WHERE l IN $labels) "
+                    "RETURN s.id AS id",
+                    {"s": cand, "labels": list(SCOPE_KIND_LABELS.values())}):
+                scope_iri = cand
+        except Exception:  # noqa: BLE001 — a bad scope id is dropped, not fatal
+            scope_iri = None
+
+    # ── The filing: one atomic write ──────────────────────────────────
+    iid = _next_interaction("MeaCulpa")
+    fid = _iri("annotation", _id("AN-"))
+    from neptune_memory.graph import CypherBatch
+    batch = CypherBatch()
+    batch.add(
+        f"MATCH (c {{id: $cid}}) "
+        f"CREATE (a:`{MEMORY_MEACULPA}` {{id: $fid, `{OA_BODY_VALUE}`: $body, "
+        f"`{MEMORY_CITED_EPISODES}`: $cited, `{MEMORY_FILED_ON_HOST}`: $host, "
+        f"`{DCTERMS_CREATED}`: datetime($ts)}}) "
+        f"MERGE (a)-[:`{MEMORY_REPORTED_SEVERITY}`]->(c)",
+        {"cid": sev_cid, "fid": fid, "body": body, "ts": _now(),
+         "cited": json.dumps(cited), "host": filed_host})
+    if prior:
+        batch.add(f"MATCH (a {{id: $fid}}) SET a.`{MEMORY_PRIOR_EPISODE}` = $prior",
+                  {"fid": fid, "prior": prior})
+    batch.add(
+        f"MATCH (a {{id: $fid}}) UNWIND $tids AS tid MATCH (t {{id: tid}}) "
+        f"MERGE (a)-[:`{OA_HAS_TARGET}`]->(t)",
+        {"fid": fid, "tids": targets})
+    if scope_iri:
+        batch.add(
+            f"MATCH (a {{id: $fid}}), (s {{id: $sid}}) "
+            f"MERGE (a)-[:`{DCTERMS_IS_PART_OF}`]->(s)",
+            {"fid": fid, "sid": scope_iri})
+    if iid:
+        batch.add(
+            f"MATCH (a {{id: $fid}}), (i {{id: $iid}}) "
+            f"MERGE (a)-[:`{PROV_GENERATED_BY}`]->(i)",
+            {"fid": fid, "iid": iid})
+    batch.execute(retry_on_conflict=False)
+    if not _query_read("MATCH (a {id: $fid}) RETURN a.id AS id", {"fid": fid}):
+        return json.dumps({"error": "create_failed"})
+    # A later batch phase that matches nothing skips the phases after it
+    # while the node commits: read every edge back and report a gap.
+    got = _query_read(
+        f"MATCH (a {{id: $fid}}) "
+        f"OPTIONAL MATCH (a)-[:`{OA_HAS_TARGET}`]->(t) "
+        f"WITH a, count(DISTINCT t) AS nt "
+        f"OPTIONAL MATCH (a)-[:`{DCTERMS_IS_PART_OF}`]->(s) "
+        f"WITH a, nt, count(DISTINCT s) AS ns "
+        f"OPTIONAL MATCH (a)-[:`{PROV_GENERATED_BY}`]->(i) "
+        f"RETURN nt, ns, count(DISTINCT i) AS ni", {"fid": fid})[0]
+    gaps = [k for k, ok in (("targets", got["nt"] == len(targets)),
+                            ("scope", got["ns"] == (1 if scope_iri else 0)),
+                            ("provenance", got["ni"] == (1 if iid else 0))) if not ok]
+    if gaps:
+        return json.dumps({"error": "partial_write", "id": fid, "missing": gaps,
+                           "message": "the filing exists; do not file it again"})
+
+    # ── RCA: queued after, never the filing's fate ────────────────────
+    rca_queued, rca_task = False, None
+    try:
+        mca = _ensure_mca_scope()
+        if mca:
+            from neptune_memory.global_procedures import procedure_path, MCA_GROUP
+            proc = procedure_path(MCA_GROUP, _MEACULPA_RCA_PROC)
+            t = json.loads(TaskCreate(
+                title=f"MeaCulpa RCA: {fid.rsplit('/', 1)[-1]}",
+                description=(
+                    f"Run the root-cause analysis in {proc} for the MeaCulpa "
+                    f"filing {fid}. Write only in /__MCA ({mca}). Never edit "
+                    f"the filing."),
+                priority="medium", scope_id=mca))
+            rca_task = t.get("id")
+            if rca_task:
+                s = json.loads(Submit(task_id=rca_task))
+                rca_queued = isinstance(s, dict) and "error" not in s
+    except Exception:  # noqa: BLE001 — the filing stays; report not queued
+        rca_queued = False
+
+    r = {"id": fid, "severity": sev, "rca_queued": rca_queued}
+    if redact_warnings:
+        r["redacted"] = redact_warnings
+    return _jsonld(r, echo=echo, extra_context={"severity": MEMORY_REPORTED_SEVERITY})
 
 
 @mcp.tool()
