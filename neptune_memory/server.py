@@ -7847,6 +7847,26 @@ def SteeringFeedback(
     })
 
 
+def _caller_scope_iri() -> Optional[str]:
+    """The caller's scope IRI, or None. Worker: NEPTUNE_MEMORY_SCOPE_ID;
+    interactive agent: its run dir's neptune-memory-state/scope-id file (the
+    hooks read the same pair). An id that is not a scope node is dropped."""
+    from neptune_memory.run_scope import read_scope_id
+    scope_env = os.environ.get("NEPTUNE_MEMORY_SCOPE_ID") or read_scope_id(os.getcwd())
+    if not scope_env:
+        return None
+    try:
+        cand = _resolve_id(scope_env)
+        if _query_read(
+                "MATCH (s {id: $s}) WHERE any(l IN labels(s) WHERE l IN $labels) "
+                "RETURN s.id AS id",
+                {"s": cand, "labels": list(SCOPE_KIND_LABELS.values())}):
+            return cand
+    except Exception:  # noqa: BLE001 — a bad scope id is dropped, not fatal
+        pass
+    return None
+
+
 _MEACULPA_RCA_PROC = "MeaCulpaRCAProc.md"
 
 
@@ -8001,21 +8021,7 @@ def MeaCulpa(
         prior = None
     from neptune_memory.episodes import _HOST as filed_host
 
-    scope_iri = None
-    # Worker: NEPTUNE_MEMORY_SCOPE_ID; interactive agent: its run dir's
-    # neptune-memory-state/scope-id file (the hooks read the same pair).
-    from neptune_memory.run_scope import read_scope_id
-    scope_env = os.environ.get("NEPTUNE_MEMORY_SCOPE_ID") or read_scope_id(os.getcwd())
-    if scope_env:
-        try:
-            cand = _resolve_id(scope_env)
-            if _query_read(
-                    "MATCH (s {id: $s}) WHERE any(l IN labels(s) WHERE l IN $labels) "
-                    "RETURN s.id AS id",
-                    {"s": cand, "labels": list(SCOPE_KIND_LABELS.values())}):
-                scope_iri = cand
-        except Exception:  # noqa: BLE001 — a bad scope id is dropped, not fatal
-            scope_iri = None
+    scope_iri = _caller_scope_iri()
 
     # ── The filing: one atomic write ──────────────────────────────────
     iid = _next_interaction("MeaCulpa")
@@ -8320,38 +8326,148 @@ def _resolve_tags(tag_labels: list[str], entity_id: str, replace: bool = False) 
     return resolved
 
 
+CONSULT_TITLE_PREFIX = "Expert consult"
+_CONSULT_MAX_ARTIFACTS = 5
+_CONSULT_MAX_CHARS = 8000
+_CONSULT_MAX_OPTIONS = 8
+_CONSULT_MAX_ITEM_CHARS = 500
+
+
+def _consult_description(problem, expertise, options, artifacts):
+    opts = "\n".join(f"  - {o}" for o in options) or "  (none given)"
+    arts = "\n".join(f"  - {a}" for a in artifacts) or "  (none)"
+    return (
+        f"You are an independent expert in {expertise}. This is an EXPERT "
+        f"CONSULT: answer from your own knowledge (principles, precedent, "
+        f"standard practice). Do NOT gather evidence: no code or repo reading, "
+        f"no GraphSearch, no web, no research. You may read only the "
+        f"artifacts listed below, and only if the question is about them. Do "
+        f"not call ConsultExpert. If the problem is framed toward one option, "
+        f"say so.\n\n"
+        f"Problem:\n{problem}\n\nOptions (no order of preference):\n{opts}\n\n"
+        f"Artifacts:\n{arts}\n\n"
+        f"Answer in at most about 600 words: your recommendation, the reasons "
+        f"for and against each option, the main risks, and what would change "
+        f"your mind. Write nothing to the graph. Finish with TaskUpdate("
+        f"status=\"done\", outcome=<your full answer>).")
+
+
 @mcp.tool()
 @_telemetry
 @_handle_graph_errors
 def ConsultExpert(problem: str,
-                    echo: bool = False, validate: bool = True) -> str:
-    """Step back from implementation and think about the problem from expert perspectives.
+                  expertise: Optional[str] = None,
+                  options: Optional[list[str]] = None,
+                  artifacts: Optional[list[str]] = None,
+                  echo: bool = False, validate: bool = True) -> str:
+    """Ask an independent domain expert, run as its own task via Submit().
 
-    Returns a structured prompt that guides deeper analysis: literature review,
-    design patterns, failure modes, and critical review. No graph interaction —
-    this is a metacognitive tool that improves reasoning quality.
+    An expert consult draws on parametric knowledge: what a practitioner in
+    the field knows (principles, precedent, standard practice). The expert
+    runs as a separate anonymous worker, decoupled from you, and gathers no
+    evidence. Research (reading code, docs, history, logs) is a different
+    task: create it with TaskCreate + Submit and do not call it a consult.
 
-    Use at design decision points when stakes are high and uncertainty is
-    present. Not for routine implementation — only when the approach matters.
+    Frame the problem honestly and neutrally: state the problem, the
+    constraints and the options without your preferred answer. You may
+    list artifacts (designs, formal models) when the question is about
+    them; the expert reads only those. For a panel, call once per expert
+    with the same problem and options.
+
+    Returns at once with the task id. Wait with TaskAwait(task_id); the
+    expert's answer is the task outcome. Use at design decisions where the
+    approach matters, not for routine work. A consult cannot start another.
 
     Args:
-        problem: Brief description of the design problem or decision you're facing.
+        problem: The problem, constraints and question, stated neutrally.
+        expertise: The expert's domain (e.g. "formal methods"). Default: a
+            senior practitioner in the problem's domain.
+        options: Candidate answers, in no order of preference (at most 8,
+            500 chars each).
+        artifacts: At most 5 graph ids or file paths on this host the
+            expert may read (500 chars each).
         echo: If false, omit echo (graph operations) from response
         validate: If false, skip vocabulary validation
+    Returns:
+        {task_id, status: "submitted"[, redacted]}. Refusals, with nothing
+        created: empty_problem, too_many_artifacts, too_many_options,
+        item_too_long (an option or artifact over 500 chars),
+        problem_too_long, no_scope, consult_depth. task_create_failed: the
+        task could not be created. submit_failed: the task exists but was not
+        queued; "superseded" says whether it was closed (if false it may
+        still run).
     """
-    return f"""Step back and consider this problem before continuing:
+    if os.environ.get("NEPTUNE_TASK_TITLE", "").startswith(CONSULT_TITLE_PREFIX):
+        return json.dumps({"error": "consult_depth",
+                           "message": "an expert consult cannot start another"})
+    if not problem or not problem.strip():
+        return json.dumps({"error": "empty_problem", "message": "problem is required"})
+    options = [o for o in (options or []) if isinstance(o, str) and o.strip()]
+    artifacts = [a for a in (artifacts or []) if isinstance(a, str) and a.strip()]
+    if len(artifacts) > _CONSULT_MAX_ARTIFACTS:
+        return json.dumps({"error": "too_many_artifacts",
+                           "message": f"at most {_CONSULT_MAX_ARTIFACTS} artifacts"})
+    if len(problem) > _CONSULT_MAX_CHARS:
+        return json.dumps({"error": "problem_too_long",
+                           "message": f"at most {_CONSULT_MAX_CHARS} characters"})
+    if len(options) > _CONSULT_MAX_OPTIONS:
+        return json.dumps({"error": "too_many_options",
+                           "message": f"at most {_CONSULT_MAX_OPTIONS} options"})
+    if any(len(x) > _CONSULT_MAX_ITEM_CHARS for x in options + artifacts):
+        return json.dumps({"error": "item_too_long",
+                           "message": f"each option and artifact: at most "
+                                      f"{_CONSULT_MAX_ITEM_CHARS} characters"})
+    scope = _caller_scope_iri()
+    if not scope:
+        return json.dumps({"error": "no_scope",
+                           "message": "the consult task needs your scope (scope-id)"})
+    expertise = (expertise or "").strip() or "the problem's domain (a senior practitioner)"
+    warns = []
 
-Problem: {problem}
-
-1. What does the academic literature say about this class of problem?
-2. What are the well-known design patterns or algorithms that apply?
-3. What are the failure modes a systems researcher would identify?
-4. What would a reviewer ask if this were submitted as a paper?
-
-Think about what knowledge you can bring to bear that will have the most
-beneficial impact on the project. Then decide whether your current approach
-is the right one or whether a better path exists."""
-
+    def _red(x):
+        out, w = _redact_secrets(x.strip())
+        warns.extend(w or [])
+        return out
+    text = _red(problem)
+    expertise = _red(expertise)
+    options = [_red(o) for o in options]
+    artifacts = [_red(a) for a in artifacts]
+    first = " ".join(text.split())[:80]
+    t = json.loads(TaskCreate(
+        title=f"{CONSULT_TITLE_PREFIX} ({' '.join(expertise.split())[:40]}): {first}",
+        description=_consult_description(text, expertise, options, artifacts),
+        priority="medium", scope_id=scope))
+    tid = t.get("id")
+    if not tid:
+        return json.dumps({"error": "task_create_failed", "detail": t})
+    try:
+        sub = json.loads(Submit(task_id=tid))
+        ok = isinstance(sub, dict) and "error" not in sub
+    except Exception as exc:  # noqa: BLE001
+        ok, sub = False, {"error": type(exc).__name__}
+    if not ok:
+        # Close the task so it cannot run later. If the close is refused (a
+        # Submit that bumped the generation before failing leaves the task
+        # asked), say so: the task may still run.
+        superseded, why = False, None
+        try:
+            u = json.loads(TaskUpdate(task_id=tid, status="superseded",
+                                      outcome="consult not queued: Submit failed"))
+            superseded = isinstance(u, dict) and "error" not in u
+            why = None if superseded else u
+        except Exception as exc:  # noqa: BLE001
+            why = {"error": type(exc).__name__}
+        r = {"error": "submit_failed", "task_id": tid, "detail": sub,
+             "superseded": superseded}
+        if not superseded:
+            r["message"] = ("the consult task could not be closed and may still "
+                            "run; check it with TaskGet or close it with TaskCancel")
+            r["supersede_error"] = why
+        return json.dumps(r)
+    r = {"task_id": tid, "status": "submitted"}
+    if warns:
+        r["redacted"] = warns
+    return _jsonld(r, echo=echo)
 
 
 # ---------------------------------------------------------------------------

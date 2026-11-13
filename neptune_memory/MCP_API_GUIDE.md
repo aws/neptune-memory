@@ -69,7 +69,7 @@ A context graph memory system for AI agents supporting:
     Await task completion            TaskAwait                         Polls until done/failed/blocked/superseded
     Cancel task (+ cascade)          TaskCancel                        Marks failed, optionally cascades to dependents
     Check deliberation health        MCACritique                       Flags gaps in reasoning
-    Step back and think              ConsultExpert                     Expert-perspective analysis
+    Ask an independent expert        ConsultExpert                     Submits a consult task; TaskAwait for the answer
     Execute a procedure as DAG       ProcedureRun                      Decomposes, submits all tasks, returns roots
     Read one episode, full text      EpisodeGet                        episode_id; local (any cwd, this host) then graph+S3
     Post to a room                   RoomPost                          room + text; audience = room, author = agent
