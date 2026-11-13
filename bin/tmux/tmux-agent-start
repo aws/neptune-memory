@@ -5,7 +5,8 @@
 # tmux-agent-start: Launch agent in existing tmux window using stored resume-id.
 #
 # Reads resume-id and directory from workspace.json, builds the kiro command
-# from the .commands.kiro template, and pastes it into the pane.
+# from the entry's launch template (.commands[<entry .command>], default
+# .commands.kiro), and pastes it into the pane.
 #
 # Usage:
 #   tmux-agent-start LABEL [--timeout SECS]
@@ -78,13 +79,25 @@ fi
 exec 9>"$LOCKFILE"
 flock -s 9
 
-ENTRY=$(jq -r --arg l "$LABEL" '.windows[] | select(.label == $l)' "$WORKSPACE" 2>/dev/null)
-CMD_TEMPLATE=$(jq -r '.commands.kiro // empty' "$WORKSPACE" 2>/dev/null)
+source "$(dirname "${BASH_SOURCE[0]}")/lib-launch-command.sh"
+# One checked read: the entry's fields and its
+# launch command (.commands[<entry .command>], default kiro) both come from it.
+_TMPL_RC=0 ENTRY="" CMD_TEMPLATE=""
+if WS_CONTENT=$(read_trusted_workspace "$WORKSPACE"); then
+  ENTRY=$(jq -r --arg l "$LABEL" '.windows[] | select(.label == $l)' <<<"$WS_CONTENT" 2>/dev/null)
+  CMD_TEMPLATE=$(entry_launch_template_from "$WS_CONTENT" "$LABEL" "$WORKSPACE") || _TMPL_RC=$?
+else
+  _TMPL_RC=1
+fi
 
 flock -u 9
 
+# A refusal (invalid .command, non-agent template, untrusted workspace.json)
+# was already explained by entry_launch_template; stop without a second message.
+[ "$_TMPL_RC" = "0" ] || exit 1
+
 [ -z "$ENTRY" ] && { echo "Error: no workspace.json entry for '$LABEL'" >&2; exit 1; }
-[ -z "$CMD_TEMPLATE" ] && { echo "Error: no .commands.kiro template in workspace.json" >&2; exit 1; }
+[ -z "$CMD_TEMPLATE" ] && { echo "Error: no launch template for '$LABEL' in workspace.json .commands" >&2; exit 1; }
 
 RESUME_ID=$(echo "$ENTRY" | jq -r '.resume_id // empty')
 DIR=$(echo "$ENTRY" | jq -r '.directory // .dir // empty')

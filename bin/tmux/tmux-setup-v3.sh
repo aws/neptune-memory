@@ -60,34 +60,6 @@ if ! command -v jq &>/dev/null; then
   exit 1
 fi
 
-_schema=$(jq -r '.["$schema"] // empty' "$WORKSPACE_JSON")
-if [ "$_schema" != "neptune-memory-workspace-v2" ]; then
-  echo "ERROR: workspace.json: \$schema must be 'neptune-memory-workspace-v2', got '$_schema'" >&2
-  exit 1
-fi
-
-SESSION=$(jq -r '.session' "$WORKSPACE_JSON")
-DELAY="${KIRO_DELAY:-5}"
-BELL_ENABLED=$(jq -r '.bell.enabled // true' "$WORKSPACE_JSON")
-BELL_INTERVAL=$(jq -r '.bell.age_interval_minutes // 15' "$WORKSPACE_JSON")
-[[ "$BELL_INTERVAL" =~ ^[1-9][0-9]*$ ]] || BELL_INTERVAL=15
-DRY_RUN=0
-
-# Commands object: named command templates
-declare -A COMMANDS
-while IFS=$'\t' read -r key val; do
-  COMMANDS["$key"]="$val"
-done < <(jq -r '.commands | to_entries[] | "\(.key)\t\(.value)"' "$WORKSPACE_JSON")
-
-# Windows array: full JSON per window
-WINDOW_COUNT=$(jq '.windows | length' "$WORKSPACE_JSON")
-
-# Dashboard config
-DASHBOARD_WINDOW=$(jq -r '(.windows[] | select(.splits) | .label) // empty' "$WORKSPACE_JSON")
-CONDUCTOR_LINES=$(jq -r '(.windows[] | select(.splits) | .splits[0] | capture("-l (?<n>[0-9]+)") | .n) // "36"' "$WORKSPACE_JSON")
-
-echo "Using workspace config: $WORKSPACE_JSON ($WINDOW_COUNT windows)"
-
 # --- Source shared launch-command builder (USI Layer 2a) ---
 # Beside the resolved script (a ~/.tmux-setup.sh symlink resolves into the
 # install), else the installed copy (a regular-file ~/.tmux-setup.sh).
@@ -98,6 +70,42 @@ if [ ! -f "$_NM_LAUNCH_LIB" ]; then
   exit 1
 fi
 source "$_NM_LAUNCH_LIB"
+# Its .commands are pasted into panes: read workspace.json ONCE, from the
+# descriptor that passed the owner/mode check;
+# every value below comes from this content, never from a second open.
+WS_CONTENT=$(read_trusted_workspace "$WORKSPACE_JSON") || {
+  echo "ERROR: no windows launched; fix the ownership or mode above" >&2
+  exit 1
+}
+
+_schema=$(jq -r '.["$schema"] // empty' <<<"$WS_CONTENT")
+if [ "$_schema" != "neptune-memory-workspace-v2" ]; then
+  echo "ERROR: workspace.json: \$schema must be 'neptune-memory-workspace-v2', got '$_schema'" >&2
+  exit 1
+fi
+
+SESSION=$(jq -r '.session' <<<"$WS_CONTENT")
+DELAY="${KIRO_DELAY:-5}"
+BELL_ENABLED=$(jq -r '.bell.enabled // true' <<<"$WS_CONTENT")
+BELL_INTERVAL=$(jq -r '.bell.age_interval_minutes // 15' <<<"$WS_CONTENT")
+[[ "$BELL_INTERVAL" =~ ^[1-9][0-9]*$ ]] || BELL_INTERVAL=15
+DRY_RUN=0
+
+# Commands object: named command templates
+declare -A COMMANDS
+while IFS=$'\t' read -r key val; do
+  COMMANDS["$key"]="$val"
+done < <(jq -r '.commands | to_entries[] | "\(.key)\t\(.value)"' <<<"$WS_CONTENT")
+
+# Windows array: full JSON per window
+WINDOW_COUNT=$(jq '.windows | length' <<<"$WS_CONTENT")
+
+# Dashboard config
+DASHBOARD_WINDOW=$(jq -r '(.windows[] | select(.splits) | .label) // empty' <<<"$WS_CONTENT")
+CONDUCTOR_LINES=$(jq -r '(.windows[] | select(.splits) | .splits[0] | capture("-l (?<n>[0-9]+)") | .n) // "36"' <<<"$WS_CONTENT")
+
+echo "Using workspace config: $WORKSPACE_JSON ($WINDOW_COUNT windows)"
+
 _SETUP_LOCKFILE="${WORKSPACE_JSON}.lock"
 
 # --- Resolve a command name to its shell string ---
@@ -169,14 +177,14 @@ create_session() {
 
   for idx in $(seq 0 $(( WINDOW_COUNT - 1 )) ); do
     local name dir cmd_key agent parked resume_id nm_id
-    name=$(jq -r ".windows[$idx].label" "$WORKSPACE_JSON")
-    dir=$(jq -r ".windows[$idx].directory // .windows[$idx].dir // \"$HOME\"" "$WORKSPACE_JSON")
+    name=$(jq -r ".windows[$idx].label" <<<"$WS_CONTENT")
+    dir=$(jq -r ".windows[$idx].directory // .windows[$idx].dir // \"$HOME\"" <<<"$WS_CONTENT")
     dir="${dir/#\~/$HOME}"
-    cmd_key=$(jq -r ".windows[$idx].command // (.windows[$idx].panes[0].command // \"shell\")" "$WORKSPACE_JSON")
-    agent=$(jq -r ".windows[$idx].agent // \"NeptuneMemory\"" "$WORKSPACE_JSON")
-    parked=$(jq -r ".windows[$idx].parked // false" "$WORKSPACE_JSON")
-    resume_id=$(jq -r ".windows[$idx].resume_id // empty" "$WORKSPACE_JSON")
-    nm_id=$(jq -r ".windows[$idx].id // empty" "$WORKSPACE_JSON")
+    cmd_key=$(jq -r ".windows[$idx].command // (.windows[$idx].panes[0].command // \"shell\")" <<<"$WS_CONTENT")
+    agent=$(jq -r ".windows[$idx].agent // \"NeptuneMemory\"" <<<"$WS_CONTENT")
+    parked=$(jq -r ".windows[$idx].parked // false" <<<"$WS_CONTENT")
+    resume_id=$(jq -r ".windows[$idx].resume_id // empty" <<<"$WS_CONTENT")
+    nm_id=$(jq -r ".windows[$idx].id // empty" <<<"$WS_CONTENT")
 
     # Skip parked agents — they have no tmux window
     if [ "$parked" = "true" ]; then
@@ -219,11 +227,17 @@ create_session() {
     # Resolve the launch command
     local resolved
     if resolved=$(_resolve_cmd "$cmd_key"); then
-      if [ "$cmd_key" = "kiro" ]; then
+      local launch_kind=other
+      # An agent launch: the default kiro template, or any template the
+      # entry names that runs kiro-cli chat (lib: is_agent_template).
+      if [ "$cmd_key" = "kiro" ] || is_agent_template "$resolved"; then
+        launch_kind=agent
+      fi
+      if [ "$launch_kind" = "agent" ]; then
         # USI Layer 2a: shared builder for kiro commands; the session file is
         # written just before the launch (write_launch_state below).
         local model
-        model=$(jq -r ".windows[$idx].model // empty" "$WORKSPACE_JSON")
+        model=$(jq -r ".windows[$idx].model // empty" <<<"$WS_CONTENT")
         ensure_entry_session_id "$WORKSPACE_JSON" "$_SETUP_LOCKFILE" "$name"
         if ! resolved=$(build_launch_command "$resolved" "$agent" "$resume_id" "$model"); then
           echo "  ✗ $name: invalid launch arguments; not launched" >&2
@@ -237,7 +251,7 @@ create_session() {
       deferred_names+=("$name")
       deferred_cmds+=("$resolved")
       deferred_dirs+=("$dir")
-      deferred_keys+=("$cmd_key")
+      deferred_keys+=("$launch_kind")
     fi
   done
 
@@ -254,19 +268,19 @@ create_session() {
     # USI Layer 1 + Rooms identity: kiro agents get their session-id
     # (required: no file, no launch) and agent-iri files. nm-run-state is
     # resolved beside the sourced lib, else the installed copy.
-    if [ "${deferred_keys[$i]}" = "kiro" ]; then
+    if [ "${deferred_keys[$i]}" = "agent" ]; then
       if ! write_launch_state "${deferred_dirs[$i]}" "$WORKSPACE_JSON" "$name"; then
         echo "warning: '$name' window created, kiro not started" >&2
         continue
       fi
     fi
     # Clear first so no stale frame matches a later check (design 6.4).
-    [ "${deferred_keys[$i]}" = "kiro" ] && clear_pane_for_launch "$SESSION:=$name"
+    [ "${deferred_keys[$i]}" = "agent" ] && clear_pane_for_launch "$SESSION:=$name"
     printf '%s' "$cmd" | tmux load-buffer -b "launch-$i" -
     tmux paste-buffer -b "launch-$i" -t "$SESSION:=$name"
     tmux delete-buffer -b "launch-$i"
     tmux send-keys -t "$SESSION:=$name" Enter
-    if [ "${deferred_keys[$i]}" = "kiro" ]; then
+    if [ "${deferred_keys[$i]}" = "agent" ]; then
       answer_home_trust_dialog "$SESSION:=$name" || \
         echo "warning: '$name' launched in \$HOME; its kiro-cli trust dialog was not answered" >&2
     fi

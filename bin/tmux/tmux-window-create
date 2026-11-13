@@ -343,9 +343,10 @@ fi
 # worker running in DIR (its neptune-memory/ must not be swapped under it).
 DEPLOY_CMD="" DEPLOYED=0
 if [ "$START" != "1" ]; then
-  _tmpl=$(jq -r '.commands.kiro // empty' "$WORKSPACE" 2>/dev/null || true)
+  _tmpl=$(entry_launch_template "$WORKSPACE" "$LABEL") \
+    || { echo "Error: '$LABEL' not created: its launch template cannot deploy the run dir" >&2; exit 1; }
   DEPLOY_CMD=$(deploy_command_from_template "$_tmpl") \
-    || { echo "Error: '$LABEL' not created: cannot deploy its run dir from commands.kiro" >&2; exit 1; }
+    || { echo "Error: '$LABEL' not created: cannot deploy its run dir from its launch template" >&2; exit 1; }
   if [ -n "$DEPLOY_CMD" ]; then
     DEPLOY_CMD=$(build_launch_command "$DEPLOY_CMD" "$AGENT" "" "") || exit 1
   fi
@@ -665,7 +666,7 @@ deploy_swap_note() {  # a deploy killed mid-swap can leave no neptune-memory/
 deploy_run_dir() {  # $1 = 1 when a window was created
   local win="${1:-0}" log mark rc=0 sid got
   if [ -z "$DEPLOY_CMD" ]; then
-    echo "  note: commands.kiro has no bin/setup step; run dir not deployed (a launch deploys nothing either)"
+    echo "  note: the launch template has no bin/setup step; run dir not deployed (a launch deploys nothing either)"
     return 0
   fi
   sid=$(printf '%s' "$WRITTEN_ENTRY" | jq -r '.session_id // empty' 2>/dev/null) || sid=""
@@ -724,7 +725,7 @@ sys.exit(128 - rc if rc < 0 else rc)
      && [ -n "$(find "$DIR/neptune-memory" -maxdepth 0 -newer "$mark" 2>/dev/null)" ]; then
     rm -f "$log" "$mark"
     DEPLOYED=1
-    echo "  deployed: $DIR/neptune-memory (commands.kiro setup step)"
+    echo "  deployed: $DIR/neptune-memory (launch template setup step)"
     return 0
   fi
   rm -f "$mark"
@@ -732,7 +733,7 @@ sys.exit(128 - rc if rc < 0 else rc)
     0)       echo "Error: deploy for '$LABEL' exited 0 but did not write $DIR/neptune-memory and its session file" >&2 ;;
     124) echo "Error: deploy for '$LABEL' timed out after NM_DEPLOY_TIMEOUT=${NM_DEPLOY_TIMEOUT:-300}s" >&2 ;;
     75)      echo "Error: deploy for '$LABEL' refused: a worker took $DIR/.worker-lock" >&2 ;;
-    *)       echo "Error: deploy (commands.kiro steps through bin/setup, incl. any credential step) for '$LABEL' failed (rc=$rc)" >&2 ;;
+    *)       echo "Error: deploy (launch template steps through bin/setup, incl. any credential step) for '$LABEL' failed (rc=$rc)" >&2 ;;
   esac
   # Only error lines; the full output stays in the 0600 log. Sign-in and
   # credential failures are matched by generic words, never a tool's name.
@@ -759,6 +760,19 @@ set_agent_scope() {
     exit 1
   fi
 }
+
+# The launch template is read under the flock, after the entry
+# is written and before any deploy or window: a start uses exactly this
+# string, and a deploy (parked or not) uses the pre-flight copy only if the
+# entry still names the same template. A mismatch rolls the create back
+#: no entry, window or run dir is left half made.
+_TMPL_RC=0 _LOCKED_TMPL=""
+_LOCKED_TMPL=$(entry_launch_template "$WORKSPACE" "$LABEL") || _TMPL_RC=$?
+if [ "$START" != "1" ] && { [ "$_TMPL_RC" != "0" ] || [ "$_LOCKED_TMPL" != "${_tmpl:-}" ]; }; then
+  echo "Error: '$LABEL': its launch template changed (or became unusable) during this create; nothing deployed" >&2
+  rollback_create 0
+  exit 1
+fi
 
 # --- If parked, skip tmux window creation entirely ---
 if [ "$PARKED" = "1" ]; then
@@ -828,12 +842,16 @@ set_agent_scope 1
 
 # --- Start kiro if requested (outside lock — long-running, no shared state) ---
 if [ "$START" = "1" ]; then
-  CMD_TEMPLATE=$(jq -r '.commands.kiro // empty' "$WORKSPACE" 2>/dev/null)
-  if [ -z "$CMD_TEMPLATE" ]; then
-    echo "Warning: no commands.kiro in workspace.json — cannot start" >&2
+  source "$SCRIPT_DIR/lib-launch-command.sh"
+  CMD_TEMPLATE="$_LOCKED_TMPL"   # read under the flock above
+  if [ "$_TMPL_RC" != "0" ]; then
+    # Invalid .command or a non-agent template (reason printed above): the
+    # requested start fails, as the parked-create deploy pre-flight does.
+    _LAUNCH_REFUSED=1
+  elif [ -z "$CMD_TEMPLATE" ]; then
+    echo "Warning: no launch template for '$LABEL' in workspace.json .commands — cannot start" >&2
   else
     # USI Layer 2a: ensure session_id exists for this entry (mint under flock if absent)
-    source "$SCRIPT_DIR/lib-launch-command.sh"
     ensure_entry_session_id "$WORKSPACE" "$LOCKFILE" "$LABEL"
 
     # Handle bare --resume (not --resume-id) — this adds the flag before the builder
