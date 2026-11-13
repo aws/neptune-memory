@@ -7,6 +7,10 @@
 No fakes: the graph is wiped (no harness bootstrap), then the real
 `bin/setup --bootstrap-only` runs as a subprocess against the shard's local
 Neptune container, with a temp HOME. The test then reads the graph.
+
+A pytest file: collecting it needs no graph. The case runs only against a
+local Neptune container; the module fixture fails it (never skips) when the
+endpoint or graph id is not a local test graph.
 """
 import json
 import os
@@ -17,35 +21,19 @@ import subprocess
 import sys
 import tempfile
 
-# ── Local-endpoint guard ───────────────────
-_EP = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
-if not _EP or not any(h in _EP for h in ("://localhost", "://127.0.0.1", "://[::1]")):
-    print(f"FATAL: test_meaculpa_setup_integ.py requires a local endpoint; got {_EP!r}")
-    sys.exit(1)
-if not os.environ.get("NEPTUNE_GRAPH_ID") or os.environ["NEPTUNE_GRAPH_ID"].startswith("g-"):
-    print("FATAL: NEPTUNE_GRAPH_ID must name a local test graph")
-    sys.exit(1)
+import pytest
 
-PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_REAL_HOME = os.path.expanduser("~")
-for _k, _f in (("AWS_SHARED_CREDENTIALS_FILE", "credentials"), ("AWS_CONFIG_FILE", "config")):
-    _p = os.path.join(_REAL_HOME, ".aws", _f)
-    if _k not in os.environ and os.path.isfile(_p):
-        os.environ[_k] = _p
-TMP_HOME = tempfile.mkdtemp(prefix="meaculpa-setup-home-")
-os.environ["HOME"] = TMP_HOME
-for _k in ("NEPTUNE_MEMORY_SCOPE_ID", "NEPTUNE_MEMORY_SESSION_ID", "NEPTUNE_TASK_ID"):
-    os.environ.pop(_k, None)
-import atexit  # noqa: E402
-atexit.register(shutil.rmtree, TMP_HOME, True)
+HERE = os.path.dirname(os.path.abspath(__file__))
+PROJECT_DIR = os.path.dirname(HERE)
+if PROJECT_DIR not in sys.path:
+    sys.path.insert(0, PROJECT_DIR)
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from harness import *  # noqa: E402,F401,F403
-from harness import _clear  # noqa: E402
-import neptune_memory.bootstrap as bs  # noqa: E402
-import neptune_memory.graph as G  # noqa: E402
-import neptune_memory.server as S  # noqa: E402
+from neptune_memory.vocab import (  # noqa: E402 — constants only, no graph
+    MEMORY, OA_ANNOTATION, RDFS_LABEL, RDFS_SUB_CLASS_OF, SKOS_CONCEPT,
+    SKOS_CONCEPT_SCHEME, SKOS_IN_SCHEME,
+)
 
+_LOCAL_HOSTS = ("://localhost", "://127.0.0.1", "://[::1]")
 MEACULPA = f"{MEMORY}MeaCulpa"
 MCA_NAME = "__MCA"
 _HEX12 = re.compile(r"/scope/S-[0-9a-f]{12}$")
@@ -55,6 +43,53 @@ SCHEMES = {
     f"{MEMORY}facet-meaculpa-conditions": 6,
     f"{MEMORY}facet-meaculpa-outcome": 5,
 }
+
+# Bound by graph_env: the temp HOME, the harness and neptune_memory modules.
+TMP_HOME = None
+H = G = S = bs = None
+
+
+def _require_local_graph():
+    ep = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
+    if not ep or not any(h in ep for h in _LOCAL_HOSTS):
+        pytest.fail(f"test_meaculpa_setup_integ.py requires a local endpoint; got {ep!r}",
+                    pytrace=False)
+    gid = os.environ.get("NEPTUNE_GRAPH_ID", "")
+    if not gid or gid.startswith("g-"):
+        pytest.fail("NEPTUNE_GRAPH_ID must name a local test graph", pytrace=False)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def graph_env():
+    """Check the target, point HOME at a temp dir, import the harness.
+
+    The environment is restored and the temp HOME removed afterwards:
+    another file may share the pytest process.
+    """
+    global TMP_HOME, H, G, S, bs
+    _require_local_graph()
+    saved = os.environ.copy()
+    real_home = os.path.expanduser("~")
+    for k, f in (("AWS_SHARED_CREDENTIALS_FILE", "credentials"), ("AWS_CONFIG_FILE", "config")):
+        p = os.path.join(real_home, ".aws", f)
+        if k not in os.environ and os.path.isfile(p):
+            os.environ[k] = p
+    TMP_HOME = tempfile.mkdtemp(prefix="meaculpa-setup-home-")
+    os.environ["HOME"] = TMP_HOME
+    for k in ("NEPTUNE_MEMORY_SCOPE_ID", "NEPTUNE_MEMORY_SESSION_ID", "NEPTUNE_TASK_ID"):
+        os.environ.pop(k, None)
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import harness as H
+    import neptune_memory.bootstrap as bs
+    import neptune_memory.graph as G
+    import neptune_memory.server as S
+    try:
+        yield
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+        shutil.rmtree(TMP_HOME, ignore_errors=True)
 
 
 def q(cypher, params=None):
@@ -66,10 +101,9 @@ def _mca_ids():
     return sorted(r["id"] for r in rows)
 
 
-@test("MI-05: fresh graph + real bin/setup --bootstrap-only: four schemes, subclass edge, "
-      "/__MCA with the id the tool ensures", preamble=False)
-def _():
-    _clear()                                   # fresh graph: nothing bootstrapped
+def test_mi05_real_setup_bootstraps_a_fresh_graph():
+    """MI-05: fresh graph + real bin/setup --bootstrap-only: four schemes, subclass edge, /__MCA with the id the tool ensures."""
+    H._clear()                                 # fresh graph: nothing bootstrapped
     G._session_id_cached = G._SESSION_UNRESOLVED
     G.pin_session_id(None)
     G._agent_node_id_cached = None
@@ -104,3 +138,7 @@ def _():
     resp = json.loads(S.MeaCulpa(severity="S5", what_went_wrong="MI-05 ensure after setup"))
     assert "error" not in resp, resp
     assert _mca_ids() == ids, f"the tool ensured a different /__MCA: {_mca_ids()} vs {ids}"
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__]))

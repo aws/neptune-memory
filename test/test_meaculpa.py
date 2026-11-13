@@ -2,14 +2,16 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""MeaCulpa tool tests: MC-01..MC-16 (MC-11/12 replaced by MI-01/02).
+"""MeaCulpa tool tests: MC-01..MC-19 (MC-11/12 replaced by MI-01/02).
 
 Written from the spec and design only. On a tree
 without the tool every test fails with "MeaCulpa tool missing".
 
-Harness: a temp HOME (local episode storage, dispatch queue, telemetry) set
-before neptune_memory is imported; the graph is the shard's local container,
-cleared by the harness preamble per test.
+A pytest file: collecting it needs no graph. The module fixture fails the
+cases (never skips) when the endpoint or graph id is not a local test graph,
+then gives them a temp HOME (local episode storage, dispatch queue,
+telemetry) and restores the environment afterwards. The graph is the shard's
+local container, cleared by the harness preamble per test.
 """
 import glob
 import inspect
@@ -23,40 +25,20 @@ import sys
 import tempfile
 import time
 
-# ── Local-endpoint guard ───────────────────
-_EP = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
-if not _EP or not any(h in _EP for h in ("://localhost", "://127.0.0.1", "://[::1]")):
-    print(f"FATAL: test_meaculpa.py requires a local endpoint; got {_EP!r}")
-    sys.exit(1)
-if not os.environ.get("NEPTUNE_GRAPH_ID") or os.environ["NEPTUNE_GRAPH_ID"].startswith("g-"):
-    print("FATAL: NEPTUNE_GRAPH_ID must name a local test graph")
-    sys.exit(1)
+import pytest
 
-# ── Temp HOME before neptune_memory is imported ───────────────────────
-_REAL_HOME = os.path.expanduser("~")
-for _k, _f in (("AWS_SHARED_CREDENTIALS_FILE", "credentials"), ("AWS_CONFIG_FILE", "config")):
-    _p = os.path.join(_REAL_HOME, ".aws", _f)
-    if _k not in os.environ and os.path.isfile(_p):
-        os.environ[_k] = _p
-TMP_HOME = tempfile.mkdtemp(prefix="meaculpa-home-")
-os.environ["HOME"] = TMP_HOME
-os.environ.pop("NEPTUNE_MEMORY_EPISODE_DIR", None)
-for _k in ("NEPTUNE_MEMORY_SCOPE_ID", "NEPTUNE_MEMORY_SESSION_ID", "NEPTUNE_TASK_ID",
-           "NEPTUNE_MEMORY_TASK_ID", "NEPTUNE_TASK_TITLE", "NEPTUNE_WORKER_MODE"):
-    os.environ.pop(_k, None)
-os.environ["NEPTUNE_MEMORY_EPISODE_STORAGE"] = "both"
-os.environ.setdefault("NEPTUNE_MEMORY_USER_LOGIN", os.environ.get("USER") or "testuser")
-EPISODE_BASE = os.path.join(TMP_HOME, ".local", "share", "neptune-memory", "episodes")
-os.environ["NEPTUNE_MEMORY_TELEMETRY_DIR"] = os.path.join(
-    TMP_HOME, ".local", "share", "neptune-memory", "telemetry")
-import atexit  # noqa: E402
-atexit.register(shutil.rmtree, TMP_HOME, True)
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from harness import *  # noqa: E402,F401,F403 — harness re-guards the endpoint
-import neptune_memory.graph as G  # noqa: E402
-import neptune_memory.server as S  # noqa: E402
+from neptune_memory.vocab import (  # noqa: E402 — constants only, no graph
+    DCTERMS_CREATED, DCTERMS_IS_PART_OF, MEMORY, MEMORY_CONTEXT_SCOPE, OA_BODY_VALUE,
+    OA_HAS_TARGET, PROV_GENERATED_BY, RDFS_LABEL, SKOS_CONCEPT, SKOS_IN_SCHEME,
+    SKOS_PREF_LABEL,
+)
 
+_LOCAL_HOSTS = ("://localhost", "://127.0.0.1", "://[::1]")
 MEACULPA = f"{MEMORY}MeaCulpa"
 REPORTED_SEVERITY = f"{MEMORY}reportedSeverity"
 ASSESSED_SEVERITY = f"{MEMORY}assessedSeverity"
@@ -70,6 +52,65 @@ _HEX12 = re.compile(r"/scope/S-[0-9a-f]{12}$")
 # (same fixture as test_rooms_post_errors.py, the RoomPost redaction test).
 # Split into pieces so repository secret scanners (gitleaks) do not match it.
 RAW_SECRET = "Zq8vT1mN" + "4pR7sW2yB5cE" + "9hK3jL6oU0aXdFgHiJkL"
+
+# Bound by graph_env: the temp HOME, its local episode dir, the harness and
+# the neptune_memory modules.
+TMP_HOME = EPISODE_BASE = None
+H = G = S = None
+
+
+def _require_local_graph():
+    ep = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
+    if not ep or not any(h in ep for h in _LOCAL_HOSTS):
+        pytest.fail(f"test_meaculpa.py requires a local endpoint; got {ep!r}", pytrace=False)
+    gid = os.environ.get("NEPTUNE_GRAPH_ID", "")
+    if not gid or gid.startswith("g-"):
+        pytest.fail("NEPTUNE_GRAPH_ID must name a local test graph", pytrace=False)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def graph_env():
+    """Check the target, point HOME at a temp dir, import the harness.
+
+    The environment is restored and the temp HOME removed afterwards:
+    another file may share the pytest process.
+    """
+    global TMP_HOME, EPISODE_BASE, H, G, S
+    _require_local_graph()
+    saved = os.environ.copy()
+    real_home = os.path.expanduser("~")
+    for k, f in (("AWS_SHARED_CREDENTIALS_FILE", "credentials"), ("AWS_CONFIG_FILE", "config")):
+        p = os.path.join(real_home, ".aws", f)
+        if k not in os.environ and os.path.isfile(p):
+            os.environ[k] = p
+    TMP_HOME = tempfile.mkdtemp(prefix="meaculpa-home-")
+    os.environ["HOME"] = TMP_HOME
+    os.environ.pop("NEPTUNE_MEMORY_EPISODE_DIR", None)
+    for k in ("NEPTUNE_MEMORY_SCOPE_ID", "NEPTUNE_MEMORY_SESSION_ID", "NEPTUNE_TASK_ID",
+              "NEPTUNE_MEMORY_TASK_ID", "NEPTUNE_TASK_TITLE", "NEPTUNE_WORKER_MODE"):
+        os.environ.pop(k, None)
+    os.environ["NEPTUNE_MEMORY_EPISODE_STORAGE"] = "both"
+    os.environ.setdefault("NEPTUNE_MEMORY_USER_LOGIN", os.environ.get("USER") or "testuser")
+    EPISODE_BASE = os.path.join(TMP_HOME, ".local", "share", "neptune-memory", "episodes")
+    os.environ["NEPTUNE_MEMORY_TELEMETRY_DIR"] = os.path.join(
+        TMP_HOME, ".local", "share", "neptune-memory", "telemetry")
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import harness as H
+    import neptune_memory.graph as G
+    import neptune_memory.server as S
+    try:
+        yield
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+        shutil.rmtree(TMP_HOME, ignore_errors=True)
+
+
+@pytest.fixture
+def fresh_graph():
+    """The harness preamble: clear the graph and re-bootstrap."""
+    H._preamble()
 
 
 # ── Helpers ───────────────────────────────────────────────────────────
@@ -206,8 +247,8 @@ def _capture_emf(fn, **kw):
 
 # ── Tool call ─────────────────────────────────────────────────────────
 
-@test("MC-01: round trip — one memory:MeaCulpa node, bodyValue, created, wasGeneratedBy Interaction; id returned")
-def _():
+def test_mc01_round_trip(fresh_graph):
+    """MC-01: round trip — one memory:MeaCulpa node, bodyValue, created, wasGeneratedBy Interaction; id returned"""
     _setup()
     before = _meaculpa_ids()
     resp = call(severity="S4", what_went_wrong="MC-01 I guessed a path instead of checking it.")
@@ -223,8 +264,8 @@ def _():
     assert gen, "no prov:wasGeneratedBy -> memory:Interaction"
 
 
-@test("MC-02: severity required — missing or empty writes nothing, returns a validation error")
-def _():
+def test_mc02_severity_required(fresh_graph):
+    """MC-02: severity required — missing or empty writes nothing, returns a validation error"""
     _setup()
     before, tasks = _meaculpa_ids(), _task_ids()
     try:
@@ -237,8 +278,8 @@ def _():
     assert _meaculpa_ids() == before and _task_ids() == tasks
 
 
-@test("MC-03: S1..S5 accepted, stored as memory:reportedSeverity to its concept in facet-meaculpa-severity; unknown writes nothing")
-def _():
+def test_mc03_severity_levels(fresh_graph):
+    """MC-03: S1..S5 accepted, stored as memory:reportedSeverity to its concept in facet-meaculpa-severity; unknown writes nothing"""
     _setup()
     for sev in SEVERITIES:
         fid = _filing_id(call(severity=sev, what_went_wrong=f"MC-03 {sev}"))
@@ -253,8 +294,8 @@ def _():
     assert _meaculpa_ids() == before
 
 
-@test("MC-04: what_went_wrong required — missing or empty writes nothing")
-def _():
+def test_mc04_what_went_wrong_required(fresh_graph):
+    """MC-04: what_went_wrong required — missing or empty writes nothing"""
     _setup()
     before, tasks = _meaculpa_ids(), _task_ids()
     try:
@@ -268,8 +309,8 @@ def _():
     assert _meaculpa_ids() == before and _task_ids() == tasks
 
 
-@test("MC-05: a secret in what_went_wrong is redacted in the stored body, as RoomPost redacts")
-def _():
+def test_mc05_secret_redacted(fresh_graph):
+    """MC-05: a secret in what_went_wrong is redacted in the stored body, as RoomPost redacts"""
     _setup()
     text = f'MC-05 I pasted config aws_secret_access_key = "{RAW_SECRET}" into a log'
     fid = _filing_id(call(severity="S2", what_went_wrong=text))
@@ -279,8 +320,8 @@ def _():
     assert RAW_SECRET not in json.dumps(props), props
 
 
-@test("MC-06: each cited episode is an oa:hasTarget; with none, the single target is the caller's Session")
-def _():
+def test_mc06_cited_episodes_are_targets(fresh_graph):
+    """MC-06: each cited episode is an oa:hasTarget; with none, the single target is the caller's Session"""
     sess, _ = _setup()
     e1, e2 = _episode("mc06-a"), _episode("mc06-b")
     fid = _filing_id(call(severity="S3", what_went_wrong="MC-06 spans two turns",
@@ -294,16 +335,16 @@ def _():
     assert t2 == [sess], f"expected the caller's Session {sess}, got {t2}"
 
 
-@test("MC-07: the node has dcterms:isPartOf -> the caller's scope")
-def _():
+def test_mc07_part_of_caller_scope(fresh_graph):
+    """MC-07: the node has dcterms:isPartOf -> the caller's scope"""
     _, scope = _setup()
     fid = _filing_id(call(severity="S4", what_went_wrong="MC-07 scope"))
     rows = q(f"MATCH (n {{id: $id}})-[:`{DCTERMS_IS_PART_OF}`]->(s) RETURN s.id AS s", {"id": fid})
     assert [r["s"] for r in rows] == [G._resolve_id(scope)], rows
 
 
-@test("MC-07b: an interactive caller's scope comes from neptune-memory-state/scope-id")
-def _():
+def test_mc07b_scope_from_state_file(fresh_graph):
+    """MC-07b: an interactive caller's scope comes from neptune-memory-state/scope-id"""
     _, scope = _setup()
     os.environ.pop("NEPTUNE_MEMORY_SCOPE_ID", None)
     import tempfile
@@ -321,8 +362,8 @@ def _():
     assert [r["s"] for r in rows] == [G._resolve_id(scope)], rows
 
 
-@test("MC-03b: a severity name that does not match its number writes nothing")
-def _():
+def test_mc03b_mismatched_severity_name(fresh_graph):
+    """MC-03b: a severity name that does not match its number writes nothing"""
     _setup()
     before = _meaculpa_ids()
     for bad in ("S1 Low", "s3 whatever"):
@@ -332,8 +373,8 @@ def _():
     assert "error" not in call(severity="S2 High", what_went_wrong="MC-03b full label")
 
 
-@test("MC-08: graph only — the call writes nothing to local episode storage")
-def _():
+def test_mc08_no_local_episode_writes(fresh_graph):
+    """MC-08: graph only — the call writes nothing to local episode storage"""
     _setup()
     _episode("mc08-fixture")             # the local store exists and is in use
     before = _files(EPISODE_BASE)
@@ -341,8 +382,8 @@ def _():
     assert _files(EPISODE_BASE) == before, "MeaCulpa wrote to local episode storage"
 
 
-@test("MC-09: no extra parameters — signature is exactly (severity, what_went_wrong, episodes)", preamble=False)
-def _():
+def test_mc09_signature():
+    """MC-09: no extra parameters — signature is exactly (severity, what_went_wrong, episodes)"""
     params = list(inspect.signature(tool()).parameters)
     # echo / validate are the server-wide plumbing flags every tool carries,
     # not caller inputs; everything else must be exactly the design's three.
@@ -352,8 +393,8 @@ def _():
     assert ep.default in ([], None, ()), f"episodes must be optional, default {ep.default!r}"
 
 
-@test("MC-10: single writer — no property or edge is added to the filing after the call returns")
-def _():
+def test_mc10_single_writer(fresh_graph):
+    """MC-10: single writer — no property or edge is added to the filing after the call returns"""
     _setup()
     fid = _filing_id(call(severity="S3", what_went_wrong="MC-10 single writer"))
     p0, e0 = _props(fid)[0], _out_edges(fid)
@@ -372,8 +413,8 @@ def _new_rca_task(before):
     return new.pop()
 
 
-@test("MI-01: real Submit queues the RCA: pending file for its generation, dispatch_gen bumped, dispatchedBy edge")
-def _():
+def test_mi01_real_submit_queues_rca(fresh_graph):
+    """MI-01: real Submit queues the RCA: pending file for its generation, dispatch_gen bumped, dispatchedBy edge"""
     from neptune_memory.dispatch import _dispatch_root, entry_name, supervisor_reads_gen
     sess, _ = _setup()
     before = set(_task_ids())
@@ -394,8 +435,8 @@ def _():
     assert _rca_queued(resp) is True, f"response must say the RCA was queued: {resp}"
 
 
-@test("MI-02: real full queue — the filing is kept; the response says no RCA was queued")
-def _():
+def test_mi02_full_queue_keeps_filing(fresh_graph):
+    """MI-02: real full queue — the filing is kept; the response says no RCA was queued"""
     from neptune_memory.dispatch import _dispatch_root, pending_count
     _setup()
     old = os.environ.get("NEPTUNE_DISPATCH_MAX_PENDING")
@@ -420,22 +461,22 @@ def _():
 
 # ── /__MCA ────────────────────────────────────────────────────────────
 
-@test("MC-13: the tool ensures /__MCA — idempotent, one node after many calls, deterministic 12-hex id")
-def _():
+def test_mc13_ensures_mca_scope(fresh_graph):
+    """MC-13: the tool ensures /__MCA — idempotent, one node after many calls, deterministic 12-hex id"""
     _setup()
     for i in range(3):
         _filing_id(call(severity="S5", what_went_wrong=f"MC-13 call {i}"))
     first = _system_mca()
     assert len(_mca_scopes()) == 1, _mca_scopes()
     # Deterministic: a fresh graph derives the same id.
-    _preamble()
+    H._preamble()
     _setup()
     _filing_id(call(severity="S5", what_went_wrong="MC-13 after reset"))
     assert _system_mca() == first
 
 
-@test("MC-15: the RCA run's context scope is /__MCA, not the filer's scope")
-def _():
+def test_mc15_rca_context_scope(fresh_graph):
+    """MC-15: the RCA run's context scope is /__MCA, not the filer's scope"""
     _, scope = _setup()
     scope = G._resolve_id(scope)
     before = set(_task_ids())
@@ -452,8 +493,8 @@ def _():
 
 # ── Telemetry ─────────────────────────────────────────────────────────
 
-@test("MC-16: the tool-call record carries the severity term and no body text, episode ids or scope id")
-def _():
+def test_mc16_telemetry_record(fresh_graph):
+    """MC-16: the tool-call record carries the severity term and no body text, episode ids or scope id"""
     _, scope = _setup()
     ep = _episode("mc16")
     body = f"MC-16 body text {secrets.token_hex(6)}"
@@ -473,8 +514,8 @@ def _():
 
 # ── Local-only episodes ───────────────
 
-@test("MC-17: a cited local-only episode is an id literal plus the redacted summary; no edge, no node, no episode text in the graph")
-def _():
+def test_mc17_local_episode_cited_by_id(fresh_graph):
+    """MC-17: a cited local-only episode is an id literal plus the redacted summary; no edge, no node, no episode text in the graph"""
     sess, _ = _setup()
     marker = f"mc17-private-{secrets.token_hex(4)}"
     ep = _local_episode(marker)
@@ -496,8 +537,8 @@ def _():
     assert not leak, f"local episode text reached the graph: {leak}"
 
 
-@test("MC-18: a cited episode without a summary, or an unknown id, is refused and nothing is written")
-def _():
+def test_mc18_bad_citation_refused(fresh_graph):
+    """MC-18: a cited episode without a summary, or an unknown id, is refused and nothing is written"""
     _setup()
     ep = _local_episode("mc18")
     before, tasks = _meaculpa_ids(), _task_ids()
@@ -508,8 +549,8 @@ def _():
     assert _meaculpa_ids() == before and _task_ids() == tasks
 
 
-@test("MC-19: the filing records the session's latest local episode and the filing host")
-def _():
+def test_mc19_prior_episode_and_host(fresh_graph):
+    """MC-19: the filing records the session's latest local episode and the filing host"""
     _setup()
     _local_episode("mc19-older")
     time.sleep(0.01)
@@ -520,3 +561,6 @@ def _():
     import platform
     assert props.get(f"{MEMORY}filedOnHost") == platform.node().split(".")[0], props
 
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__]))
