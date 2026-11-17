@@ -82,6 +82,9 @@ def _require_kiro_cli():
     pytest.skip("kiro-cli not available")
 
 
+pytestmark = pytest.mark.usefixtures("pin_module_home")
+
+
 @pytest.fixture(scope="module", autouse=True)
 def graph_env():
     """Check the target and kiro-cli, point HOME at a temp dir, import the harness.

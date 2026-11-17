@@ -59,6 +59,9 @@ def _require_local_graph():
         pytest.fail("NEPTUNE_GRAPH_ID must name a local test graph", pytrace=False)
 
 
+pytestmark = pytest.mark.usefixtures("pin_module_home")
+
+
 @pytest.fixture(scope="module", autouse=True)
 def graph_env():
     """Check the target, point HOME at a temp dir, import the harness.

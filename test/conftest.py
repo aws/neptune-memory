@@ -220,6 +220,29 @@ def _isolated_home(tmp_path_factory, monkeypatch):
         monkeypatch.setattr(cfg, "CONFIG_PATH", home / ".neptune-memory" / "config.yaml")
 
 
+@_pytest.fixture
+def pin_module_home(request, _isolated_home, monkeypatch):
+    """Opt-in: put HOME back on the module's own TMP_HOME for this test.
+
+    _isolated_home gives every test a fresh HOME. A module whose graph_env
+    fixture set one HOME for the whole file (TMP_HOME) and passes it to
+    subprocesses or reads files under it needs that HOME back, or the tool
+    writes under one HOME while the test and its subprocesses look under
+    another (the supervisor then sees an empty dispatch queue). Use with
+    ``pytestmark = pytest.mark.usefixtures("pin_module_home")``.
+    """
+    import sys as _sys
+    from pathlib import Path
+    home = getattr(request.module, "TMP_HOME", None)
+    if not home:
+        raise RuntimeError(f"{request.module.__name__} uses pin_module_home but has no TMP_HOME")
+    monkeypatch.setenv("HOME", home)
+    cfg = _sys.modules.get("neptune_memory.config")
+    if cfg is not None:  # module-level paths were computed from another HOME
+        monkeypatch.setattr(cfg, "CONFIG_DIR", Path(home) / ".neptune-memory")
+        monkeypatch.setattr(cfg, "CONFIG_PATH", Path(home) / ".neptune-memory" / "config.yaml")
+
+
 @_pytest.fixture(autouse=True)
 def _no_host_keepalive_tools(tmp_path_factory, monkeypatch):
     fakebin = tmp_path_factory.mktemp("host-guard-bin")
