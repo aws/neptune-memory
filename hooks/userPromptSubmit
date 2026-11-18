@@ -614,7 +614,11 @@ def main():
     saved_record = None  # the record saved here, for _save_prompt below
     if prompt and not notice:
         os.makedirs(prompt_dir, mode=0o700, exist_ok=True)
-        record = {"prompt": prompt, "scope_id": scope_id}
+        # started_at (epoch ms): when this turn began, for the turn's duration
+        # and the Claude Code token window in the stop hook's TurnUsage
+        # telemetry (neptune_memory/turn_usage.py).
+        started_at = int(time.time() * 1000)
+        record = {"prompt": prompt, "scope_id": scope_id, "started_at": started_at}
         with prompt_file.locked(prompt_dir):  # the Stop may be reading it now
             # Claude Code also runs this hook for a message sent while a turn
             # runs, and runs no Stop hook for a turn the user interrupts. The
@@ -627,11 +631,18 @@ def main():
                 if earlier:
                     record = {"prompt": prompt_file.shorten(f"{earlier}\n\n{prompt}", prompt,
                                                             _SAVED_PROMPT_CAP),
-                              "newest": prompt, "scope_id": scope_id}
+                              "newest": prompt, "scope_id": scope_id,
+                              "started_at": started_at}
                     # The ids injected for the earlier messages are this
                     # turn's too (the Stop's prov:used)
                     if isinstance(held.get("injected"), list):
                         record["injected"] = held["injected"]
+                    # So is the time spent on them: the turn starts when its
+                    # first message did.
+                    held_start = held.get("started_at")
+                    if (isinstance(held_start, int) and not isinstance(held_start, bool)
+                            and 0 < held_start < started_at):
+                        record["started_at"] = held_start
             try:
                 prompt_file.save(saved_file, record)
                 saved_record = record

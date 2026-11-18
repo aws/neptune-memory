@@ -6,6 +6,7 @@ How to answer operational questions from NeptuneMemory telemetry:
 - What fills the context window?
 - What failed?
 - Is the worker fleet alive and healthy?
+- How much time, tokens or credits did agent turns use?
 - Is telemetry flowing?
 
 The questions below are ordered by how often they come up.
@@ -90,6 +91,8 @@ Files are read in arbitrary order. Always `sort` by timestamp. `fromjson?` skips
 - `injected` / `injected_src` (2.43.0): the injected items as full IRIs (at most 50) and each one's source (`rule`, `output_rule`, `constraint`, `mca`). Properties, never dimensions. Absent when the hook has no graph endpoint.
 - SteeringFeedback server records carry `steering_signal` and `steering_target` (the rated entity's full IRI, as a property, never a dimension). Join a rating to the turn that injected it on `session_id`, `steering_target` ∈ `injected`, and the window between that turn's userPromptSubmit and the next.
 - `EpisodeCreated` and `S3Tiered`.
+- `TurnUsage` (stop hook): one record per captured turn, with `episode_id`, `scope_id` and `engine` (`claude-code`, `kiro-v3`, `kiro-v2`). `Duration` is the turn's duration (prompt submitted to Stop), also in `turn_duration_ms`; `Duration` is 0 when the turn's start is not known. When the harness records them: `model` (raw, as the harness names it), and for Claude Code the provider-reported `input_tokens`, `output_tokens`, `cached_input_tokens`, `cache_creation_input_tokens`, with `usage_source=claude-code-transcript` and `usage_partial=true` when the turn used several models (the counts are the main model's) or its start was beyond 8 MiB of the transcript. kiro-cli V3 adds `kiro_turn_id`. kiro records no token counts, and V2 no model either. Counts and ids only, never prompt or response text.
+- `TurnCredits` (stop hook, kiro-cli V3): `kiro_turn_id`, `credits`, `usage_source=kiro-session-log`. kiro writes a turn's credits after its Stop hooks run, so a Stop usually reports the previous turn's: join to `TurnUsage` on `kiro_turn_id` and keep one record per `kiro_turn_id`. The last turn of a session gets its credits only if kiro had written them by its Stop. No record for accounts kiro does not bill in credits.
 - `EpisodeScopeLink` and `EpisodeSessionLink`, from `bin/neptune-memory-capture`, error only: the Episode was stored but its scope or session link was not written (the turn's ToolActions are still written). `error_type` is the exception class name.
 
 **Wait-type durations:** TaskAwait, ProcedureRun, Submit with `await_completion`, TaskCancel and WorkerEnd measure waiting or lifetime, not work. Keep them out of latency rankings.
@@ -191,6 +194,35 @@ CloudWatch metric queries (`aws cloudwatch get-metric-statistics --namespace Nep
 ```bash
 jq -r 'select(.bedrock_input_tokens)|"\(.Tool)\t\(.bedrock_input_tokens)"' /tmp/nm-server.jsonl | awk -F'\t' '{s[$1]+=$2}END{for(t in s)print s[t],t}' | sort -rn | head
 ```
+
+## Agent usage per turn
+
+Tokens, credits and time by day, scope, engine and model, from `TurnUsage` and `TurnCredits` (stop hook). Locally:
+
+```bash
+tel -mmin -1440 | jq -r 'select(.Tool=="TurnUsage")|[(._aws.Timestamp/1000|strftime("%F")),.scope_id,.engine,(.model//"?"),.Duration,(.input_tokens//0),(.output_tokens//0)]|@tsv' \
+ | awk -F'\t' '{k=$1"\t"$2"\t"$3"\t"$4;n[k]++;d[k]+=$5;i[k]+=$6;o[k]+=$7}END{for(k in n)printf "%s\tturns=%d\tmin=%.1f\tin=%d\tout=%d\n",k,n[k],d[k]/60000,i[k],o[k]}' | sort
+tel -mmin -1440 | jq -s '[.[]|select(.Tool=="TurnCredits")]|unique_by(.kiro_turn_id)|map(.credits)|add'   # kiro credits, one per turn
+```
+
+All hosts that upload, in CloudWatch Logs Insights on `/neptune-memory/mcp-server`:
+
+```
+filter Tool = "TurnUsage"
+| stats count(*) as turns, sum(Duration)/60000 as minutes,
+        sum(input_tokens) as input, sum(output_tokens) as output,
+        sum(cached_input_tokens) as cache_read, sum(cache_creation_input_tokens) as cache_write
+  by datefloor(@timestamp, 1d) as day, scope_id, engine, model
+```
+
+```
+filter Tool = "TurnCredits"
+| stats max(credits) as turn_credits by kiro_turn_id, session_id
+```
+
+Sum the second query's `turn_credits` (one row per kiro turn) for totals. Cost is not recorded: a reader multiplies tokens by the provider's rates, or credits by the plan's dollar rate, and labels the result an estimate.
+
+## Bedrock usage of the server itself
 
 ## References
 

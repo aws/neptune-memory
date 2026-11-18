@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""Per-turn usage telemetry: the readers in neptune_memory/turn_usage.py, and
+the TurnUsage / TurnCredits records hooks/stop emits, run as subprocesses
+with local episode storage and no graph.
+"""
+import datetime as dt
+import hashlib
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, PROJECT_DIR)
+
+from neptune_memory import turn_usage  # noqa: E402
+
+SUBMIT_HOOK = os.path.join(PROJECT_DIR, "hooks", "userPromptSubmit")
+STOP_HOOK = os.path.join(PROJECT_DIR, "hooks", "stop")
+T0 = 1_790_000_000_000  # epoch ms; a made-up turn start
+SID = "sess_0f8d2c1e-1111-4222-8333-944455556666"
+
+
+def _iso(ms):
+    return dt.datetime.fromtimestamp(ms / 1000, dt.timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    h = tmp_path / "home"
+    h.mkdir()
+    monkeypatch.setenv("HOME", str(h))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    return h
+
+
+# ── Claude Code transcript ──────────────────────────────────────────────
+
+def _assistant(mid, ts, model="claude-opus-4-8", sidechain=False, **usage):
+    return {"type": "assistant", "isSidechain": sidechain, "timestamp": _iso(ts),
+            "message": {"id": mid, "model": model, "role": "assistant",
+                        "usage": {"input_tokens": 0, "output_tokens": 0,
+                                  "cache_read_input_tokens": 0,
+                                  "cache_creation_input_tokens": 0, **usage}}}
+
+
+def _user(ts, content="do it"):
+    return {"type": "user", "isSidechain": False, "timestamp": _iso(ts),
+            "message": {"role": "user", "content": content}}
+
+
+def _transcript(home, records, name="sess.jsonl"):
+    d = home / ".claude" / "projects" / "-proj"
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / name
+    p.write_text("".join(json.dumps(r) + "\n" for r in records))
+    return str(p)
+
+
+@pytest.mark.parametrize("start,expected", [
+    (T0 - 5000, 5000), (T0, None), (T0 + 1, None), (None, None), ("123", None),
+    (True, None), (T0 - turn_usage.MAX_TURN_MS - 1, None),
+])
+def test_turn_duration(start, expected):
+    assert turn_usage.turn_duration_ms(start, T0) == expected
+
+
+def test_claude_counts_this_turn_once_per_message(home):
+    path = _transcript(home, [
+        _user(T0 - 100_000, "earlier"),
+        _assistant("msg-old", T0 - 90_000, input_tokens=999),            # previous turn
+        _user(T0, "now"),
+        _assistant("msg-1", T0 + 1000, input_tokens=10, output_tokens=5),
+        _assistant("msg-1", T0 + 1100, input_tokens=10, output_tokens=5),  # stream fragment
+        _assistant("msg-2", T0 + 2000, input_tokens=7, output_tokens=3,
+                   cache_read_input_tokens=100, cache_creation_input_tokens=50),
+        _assistant("msg-s", T0 + 2500, sidechain=True, input_tokens=500),  # subagent
+        _assistant("msg-x", T0 + 2600, model="<synthetic>"),
+    ])
+    assert turn_usage.claude_code_usage(path, T0) == {
+        "model": "claude-opus-4-8", "partial": False,
+        "input_tokens": 17, "output_tokens": 8,
+        "cached_input_tokens": 100, "cache_creation_input_tokens": 50}
+
+
+def test_claude_without_start_stops_at_last_typed_prompt(home):
+    path = _transcript(home, [
+        _user(T0 - 10, "earlier"), _assistant("a", T0 - 5, input_tokens=99),
+        _user(T0, "now"), _assistant("b", T0 + 5, input_tokens=4),
+    ])
+    assert turn_usage.claude_code_usage(path)["input_tokens"] == 4
+
+
+def test_claude_several_models_is_partial(home):
+    path = _transcript(home, [
+        _user(T0), _assistant("a", T0 + 1, input_tokens=100),
+        _assistant("b", T0 + 2, model="claude-haiku-4-5", input_tokens=10),
+    ])
+    usage = turn_usage.claude_code_usage(path, T0)
+    assert usage["model"] == "claude-opus-4-8" and usage["partial"] is True
+    assert usage["input_tokens"] == 100
+
+
+def test_claude_refuses_a_transcript_outside_its_projects_folder(home, tmp_path):
+    p = tmp_path / "elsewhere.jsonl"
+    p.write_text(json.dumps(_assistant("a", T0 + 1, input_tokens=5)) + "\n")
+    assert turn_usage.claude_code_usage(str(p), T0) is None
+    link = home / ".claude" / "projects" / "-proj"
+    link.mkdir(parents=True)
+    (link / "link.jsonl").symlink_to(p)
+    assert turn_usage.claude_code_usage(str(link / "link.jsonl"), T0) is None
+
+
+def test_claude_no_usage_is_none(home):
+    path = _transcript(home, [_user(T0), _assistant("a", T0 + 1)])
+    assert turn_usage.claude_code_usage(path, T0) is None
+    assert turn_usage.claude_code_usage(None, T0) is None
+
+
+def test_clean_text_cuts_at_control_characters():
+    assert turn_usage.clean_text("claude-opus-4-8\t1234") == "claude-opus-4-8"
+    assert turn_usage.clean_text("a\u00e9b") == "ab"
+    assert turn_usage.clean_text("x" * 300) == "x" * 128
+    assert turn_usage.clean_text(None) == ""
+
+
+# ── kiro-cli V3 session log ─────────────────────────────────────────────
+
+def _rec(payload):
+    return json.dumps({"timestamp": "2026-10-10T12:00:00.000Z", "payload": payload})
+
+
+def _summary(ex, credits=None):
+    items = [] if credits is None else [{"unit": "credit", "unitPlural": "credits",
+                                         "usage": credits}]
+    return _rec({"type": "usage_summary", "promptTurnSummaries": items,
+                 "executionId": ex, "status": "success"})
+
+
+def _turn(ex, model="qdev::claude-opus-5.5", end=True, credits=None):
+    out = [_rec({"type": "user", "content": "p"}),
+           _rec({"type": "turn_start", "executionId": ex}),
+           _rec({"type": "assistant", "operationType": "Reasoning",
+                 "reasoningModelId": model, "content": "think"}),
+           _rec({"type": "assistant", "operationType": "Say", "content": "ok"})]
+    if end:
+        out += [_summary(ex, credits),
+                _rec({"type": "turn_end", "executionId": ex})]
+    return out
+
+
+def _kiro_log(home, cwd, lines, session_json=None):
+    d = home / ".kiro" / "sessions" / hashlib.sha256(cwd.encode()).hexdigest()[:16] / SID
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "messages.jsonl").write_text("\n".join(lines) + "\n")
+    if session_json is not None:
+        (d / "session.json").write_text(json.dumps(session_json))
+
+
+def test_kiro_stop_sees_the_previous_turns_credits(home, tmp_path):
+    cwd = str(tmp_path / "proj")
+    _kiro_log(home, cwd, _turn("a", credits=0.25) + _turn("b", end=False))
+    assert turn_usage.kiro_v3_turn_usage(cwd, SID) == {
+        "turn_id": "b", "model": "qdev::claude-opus-5.5",
+        "credits": [{"turn_id": "a", "credits": 0.25}]}
+
+
+def test_kiro_current_turns_credits_when_already_written(home, tmp_path):
+    cwd = str(tmp_path / "proj")
+    _kiro_log(home, cwd, _turn("a", credits=0.25) + _turn("b", credits=1.5))
+    got = turn_usage.kiro_v3_turn_usage(cwd, SID)
+    assert got["turn_id"] == "b"
+    assert got["credits"] == [{"turn_id": "b", "credits": 1.5},
+                              {"turn_id": "a", "credits": 0.25}]
+
+
+def test_kiro_account_not_billed_in_credits(home, tmp_path):
+    cwd = str(tmp_path / "proj")
+    _kiro_log(home, cwd, _turn("a") + _turn("b", end=False))
+    assert turn_usage.kiro_v3_turn_usage(cwd, SID)["credits"] == []
+
+
+def test_kiro_model_falls_back_to_session_json(home, tmp_path):
+    cwd = str(tmp_path / "proj")
+    lines = [_rec({"type": "turn_start", "executionId": "a"}),
+             _rec({"type": "assistant", "operationType": "Say", "content": "ok"})]
+    _kiro_log(home, cwd, lines, session_json={"modelId": "auto"})
+    assert turn_usage.kiro_v3_turn_usage(cwd, SID)["model"] == "auto"
+
+
+def test_kiro_no_log_or_bad_session_id(home, tmp_path):
+    cwd = str(tmp_path / "proj")
+    assert turn_usage.kiro_v3_turn_usage(cwd, SID) is None
+    assert turn_usage.kiro_v3_turn_usage(cwd, "../x") is None
+    assert turn_usage.kiro_v3_turn_usage(None, SID) is None
+
+
+@pytest.mark.parametrize("payload,claude,engine", [
+    ({}, True, "claude-code"),
+    ({"assistant_response": "x"}, False, "kiro-v2"),
+    ({"last_assistant_message": "x"}, False, "kiro-v2"),
+    ({}, False, "kiro-v3"),
+])
+def test_engine_of(payload, claude, engine):
+    assert turn_usage.engine_of(payload, claude_code=claude) == engine
+
+
+def test_claude_turn_without_a_start_records_no_tokens(home):
+    path = _transcript(home, [_user(T0), _assistant("a", T0 + 1, input_tokens=5)])
+    props, credits = turn_usage.turn_usage({"transcript_path": path}, claude_code=True,
+                                           started_at=None, ended_at_ms=T0 + 10)
+    assert props == {"engine": "claude-code"} and credits == []
+
+
+def test_turn_usage_never_raises(monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("x")
+    monkeypatch.setattr(turn_usage, "engine_of", boom)
+    assert turn_usage.turn_usage({}, claude_code=False, started_at=T0) == ({}, [])
+
+
+# ── the hooks, end to end ────────────────────────────────────────────────
+
+@pytest.fixture
+def run(tmp_path):
+    d = tmp_path / "run"
+    d.mkdir()
+    import secrets
+    from neptune_memory import session_identity
+    session_identity.write_session_file(d, "s-" + secrets.token_hex(6))
+    return d
+
+
+def _env(home, extra=None):
+    (home / "tmux").mkdir(exist_ok=True)
+    env = {"HOME": str(home), "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+           "NEPTUNE_MEMORY_EPISODE_STORAGE": "local",
+           "NEPTUNE_MEMORY_TELEMETRY_DIR": str(home / "telemetry"),
+           "TMUX_TMPDIR": str(home / "tmux")}  # no real tmux server
+    env.update(extra or {})
+    return env
+
+
+def _hook(path, home, run_dir, payload, extra=None):
+    r = subprocess.run([sys.executable, path], input=json.dumps(payload),
+                       capture_output=True, text=True, env=_env(home, extra),
+                       timeout=120, cwd=str(run_dir))
+    assert r.returncode == 0, r.stderr
+    return r
+
+
+def _records(home, tool):
+    recs = []
+    for root, _dirs, files in os.walk(home / "telemetry"):
+        for name in files:
+            if name.endswith(".jsonl"):
+                with open(os.path.join(root, name)) as f:
+                    recs += [json.loads(line) for line in f if f'"{tool}"' in line]
+    return [r for r in recs if r.get("Tool") == tool]
+
+
+def _turn_pair(home, run_dir, payload, extra=None, response=None):
+    _hook(SUBMIT_HOOK, home, run_dir,
+          {"hook_event_name": "userPromptSubmit", "cwd": str(run_dir),
+           "prompt": "secret prompt text", **payload}, extra)
+    stop = {"hook_event_name": "Stop", "cwd": str(run_dir), **payload}
+    if response is not None:
+        stop.update(response)
+    r = _hook(STOP_HOOK, home, run_dir, stop, extra)
+    assert '"TurnUsage"' not in r.stderr, "hook telemetry leaked to stderr"
+    return _records(home, "TurnUsage"), _records(home, "TurnCredits")
+
+
+def test_hooks_emit_turn_usage_for_kiro_v2(home, run):
+    usage, credits = _turn_pair(home, run, {}, response={"assistant_response": "hi"})
+    assert len(usage) == 1 and credits == []
+    rec = usage[0]
+    assert rec["engine"] == "kiro-v2" and rec["Component"] == "hooks"
+    assert rec["episode_id"].startswith("episode/E-")
+    assert rec["Duration"] == rec["turn_duration_ms"] > 0
+    assert "input_tokens" not in rec and "model" not in rec
+    assert "secret prompt text" not in json.dumps(rec)
+
+
+def test_hooks_emit_tokens_for_claude_code(home, run):
+    import time
+    start = int(time.time() * 1000) - 1000   # before the prompt hook runs
+    path = _transcript(home, [
+        _user(start - 50_000), _assistant("old", start - 40_000, input_tokens=999),
+    ])
+    payload = {"session_id": "0f8d2c1e-aaaa-4bbb-8ccc-0000000000aa", "transcript_path": path}
+    extra = {"NEPTUNE_MEMORY_CLIENT": "claude-code", "NEPTUNE_MEMORY_PROJECT_DIR": str(run)}
+    _hook(SUBMIT_HOOK, home, run, {"hook_event_name": "UserPromptSubmit",
+                                   "cwd": str(run), "prompt": "now", **payload}, extra)
+    with open(path, "a") as f:   # the turn's model call, after the prompt
+        f.write(json.dumps(_assistant("m1", int(time.time() * 1000) + 5,
+                                      input_tokens=12, output_tokens=4)) + "\n")
+    _hook(STOP_HOOK, home, run, {"hook_event_name": "Stop", "cwd": str(run),
+                                 "last_assistant_message": "done", **payload}, extra)
+    (rec,) = _records(home, "TurnUsage")
+    assert rec["engine"] == "claude-code" and rec["model"] == "claude-opus-4-8"
+    assert (rec["input_tokens"], rec["output_tokens"]) == (12, 4)
+    assert rec["usage_source"] == "claude-code-transcript"
+    assert "usage_partial" not in rec
+
+
+def test_hooks_emit_credits_for_kiro_v3(home, run):
+    cwd = str(run)
+    _kiro_log(home, cwd, _turn("a", credits=0.5) + _turn("b", end=False))
+    usage, credits = _turn_pair(home, run, {"session_id": SID})
+    (rec,) = usage
+    assert rec["engine"] == "kiro-v3" and rec["kiro_turn_id"] == "b"
+    assert rec["model"] == "qdev::claude-opus-5.5"
+    (c,) = credits
+    assert (c["kiro_turn_id"], c["credits"], c["usage_source"]) == ("a", 0.5, "kiro-session-log")
+
+
+def test_no_turn_usage_without_an_episode(home, run):
+    _hook(STOP_HOOK, home, run, {"hook_event_name": "Stop", "cwd": str(run),
+                                 "assistant_response": "hi"})   # no saved prompt
+    assert _records(home, "TurnUsage") == []
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__]))

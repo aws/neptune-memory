@@ -342,6 +342,9 @@ class TestSubmitHook:
         write_scope_id(str(run), A)
         _run_submit(tmp_path, run, prompt="do it")
         saved = json.loads((run / "neptune-memory-state" / "default" / "last-prompt.json").read_text())
+        # started_at: the turn's start (epoch ms), for the Stop's TurnUsage
+        started_at = saved.pop("started_at")
+        assert isinstance(started_at, int) and started_at > 0
         assert saved == {"prompt": "do it", "scope_id": A}
 
 

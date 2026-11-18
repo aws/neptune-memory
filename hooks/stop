@@ -538,6 +538,19 @@ def _main():
         _ring_bell(_clear_human_active(_own_pane))
         return
 
+    # This turn's usage (neptune_memory/turn_usage.py), read now so the
+    # duration ends at the Stop, not after the graph work below. Emitted as
+    # TurnUsage/TurnCredits telemetry once the episode is written. Never fatal.
+    turn_props, turn_credits = {}, []
+    try:
+        from neptune_memory.turn_usage import turn_usage as _turn_usage
+        turn_props, turn_credits = _turn_usage(
+            {**hook_input, "cwd": cwd}, claude_code=claude_code,
+            started_at=saved.get("started_at"))
+    except Exception as exc:  # noqa: BLE001
+        print(f"[NeptuneMemory hook] stop: turn usage not read: {type(exc).__name__}",
+              file=sys.stderr)
+
     mode = os.environ.get("NEPTUNE_MEMORY_EPISODE_STORAGE", "local")
     if mode not in ("local", "graph", "both"):
         print(f"[NeptuneMemory hook] invalid NEPTUNE_MEMORY_EPISODE_STORAGE={mode!r}", file=sys.stderr)
@@ -982,6 +995,24 @@ def _main():
         # head pointer.
         if episode_created and mode == "graph":
             _safe_write(ep_head_file, eid)
+
+        # TurnUsage / TurnCredits telemetry (soft-failure): one record per
+        # captured turn, joined to the episode by episode_id; kiro credits
+        # are keyed by kiro's own turn id (a Stop usually sees the previous
+        # turn's, see turn_usage.kiro_v3_turn_usage). Ids and counts only,
+        # never prompt or response text: the records reach CloudWatch Logs.
+        if _telemetry_emit and eid and (local_written or episode_created):
+            try:
+                _telemetry_emit(
+                    "TurnUsage", turn_props.get("turn_duration_ms", 0), "success",
+                    component="hooks",
+                    properties={**turn_props, "episode_id": eid,
+                                "scope_id": scope_id or local_scope_id or ""})
+                for _credit in turn_credits:
+                    _telemetry_emit("TurnCredits", 0, "success", component="hooks",
+                                    properties=_credit)
+            except Exception:
+                pass  # telemetry must never break the hook
 
         # ── Tooltrap: stage tool call events ──────────────────────
         # Respects NEPTUNE_MEMORY_EPISODE_STORAGE mode:

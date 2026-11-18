@@ -485,6 +485,7 @@
         "test/test_tmux_pane_owned.py",
         "test/test_tmux_park_idle.py",
         "test/test_tooltrap_stage.py",
+        "test/test_turn_usage_telemetry.py",
         "test/test_validate_procedure_summary.py",
         "test/test_worker_cwd.py",
         "test/test_worker_install_quoting.py",
