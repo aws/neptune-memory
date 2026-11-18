@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>NeptuneMemory — Wiki</title>
+<style>
+  :root {
+    --bg:#0f1419; --card:#1a2332; --nested:#0f1419; --border:#2d3748;
+    --text:#e1e8ed; --muted:#a0aec0; --meta:#4a5568;
+    --constraint:#e53e3e; --procedure:#68d391; --decision:#f6ad55; --issue:#9f7aea;
+    --link:#63b3ed;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+    font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }
+  a { color:var(--link); text-decoration:none; } a:hover { text-decoration:underline; }
+  code { font-family:ui-monospace,Menlo,monospace; }
+
+  /* Top bar */
+  .topbar { display:flex; align-items:center; gap:14px; padding:14px 22px; border-bottom:1px solid var(--border);
+    background:linear-gradient(135deg,#1a0533 0%,#0f1419 70%); position:sticky; top:0; z-index:10; }
+  .topbar h1 { font-size:18px; margin:0; letter-spacing:-.3px; }
+  .topbar .gid { font-family:ui-monospace,Menlo,monospace; font-size:11px; color:var(--meta); }
+  .topbar .who { font-size:12px; color:var(--muted); }
+  .topbar .who b { color:#cbb6ff; }
+  .spacer { flex:1; }
+  .viewswitch { display:flex; border:1px solid var(--border); border-radius:999px; overflow:hidden; }
+  .viewswitch a { padding:6px 16px; font-size:13px; color:var(--muted); }
+  .viewswitch a.active { background:#553c9a; color:#fff; }
+
+  /* Layout */
+  .layout { display:grid; grid-template-columns:300px 1fr; min-height:calc(100vh - 57px); }
+  .sidebar { border-right:1px solid var(--border); padding:18px 14px 60px; overflow:auto; max-height:calc(100vh - 57px); position:sticky; top:57px; }
+  .search { width:100%; background:var(--nested); border:1px solid var(--border); border-radius:8px;
+    color:var(--text); padding:8px 11px; font-size:13px; margin-bottom:16px; }
+  .sec { margin-bottom:16px; }
+  .sec-h { font-size:11px; text-transform:uppercase; letter-spacing:1px; color:var(--muted); margin:0 0 6px; display:flex; gap:6px; align-items:center; }
+  .sec-h .cnt { color:var(--meta); font-weight:400; }
+  .pagelink { display:block; padding:5px 9px; border-radius:6px; font-size:13.5px; color:var(--text);
+    cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .pagelink:hover { background:var(--card); }
+  .pagelink.active { background:#553c9a; color:#fff; }
+  .pagelink.constraint::before { content:"🛡️ "; } .pagelink.procedure::before { content:"📋 "; }
+  .pagelink.decision::before { content:"⚖️ "; } .pagelink.issue::before { content:"🕵️ "; }
+
+  /* Main */
+  .main { padding:32px 40px 80px; max-width:860px; }
+  .page-kind { font-size:11px; text-transform:uppercase; letter-spacing:1.2px; font-weight:700; margin-bottom:6px; }
+  .page-kind.constraint { color:var(--constraint); } .page-kind.procedure { color:var(--procedure); }
+  .page-kind.decision { color:var(--decision); } .page-kind.issue { color:var(--issue); }
+  .page-title { font-size:28px; font-weight:700; letter-spacing:-.4px; margin:0 0 8px; }
+  .page-meta { font-size:12.5px; color:var(--meta); display:flex; flex-wrap:wrap; gap:14px; margin-bottom:22px;
+    border-bottom:1px solid var(--border); padding-bottom:16px; }
+  .page-meta .ref { font-family:ui-monospace,Menlo,monospace; }
+  .page-meta .who b { color:#cbb6ff; }
+  .prose { font-size:15.5px; line-height:1.7; white-space:pre-wrap; word-break:break-word; }
+  .prose h2 { font-size:18px; margin:22px 0 8px; } .prose code { background:var(--card); padding:1px 6px; border-radius:5px; font-size:13px; }
+  .prose strong { color:#fff; }
+
+  .relbox { margin-top:30px; display:grid; grid-template-columns:1fr 1fr; gap:24px; }
+  .relbox h3 { font-size:12px; text-transform:uppercase; letter-spacing:1px; color:var(--muted); margin:0 0 8px; }
+  .wikilink { display:block; padding:7px 11px; background:var(--nested); border:1px solid var(--border);
+    border-radius:8px; margin-bottom:7px; cursor:pointer; font-size:13.5px; }
+  .wikilink:hover { border-color:var(--link); }
+  .wikilink .rel { font-size:11px; text-transform:uppercase; letter-spacing:.5px; color:var(--meta); }
+  .wikilink .lt { color:var(--text); }
+  .empty { color:var(--meta); font-size:13px; font-style:italic; }
+
+  /* Edit */
+  .edit-bar { margin:24px 0 0; display:flex; gap:10px; align-items:center; }
+  .btn { border-radius:8px; padding:8px 16px; font-size:13px; cursor:pointer; border:1px solid var(--border); background:var(--card); color:var(--text); }
+  .btn.primary { background:var(--procedure); color:#0f1419; border-color:var(--procedure); font-weight:600; }
+  .btn:hover { filter:brightness(1.12); }
+  .editor { display:none; margin-top:18px; }
+  .editor.open { display:block; }
+  .editor textarea { width:100%; min-height:240px; background:var(--nested); border:1px solid var(--border);
+    border-radius:10px; color:var(--text); padding:14px; font:14px/1.6 ui-monospace,Menlo,monospace; resize:vertical; }
+  .editor .hint { font-size:12px; color:var(--meta); margin:8px 0; line-height:1.5; }
+  .editor .hint b { color:var(--decision); }
+  .toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); background:var(--card);
+    border:1px solid var(--procedure); border-radius:10px; padding:12px 20px; font-size:14px; color:var(--text);
+    box-shadow:0 10px 30px rgba(0,0,0,.5); opacity:0; pointer-events:none; transition:opacity .2s; z-index:80; }
+  .toast.show { opacity:1; }
+  .toast.err { border-color:var(--constraint); }
+  .placeholder { color:var(--meta); margin-top:80px; text-align:center; font-size:15px; }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <h1>🧠 NeptuneMemory</h1>
+    <span class="gid" id="gid"></span>
+    <span class="spacer"></span>
+    <span class="who" id="who"></span>
+    <div class="viewswitch">
+      <a href="/">Cards</a>
+      <a href="/wiki" class="active">Wiki</a>
+    </div>
+  </div>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <input class="search" id="search" placeholder="Filter pages…"/>
+      <div id="toc"></div>
+    </aside>
+    <main class="main" id="main">
+      <div class="placeholder">Select a page from the left to begin browsing the graph as a wiki.</div>
+    </main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+const esc = s => (s==null?"":String(s)).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let INDEX = null;
+let CURRENT = null;
+
+// Minimal markdown: **bold**, `code`, blank-line paragraphs. Body is pre-wrapped.
+function mdLite(s){
+  return esc(s)
+    .replace(/\*\*(.+?)\*\*/g,"<strong>$1</strong>")
+    .replace(/`([^`]+)`/g,"<code>$1</code>");
+}
+
+function toast(msg, isErr){
+  const t = document.getElementById("toast");
+  t.textContent = msg; t.className = "toast show" + (isErr?" err":"");
+  setTimeout(()=>{ t.className = "toast" + (isErr?" err":""); }, 3200);
+}
+
+async function loadIndex(){
+  const r = await fetch("/api/wiki/index"); INDEX = await r.json();
+  document.getElementById("gid").textContent = INDEX.graph || "";
+  document.getElementById("who").innerHTML = INDEX.operator
+    ? `👤 <b>${esc(INDEX.operator)}</b>` : "";
+  renderToc();
+  // Deep link via #kind/local
+  const h = location.hash.slice(1);
+  if (h && h.includes("/")) openPage(h);
+}
+
+function renderToc(filter){
+  const toc = document.getElementById("toc");
+  const f = (filter||"").toLowerCase();
+  toc.innerHTML = INDEX.sections.map(sec=>{
+    const pages = sec.pages.filter(p=>!f || p.title.toLowerCase().includes(f) || p.ref.toLowerCase().includes(f));
+    if (!pages.length) return "";
+    return `<div class="sec"><div class="sec-h">${sec.icon} ${esc(sec.section)} <span class="cnt">${pages.length}</span></div>`+
+      pages.map(p=>`<div class="pagelink ${sec.kind} ${CURRENT===p.ref?'active':''}" data-ref="${esc(p.ref)}" title="${esc(p.title)}">${esc(p.title)}</div>`).join("")+
+      `</div>`;
+  }).join("") || `<div class="empty">No pages match.</div>`;
+  toc.querySelectorAll(".pagelink").forEach(el=>el.onclick=()=>openPage(el.dataset.ref));
+}
+
+async function openPage(ref){
+  CURRENT = ref; location.hash = ref;
+  renderToc(document.getElementById("search").value);
+  const main = document.getElementById("main");
+  main.innerHTML = `<div class="placeholder">Loading…</div>`;
+  const r = await fetch("/api/wiki/page/"+ref);
+  if (!r.ok){ main.innerHTML = `<div class="placeholder">Page not found.</div>`; return; }
+  const p = await r.json();
+  renderPage(p);
+}
+
+function linkList(items, dir){
+  if (!items || !items.length) return `<div class="empty">None.</div>`;
+  return items.map(l=>{
+    const ref = l.ref, kind = l.target_kind || l.src_kind;
+    const label = l.title || ref;
+    return `<div class="wikilink" data-ref="${esc(ref)}">`+
+      `<span class="rel">${esc(l.rel)}${dir==='in'?' ←':' →'}</span><br>`+
+      `<span class="lt">${esc(label)}</span></div>`;
+  }).join("");
+}
+
+function renderPage(p){
+  const main = document.getElementById("main");
+  const meta = [
+    `<span class="ref">${esc(p.ref)}</span>`,
+    p.scope?`scope: ${esc(p.scope)}`:"",
+    p.status?`status: ${esc(p.status)}`:"",
+    p.author?`🤖 ${esc(p.author)}`:"",
+    p.operator?`<span class="who">on behalf of 👤 <b>${esc(p.operator)}</b></span>`:"",
+    p.modified?`updated ${esc(p.modified)}`:(p.created?`created ${esc(p.created)}`:""),
+  ].filter(Boolean).join(" · ");
+
+  const editBtn = p.editable
+    ? `<div class="edit-bar"><button class="btn primary" id="editBtn">✎ ${p.kind==='constraint'?'Enhance this rule':'Improve this playbook'}</button>`+
+      `<span class="empty">${p.kind==='constraint'?'creates a new superseding constraint (original kept)':'creates a new version (history kept)'}</span></div>`
+    : "";
+
+  const editor = p.editable ? `
+    <div class="editor" id="editor">
+      <textarea id="editBody">${esc(p.body)}</textarea>
+      <div class="hint">
+        ${p.kind==='constraint'
+          ? `Editing mints a <b>new constraint</b> that <b>overrides</b> this one. The original stays in the graph for audit. Attributed to <b>${esc(p.operator||INDEX.operator||'you')}</b>.`
+          : `Saving creates <b>version N+1</b>; the current version is retained and chained as predecessor. Attributed to <b>${esc(p.operator||INDEX.operator||'you')}</b>.`}
+      </div>
+      <div class="edit-bar">
+        <button class="btn primary" id="saveBtn">Save (append-only)</button>
+        <button class="btn" id="cancelBtn">Cancel</button>
+      </div>
+    </div>` : "";
+
+  main.innerHTML =
+    `<div class="page-kind ${p.kind}">${esc(p.kind)}</div>`+
+    `<h1 class="page-title">${esc(p.title)}</h1>`+
+    `<div class="page-meta">${meta}</div>`+
+    `<div class="prose">${mdLite(p.body||"")}</div>`+
+    editBtn + editor +
+    `<div class="relbox">`+
+      `<div><h3>Links to →</h3>${linkList(p.links,'out')}</div>`+
+      `<div><h3>← Backlinks</h3>${linkList(p.backlinks,'in')}</div>`+
+    `</div>`;
+
+  main.querySelectorAll(".wikilink").forEach(el=>el.onclick=()=>openPage(el.dataset.ref));
+
+  if (p.editable){
+    const ed = document.getElementById("editor");
+    document.getElementById("editBtn").onclick = ()=>{ ed.classList.add("open"); document.getElementById("editBody").focus(); };
+    document.getElementById("cancelBtn").onclick = ()=>ed.classList.remove("open");
+    document.getElementById("saveBtn").onclick = ()=>saveEdit(p);
+  }
+}
+
+async function saveEdit(p){
+  const body = document.getElementById("editBody").value.trim();
+  if (!body){ toast("Body can't be empty", true); return; }
+  const btn = document.getElementById("saveBtn"); btn.disabled = true; btn.textContent = "Saving…";
+  try{
+    const r = await fetch("/api/wiki/page/"+p.ref+"/edit", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({ body, expected_version: p.version })
+    });
+    const res = await r.json();
+    if (!r.ok || res.error){ toast(res.error || "Save failed", true); btn.disabled=false; btn.textContent="Save (append-only)"; return; }
+    toast(res.message || "Saved");
+    await loadIndex();                 // counts/new page may have appeared
+    openPage(res.ref || p.ref);        // constraint enhance navigates to the NEW page
+  }catch(e){ toast(String(e), true); btn.disabled=false; btn.textContent="Save (append-only)"; }
+}
+
+document.getElementById("search").addEventListener("input", e=>renderToc(e.target.value));
+loadIndex();
+</script>
+</body>
+</html>

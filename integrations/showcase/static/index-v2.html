@@ -1,0 +1,3746 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>NeptuneMemory · Ledger</title>
+<script src="https://d3js.org/d3.v7.min.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@300;400;500;600;700&family=IBM+Plex+Sans+Condensed:wght@400;500;600;700&family=IBM+Plex+Mono:wght@300;400;500;600&display=swap"/>
+<style>
+  /* ── Design tokens — editorial-instrument ─────────────────────────────
+     Four grays + one accent. Data hues never touch the chrome.
+     Numbers live in Plex Mono with tabular-nums so columns align on the
+     decimal even at long dollar precision.  */
+  :root {
+    --void:    #08090c;
+    --ink:     #12141a;
+    --graphite:#1c1f27;
+    --smoke:   #2a2e39;
+    --dust:    #3a3f4d;
+    --slate:   #6b7280;
+    --paper:   #d8d5cf;
+    --bone:    #ecebe6;
+    --signal:  #7fdbca;                       /* the only chrome accent */
+
+    /* Data marks — used ONLY inside sparklines, bars, badges. */
+    --d-llm:      #d97a7a;
+    --d-neptune:  #6aa3d6;
+    --d-titan:    #93c47d;
+    --d-warn:     #d4a24c;
+
+    /* Memory-type series — used only inside Growth and Shelf-life charts.
+       Each of the four durable memory kinds gets ONE hue and holds it
+       consistently across every chart that classifies. */
+    --t-constraint:   #7fdbca;   /* steering — matches --signal for continuity */
+    --t-decision:     #6aa3d6;   /* resolved answer */
+    --t-procedure:    #93c47d;   /* reusable recipe */
+    --t-deliberation: #d4a24c;   /* competing alternatives */
+
+    --sans:      "IBM Plex Sans", -apple-system, sans-serif;
+    --sans-cond: "IBM Plex Sans Condensed", "IBM Plex Sans", sans-serif;
+    --mono:      "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--void);
+    color: var(--paper);
+    font: 15px/1.55 var(--sans);
+    font-feature-settings: "ss01", "ss02";
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  a { color: var(--signal); text-decoration: none; border-bottom: 1px solid transparent; }
+  a:hover { border-bottom-color: var(--signal); }
+
+  /* Numbers get their own contract — always mono, always tabular. */
+  .num, td.num, th.num, .stat-val, .money, .secs, .pct, .count {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "zero";
+  }
+
+  /* ── Layout ─────────────────────────────────────────────────────────── */
+  .frame { max-width: 1400px; margin: 0 auto; padding: 0 40px 120px; }
+  header.masthead {
+    display: flex; align-items: baseline; justify-content: space-between;
+    padding: 32px 0 24px;
+    border-bottom: 1px solid var(--smoke);
+  }
+  .brand {
+    font-family: var(--sans);
+    font-weight: 600;
+    font-size: 17px;
+    letter-spacing: -0.005em;
+    color: var(--bone);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+  }
+  .brand em { font-style: normal; font-weight: 400; color: var(--slate); }
+  .mast-meta {
+    font-family: var(--mono); font-size: 12px; color: var(--slate);
+    text-transform: uppercase; letter-spacing: 0.14em;
+  }
+  .mast-meta span { color: var(--paper); }
+
+  /* ── Editorial section tabs ─────────────────────────────────────────── */
+  nav.sections {
+    display: flex; gap: 28px; align-items: flex-end;
+    padding: 24px 0 0; border-bottom: 1px solid var(--smoke);
+    margin-bottom: 40px;
+  }
+  nav.sections button {
+    background: none; border: none; padding: 0 0 14px;
+    color: var(--slate); font-family: var(--sans); font-size: 14px;
+    letter-spacing: 0.02em;
+    cursor: pointer; position: relative;
+    transition: color 120ms ease;
+  }
+  nav.sections button:hover { color: var(--paper); }
+  nav.sections button.active { color: var(--bone); }
+  nav.sections button.active::after {
+    content: ""; position: absolute; left: 0; right: 0; bottom: -1px;
+    height: 1px; background: var(--signal);
+  }
+  nav.sections .n { font-family: var(--mono); font-size: 11px; color: var(--dust); margin-right: 8px; letter-spacing: 0.1em; }
+
+  /* ── Section header — mono kicker + sans title (analytical, not editorial) */
+  .kicker {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.2em;
+    text-transform: uppercase; color: var(--slate);
+    margin-bottom: 10px;
+  }
+  .section-title {
+    font-family: var(--sans);
+    font-weight: 600;
+    font-size: 28px; line-height: 1.2; letter-spacing: -0.005em;
+    color: var(--bone);
+    margin: 0 0 6px;
+  }
+  .section-title em { font-style: normal; font-weight: 400; color: var(--slate); }
+  .dek {
+    font-family: var(--sans); font-weight: 400;
+    font-size: 14px; color: var(--slate); max-width: 720px;
+    margin: 0 0 24px; line-height: 1.55;
+  }
+
+  /* ── Filter bar — text tabs, no pills ───────────────────────────────── */
+  .filter-tabs {
+    display: flex; gap: 20px; align-items: center;
+    padding: 12px 0; margin: 0 0 24px;
+    border-top: 1px solid var(--smoke);
+    border-bottom: 1px solid var(--smoke);
+    font-family: var(--mono); font-size: 12px; letter-spacing: 0.14em;
+    text-transform: uppercase; color: var(--slate);
+  }
+  .filter-tabs .label { color: var(--dust); }
+  .filter-tabs button {
+    background: none; border: none; padding: 0; cursor: pointer;
+    font: inherit; letter-spacing: inherit; text-transform: inherit;
+    color: var(--slate); transition: color 120ms;
+  }
+  .filter-tabs button:hover { color: var(--paper); }
+  .filter-tabs button.active { color: var(--bone); border-bottom: 1px solid var(--signal); padding-bottom: 3px; margin-bottom: -3px; }
+
+  /* ── Master–detail grid ─────────────────────────────────────────────── */
+  .md {
+    display: grid; grid-template-columns: minmax(0, 1fr) 380px;
+    gap: 48px; align-items: start;
+  }
+  @media (max-width: 1200px) {
+    .md { grid-template-columns: 1fr; }
+    .inspector { position: fixed !important; right: -420px; top: 0; height: 100vh; width: 400px !important;
+                 background: var(--ink); border-left: 1px solid var(--smoke); z-index: 40;
+                 transition: right 200ms ease; padding: 32px 24px !important; overflow-y: auto; }
+    .inspector.open { right: 0; box-shadow: -30px 0 60px rgba(0,0,0,.5); }
+    .inspector-close { display: block !important; }
+  }
+
+  /* ── Ledger table (master) ──────────────────────────────────────────── */
+  table.ledger {
+    width: 100%; border-collapse: collapse;
+    font-family: var(--sans); font-size: 14px;
+  }
+  table.ledger thead th {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em;
+    text-transform: uppercase; color: var(--slate); font-weight: 400;
+    text-align: left; padding: 12px 12px 12px 0;
+    border-bottom: 1px solid var(--smoke);
+  }
+  table.ledger thead th.num { text-align: right; padding-right: 0; padding-left: 16px; }
+  table.ledger tbody tr {
+    border-bottom: 1px solid var(--ink);
+    cursor: pointer;
+    transition: background 120ms;
+  }
+  table.ledger tbody tr:hover { background: var(--ink); }
+  table.ledger tbody tr.selected { background: var(--ink); }
+  table.ledger tbody tr.selected td:first-child { position: relative; }
+  table.ledger tbody tr.selected td:first-child::before {
+    content: ""; position: absolute; left: -24px; top: 50%; transform: translateY(-50%);
+    width: 6px; height: 6px; border-radius: 50%; background: var(--signal);
+    box-shadow: 0 0 0 4px rgba(127, 219, 202, 0.14);
+  }
+  table.ledger tbody td {
+    padding: 14px 12px 14px 0; vertical-align: baseline;
+    border-top: 1px solid var(--ink);
+  }
+  table.ledger tbody td.num { text-align: right; padding: 14px 0 14px 16px; }
+  table.ledger tbody td.scope-name {
+    font-family: var(--sans); font-size: 15px;
+    font-weight: 500; letter-spacing: -0.005em;
+    color: var(--bone);
+    padding-right: 24px;
+  }
+  table.ledger tbody tr.selected td.scope-name { color: var(--signal); }
+  .scope-sub {
+    display: block; font-family: var(--mono); font-size: 11px;
+    color: var(--dust); margin-top: 2px; letter-spacing: 0.04em;
+  }
+  .num.dim { color: var(--dust); }
+  .pct-bar {
+    display: inline-block; height: 2px; width: 40px; background: var(--smoke);
+    vertical-align: middle; margin-right: 6px; position: relative;
+  }
+  .pct-bar > i {
+    display: block; height: 100%; background: var(--signal); opacity: 0.7;
+  }
+
+  /* ── Inspector (detail) ─────────────────────────────────────────────── */
+  .inspector {
+    position: sticky; top: 24px;
+    padding: 4px 0 0 4px;
+    max-height: calc(100vh - 48px); overflow-y: auto;
+  }
+  .inspector-close { display: none; background: none; border: none;
+    color: var(--slate); font-family: var(--mono); font-size: 12px;
+    cursor: pointer; margin-bottom: 16px; }
+  .insp-empty {
+    font-family: var(--sans); font-size: 14px;
+    color: var(--dust); padding: 60px 0; text-align: center;
+    max-width: 260px; margin: 0 auto; line-height: 1.5;
+  }
+  .insp-title {
+    font-family: var(--sans);
+    font-weight: 600;
+    font-size: 22px; line-height: 1.15; letter-spacing: -0.005em;
+    color: var(--bone);
+    margin: 0 0 6px;
+  }
+  .insp-meta {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em;
+    text-transform: uppercase; color: var(--slate);
+    margin-bottom: 24px;
+  }
+  .insp-stats {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 20px 16px;
+    padding: 20px 0; border-top: 1px solid var(--smoke); border-bottom: 1px solid var(--smoke);
+    margin-bottom: 24px;
+  }
+  .stat-block .label {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em;
+    text-transform: uppercase; color: var(--slate); margin-bottom: 6px;
+  }
+  .stat-block .val {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    font-size: 24px; font-weight: 500; color: var(--bone); line-height: 1;
+  }
+  .stat-block .val.dim { color: var(--dust); }
+  .stat-block .unit {
+    font-size: 13px; color: var(--slate); font-weight: 400; margin-left: 4px;
+  }
+
+  .insp-section {
+    margin: 24px 0;
+  }
+  .insp-section > h4 {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em;
+    text-transform: uppercase; color: var(--slate); font-weight: 400;
+    margin: 0 0 12px;
+  }
+
+  /* Sparkline */
+  .spark-wrap { padding: 0; }
+  .spark-svg { display: block; width: 100%; height: 44px; overflow: visible; }
+  .spark-axis {
+    display: flex; justify-content: space-between;
+    font-family: var(--mono); font-size: 9px; color: var(--dust);
+    margin-top: 4px; letter-spacing: 0.1em;
+  }
+
+  /* Split rows inside inspector */
+  .split { padding: 12px 0; border-top: 1px solid var(--smoke); }
+  .split:first-child { border-top: none; padding-top: 0; }
+  .split-model {
+    font-family: var(--sans); font-size: 14px;
+    color: var(--bone); font-weight: 500;
+  }
+  .split-ph {
+    font-family: var(--mono); font-size: 11px; color: var(--slate);
+    letter-spacing: 0.06em; margin-top: 2px;
+  }
+  /* 4-column grid so the numbers line up down the whole list. tabular-nums
+     keeps digit widths equal. */
+  .split-nums {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr 1.2fr;
+    gap: 4px 10px;
+    align-items: baseline;
+    margin-top: 6px; font-family: var(--mono); font-size: 12px;
+    color: var(--paper); font-variant-numeric: tabular-nums;
+  }
+  .split-nums > * { text-align: right; }
+  .split-nums > *:first-child { text-align: left; }
+
+  /* Task-type stacked bar */
+  .tt-bar { display: flex; height: 6px; background: var(--smoke); margin-top: 10px; }
+  .tt-bar > i { display: block; }
+  .tt-legend {
+    font-family: var(--mono); font-size: 11px; color: var(--slate);
+    margin-top: 10px; display: flex; flex-direction: column; gap: 3px;
+  }
+  .tt-legend .dot { display: inline-block; width: 6px; height: 6px; margin-right: 8px; vertical-align: middle; }
+
+  /* ── Cover: two-column spread. Left = thesis, Right = the monument.
+     Steering count is the point of the whole product — memory that isn't
+     recalled is dead weight — so the number gets more visual mass than
+     the title itself. The 5 type counts become a byline strip below.
+     ────────────────────────────────────────────────────────────────── */
+  .cover { padding: 48px 0 32px; border-bottom: 1px solid var(--smoke); margin-bottom: 8px; }
+  .cover-kicker {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.2em;
+    text-transform: uppercase; color: var(--slate); margin-bottom: 20px;
+  }
+  .cover-spread {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+    gap: 64px;
+    align-items: start;
+  }
+  @media (max-width: 900px) { .cover-spread { grid-template-columns: 1fr; gap: 40px; } }
+
+  .cover-title {
+    font-family: var(--sans);
+    font-weight: 600;
+    font-size: 40px; line-height: 1.15; letter-spacing: -0.01em;
+    color: var(--bone);
+    margin: 0 0 16px;
+  }
+  .cover-title em { font-style: normal; font-weight: 400; color: var(--slate); }
+  .cover-lede {
+    font-family: var(--sans); font-weight: 400;
+    font-size: 15px; line-height: 1.6; color: var(--slate);
+    margin: 0; max-width: 44em;
+  }
+
+  /* The monument — steering count is the primary metric. Big Plex Mono
+     numeral, all-mono unit label, thin divider — reads as a dashboard tile,
+     not a magazine cover. */
+  .monument {
+    padding: 4px 0 0 40px;
+    border-left: 1px solid var(--smoke);
+  }
+  @media (max-width: 900px) { .monument { border-left: none; padding-left: 0; border-top: 1px solid var(--smoke); padding-top: 32px; } }
+  .mon-kicker {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.2em;
+    text-transform: uppercase; color: var(--slate); margin-bottom: 14px;
+    display: flex; align-items: center; gap: 10px;
+  }
+  .mon-kicker::before {
+    content: ""; width: 6px; height: 6px; border-radius: 50%;
+    background: var(--signal); box-shadow: 0 0 0 4px rgba(127,219,202,.12);
+  }
+  .mon-num {
+    font-family: var(--mono);
+    font-weight: 400;
+    font-size: 120px; line-height: 0.95; letter-spacing: -0.04em;
+    color: var(--signal);
+    margin: 0 0 12px;
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "zero";
+  }
+  @media (max-width: 1200px) { .mon-num { font-size: 96px; } }
+  /* Monument caption: annotates the 120px numeral with the recall-per-memory
+     ratio. Left-aligned to the numeral, mint, mono — reads as a subscript
+     to the money number, not a competing metric. */
+  .mon-caption {
+    font-family: var(--mono); font-weight: 400;
+    font-size: 15px; color: var(--signal);
+    letter-spacing: 0.02em;
+    margin: -4px 0 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .mon-label {
+    font-family: var(--sans); font-weight: 500;
+    font-size: 16px; line-height: 1.5; color: var(--paper);
+    margin: 0 0 14px;
+    max-width: 28em;
+  }
+  .mon-label em { font-style: normal; color: var(--bone); font-weight: 600; }
+  .mon-sub {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em;
+    text-transform: uppercase; color: var(--slate);
+    padding-top: 12px; border-top: 1px solid var(--smoke);
+  }
+  .mon-sub span { color: var(--paper); }
+
+  /* Cover atoms — three concrete rows under the monument, populated from
+     top-3 constraints by injection_count. Grounds the abstract 27,214 in
+     three real sentences the agent's memory actually holds. */
+  .cover-atoms {
+    display: grid; grid-template-columns: 1fr;
+    gap: 10px;
+    padding: 24px 0 0; margin-top: 40px;
+    border-top: 1px solid var(--smoke);
+  }
+  .cover-atoms .atom-header {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.2em;
+    text-transform: uppercase; color: var(--dust);
+    margin-bottom: 4px;
+  }
+  .cover-atom {
+    display: grid; grid-template-columns: 72px 1fr auto;
+    gap: 16px; align-items: baseline;
+  }
+  .cover-atom .atom-count {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    font-size: 20px; color: var(--signal); font-weight: 400;
+    text-align: right;
+  }
+  .cover-atom .atom-learning {
+    font-family: var(--sans); font-size: 14px; color: var(--paper);
+    line-height: 1.35;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .cover-atom .atom-origin {
+    font-family: var(--mono); font-size: 11px; color: var(--slate);
+    letter-spacing: 0.04em; text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  /* Byline strip — the composition counts, secondary. */
+  .cover-byline {
+    display: flex; flex-wrap: wrap; gap: 8px 32px;
+    padding: 24px 0 0; margin-top: 40px; border-top: 1px solid var(--smoke);
+    font-family: var(--mono); font-size: 12px; letter-spacing: 0.14em;
+    text-transform: uppercase; color: var(--slate);
+    align-items: baseline;
+  }
+  .cover-byline .prefix { color: var(--dust); }
+  .cover-byline .item { display: inline-flex; align-items: baseline; gap: 8px; }
+  .cover-byline .n {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    font-size: 17px; color: var(--paper); letter-spacing: -0.01em;
+    text-transform: none;
+  }
+
+  /* ── Memory analytics grid ──────────────────────────────────────────── */
+  .ana-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 48px 56px;
+    padding: 12px 0 40px;
+  }
+  @media (max-width: 900px) { .ana-grid { grid-template-columns: 1fr; } }
+  .ana-cell { padding: 0; }
+  .ana-cell .kick {
+    font-family: var(--mono); font-size: 10px; letter-spacing: 0.24em;
+    text-transform: uppercase; color: var(--dust); margin-bottom: 8px;
+  }
+  .ana-cell h3 {
+    font-family: var(--sans);
+    font-weight: 600; font-size: 18px; line-height: 1.3;
+    letter-spacing: -0.005em; color: var(--bone);
+    margin: 0 0 4px;
+  }
+  .ana-cell h3 em { font-style: normal; font-weight: 400; color: var(--slate); }
+  .ana-cell .subtitle {
+    font-family: var(--sans); font-size: 13px;
+    color: var(--slate); margin: 0 0 16px;
+  }
+  .ana-chart { min-height: 160px; margin: 12px 0; }
+  .ana-chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .ana-note {
+    font-family: var(--sans); font-size: 13px;
+    line-height: 1.55; color: var(--slate);
+    margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--smoke);
+    max-width: 42em;
+  }
+  .ana-note b { font-weight: 500; color: var(--paper); }
+  .ana-callout {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    font-size: 26px; color: var(--signal); letter-spacing: -0.01em;
+    margin-right: 8px; font-weight: 400;
+  }
+
+  /* Panel B blocks — auto-inject strip above, on-demand strips below.
+     Two distinct sections separated by a rule so the auto-inject vs
+     recall-on-demand mechanism reads at a glance. */
+  .ret-block { padding: 0 0 12px; }
+  .ret-block + .ret-block { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--smoke); }
+  .ret-head {
+    display: flex; justify-content: space-between; align-items: baseline;
+    margin-bottom: 6px;
+  }
+  .ret-title {
+    font-family: var(--sans); font-weight: 600; font-size: 13px;
+    color: var(--bone); letter-spacing: -0.005em;
+  }
+  .ret-meta {
+    font-family: var(--mono); font-size: 11px; color: var(--slate);
+    letter-spacing: 0.04em;
+  }
+  .ret-meta b { color: var(--paper); font-weight: 500; }
+  .ret-subrow {
+    display: grid; grid-template-columns: 100px 1fr 42px;
+    gap: 12px; align-items: center;
+    padding: 6px 0;
+  }
+  .ret-sublabel {
+    font-family: var(--sans); font-size: 12px; color: var(--paper);
+    font-weight: 500;
+  }
+  .ret-substat {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    font-size: 13px; color: var(--signal); text-align: right;
+  }
+
+  /* Type legend — shared across Growth + Shelf life. Small chips with
+     a color swatch, so the type→hue mapping is legible without hovering. */
+  .type-legend {
+    display: flex; flex-wrap: wrap; gap: 14px 20px;
+    padding: 8px 0 4px;
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em;
+    text-transform: uppercase; color: var(--slate);
+  }
+  .type-legend .swatch {
+    display: inline-block; width: 10px; height: 10px;
+    margin-right: 6px; vertical-align: middle;
+  }
+  .type-legend .count {
+    color: var(--paper); font-weight: 500; margin-left: 4px;
+  }
+
+  /* Concentration list */
+  .conc-list {
+    display: grid; grid-template-columns: 1fr auto; gap: 6px 16px;
+    font-family: var(--sans); font-size: 14px;
+  }
+  .conc-list .name { color: var(--paper); }
+  .conc-list .name.dim { color: var(--slate); font-style: normal; }
+  .conc-list .n {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    color: var(--bone); text-align: right;
+  }
+  .conc-list .bar {
+    grid-column: 1 / span 2; height: 1px; background: var(--signal);
+    margin-bottom: 6px;
+  }
+
+  /* ── Global banner totals (above ledger) ────────────────────────────── */
+  .totals-row {
+    display: flex; gap: 40px; padding: 20px 0 32px;
+  }
+  .totals-stat .n {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    font-size: 30px; font-weight: 400; color: var(--bone); line-height: 1;
+  }
+  .totals-stat .l {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em;
+    text-transform: uppercase; color: var(--slate); margin-top: 6px;
+  }
+  .totals-stat .n.dim { color: var(--dust); }
+
+  /* ── Panels for OTHER sections (kept alive during A/B, styled minimal) ── */
+  .other-panel {
+    padding: 40px 0; border-top: 1px solid var(--smoke);
+    color: var(--slate); font-family: var(--sans);
+  }
+  .other-panel h3 {
+    font-family: var(--sans); font-weight: 500;
+    color: var(--bone); font-size: 20px; margin: 0 0 8px;
+  }
+  .other-panel .link-back {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em;
+    text-transform: uppercase; color: var(--slate);
+    display: inline-block; margin-top: 16px;
+  }
+  .other-panel .link-back a { color: var(--signal); }
+
+  /* ── Travel · cross-project heatmap ─────────────────────────────────── */
+  .travel-hero {
+    padding: 24px 0 32px;
+    display: flex; align-items: baseline; gap: 32px;
+  }
+  .travel-hero .n {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    font-size: 72px; font-weight: 400; color: var(--signal); line-height: 1;
+    letter-spacing: -0.03em;
+  }
+  .travel-hero .lbl {
+    font-family: var(--sans); font-weight: 500;
+    font-size: 15px; color: var(--paper); line-height: 1.45;
+    max-width: 24em;
+  }
+  .travel-hero .lbl em { color: var(--bone); font-weight: 600; font-style: normal; }
+  .travel-hero .sub {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em;
+    text-transform: uppercase; color: var(--slate); margin-top: 6px;
+  }
+
+  .heatmap { padding: 4px 0; overflow-x: auto; }
+  .heatmap svg { display: block; }
+  .heatmap .hm-label {
+    font-family: var(--mono); font-size: 10px; fill: var(--slate);
+  }
+  .heatmap .hm-label.active { fill: var(--signal); }
+  .heatmap .hm-cell {
+    cursor: pointer;
+    transition: stroke 100ms;
+  }
+  .heatmap .hm-cell:hover { stroke: var(--signal); stroke-width: 1.5; }
+
+  .travel-legend {
+    display: flex; gap: 4px; align-items: center;
+    font-family: var(--mono); font-size: 10px; letter-spacing: 0.1em;
+    text-transform: uppercase; color: var(--slate);
+    margin-top: 8px;
+  }
+  .travel-legend .cell {
+    display: inline-block; width: 14px; height: 10px;
+  }
+
+  /* Travel inspector – memories on the selected route */
+  .route-header {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em;
+    text-transform: uppercase; color: var(--slate); margin-bottom: 14px;
+    padding-bottom: 10px; border-bottom: 1px solid var(--smoke);
+  }
+  .route-header b { color: var(--paper); font-weight: 500; letter-spacing: 0; text-transform: none; font-family: var(--sans); font-size: 14px; }
+  .route-header .arrow { color: var(--signal); margin: 0 6px; }
+  .route-mem {
+    padding: 10px 0; border-top: 1px solid var(--smoke);
+  }
+  .route-mem:first-of-type { border-top: none; }
+  .route-mem .mem-title {
+    font-family: var(--sans); font-size: 14px; color: var(--bone); font-weight: 500;
+    line-height: 1.35;
+  }
+  .route-mem .mem-meta {
+    font-family: var(--mono); font-size: 11px; color: var(--slate);
+    margin-top: 4px; letter-spacing: 0.04em;
+  }
+  .route-mem .mem-count { color: var(--signal); }
+  .route-mem .mem-type {
+    display: inline-block; width: 6px; height: 6px; margin-right: 6px;
+    vertical-align: middle;
+  }
+
+  /* ── Cards · human-readable memories ────────────────────────────────── */
+  .cards-champion {
+    padding: 28px 0 32px; margin-bottom: 24px;
+    border-top: 1px solid var(--smoke); border-bottom: 1px solid var(--smoke);
+  }
+  .cards-champion .champ-head {
+    display: flex; align-items: baseline; gap: 32px; margin-bottom: 20px;
+  }
+  .cards-champion .champ-n {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    font-size: 96px; font-weight: 400; color: var(--signal); line-height: 1;
+    letter-spacing: -0.04em;
+  }
+  .cards-champion .champ-label {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.18em;
+    text-transform: uppercase; color: var(--slate); line-height: 1.6;
+  }
+  .cards-champion .champ-label .strong { color: var(--paper); font-family: var(--sans); font-size: 14px; text-transform: none; letter-spacing: -0.005em; font-weight: 500; }
+  .cards-champion .champ-body {
+    font-family: var(--sans); font-size: 16px; line-height: 1.55; color: var(--paper);
+    max-width: 60em;
+  }
+  .cards-champion .champ-meta {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.1em;
+    text-transform: uppercase; color: var(--slate); margin-top: 16px;
+  }
+  .cards-champion .champ-meta b { color: var(--paper); font-family: var(--sans); text-transform: none; font-size: 13px; font-weight: 500; letter-spacing: -0.005em; }
+
+  .cards-voices {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 24px; margin: 32px 0 40px;
+  }
+  @media (max-width: 1000px) { .cards-voices { grid-template-columns: repeat(2, 1fr); } }
+  .voice {
+    padding: 16px 0 16px 16px;
+    border-left: 2px solid var(--smoke);
+    cursor: pointer;
+    transition: border-color 120ms;
+  }
+  .voice:hover { border-left-color: var(--signal); }
+  .voice[data-type=incident]     { border-left-color: var(--t-constraint); }
+  .voice[data-type=playbook]     { border-left-color: var(--t-procedure); }
+  .voice[data-type=decision]     { border-left-color: var(--t-decision); }
+  .voice[data-type=deliberation] { border-left-color: var(--t-deliberation); }
+  .voice .voice-kind {
+    font-family: var(--mono); font-size: 10px; letter-spacing: 0.2em;
+    text-transform: uppercase; color: var(--slate); margin-bottom: 8px;
+  }
+  .voice .voice-title {
+    font-family: var(--sans); font-weight: 600; font-size: 15px;
+    line-height: 1.3; color: var(--bone); margin-bottom: 8px;
+  }
+  .voice .voice-body {
+    font-family: var(--sans); font-size: 13px; line-height: 1.5; color: var(--paper);
+    /* Full prose, no truncation — the reviewer flagged this */
+  }
+  .voice .voice-foot {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    font-size: 11px; color: var(--signal); margin-top: 10px;
+    letter-spacing: -0.005em;
+    display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
+  }
+  .voice .voice-foot .origin { color: var(--slate); font-size: 10px; margin-left: 8px; letter-spacing: 0.1em; text-transform: uppercase; }
+  .voice .voice-foot .prov-link {
+    color: var(--slate); cursor: pointer; letter-spacing: 0.1em;
+    text-transform: uppercase; font-size: 10px;
+  }
+  .voice .voice-foot .prov-link:hover { color: var(--paper); }
+
+  /* Type-specific card treatments ------------------------------------------- */
+  /* Constraint — rule callout, MUST/NEVER emphasized */
+  .rule-body { color: var(--paper); }
+  .rule-body .kw-must   { color: var(--t-constraint); font-weight: 600; }
+  .rule-body .kw-never  { color: var(--d-warn); font-weight: 600; }
+  .rule-body .kw-always { color: var(--t-constraint); font-weight: 600; }
+
+  /* Procedure — enumerated steps, monospaced numbers */
+  .proc-steps {
+    list-style: none; padding: 0; margin: 0;
+    font-family: var(--sans); font-size: 13px; line-height: 1.5;
+  }
+  .proc-steps li {
+    display: grid; grid-template-columns: 28px 1fr;
+    gap: 10px; padding: 6px 0;
+    color: var(--paper);
+    border-top: 1px solid var(--smoke);
+  }
+  .proc-steps li:first-child { border-top: none; padding-top: 2px; }
+  .proc-steps .step-n {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    color: var(--t-procedure); font-size: 12px; letter-spacing: -0.005em;
+  }
+  .proc-summary {
+    font-family: var(--sans); font-size: 13px; line-height: 1.5; color: var(--paper);
+    padding: 0 0 6px;
+  }
+  .proc-open {
+    font-family: var(--mono); font-size: 10px; letter-spacing: 0.14em;
+    text-transform: uppercase; color: var(--t-procedure);
+    background: none; border: none; padding: 4px 0; cursor: pointer;
+    margin-top: 6px;
+  }
+  .proc-open:hover { color: var(--bone); }
+  /* Procedure guide render — sections, prose, and step lists */
+  .proc-guide { color: var(--paper); }
+  .proc-guide .proc-section {
+    font-family: var(--mono); font-size: 10px; letter-spacing: 0.2em;
+    text-transform: uppercase; color: var(--slate);
+    padding: 10px 0 4px; margin: 12px 0 4px;
+    border-top: 1px solid var(--smoke);
+  }
+  .proc-guide .proc-section:first-child {
+    border-top: none; padding-top: 2px; margin-top: 0;
+  }
+  .proc-guide .proc-para {
+    font-family: var(--sans); font-size: 13px; line-height: 1.55;
+    color: var(--paper); margin: 0 0 8px;
+  }
+  .proc-guide code {
+    font-family: var(--mono); font-size: 12px; color: var(--t-procedure);
+    background: var(--ink); padding: 0 4px;
+  }
+  .proc-guide b { color: var(--bone); font-weight: 600; }
+  .proc-foot {
+    font-family: var(--mono); font-size: 10px; letter-spacing: 0.14em;
+    text-transform: uppercase; color: var(--slate);
+    padding-top: 10px; margin-top: 12px;
+    border-top: 1px solid var(--smoke);
+  }
+  .proc-foot a { color: var(--t-procedure); }
+
+  /* Decision — Q/A pair with the answer as the resolved verdict */
+  .dec-qa .qa-label {
+    font-family: var(--mono); font-size: 10px; letter-spacing: 0.18em;
+    text-transform: uppercase; color: var(--slate);
+    margin-bottom: 4px;
+  }
+  .dec-qa .qa-label.a { color: var(--t-decision); }
+  .dec-qa .q {
+    font-family: var(--sans); font-size: 13px; line-height: 1.5;
+    color: var(--paper); margin-bottom: 12px;
+  }
+  .dec-qa .a {
+    font-family: var(--sans); font-size: 13px; line-height: 1.55;
+    color: var(--bone); font-weight: 500;
+    padding-left: 10px; border-left: 2px solid var(--t-decision);
+  }
+
+  /* Deliberation — positions with status badges */
+  .delib-q {
+    font-family: var(--sans); font-size: 13px; line-height: 1.5;
+    color: var(--paper); margin-bottom: 12px;
+  }
+  .delib-positions { list-style: none; padding: 0; margin: 0; }
+  .delib-positions li {
+    display: grid; grid-template-columns: 60px 1fr;
+    gap: 10px; padding: 6px 0;
+    font-family: var(--sans); font-size: 12px; line-height: 1.45; color: var(--paper);
+    border-top: 1px solid var(--smoke);
+  }
+  .delib-positions li:first-child { border-top: none; padding-top: 2px; }
+  .delib-status {
+    font-family: var(--mono); font-size: 9px; letter-spacing: 0.14em;
+    text-transform: uppercase;
+    padding: 2px 6px; border: 1px solid var(--smoke);
+    color: var(--slate); align-self: start;
+    white-space: nowrap;
+  }
+  .delib-status.adopted   { color: var(--t-constraint); border-color: var(--t-constraint); }
+  .delib-status.rejected  { color: var(--d-warn); border-color: var(--d-warn); opacity: 0.7; }
+  .delib-status.exploring { color: var(--t-deliberation); border-color: var(--t-deliberation); }
+  .delib-status.considered, .delib-status.deferred { color: var(--slate); }
+  .delib-empty {
+    font-family: var(--sans); font-size: 12px; color: var(--slate); font-style: italic;
+    padding: 8px 0;
+  }
+
+  /* Provenance drawer — inline collapsible under any card */
+  .prov-drawer {
+    background: var(--void); border: 1px solid var(--smoke);
+    padding: 12px 14px; margin-top: 10px;
+    font-family: var(--mono); font-size: 11px; color: var(--paper);
+    letter-spacing: 0.02em;
+  }
+  .prov-drawer .prov-head {
+    font-size: 10px; letter-spacing: 0.2em; text-transform: uppercase;
+    color: var(--slate); margin-bottom: 8px;
+  }
+  .prov-drawer dl {
+    display: grid; grid-template-columns: 110px 1fr;
+    gap: 4px 12px; margin: 0;
+  }
+  .prov-drawer dt {
+    color: var(--slate); font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase;
+  }
+  .prov-drawer dd {
+    margin: 0; color: var(--paper); font-variant-numeric: tabular-nums;
+    word-break: break-all; font-size: 11px;
+  }
+  .prov-drawer dd a { color: var(--signal); font-family: var(--mono); }
+
+  .cards-rated {
+    padding: 32px 0 0;
+    border-top: 1px solid var(--smoke);
+  }
+  .cards-rated h4 {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.2em;
+    text-transform: uppercase; color: var(--slate); font-weight: 400;
+    margin: 0 0 16px;
+  }
+  .rated-row {
+    display: grid; grid-template-columns: 60px 60px 60px auto auto;
+    gap: 20px; padding: 10px 0; align-items: baseline;
+    border-top: 1px solid var(--smoke);
+    font-family: var(--sans); font-size: 13px;
+  }
+  .rated-row:first-of-type { border-top: none; }
+  .rated-row .stars {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    color: var(--signal); font-size: 14px;
+  }
+  .rated-row .r-n {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    color: var(--slate); font-size: 11px;
+  }
+  .rated-row .r-inj {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    color: var(--paper); font-size: 12px;
+  }
+  .rated-row .r-title { color: var(--bone); }
+  .rated-row .r-origin {
+    font-family: var(--mono); font-size: 11px; color: var(--slate);
+    letter-spacing: 0.06em; text-transform: uppercase;
+  }
+
+  /* ── Wiki · read + edit ─────────────────────────────────────────────── */
+  .wiki-md { grid-template-columns: minmax(0, 1fr) 480px; }
+  .wiki-search {
+    background: none; border: none; border-bottom: 1px solid var(--smoke);
+    color: var(--paper); font-family: var(--mono); font-size: 12px;
+    padding: 4px 0; margin-left: 12px; min-width: 140px;
+    letter-spacing: 0.06em;
+  }
+  .wiki-search::placeholder { color: var(--dust); text-transform: uppercase; letter-spacing: 0.14em; }
+  .wiki-search:focus { outline: none; border-bottom-color: var(--signal); }
+
+  .wiki-row {
+    display: grid; grid-template-columns: 100px 1fr auto;
+    gap: 14px; align-items: baseline;
+    padding: 10px 0 10px 0; cursor: pointer;
+    border-top: 1px solid var(--ink);
+    transition: background 120ms;
+  }
+  .wiki-row:hover, .wiki-row.selected { background: var(--ink); }
+  .wiki-row.selected .wiki-row-title { color: var(--signal); }
+  .wiki-row .wiki-row-kind {
+    font-family: var(--mono); font-size: 10px; letter-spacing: 0.14em;
+    text-transform: uppercase; color: var(--slate);
+  }
+  .wiki-row .wiki-row-title {
+    font-family: var(--sans); font-size: 14px; color: var(--bone);
+    font-weight: 500;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .wiki-row .wiki-row-meta {
+    font-family: var(--mono); font-size: 11px; color: var(--slate);
+    letter-spacing: 0.04em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Wiki page inspector */
+  .wp-head {
+    padding-bottom: 16px; margin-bottom: 20px;
+    border-bottom: 1px solid var(--smoke);
+  }
+  .wp-kind {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.2em;
+    text-transform: uppercase; color: var(--slate); margin-bottom: 6px;
+  }
+  .wp-title {
+    font-family: var(--sans); font-weight: 600; font-size: 22px;
+    line-height: 1.2; color: var(--bone); letter-spacing: -0.005em;
+    margin: 0 0 12px;
+  }
+  .wp-meta {
+    font-family: var(--mono); font-size: 11px; color: var(--slate);
+    letter-spacing: 0.06em; display: flex; gap: 16px; flex-wrap: wrap;
+  }
+  .wp-meta span b { color: var(--paper); font-family: var(--sans); font-weight: 500; letter-spacing: -0.005em; font-size: 13px; }
+  .wp-body {
+    font-family: var(--sans); font-size: 14px; line-height: 1.6; color: var(--paper);
+    white-space: pre-wrap;
+    padding: 8px 0 20px;
+  }
+  .wp-actions {
+    display: flex; gap: 12px; margin-top: 12px;
+    padding-top: 16px; border-top: 1px solid var(--smoke);
+  }
+  .wp-btn {
+    font-family: var(--mono); font-size: 12px; letter-spacing: 0.1em;
+    text-transform: uppercase; color: var(--signal);
+    background: none; border: 1px solid var(--signal);
+    padding: 8px 14px; cursor: pointer;
+    transition: background 120ms;
+  }
+  .wp-btn:hover { background: var(--signal); color: var(--void); }
+  .wp-btn.ghost { color: var(--slate); border-color: var(--smoke); }
+  .wp-btn.ghost:hover { color: var(--paper); background: none; border-color: var(--dust); }
+  .wp-edit textarea {
+    width: 100%; min-height: 320px;
+    background: var(--ink); border: 1px solid var(--smoke);
+    color: var(--paper); font-family: var(--mono); font-size: 13px;
+    line-height: 1.55; padding: 12px; resize: vertical;
+  }
+  .wp-edit textarea:focus { outline: none; border-color: var(--signal); }
+  .wp-edit .note-input {
+    width: 100%; margin-top: 10px;
+    background: var(--ink); border: 1px solid var(--smoke);
+    color: var(--paper); font-family: var(--sans); font-size: 13px;
+    padding: 8px 12px;
+  }
+  .wp-edit .note-input:focus { outline: none; border-color: var(--signal); }
+  .wp-status {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em;
+    padding: 8px 0; color: var(--slate);
+  }
+  .wp-status.ok { color: var(--signal); }
+  .wp-status.err { color: var(--d-warn); }
+  .wp-noedit {
+    font-family: var(--sans); font-size: 12px; color: var(--slate);
+    padding: 8px 0; font-style: italic;
+  }
+
+  /* ── Moments · retrieval narrative ──────────────────────────────────── */
+  .mo-champion {
+    padding: 24px 0 32px; margin-bottom: 32px;
+    border-top: 1px solid var(--smoke); border-bottom: 1px solid var(--smoke);
+  }
+  .mo-champion .mo-head {
+    display: flex; align-items: baseline; gap: 32px; margin-bottom: 18px;
+  }
+  .mo-champion .mo-count {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    font-size: 96px; color: var(--signal); line-height: 1;
+    letter-spacing: -0.04em; font-weight: 400;
+  }
+  .mo-champion .mo-cap {
+    font-family: var(--sans); font-size: 15px; color: var(--paper);
+    line-height: 1.45; max-width: 30em;
+  }
+  .mo-champion .mo-cap b { color: var(--bone); font-weight: 600; }
+  .mo-champion .mo-title {
+    font-family: var(--sans); font-weight: 600; font-size: 17px; color: var(--bone);
+    margin: 12px 0 4px;
+  }
+  .mo-champion .mo-body {
+    font-family: var(--sans); font-size: 14px; line-height: 1.55; color: var(--paper);
+    max-width: 60em;
+  }
+  .mo-champion .mo-meta {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em;
+    text-transform: uppercase; color: var(--slate); margin-top: 14px;
+  }
+
+  /* Trail: horizontal timeline of created → first_inject → last_inject with
+     hash marks per injection (aggregated by day for readability). */
+  .mo-trail {
+    position: relative; height: 42px;
+    margin: 20px 0 8px;
+  }
+  .mo-trail svg { display: block; width: 100%; height: 42px; overflow: visible; }
+  .mo-trail-axis {
+    display: flex; justify-content: space-between;
+    font-family: var(--mono); font-size: 10px; color: var(--dust);
+    letter-spacing: 0.06em;
+  }
+
+  /* Feed: right rail-style list of recent injections */
+  .mo-feed h4 {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.2em;
+    text-transform: uppercase; color: var(--slate); font-weight: 400;
+    margin: 0 0 16px;
+  }
+  .mo-item {
+    display: grid; grid-template-columns: 90px 14px 1fr auto;
+    gap: 14px; align-items: baseline;
+    padding: 10px 0; border-top: 1px solid var(--smoke);
+  }
+  .mo-item:first-of-type { border-top: none; }
+  .mo-item .mo-when {
+    font-family: var(--mono); font-size: 11px; color: var(--slate);
+    letter-spacing: 0.04em;
+  }
+  .mo-item .mo-dot {
+    display: inline-block; width: 8px; height: 8px;
+  }
+  .mo-item .mo-text {
+    font-family: var(--sans); font-size: 13px; color: var(--paper);
+    line-height: 1.4;
+    overflow: hidden; text-overflow: ellipsis;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  }
+  .mo-item .mo-text .cid { color: var(--bone); font-weight: 500; }
+  .mo-item .mo-count {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    font-size: 12px; color: var(--signal);
+  }
+
+  /* ── Reuse · write-once-read-many ───────────────────────────────────── */
+  .reuse-hero {
+    padding: 24px 0 32px;
+    display: flex; align-items: baseline; gap: 32px;
+    border-top: 1px solid var(--smoke); border-bottom: 1px solid var(--smoke);
+    margin-bottom: 32px;
+  }
+  .reuse-hero .n {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    font-size: 96px; color: var(--signal); line-height: 1;
+    letter-spacing: -0.04em;
+  }
+  .reuse-hero .n .x { color: var(--slate); font-size: 60px; letter-spacing: -0.02em; }
+  .reuse-hero .lbl {
+    font-family: var(--sans); font-size: 15px; color: var(--paper);
+    max-width: 26em; line-height: 1.45;
+  }
+  .reuse-hero .lbl b { color: var(--bone); font-weight: 600; }
+  .reuse-hero .sub {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em;
+    text-transform: uppercase; color: var(--slate); margin-top: 8px;
+  }
+
+  .reuse-curve {
+    padding: 8px 0 24px;
+  }
+  .reuse-curve h4, .reuse-top h4, .reuse-gap h4, .reuse-amort h4 {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.2em;
+    text-transform: uppercase; color: var(--slate); font-weight: 400;
+    margin: 0 0 12px;
+  }
+  .reuse-curve svg { display: block; width: 100%; height: 60px; overflow: visible; }
+  .reuse-curve .curve-note {
+    font-family: var(--sans); font-size: 12px; color: var(--slate);
+    margin-top: 8px;
+  }
+  .reuse-curve .curve-note b { color: var(--paper); font-weight: 500; }
+
+  .reuse-top {
+    padding: 24px 0;
+  }
+  .reuse-row {
+    display: grid; grid-template-columns: 60px 1fr auto;
+    gap: 20px; padding: 8px 0; align-items: baseline;
+    border-top: 1px solid var(--smoke);
+    font-family: var(--sans); font-size: 13px;
+  }
+  .reuse-row:first-of-type { border-top: none; }
+  .reuse-row .r-n {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    color: var(--signal); font-size: 14px; text-align: right;
+  }
+  .reuse-row .r-title { color: var(--bone); }
+  .reuse-row .r-origin {
+    font-family: var(--mono); font-size: 11px; color: var(--slate);
+    letter-spacing: 0.06em; text-transform: uppercase;
+  }
+
+  .reuse-gap {
+    padding: 24px 0;
+    margin: 16px 0 0;
+    border-top: 1px solid var(--smoke); border-bottom: 1px solid var(--smoke);
+  }
+  .reuse-gap .gap-hero {
+    display: flex; align-items: baseline; gap: 24px; margin-bottom: 16px;
+  }
+  .reuse-gap .gap-n {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    font-size: 64px; color: var(--d-warn); line-height: 1;
+    letter-spacing: -0.03em;
+  }
+  .reuse-gap .gap-cap {
+    font-family: var(--sans); font-size: 14px; color: var(--paper);
+    max-width: 32em; line-height: 1.5;
+  }
+  .reuse-gap .gap-cap b { color: var(--bone); font-weight: 600; }
+  .reuse-gap .gap-list {
+    margin-top: 12px;
+  }
+  .reuse-gap .gap-row {
+    display: grid; grid-template-columns: 60px 1fr auto auto;
+    gap: 16px; padding: 6px 0; align-items: baseline;
+    font-family: var(--sans); font-size: 13px;
+    border-top: 1px solid var(--ink);
+  }
+  .reuse-gap .gap-row .gap-inj {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    color: var(--d-warn); text-align: right;
+  }
+  .reuse-gap .gap-row .gap-origin {
+    font-family: var(--mono); font-size: 11px; color: var(--slate);
+    letter-spacing: 0.06em; text-transform: uppercase;
+  }
+  .reuse-gap .gap-row .gap-cta {
+    font-family: var(--mono); font-size: 11px; color: var(--signal);
+    letter-spacing: 0.06em; text-transform: uppercase; cursor: pointer;
+  }
+  .reuse-gap .gap-row .gap-cta:hover { color: var(--bone); }
+  .reuse-gap .gap-cta-note {
+    font-family: var(--sans); font-size: 12px; color: var(--slate);
+    padding-top: 12px; margin-top: 12px;
+    border-top: 1px solid var(--ink); font-style: italic;
+  }
+
+  .reuse-amort {
+    padding: 24px 0;
+  }
+  .reuse-amort .amort-row {
+    display: grid; grid-template-columns: 180px 1fr auto;
+    gap: 14px; align-items: center;
+    padding: 6px 0;
+    font-family: var(--sans); font-size: 13px;
+  }
+  .reuse-amort .amort-label { color: var(--paper); }
+  .reuse-amort .amort-bar { height: 4px; background: var(--smoke); }
+  .reuse-amort .amort-bar > i { display: block; height: 100%; background: var(--signal); }
+  .reuse-amort .amort-n {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    color: var(--paper); font-size: 12px; min-width: 60px; text-align: right;
+  }
+
+  /* ── Task types · episode-level classification distribution ─────────── */
+  .tt-hero {
+    display: flex; align-items: baseline; gap: 32px;
+    padding: 24px 0 32px;
+    border-top: 1px solid var(--smoke); border-bottom: 1px solid var(--smoke);
+    margin-bottom: 32px;
+  }
+  .tt-hero .n {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    font-size: 96px; color: var(--signal); line-height: 1;
+    letter-spacing: -0.04em;
+  }
+  .tt-hero .lbl {
+    font-family: var(--sans); font-size: 15px; color: var(--paper);
+    max-width: 28em; line-height: 1.45;
+  }
+  .tt-hero .lbl b { color: var(--bone); font-weight: 600; }
+  .tt-hero .sub {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em;
+    text-transform: uppercase; color: var(--slate); margin-top: 8px;
+  }
+
+  .tt-dist { padding: 24px 0; }
+  .tt-dist h4, .tt-projects h4, .tt-source h4 {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.2em;
+    text-transform: uppercase; color: var(--slate); font-weight: 400;
+    margin: 0 0 12px;
+  }
+  .tt-row {
+    display: grid; grid-template-columns: 260px 1fr 60px;
+    gap: 14px; align-items: center;
+    padding: 8px 0; border-top: 1px solid var(--smoke);
+    font-family: var(--sans); font-size: 13px;
+  }
+  .tt-row:first-of-type { border-top: none; }
+  .tt-row .tt-label { color: var(--bone); font-weight: 500; }
+  .tt-row .tt-bar { height: 6px; background: var(--smoke); position: relative; }
+  .tt-row .tt-bar > i { display: block; height: 100%; background: var(--signal); }
+  .tt-row .tt-n {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    text-align: right; color: var(--paper); font-size: 13px;
+  }
+  .tt-row .tt-pct {
+    font-family: var(--mono); font-size: 10px; color: var(--slate);
+    letter-spacing: 0.04em;
+  }
+
+  .tt-projects { padding: 24px 0; }
+  .tt-projects-grid {
+    display: grid; grid-template-columns: 1fr 1fr;
+    gap: 8px 32px;
+  }
+  @media (max-width: 900px) { .tt-projects-grid { grid-template-columns: 1fr; } }
+  .tt-proj-row {
+    display: grid; grid-template-columns: 180px 1fr auto;
+    gap: 14px; align-items: baseline;
+    padding: 6px 0;
+    font-family: var(--sans); font-size: 13px;
+  }
+  .tt-proj-row .tt-proj-name { color: var(--paper); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tt-proj-row .tt-proj-modal {
+    font-family: var(--mono); font-size: 10px; color: var(--slate);
+    letter-spacing: 0.04em;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .tt-proj-row .tt-proj-n {
+    font-family: var(--mono); font-variant-numeric: tabular-nums;
+    color: var(--signal); font-size: 12px;
+  }
+
+  .tt-source {
+    padding: 24px 0;
+    margin-top: 8px;
+  }
+  .tt-source-strip {
+    display: flex; height: 8px; background: var(--smoke); margin: 8px 0 12px;
+  }
+  .tt-source-strip > i { display: block; height: 100%; }
+  .tt-source-note {
+    font-family: var(--sans); font-size: 12px; color: var(--slate);
+    line-height: 1.6; max-width: 44em;
+  }
+  .tt-source-note b { color: var(--paper); font-weight: 500; }
+
+  /* Footer honesty strip — replaces the placeholder-panel nav rot. */
+  .v2-footer {
+    padding: 64px 0 24px; margin-top: 48px;
+    border-top: 1px solid var(--smoke);
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em;
+    text-transform: uppercase; color: var(--dust); text-align: center;
+  }
+  .v2-footer a { color: var(--slate); }
+  .v2-footer a:hover { color: var(--paper); }
+
+  /* Scrollbars — restrained. */
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--smoke); }
+  ::-webkit-scrollbar-thumb:hover { background: var(--dust); }
+
+  /* ── Inline code in section text ── */
+  .inline-code {
+    font-family: var(--mono); font-size: 12px; color: var(--paper);
+    background: var(--graphite);
+    padding: 1px 6px; border: 1px solid var(--smoke);
+    letter-spacing: 0;
+  }
+
+  /* ── Scope runs: the scopes one session passed through ── */
+  .sr-path { display:flex; flex-wrap:wrap; align-items:center; gap:4px; margin-top:6px; }
+  .sr-chip { font-family:var(--mono); font-size:10.5px; color:var(--slate);
+    border:1px solid var(--smoke); padding:1px 6px; }
+  .sr-chip.here { color:var(--bone); border-color:var(--signal); }
+  .sr-arrow { color:var(--dust); font-size:10px; }
+
+  /* ── Graph explorer (section 10) — scoped so nothing leaks ── */
+  #section-graph .gx-bar { display:flex; align-items:center; gap:14px; margin:18px 0 12px;
+    flex-wrap:wrap; font-family:var(--sans); }
+  #section-graph .gx-bar select, #section-graph .gx-bar button {
+    background:#0d1117; border:1px solid #30363d; color:var(--paper);
+    border-radius:6px; padding:5px 9px; font-size:12px; font-family:var(--sans); cursor:pointer; }
+  #section-graph .gx-bar select { max-width:240px; }
+  #section-graph .gx-bar button:hover { border-color:var(--signal); }
+  #section-graph .gx-bar label { color:var(--slate); font-size:12px; display:flex; align-items:center; gap:5px; cursor:pointer; }
+  #section-graph #gxStatus { color:var(--slate); font-size:12px; font-family:var(--mono); }
+  #section-graph .gx-hint { color:var(--dust); font-size:11px; margin-left:auto; }
+  #section-graph .gx-stage { position:relative; height:70vh; min-height:420px;
+    border:1px solid #21262d; border-radius:10px; overflow:hidden;
+    background: radial-gradient(circle at 50% 40%, #10161f 0%, var(--void) 72%); }
+  #section-graph #gxSvg { width:100%; height:100%; display:block; }
+  #section-graph #gxLegend { position:absolute; top:12px; right:12px;
+    background:rgba(13,17,23,.86); border:1px solid #21262d; border-radius:8px; padding:9px 11px; max-width:200px; }
+  #section-graph #gxLegend .row { display:flex; align-items:center; gap:7px; margin:3px 0; font-size:12px; color:var(--slate); font-family:var(--sans); }
+  #section-graph #gxLegend .row b { color:var(--paper); font-variant-numeric:tabular-nums; }
+  #section-graph #gxLegend .dot { width:11px; height:11px; border-radius:50%; flex:none; }
+  #section-graph #gxPanel { position:absolute; top:12px; left:12px; width:270px; display:none;
+    background:rgba(13,17,23,.96); border:1px solid #21262d; border-radius:8px; padding:12px 14px; font-family:var(--sans); }
+  #section-graph #gxPanel .k { color:var(--signal); font-size:11px; text-transform:uppercase; letter-spacing:.4px; }
+  #section-graph #gxPanel .l { margin:6px 0; font-size:14px; color:var(--bone); }
+  #section-graph #gxPanel .r { color:var(--slate); font-size:11px; word-break:break-all; font-family:var(--mono); }
+  #section-graph #gxPanel .rel { margin-top:7px; color:var(--slate); font-size:12px; }
+  #section-graph .gx-time { display:flex; align-items:center; gap:14px; margin-top:14px; }
+  #section-graph .gx-time input[type=range] { flex:1; accent-color:var(--signal); }
+  #section-graph #gxPlay { background:var(--signal); color:#08090c; border:none; border-radius:6px;
+    padding:7px 14px; font-weight:600; cursor:pointer; font-family:var(--sans); }
+  #section-graph .gx-tlabel { color:var(--slate); font-family:var(--mono); font-size:12px; min-width:150px; }
+  #section-graph text.gx-nlabel { fill:var(--slate); font-size:10px; pointer-events:none;
+    paint-order:stroke; stroke:var(--void); stroke-width:3px; }
+
+
+  /* ── openCypher provenance drawer. Ported from the retired v1 page, which
+     used a modal; v2's idiom is the inline collapsible drawer. ── */
+  .cypher-drawer { display:none; margin:8px 0 2px; border-left:2px solid var(--smoke);
+    padding:8px 0 8px 10px; }
+  .cypher-drawer .cy-head { font-family:var(--mono); font-size:10px; letter-spacing:.08em;
+    text-transform:uppercase; color:var(--slate); margin-bottom:6px; }
+  .cypher-drawer pre { margin:0 0 8px; padding:8px; background:var(--void);
+    border:1px solid var(--smoke); border-radius:3px; overflow-x:auto;
+    font-family:var(--mono); font-size:11px; line-height:1.5; color:var(--paper);
+    white-space:pre-wrap; word-break:break-word; }
+  .cypher-drawer .cy-label { font-family:var(--mono); font-size:10px; color:var(--dust); }
+  .cy-link { background:none; border:none; padding:0; cursor:pointer;
+    font-family:var(--mono); font-size:10.5px; color:var(--slate); }
+  .cy-link:hover { color:var(--signal); }
+</style>
+</head>
+<body>
+<div class="frame">
+
+  <header class="masthead">
+    <div class="brand">NeptuneMemory <em>· ledger</em></div>
+    <div class="mast-meta">
+      <span id="graphidTop">—</span>
+    </div>
+  </header>
+
+  <!-- ── Cover: thesis (left) and the monument (right) ────────────────── -->
+  <section class="cover">
+    <div class="cover-kicker">— 2026 · Persistent Agent Memory —</div>
+    <div class="cover-spread">
+      <div>
+        <h1 class="cover-title">Elephants, <em>not goldfish.</em></h1>
+        <p class="cover-lede">Most AI agents forget everything between sessions.
+          NeptuneMemory agents remember — and, more importantly, they <em>recall</em>.
+          Because a memory that is never pulled back is dead weight.</p>
+      </div>
+      <div class="monument" id="monument">
+        <div class="mon-kicker">Memory in action · live</div>
+        <div class="mon-num" id="monNum">—</div>
+        <div class="mon-caption" id="monCaption">— × per stored memory</div>
+        <div class="mon-label">times a remembered <em>constraint</em> was auto-injected into this agent's context.</div>
+        <div class="mon-sub">since <span id="monSince">—</span> (<span id="monDays">—</span>) · <span id="monActive">—</span> active constraints</div>
+      </div>
+    </div>
+
+    <!-- Three concrete atoms — the abstract 27,214 grounded in three real
+         written sentences. Populated from /api/cards top-3 by injection_count. -->
+    <div class="cover-atoms" id="coverAtoms"></div>
+
+    <!-- Byline: composition, not counts. Numbers here must NEVER overlap the
+         monument's counts (27,214 or 40.7×) — the eye scans left-to-right and
+         a duplicated number reads as noise. -->
+    <div class="cover-byline">
+      <span class="prefix">Composition</span>
+      <span class="item"><span class="n" id="bylActiveC">—</span>active constraints</span>
+      <span class="item"><span class="n" id="bylProc">—</span>procedures</span>
+      <span class="item"><span class="n" id="bylDec">—</span>decisions</span>
+      <span class="item"><span class="n" id="bylAvgAge">—</span>avg age (d)</span>
+    </div>
+  </section>
+
+  <nav class="sections" id="sectionNav">
+    <button class="active" data-section="memory"><span class="n">01</span>Analytics</button>
+    <button data-section="scoperuns"><span class="n">02</span>Scope runs</button>
+    <button data-section="cost"><span class="n">03</span>Cost</button>
+    <button data-section="travel"><span class="n">04</span>Travel</button>
+    <button data-section="moments"><span class="n">05</span>Moments</button>
+    <button data-section="reuse"><span class="n">06</span>Reuse</button>
+    <button data-section="tasktypes"><span class="n">07</span>Task types</button>
+    <button data-section="cards"><span class="n">08</span>Cards</button>
+    <button data-section="wiki"><span class="n">09</span>Wiki</button>
+    <button data-section="graph"><span class="n">10</span>Graph</button>
+    <button data-section="onboarding"><span class="n">11</span>Setup</button>
+  </nav>
+
+  <!-- ── Section: Onboarding & configuration health ───────────────── -->
+  <section id="section-onboarding" style="display:none">
+    <div class="kicker">— 11 — Setup</div>
+    <h1 class="section-title">Configuration <em>health</em>.</h1>
+    <p class="dek">Every check names the file it inspected. A probe that cannot
+      complete reports unknown, never green — a health board that shows green
+      because a probe crashed is worse than no board.</p>
+
+    <div id="obReadiness" style="margin:26px 0"></div>
+    <div id="obHealth"><div style="color:var(--slate);font-style:italic;padding:26px 0">probing…</div></div>
+
+    <h2 style="font-family:var(--cond);font-size:20px;color:var(--bone);margin:38px 0 6px">Seed your existing knowledge</h2>
+    <p class="dek" style="margin-bottom:16px">Point at folders holding rules, runbooks, agent configs or notes.
+      Prohibitions and curation become Constraints; ordered work becomes Procedures.
+      <b style="color:var(--signal)">Nothing is written</b> — this produces a plan you review.</p>
+    <div id="obHarness" style="margin:4px 0 16px"><div style="color:var(--slate);font-style:italic">looking for your tools…</div></div>
+    <div style="display:flex;gap:10px;margin-bottom:10px">
+      <input id="obRoot" type="text" placeholder="~/notes   or   ~/repo/docs"
+        style="flex:1;background:var(--void);border:1px solid var(--dust);color:var(--bone);font-family:var(--mono);font-size:12.5px;padding:10px 12px">
+      <button id="obAdd" class="chip">Add folder</button>
+      <button id="obScan" class="chip">Scan</button>
+    </div>
+    <div id="obRoots" style="display:flex;flex-wrap:wrap;gap:7px;margin-bottom:16px"></div>
+    <div id="obSeed"></div>
+
+    <p class="dek" style="margin-top:26px">A fuller standalone view lives at
+      <a href="/onboarding" style="color:var(--signal)">/onboarding</a>.</p>
+  </section>
+
+  <!-- ── Section: Memory Analytics ────────────────────────────────── -->
+  <section id="section-memory">
+    <div class="kicker">— 01 — Evidence</div>
+    <h1 class="section-title">Memory that <em>works</em>.</h1>
+    <p class="dek">Four measures of durable memory, each computed from live graph data:
+      how fast it grows, how often it's actually pulled back, where knowledge concentrates,
+      and how long each memory keeps working.</p>
+
+    <div class="ana-grid" id="anaGrid">
+      <div class="ana-cell">
+        <div class="kick">— A — Growth</div>
+        <h3>Learning <em>velocity</em></h3>
+        <div class="subtitle">New memories per week, by type.</div>
+        <div class="ana-chart" id="chartVelocity"></div>
+        <div class="ana-note" id="noteVelocity"></div>
+      </div>
+      <div class="ana-cell">
+        <div class="kick">— B — Retrieval</div>
+        <h3>How often each memory <em>fires</em></h3>
+        <div class="subtitle">Auto-injection (constraints) vs recall on demand (procedures, decisions). Log scale — the tail matters.</div>
+        <div class="ana-chart" id="chartRetention"></div>
+        <div class="ana-note" id="noteRetention"></div>
+      </div>
+      <div class="ana-cell">
+        <div class="kick">— C — Concentration</div>
+        <h3>Where knowledge <em>lives</em></h3>
+        <div class="subtitle">Memories by origin project — where knowledge is born.</div>
+        <div class="ana-chart" id="chartConcentration"></div>
+        <div class="ana-note" id="noteConcentration"></div>
+      </div>
+      <div class="ana-cell">
+        <div class="kick">— D — Longevity</div>
+        <h3>Shelf <em>life</em></h3>
+        <div class="subtitle">Age of each memory when last retrieved — the anti-goldfish proof.</div>
+        <div class="ana-chart" id="chartShelfLife"></div>
+        <div class="ana-note" id="noteShelfLife"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Section: Scope runs · one session's turns, split by scope ─────── -->
+  <section id="section-scoperuns" style="display:none">
+    <div class="kicker">— 02 — Attribution</div>
+    <h1 class="section-title">Where each session's work <em>went</em>.</h1>
+    <p class="dek">A scope run is a stretch of one session's turns that all belong to the same scope;
+      when the session's next turn is in another scope, a new scope run starts. Scope runs are not
+      stored: the page computes them from the Episodes in the graph each time it loads, so it shows
+      only sessions whose Episodes were written to the graph
+      (<span class="inline-code">NEPTUNE_MEMORY_EPISODE_STORAGE=graph</span> or
+      <span class="inline-code">both</span>). An Episode is written when its turn ends, so a run's
+      start and end are the ends of its first and last turns.</p>
+
+    <div class="filter-tabs">
+      <span class="label">Window</span>
+      <button class="sr-win" data-w="7d">7 days</button>
+      <button class="sr-win active" data-w="30d">30 days</button>
+      <button class="sr-win" data-w="90d">90 days</button>
+      <button class="sr-win" data-w="all">All time</button>
+    </div>
+
+    <div class="totals-row">
+      <div class="totals-stat"><div class="n" id="srTotRuns">—</div><div class="l">Scope runs</div></div>
+      <div class="totals-stat"><div class="n" id="srTotTurns">—</div><div class="l">Turns</div></div>
+      <div class="totals-stat"><div class="n" id="srTotSessions">—</div><div class="l">Sessions</div></div>
+      <div class="totals-stat"><div class="n" id="srTotMulti">—</div><div class="l">Multi-scope sessions</div></div>
+      <div class="totals-stat"><div class="n" id="srTotScopes">—</div><div class="l">Scopes</div></div>
+      <div class="totals-stat"><div class="n" id="srTotAgents">—</div><div class="l">Agents</div></div>
+    </div>
+
+    <div class="md">
+      <div id="srBody">
+        <div style="color:var(--dust); font-family:var(--sans); padding:60px 0;">Loading scope runs…</div>
+      </div>
+      <aside class="inspector" id="srInspector">
+        <button class="inspector-close" onclick="closeSrInspector()">← back to scopes</button>
+        <div id="srInspectorBody">
+          <div class="insp-empty">Select a scope on the left to see its scope runs.</div>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ── Section: Cost · shown once a cost source exists (cost.py) ────── -->
+  <section id="section-cost" style="display:none">
+    <div class="kicker">— 03 — Cost</div>
+    <h1 class="section-title">What the work <em>cost</em>.</h1>
+    <p class="dek">This tab draws the table a cost source returns, with the dimensions and metrics the
+      source declares (<span class="inline-code">integrations/showcase/cost.py</span>). Until a source is
+      configured, it says that cost is not available.</p>
+
+    <div class="filter-tabs" id="costWindows" style="display:none">
+      <span class="label">Window</span>
+      <button class="cost-win" data-w="today">Today</button>
+      <button class="cost-win" data-w="7d">This week</button>
+      <button class="cost-win" data-w="30d">This month</button>
+      <button class="cost-win active" data-w="all">All time</button>
+    </div>
+
+    <div id="costBody">
+      <div style="color:var(--dust); font-family:var(--sans); padding:60px 0;">Loading…</div>
+    </div>
+  </section>
+
+  <!-- ── Section: Travel · cross-project reuse matrix ─────────────────── -->
+  <section id="section-travel" style="display:none">
+    <div class="kicker">— 03 — Portability</div>
+    <h1 class="section-title">Where memory <em>travels</em>.</h1>
+    <p class="dek">A constraint written in one project fires inside another — this is the shared-team-memory
+      argument the graph makes. Left: origin × destination scope heatmap, top scopes by outflow.
+      Right: the individual memories that make each cell.</p>
+
+    <div class="travel-hero" id="travelHero"></div>
+
+    <div class="md">
+      <div id="travelMatrix">
+        <div style="color:var(--dust); padding:40px 0;">Loading matrix…</div>
+      </div>
+      <aside class="inspector">
+        <div id="travelInspector">
+          <div class="insp-empty">Click a cell to see the memories that traveled that route.</div>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ── Section: Moments · retrieval narrative ───────────────────────── -->
+  <section id="section-moments" style="display:none">
+    <div class="kicker">— 04 — Narrative</div>
+    <h1 class="section-title">Retrievals worth <em>telling</em>.</h1>
+    <p class="dek">Travel shows the aggregate; Moments shows the individual events.
+      One memory's retrieval trail as a full-width timeline, and a live feed of the
+      last N injections as they landed in different scopes.</p>
+
+    <div id="momentsChampion" class="mo-champion"></div>
+    <div id="momentsFeed" class="mo-feed"></div>
+  </section>
+
+  <!-- ── Section: Reuse · write-once-read-many economics ───────────────── -->
+  <section id="section-reuse" style="display:none">
+    <div class="kicker">— 05 — Economics</div>
+    <h1 class="section-title">Write once, <em>read many</em>.</h1>
+    <p class="dek">Procedures are recipes. Each is written once and then retrieved
+      many times — that's the amortization argument. Below: the reuse distribution,
+      the top-10 re-fetched procedures, and the silent-reuse gap (heavy-reuse procedures
+      that have never been rated — the closed-loop signal missing from the graph).</p>
+
+    <div id="reuseHero" class="reuse-hero"></div>
+    <div id="reuseCurve" class="reuse-curve"></div>
+    <div id="reuseTop" class="reuse-top"></div>
+    <div id="reuseGap" class="reuse-gap"></div>
+    <div id="reuseAmort" class="reuse-amort"></div>
+  </section>
+
+  <!-- ── Section: Task types · what kind of work happened ───────────── -->
+  <section id="section-tasktypes" style="display:none">
+    <div class="kicker">— 06 — Classification</div>
+    <h1 class="section-title">What kind of work <em>happened</em>.</h1>
+    <p class="dek">Tasks and Bugs by the task-type tags they carry (the task-type facet). A task
+      with no task-type tag counts as unclassified; a task with two tags counts under both.
+      Interactive turns have no task, so they carry no task type.</p>
+
+    <div id="ttHero" class="tt-hero"></div>
+    <div id="ttDist" class="tt-dist"></div>
+    <div id="ttProjects" class="tt-projects"></div>
+  </section>
+
+  <!-- ── Section: Cards · human-readable memories ─────────────────────── -->
+  <section id="section-cards" style="display:none">
+    <div class="kicker">— 04 — Artifacts</div>
+    <h1 class="section-title">The memories, in their <em>own words</em>.</h1>
+    <p class="dek">The counts on the cover are aggregates. Here are the actual sentences —
+      one Champion (the most-injected constraint), four representative Voices (one per memory kind),
+      and the rated population where trust has been recorded.</p>
+
+    <div class="cards-champion" id="cardsChampion"></div>
+
+    <div class="filter-tabs">
+      <span class="label">Kind</span>
+      <button class="cards-filter active" data-k="all">All</button>
+      <button class="cards-filter" data-k="incident">Constraints</button>
+      <button class="cards-filter" data-k="playbook">Procedures</button>
+      <button class="cards-filter" data-k="decision">Decisions</button>
+      <button class="cards-filter" data-k="deliberation">Deliberations</button>
+    </div>
+
+    <div class="cards-voices" id="cardsVoices"></div>
+    <div class="cards-rated" id="cardsRated"></div>
+
+    <!-- Query provenance. Every /api/cards response carries the openCypher that
+         built it (app.py:499) with stage, row count and elapsed ms per query.
+         For a system whose pitch is provenance, "which query produced this
+         number" has to be answerable from the page itself. -->
+    <div style="margin-top:26px; border-top:1px dashed var(--smoke); padding-top:12px">
+      <button class="cy-link" id="cyToggle">show the openCypher behind these cards →</button>
+      <div class="cypher-drawer" id="cyDrawer">
+        <div class="cy-head">— openCypher used —</div>
+        <div id="cyBody"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Section: Wiki · read + edit ──────────────────────────────────── -->
+  <section id="section-wiki" style="display:none">
+    <div class="kicker">— 05 — Content editor</div>
+    <h1 class="section-title">Wiki · <em>read and edit</em>.</h1>
+    <p class="dek">The graph is not a black box. Every Constraint and Procedure is a page you can
+      inspect and — where the edit affordance exists — improve. Edits create a new version;
+      history is preserved on the graph.</p>
+
+    <div class="filter-tabs">
+      <span class="label">Kind</span>
+      <button class="wiki-filter active" data-k="all">All</button>
+      <button class="wiki-filter" data-k="constraint">Constraints</button>
+      <button class="wiki-filter" data-k="procedure">Procedures</button>
+      <button class="wiki-filter" data-k="decision">Decisions</button>
+      <button class="wiki-filter" data-k="resource">Resources</button>
+      <input class="wiki-search" id="wikiSearch" placeholder="filter…" />
+    </div>
+
+    <div class="md wiki-md">
+      <div id="wikiList">
+        <div style="color:var(--dust); padding:40px 0;">Loading index…</div>
+      </div>
+      <aside class="inspector">
+        <div id="wikiPage">
+          <div class="insp-empty">Select a page to read. Constraints and Procedures are editable.</div>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ── Section: Graph · visual explorer ─────────────────────────────────── -->
+  <section id="section-graph" style="display:none">
+    <div class="kicker">— 06 — Visual explorer</div>
+    <h1 class="section-title">Graph · <em>cross-connections and growth</em>.</h1>
+    <p class="dek">The scope as a living structure. Every node belongs to the central scope
+      (faint spokes); the bright arrows are the real relationships — Positions answering Issues,
+      Decisions citing their rationale, Constraints and Tasks derived from them. Press
+      <em>Play growth</em> to watch the memory accumulate over time.</p>
+
+    <div class="gx-bar">
+      <select id="gxScope" title="scope"></select>
+      <label><input type="checkbox" id="gxEpisodes"> episodes</label>
+      <button id="gxReload">Reload</button>
+      <span id="gxStatus">…</span>
+      <span class="gx-hint">drag · scroll to zoom · click a node</span>
+    </div>
+    <div class="gx-stage">
+      <svg id="gxSvg"></svg>
+      <div id="gxLegend"></div>
+      <div id="gxPanel"></div>
+    </div>
+    <div class="gx-time">
+      <button id="gxPlay">▶ Play growth</button>
+      <input type="range" id="gxSlider" min="0" max="1000" value="1000" />
+      <span class="gx-tlabel" id="gxTlabel">all time</span>
+    </div>
+  </section>
+
+  <footer class="v2-footer">
+    Analytics · Scope runs · Cost · Travel · Moments · Reuse · Task types · Cards · Wiki · Graph · Setup
+  </footer>
+
+</div>
+
+<script>
+const esc = s => (s==null?"":String(s)).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmtSec = v => {
+  if (v == null) return "—";
+  if (v >= 3600) return (v/3600).toFixed(1) + "h";
+  if (v >= 60)   return (v/60).toFixed(1) + "m";
+  return v.toFixed(1) + "s";
+};
+const fmtInt = v => (v == null) ? "—" : Number(v).toLocaleString("en-US");
+document.getElementById("sectionNav").addEventListener("click", e => {
+  const btn = e.target.closest("button[data-section]");
+  if (!btn) return;
+  document.querySelectorAll("#sectionNav button").forEach(b => b.classList.remove("active"));
+  btn.classList.add("active");
+  const key = btn.dataset.section;
+  document.querySelectorAll("section[id^='section-']").forEach(s => {
+    s.style.display = s.id === "section-" + key ? "" : "none";
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════
+// SCOPE RUNS — /api/scope-runs (integrations/showcase/scope_runs.py)
+//
+// A scope run is a stretch of one session's turns in one scope, computed
+// from Episodes when the page asks. Engine values are shown as recorded;
+// nothing here lists harnesses or models.
+// ═══════════════════════════════════════════════════════════════════════
+const SR_NO_SCOPE = "(no scope)";
+let srWin = "30d";
+let srData = null;
+let srScopes = [];
+let srSelected = null;
+
+async function loadScopeRuns() {
+  const body = document.getElementById("srBody");
+  body.innerHTML = `<div style="color:var(--dust); font-family:var(--sans); padding:60px 0;">Loading scope runs…</div>`;
+  try {
+    const d = await fetch(`/api/scope-runs?window=${encodeURIComponent(srWin)}`).then(r => r.json());
+    if (d.error) throw new Error(d.error);
+    srData = d;
+    renderSrTotals(d);
+    renderSrScopes(d);
+  } catch (e) {
+    body.innerHTML = `<div style="color:var(--d-warn); font-family:var(--sans); padding:40px 0;">Failed to load /api/scope-runs — ${esc(e.message||e)}</div>`;
+  }
+}
+
+function renderSrTotals(d) {
+  const s = d.summary || {};
+  const set = (id, v) => { document.getElementById(id).textContent = fmtInt(v); };
+  set("srTotRuns", s.runs); set("srTotTurns", s.turns); set("srTotSessions", s.sessions);
+  set("srTotMulti", s.multi_scope_sessions); set("srTotScopes", s.scopes); set("srTotAgents", s.agents);
+}
+
+function srGroupByScope(runs) {
+  const groups = new Map();
+  runs.forEach(r => {
+    const k = r.scope_id || "";
+    let g = groups.get(k);
+    if (!g) {
+      g = { key: k, scope_id: r.scope_id, scope: r.scope_id ? (r.scope || r.scope_id) : SR_NO_SCOPE,
+            runs: [], turns: 0, sessions: new Set(), agents: new Set(), last: "" };
+      groups.set(k, g);
+    }
+    g.runs.push(r);
+    g.turns += r.turns || 0;
+    g.sessions.add(r.session);
+    if (r.agent_id || r.agent) g.agents.add(r.agent_id || r.agent);
+    if (String(r.end || "") > g.last) g.last = String(r.end || "");
+  });
+  // Scoped groups first, most recently active first; unscoped turns last.
+  return [...groups.values()].sort((a, b) =>
+    (a.scope_id ? 0 : 1) - (b.scope_id ? 0 : 1) || b.last.localeCompare(a.last));
+}
+
+function renderSrScopes(d) {
+  srScopes = srGroupByScope(d.runs || []);
+  const body = document.getElementById("srBody");
+  if (!srScopes.length) {
+    body.innerHTML = `<div style="color:var(--dust); font-family:var(--sans); padding:60px 0;">No scope runs in this window. ${esc(d.note || "")}</div>`;
+    document.getElementById("srInspectorBody").innerHTML = `<div class="insp-empty">Nothing to inspect.</div>`;
+    return;
+  }
+  body.innerHTML =
+    `<table class="ledger"><thead><tr>` +
+    `<th>Scope</th><th class="num">Scope runs</th><th class="num">Turns</th>` +
+    `<th class="num">Sessions</th><th class="num">Agents</th><th class="num">Last turn</th>` +
+    `</tr></thead><tbody>` +
+    srScopes.map(g =>
+      `<tr data-key="${esc(g.key)}" class="lrow${g.key === srSelected ? ' selected' : ''}">` +
+        `<td class="scope-name">${esc(g.scope)}<span class="scope-sub">${esc(g.scope_id || 'turns with no scope')}</span></td>` +
+        `<td class="num">${fmtInt(g.runs.length)}</td>` +
+        `<td class="num">${fmtInt(g.turns)}</td>` +
+        `<td class="num">${fmtInt(g.sessions.size)}</td>` +
+        `<td class="num">${fmtInt(g.agents.size)}</td>` +
+        `<td class="num">${esc(g.last.slice(0, 10))}</td>` +
+      `</tr>`).join("") +
+    `</tbody></table>`;
+  body.querySelectorAll("tr.lrow").forEach(tr => tr.addEventListener("click", () => srSelect(tr.dataset.key)));
+  const keep = srSelected !== null && srScopes.find(g => g.key === srSelected);
+  srSelect(keep ? srSelected : srScopes[0].key);
+}
+
+function srSelect(key) {
+  srSelected = key;
+  document.querySelectorAll("#srBody tr.lrow").forEach(tr => tr.classList.toggle("selected", tr.dataset.key === key));
+  const g = srScopes.find(x => x.key === key);
+  if (!g) return;
+  renderSrInspector(g);
+  if (window.innerWidth <= 1200) document.getElementById("srInspector").classList.add("open");
+}
+
+function closeSrInspector() { document.getElementById("srInspector").classList.remove("open"); }
+
+// The scopes one session passed through, in order, among the runs loaded.
+function srSessionPath(session) {
+  return ((srData && srData.runs) || []).filter(r => r.session === session)
+    .sort((a, b) => a.position - b.position);
+}
+
+const srTime = t => esc(String(t || "").replace("T", " ").slice(0, 16));
+
+function renderSrRun(r) {
+  const path = srSessionPath(r.session);
+  const chips = path.length > 1
+    ? `<div class="sr-path">` + path.map(p =>
+        `<span class="sr-chip${p.position === r.position ? ' here' : ''}" title="scope run ${p.position} · ${fmtInt(p.turns)} turns">` +
+        `${esc(p.scope_id ? (p.scope || p.scope_id) : SR_NO_SCOPE)}</span>`).join('<span class="sr-arrow">→</span>') +
+      `</div>`
+    : "";
+  const who = [r.agent ? esc(r.agent) : `<span style="color:var(--dust)">unknown agent</span>`,
+               r.person ? esc(r.person) : ""].filter(Boolean).join(" · ");
+  const engines = (r.engines && r.engines.length)
+    ? r.engines.map(esc).join(", ")
+    : `<span style="color:var(--dust)">engine not recorded</span>`;
+  const task = r.task_id
+    ? `<div class="split-ph">task: ${esc(r.task || r.task_id)}` +
+      `${(r.task_types || []).length ? " · " + r.task_types.map(esc).join(", ") : ""}</div>`
+    : "";
+  const warn = r.ambiguous_scope
+    ? `<div class="split-ph" style="color:var(--d-warn)">a turn in this run is linked to more than one scope</div>`
+    : "";
+  return `<div class="split">` +
+    `<div class="split-model">${srTime(r.start)} → ${srTime(r.end)}</div>` +
+    `<div class="split-ph">${who} · ${engines}</div>` +
+    `<div class="split-nums">` +
+      `<span>${fmtInt(r.turns)} turn${r.turns === 1 ? '' : 's'}</span>` +
+      `<span>${r.span_s == null ? "—" : fmtSec(r.span_s)}</span>` +
+      `<span>run ${r.position} of ${r.runs_in_session}</span>` +
+      `<span title="session">${esc(r.session)}</span>` +
+    `</div>` +
+    task + chips + warn +
+  `</div>`;
+}
+
+function renderSrInspector(g) {
+  const runs = g.runs.slice().sort((a, b) => String(b.end || "").localeCompare(String(a.end || "")));
+  document.getElementById("srInspectorBody").innerHTML =
+    `<h2 class="insp-title">${esc(g.scope)}</h2>` +
+    `<div class="insp-meta">${fmtInt(g.runs.length)} scope run${g.runs.length === 1 ? '' : 's'} · ${fmtInt(g.turns)} turns${g.scope_id ? ' · ' + esc(g.scope_id) : ''}</div>` +
+    `<div class="insp-stats">` +
+      `<div class="stat-block"><div class="label">Scope runs</div><div class="val">${fmtInt(g.runs.length)}</div></div>` +
+      `<div class="stat-block"><div class="label">Turns</div><div class="val">${fmtInt(g.turns)}</div></div>` +
+      `<div class="stat-block"><div class="label">Sessions</div><div class="val">${fmtInt(g.sessions.size)}</div></div>` +
+      `<div class="stat-block"><div class="label">Agents</div><div class="val">${fmtInt(g.agents.size)}</div></div>` +
+    `</div>` +
+    `<div class="insp-section">` +
+      `<h4>Scope runs, newest first · "run k of n" counts the session's runs in this window</h4>` +
+      runs.map(renderSrRun).join("") +
+    `</div>`;
+}
+
+document.querySelectorAll(".sr-win").forEach(b => b.addEventListener("click", () => {
+  if (b.dataset.w === srWin) return;
+  srWin = b.dataset.w;
+  document.querySelectorAll(".sr-win").forEach(x => x.classList.remove("active"));
+  b.classList.add("active");
+  loadScopeRuns();
+}));
+
+// ═══════════════════════════════════════════════════════════════════════
+// COST — /api/cost (integrations/showcase/cost.py)
+//
+// A placeholder until a cost source exists. When one is registered, the
+// table is drawn from the dimensions and metrics the source declares, so
+// this page does not fix what cost data looks like.
+// ═══════════════════════════════════════════════════════════════════════
+let costWin = "all";
+
+const fmtMetric = (v, unit) => {
+  if (v == null || !Number.isFinite(Number(v))) return "—";
+  const n = Number(v);
+  if (unit === "USD") return "$" + n.toFixed(Math.abs(n) >= 0.01 || n === 0 ? 2 : 6);
+  return n.toLocaleString("en-US");
+};
+
+async function loadCost() {
+  const body = document.getElementById("costBody");
+  let d;
+  try {
+    d = await fetch(`/api/cost?window=${encodeURIComponent(costWin)}`).then(r => r.json());
+  } catch (e) {
+    body.innerHTML = `<div style="color:var(--d-warn); font-family:var(--sans); padding:40px 0;">Failed to load /api/cost — ${esc(e.message||e)}</div>`;
+    return;
+  }
+  document.getElementById("costWindows").style.display = d.available ? "" : "none";
+  if (!d.available) {
+    body.innerHTML = `<div class="insp-empty" style="padding:40px 0">${esc(d.note || "Cost is not available in this build.")}</div>`;
+    return;
+  }
+  const dims = d.dimensions || [], mets = d.metrics || [];
+  body.innerHTML =
+    `<div class="insp-meta">source: ${esc(d.source || "unnamed")}${d.as_of ? " · as of " + esc(d.as_of) : ""}</div>` +
+    (d.note ? `<p class="dek">${esc(d.note)}</p>` : "") +
+    `<table class="ledger"><thead><tr>` +
+      dims.map(x => `<th>${esc(x.label)}</th>`).join("") +
+      mets.map(m => `<th class="num">${esc(m.label)}${m.unit ? ` <span style="color:var(--dust)">(${esc(m.unit)})</span>` : ""}</th>`).join("") +
+    `</tr></thead><tbody>` +
+    (d.rows || []).map(r =>
+      `<tr>` +
+        dims.map(x => `<td>${esc((r.dimensions || {})[x.key])}</td>`).join("") +
+        mets.map(m => `<td class="num">${fmtMetric((r.metrics || {})[m.key], m.unit)}</td>`).join("") +
+      `</tr>`).join("") +
+    `</tbody></table>`;
+}
+
+document.querySelectorAll(".cost-win").forEach(b => b.addEventListener("click", () => {
+  costWin = b.dataset.w;
+  document.querySelectorAll(".cost-win").forEach(x => x.classList.remove("active"));
+  b.classList.add("active");
+  loadCost();
+}));
+
+fetch("/healthz").then(r => r.json()).then(d => {
+  if (d && d.graph) document.getElementById("graphidTop").textContent = d.graph;
+}).catch(()=>{});
+
+// ── Cover stats + steering banner + memory analytics ─────────────────────
+// All four analytics charts read /api/cards, computed locally so they match
+// v1's insights verbatim while getting the editorial redesign. One fetch,
+// six visualizations, no server-side aggregation surprises.
+const TYPE_LABEL = {
+  incident: "Constraints", deliberation: "Deliberations",
+  decision: "Decisions", playbook: "Procedures",
+};
+
+async function loadMemoryCards() {
+  try {
+    const d = await fetch("/api/cards").then(r => r.json());
+    const h = d.hero || {};
+    const cards = d.cards || [];
+    const m = d.memory_in_action || {};
+    // Stash the hero episode count so Task Types tab has the denominator
+    // for its coverage number without a second fetch.
+
+    // Monument: total injections + recall-per-memory caption.
+    if (m.total_injections > 0) {
+      document.getElementById("monNum").textContent = fmtInt(m.total_injections);
+      document.getElementById("monSince").textContent = m.tracking_since || "—";
+      // Days since tracking started — the "0.93 injections per active
+      // constraint per day" claim rides on this being visible.
+      if (m.tracking_since) {
+        try {
+          const start = new Date(m.tracking_since + "T00:00:00Z");
+          const ms = Date.now() - start.getTime();
+          const days = Math.max(1, Math.round(ms / 86400000));
+          document.getElementById("monDays").textContent = days + "d ago";
+        } catch(e) { document.getElementById("monDays").textContent = ""; }
+      }
+      document.getElementById("monActive").textContent = fmtInt(m.active_constraints || 0);
+      // Recall-per-memory: total_injections / total_memories. This is the
+      // thesis in one number — memory that isn't recalled is dead weight.
+      const totalMemories = (h.rules || 0) + (h.playbooks || 0) + (h.decisions || 0) + (h.deliberations || 0);
+      if (totalMemories > 0) {
+        const ratio = m.total_injections / totalMemories;
+        document.getElementById("monCaption").textContent =
+          `= ${ratio.toFixed(1)}× per stored memory`;
+      }
+    } else {
+      const mon = document.getElementById("monument");
+      if (mon) mon.innerHTML =
+        `<div class="mon-kicker">Memory in action · live</div>` +
+        `<div class="mon-label" style="font-size:20px; max-width:none">Every active constraint is <em>auto-injected</em> into the agent's context on each turn. ` +
+        `Retrieval telemetry just started — the count grows from here.</div>`;
+    }
+    if (d.graph) document.getElementById("graphidTop").textContent = d.graph;
+
+    // Cover atoms: top-3 by injection_count. The concrete artifacts behind
+    // the abstract 27,214 — three real sentences you can read.
+    renderCoverAtoms(cards);
+
+    // Byline reframed: composition, not counts. Numbers here MUST NOT
+    // duplicate the monument's numbers (27,214 or 40.7×).
+    renderByline(cards, h);
+
+    renderVelocity(cards);
+    renderRetention(cards);
+    renderConcentration(cards);
+    renderShelfLife(cards);
+  } catch (e) { /* silent — analytics is decorative if the fetch fails */ }
+}
+
+// Constraints whose learning text is clearly a host-specific ops workaround
+// rather than a portable steering rule — bad demo material even when heavily
+// fired. Filtered from the cover strip; still counted in every aggregate.
+// Signal: mentions a specific host env (macOS/Kiro/~/Documents/HOME dir errors).
+const _COVER_NOISE = /macOS|Kiro session|~\/Documents|Operation not permitted|localhost:\d/i;
+
+function renderCoverAtoms(cards) {
+  const el = document.getElementById("coverAtoms");
+  if (!el) return;
+  // Top-3 injected constraints that are (a) actually steering (injection_count > 0)
+  // and (b) portable rules the reader will find memorable in the first 60 seconds.
+  // Curated titles already exist on the cards (title_generated=false → human-authored),
+  // so no live Haiku pass is needed — we just prefer title over learning.
+  const top = cards
+    .filter(c => c.type === "incident" && (c.injection_count || 0) > 0)
+    .filter(c => !_COVER_NOISE.test(c.learning || ""))
+    .sort((a, b) => (b.injection_count || 0) - (a.injection_count || 0))
+    .slice(0, 3);
+  if (!top.length) { el.innerHTML = ""; return; }
+  el.innerHTML =
+    `<div class="atom-header">— Top steering constraints —</div>` +
+    top.map(c => {
+      // Prefer the human-authored short title; fall back to a trimmed
+      // learning excerpt only if no title exists. Hover reveals the full
+      // learning text as the tooltip so the reader can inspect on demand.
+      const title = c.title && c.title.trim() ? c.title : (c.learning || "").slice(0, 60) + "…";
+      const full = c.learning || c.title || "";
+      const origin = (c.origin_project && c.origin_project !== "General")
+        ? c.origin_project
+        : (c.scope || "");
+      return `<div class="cover-atom">` +
+        `<div class="atom-count">${fmtInt(c.injection_count || 0)}×</div>` +
+        `<div class="atom-learning" title="${esc(full)}">${esc(title)}</div>` +
+        `<div class="atom-origin">${esc(origin)}</div>` +
+      `</div>`;
+    }).join("");
+}
+
+function renderByline(cards, hero) {
+  // Composition — no number here should also appear on the monument.
+  const active = (cards.filter(c => c.type === "incident").length);
+  const proc = hero.playbooks || 0;
+  const dec = hero.decisions || 0;
+  document.getElementById("bylActiveC").textContent = fmtInt(active);
+  document.getElementById("bylProc").textContent = fmtInt(proc);
+  document.getElementById("bylDec").textContent = fmtInt(dec);
+  // Average age (days) across cards with a created date.
+  const dated = cards.filter(c => c.created).map(c => {
+    const t = new Date(c.created + "T00:00:00Z").getTime();
+    return Math.max(0, (Date.now() - t) / 86400000);
+  });
+  if (dated.length) {
+    const avg = dated.reduce((a, b) => a + b, 0) / dated.length;
+    document.getElementById("bylAvgAge").textContent = Math.round(avg);
+  }
+}
+
+// Type → color + display label. Bottom → top stack order goes:
+// constraints (steering) → procedures (recipes) → decisions (answers) →
+// deliberations (unresolved) — most fundamental to most exploratory.
+const TYPE_ORDER = ["incident", "playbook", "decision", "deliberation"];
+const TYPE_HUE = {
+  incident:     "var(--t-constraint)",
+  playbook:     "var(--t-procedure)",
+  decision:     "var(--t-decision)",
+  deliberation: "var(--t-deliberation)",
+};
+const TYPE_HUE_HEX = {
+  incident: "#7fdbca", playbook: "#93c47d",
+  decision: "#6aa3d6", deliberation: "#d4a24c",
+};
+
+function typeLegendHTML(counts) {
+  return TYPE_ORDER.filter(t => (counts[t] || 0) > 0).map(t => {
+    const n = counts[t] || 0;
+    return `<span><span class="swatch" style="background:${TYPE_HUE_HEX[t]}"></span>` +
+      `${esc(TYPE_LABEL[t])}<span class="count">${fmtInt(n)}</span></span>`;
+  }).join("");
+}
+
+// A. Growth — weekly STACKED bars by type. Each week's total splits into
+// Constraints / Procedures / Decisions / Deliberations so the reader sees
+// what KIND of memory the agent produced — steering rules, recipes,
+// resolved answers, or open questions.
+function renderVelocity(cards) {
+  const wk = d => { const t = new Date(d + "T00:00:00Z");
+    const day = (t.getUTCDay() + 6) % 7;
+    t.setUTCDate(t.getUTCDate() - day);
+    return t.toISOString().slice(0, 10); };
+  const weeks = {};
+  const totalByType = { incident: 0, playbook: 0, decision: 0, deliberation: 0 };
+  cards.filter(c => c.created && TYPE_ORDER.includes(c.type)).forEach(c => {
+    const w = wk(c.created);
+    (weeks[w] = weeks[w] || {})[c.type] = (weeks[w][c.type] || 0) + 1;
+    totalByType[c.type] = (totalByType[c.type] || 0) + 1;
+  });
+  const keys = Object.keys(weeks).sort();
+  const totals = keys.map(k => TYPE_ORDER.reduce((s, t) => s + (weeks[k][t] || 0), 0));
+  const maxN = Math.max(1, ...totals);
+  const busiestIdx = totals.indexOf(maxN);
+  const busiest = keys[busiestIdx];
+
+  const W = 400, H = 160, pad = 22;
+  const step = (W - pad * 2) / Math.max(1, keys.length);
+  const bw = Math.max(3, step - 2);
+  let stacks = "";
+  keys.forEach((k, i) => {
+    const x = pad + i * step;
+    let cursorY = H - 14;                     // baseline above date axis
+    TYPE_ORDER.forEach(t => {
+      const n = weeks[k][t] || 0;
+      if (!n) return;
+      const h = (n / maxN) * (H - pad - 14);
+      cursorY -= h;
+      stacks += `<rect x="${x.toFixed(1)}" y="${cursorY.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" fill="${TYPE_HUE_HEX[t]}"><title>${k} · ${esc(TYPE_LABEL[t])}: ${n}</title></rect>`;
+    });
+    if (i % Math.ceil(keys.length / 4) === 0) {
+      stacks += `<text x="${(x + bw / 2).toFixed(1)}" y="${H - 2}" font-family="IBM Plex Mono" font-size="10" fill="#3a3f4d" text-anchor="middle">${k.slice(5)}</text>`;
+    }
+  });
+  document.getElementById("chartVelocity").innerHTML =
+    `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${stacks}</svg>` +
+    `<div class="type-legend">${typeLegendHTML(totalByType)}</div>`;
+
+  const recent = totals.slice(-3).reduce((a, b) => a + b, 0);
+  document.getElementById("noteVelocity").innerHTML =
+    `<span class="ana-callout">${maxN}</span> new memories in the busiest week — <b>${esc(busiest || "")}</b>. ` +
+    `Last three weeks: <b>${fmtInt(recent)}</b>. Each bar is stacked by kind — constraints steer, procedures are recipes, decisions are resolved answers, deliberations are open questions.`;
+}
+
+// B. Retrieval — TWO blocks with different mechanisms.
+//
+//   Block 1 (auto-inject, constraints only): a log10 density strip of
+//   injection_count per constraint. Every turn pulls every active constraint
+//   automatically — this is what makes agents "elephants." Median + mean
+//   tick marks anchor the reader.
+//
+//   Block 2 (recall on demand, procedures / decisions / deliberations):
+//   three thin strips on a shared log axis. These are pulled deliberately
+//   when the agent looks them up. Deliberations rarely fire (they're
+//   reasoning trails, not steering) — which is a design choice, not a bug.
+//   Caption below spells this out so 0/66 never reads as broken.
+function renderRetention(cards) {
+  const buckets = { incident: [], playbook: [], decision: [], deliberation: [] };
+  cards.forEach(c => {
+    const t = c.type;
+    if (buckets[t] === undefined) return;
+    // Injections dominate for constraints; retrievals dominate for the rest.
+    // Sum both because the graph tracks each on its own edge.
+    const uses = (c.injection_count || 0) + (c.retrieval_count || 0);
+    buckets[t].push(uses);
+  });
+
+  const W = 400, stripH = 24;
+  const pad = 10;
+  const maxUse = Math.max(1, ...Object.values(buckets).flat());
+  const logX = v => Math.log10(Math.max(1, v + 0.001));
+  const maxLogX = logX(maxUse);
+
+  // Build one strip: log-density dots, mint fill 0.35 opacity so overlaps
+  // darken. Median + mean tick marks in mint above the strip.
+  const stripSvg = (values, hueVar) => {
+    if (!values.length) return `<svg viewBox="0 0 ${W} ${stripH}" preserveAspectRatio="none"></svg>`;
+    const nonZero = values.filter(v => v > 0);
+    const sorted = [...nonZero].sort((a, b) => a - b);
+    const median = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
+    const mean = nonZero.length ? nonZero.reduce((a, b) => a + b, 0) / nonZero.length : 0;
+    // Log-position each value, jitter y slightly for overlap resolution.
+    const dots = values.map((v, i) => {
+      const x = pad + (logX(v) / maxLogX) * (W - pad * 2);
+      const yJitter = (i * 7) % 10 - 5;
+      const y = stripH / 2 + yJitter * 0.5;
+      const opacity = v === 0 ? 0.15 : 0.5;
+      return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.5" fill="${hueVar}" fill-opacity="${opacity}"/>`;
+    }).join("");
+    // Median/mean tick marks on top of the strip.
+    const medianX = pad + (logX(median) / maxLogX) * (W - pad * 2);
+    const meanX = pad + (logX(mean) / maxLogX) * (W - pad * 2);
+    const ticks = median > 0
+      ? `<line x1="${medianX.toFixed(1)}" y1="2" x2="${medianX.toFixed(1)}" y2="${stripH - 2}" stroke="${hueVar}" stroke-width="1.5" stroke-opacity="0.9"/>` +
+        `<text x="${medianX.toFixed(1)}" y="${stripH - 6}" font-family="IBM Plex Mono" font-size="9" fill="${hueVar}" text-anchor="middle" dy="14">med ${fmtInt(median)}</text>`
+      : "";
+    return `<svg viewBox="0 0 ${W} ${stripH + 16}" preserveAspectRatio="none">${dots}${ticks}</svg>`;
+  };
+
+  // Log axis: mono ticks at 1, 10, 100, 1000 (drawn once above Block 1).
+  const axisTicks = [1, 10, 100, 1000].filter(v => v <= maxUse).map(v => {
+    const x = pad + (logX(v) / maxLogX) * (W - pad * 2);
+    return `<text x="${x.toFixed(1)}" y="9" font-family="IBM Plex Mono" font-size="9" fill="#3a3f4d" text-anchor="middle">${v}</text>`;
+  }).join("");
+  const axisSvg = `<svg viewBox="0 0 ${W} 12" preserveAspectRatio="none" style="margin-bottom:2px">${axisTicks}</svg>`;
+
+  const cInject = buckets.incident;
+  const nInject = cInject.filter(v => v > 0).length;
+  const cInjSum = cInject.reduce((a, b) => a + b, 0);
+  const cInjMean = nInject ? Math.round(cInjSum / nInject) : 0;
+
+  const perTypeStat = t => {
+    const arr = buckets[t] || [];
+    const nz = arr.filter(v => v > 0);
+    const sum = nz.reduce((a, b) => a + b, 0);
+    return {
+      total: arr.length,
+      fired: nz.length,
+      per_memory: nz.length ? Math.round(sum / nz.length) : 0,
+    };
+  };
+  const procStat = perTypeStat("playbook");
+  const decStat = perTypeStat("decision");
+  const delibStat = perTypeStat("deliberation");
+
+  document.getElementById("chartRetention").innerHTML =
+    `<div class="ret-block">` +
+      `<div class="ret-head">` +
+        `<span class="ret-title">Auto-injection</span>` +
+        `<span class="ret-meta">Constraints, n=${cInject.length} · avg <b>${cInjMean}×</b> per constraint</span>` +
+      `</div>` +
+      axisSvg +
+      stripSvg(cInject, "var(--t-constraint)") +
+    `</div>` +
+    `<div class="ret-block ret-block-on-demand">` +
+      `<div class="ret-head">` +
+        `<span class="ret-title">Recall on demand</span>` +
+        `<span class="ret-meta">pulled deliberately by the agent</span>` +
+      `</div>` +
+      `<div class="ret-subrow">` +
+        `<span class="ret-sublabel">Procedures</span>` +
+        stripSvg(buckets.playbook, "var(--t-procedure)") +
+        `<span class="ret-substat">${procStat.per_memory}×</span>` +
+      `</div>` +
+      `<div class="ret-subrow">` +
+        `<span class="ret-sublabel">Decisions</span>` +
+        stripSvg(buckets.decision, "var(--t-decision)") +
+        `<span class="ret-substat">${decStat.per_memory}×</span>` +
+      `</div>` +
+      `<div class="ret-subrow">` +
+        `<span class="ret-sublabel">Deliberations</span>` +
+        stripSvg(buckets.deliberation, "var(--t-deliberation)") +
+        `<span class="ret-substat">${delibStat.per_memory}×</span>` +
+      `</div>` +
+    `</div>`;
+
+  document.getElementById("noteRetention").innerHTML =
+    `<span class="ana-callout">${cInjMean}×</span> average firings per active constraint. ` +
+    `Auto-injection is a constraint behavior — <b>${procStat.per_memory}×</b> for procedures, ` +
+    `<b>${decStat.per_memory}×</b> for decisions. Deliberations rarely fire (${delibStat.fired}/${delibStat.total}) by design: they're reasoning trails, not steering. Log scale — the tail carries the durability argument.`;
+}
+
+// C. Concentration — top N origin projects, minimalist bars.
+function renderConcentration(cards) {
+  const byOrigin = {};
+  cards.forEach(c => {
+    const p = c.origin_project || "(unscoped)";
+    byOrigin[p] = (byOrigin[p] || 0) + 1;
+  });
+  const entries = Object.entries(byOrigin).sort((a, b) => b[1] - a[1]);
+  const top = entries.slice(0, 10);
+  const max = Math.max(1, ...top.map(([, n]) => n));
+  const rows = top.map(([name, n]) => {
+    const pct = 100 * n / max;
+    const dim = name === "(unscoped)";
+    return `<div class="conc-list">` +
+      `<div class="name${dim ? ' dim' : ''}">${esc(name)}</div>` +
+      `<div class="n">${fmtInt(n)}</div>` +
+      `<div class="bar" style="width:${pct.toFixed(1)}%"></div>` +
+    `</div>`;
+  }).join("");
+  document.getElementById("chartConcentration").innerHTML = rows;
+  const total = entries.reduce((a, [, n]) => a + n, 0);
+  const scoped = total - (byOrigin["(unscoped)"] || 0);
+  const projectCount = entries.filter(([n]) => n !== "(unscoped)").length;
+  document.getElementById("noteConcentration").innerHTML =
+    `<b>${fmtInt(scoped)}</b> of <b>${fmtInt(total)}</b> memories carry an origin project — across <b>${fmtInt(projectCount)}</b> projects. ` +
+    `Knowledge concentrates where work happens (top: <b>${esc(top[0]?.[0] || "—")}</b>, <b>${fmtInt(top[0]?.[1] || 0)}</b> memories), but it isn't trapped there — cross-project retrieval is what makes reuse detectable at all.`;
+}
+
+// D. Longevity — scatter dots (age × uses) with oldest highlighted.
+function renderShelfLife(cards) {
+  const now = new Date();
+  const dots = cards
+    .filter(c => c.last_injected && ((c.injection_count || 0) + (c.retrieval_count || 0) > 0))
+    .map(c => {
+      const created = new Date(c.created + "T00:00:00Z");
+      const lastUsed = new Date(c.last_injected);
+      const ageDays = Math.max(0, (lastUsed - created) / 86400000);
+      const uses = (c.injection_count || 0) + (c.retrieval_count || 0);
+      return { c, ageDays, uses };
+    })
+    .filter(d => d.ageDays >= 0 && d.uses > 0);
+  if (!dots.length) {
+    document.getElementById("chartShelfLife").innerHTML =
+      `<div style="font-family:var(--sans); color:var(--dust); padding:40px 0; text-align:center">no retrieval telemetry yet</div>`;
+    document.getElementById("noteShelfLife").innerHTML = "Telemetry starts recording retrievals when the graph is written to.";
+    return;
+  }
+  const maxAge = Math.max(...dots.map(d => d.ageDays));
+  const maxUse = Math.max(...dots.map(d => d.uses));
+  const W = 400, H = 160, pad = 24;
+  const oldest = dots.reduce((a, b) => (a.ageDays > b.ageDays ? a : b));
+  const twoWeeks = dots.filter(d => d.ageDays >= 14).length;
+
+  // Log10 y-axis: uses run 1 → 800+, a linear scale crushes everything to
+  // the baseline. Log lets the reader see the difference between "used 5×"
+  // and "used 500×" — which is the durability argument.
+  const logY = v => Math.log10(Math.max(1, v));
+  const maxLogUse = logY(maxUse);
+
+  const countByType = { incident: 0, playbook: 0, decision: 0, deliberation: 0 };
+  const marks = dots.map(d => {
+    const x = pad + (d.ageDays / maxAge) * (W - pad * 2);
+    const y = H - pad - (logY(d.uses) / maxLogUse) * (H - pad * 2);
+    const isOldest = d === oldest;
+    const r = isOldest ? 5 : 2.5;
+    const hue = TYPE_HUE_HEX[d.c.type] || "#3a3f4d";
+    countByType[d.c.type] = (countByType[d.c.type] || 0) + 1;
+    const ring = isOldest
+      ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="9" fill="none" stroke="${hue}" stroke-opacity="0.35" stroke-width="1"/>`
+      : "";
+    return ring +
+      `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="${hue}" fill-opacity="${isOldest?1:0.75}"><title>${esc(d.c.headline || d.c.learning || "").slice(0, 60)} · ${esc(TYPE_LABEL[d.c.type]||d.c.type)} · ${Math.round(d.ageDays)}d old · ${d.uses} uses</title></circle>`;
+  }).join("");
+
+  // Log gridlines at 10 and 100 (1 lives at the baseline). Faint dashed
+  // lines with inline mono labels on the right edge — Tufte-style, no
+  // separate legend row needed.
+  const gridPositions = [1, 10, 100, 1000].filter(v => v > 1 && v <= maxUse);
+  const grid = gridPositions.map(v => {
+    const y = H - pad - (logY(v) / maxLogUse) * (H - pad * 2);
+    return `<line x1="${pad}" y1="${y.toFixed(1)}" x2="${W - pad}" y2="${y.toFixed(1)}" stroke="var(--smoke)" stroke-dasharray="2 3" stroke-opacity="0.6" />` +
+      `<text x="${W - pad + 2}" y="${(y + 3).toFixed(1)}" font-family="IBM Plex Mono" font-size="10" fill="#3a3f4d">${v}</text>`;
+  }).join("");
+  // Age ticks at every 14 days so the reader can read "still working after 2 weeks".
+  const ageTicks = [14, 30, 60, 98].filter(v => v > 0 && v < maxAge).map(v => {
+    const x = pad + (v / maxAge) * (W - pad * 2);
+    return `<line x1="${x.toFixed(1)}" y1="${H - pad}" x2="${x.toFixed(1)}" y2="${H - pad + 3}" stroke="var(--dust)" />` +
+      `<text x="${x.toFixed(1)}" y="${H - 4}" font-family="IBM Plex Mono" font-size="10" fill="#3a3f4d" text-anchor="middle">${v}d</text>`;
+  }).join("");
+  const axes =
+    `<line x1="${pad}" y1="${H - pad}" x2="${W - pad}" y2="${H - pad}" stroke="var(--smoke)" />` +
+    `<line x1="${pad}" y1="${pad}" x2="${pad}" y2="${H - pad}" stroke="var(--smoke)" />` +
+    `<text x="${pad}" y="${H - 4}" font-family="IBM Plex Mono" font-size="10" fill="#3a3f4d">0d</text>` +
+    `<text x="${pad - 6}" y="${pad + 8}" font-family="IBM Plex Mono" font-size="10" fill="#3a3f4d" text-anchor="end">uses ↑</text>` +
+    `<text x="${pad - 6}" y="${H - pad - 2}" font-family="IBM Plex Mono" font-size="9" fill="#3a3f4d" text-anchor="end">log</text>`;
+  document.getElementById("chartShelfLife").innerHTML =
+    `<svg viewBox="0 0 ${W + 20} ${H}" preserveAspectRatio="none">${grid}${ageTicks}${axes}${marks}</svg>` +
+    `<div class="type-legend">${typeLegendHTML(countByType)}</div>`;
+  document.getElementById("noteShelfLife").innerHTML =
+    `<span class="ana-callout">${twoWeeks}</span> memories still working after two weeks. ` +
+    `Each dot is one memory, colored by kind: how old it was (→) when last used, and how many times (↑). ` +
+    `The oldest — <b>${esc((oldest.c.headline || oldest.c.learning || "").slice(0, 50))}${(oldest.c.headline || oldest.c.learning || "").length > 50 ? "…" : ""}</b> — was <b>${Math.round(oldest.ageDays)} days</b> old at its last retrieval.`;
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// TRAVEL — cross-project reuse heatmap
+// Reads /api/crosspollination (2071 edges: origin_project × into_project × count).
+// Caps to top-15 projects on each axis to keep the matrix readable per the
+// reviewer's concern that a 42×42 grid is unreadable.
+// ═══════════════════════════════════════════════════════════════════════
+let travelData = null;
+let travelSelectedRoute = null;
+
+async function loadTravel() {
+  try {
+    if (!travelData) {
+      const r = await fetch("/api/crosspollination").then(x => x.json());
+      travelData = r;
+    }
+    renderTravel(travelData);
+  } catch (e) {
+    document.getElementById("travelMatrix").innerHTML =
+      `<div style="color:var(--d-warn); padding:24px 0">Failed to load: ${esc(e.message||e)}</div>`;
+  }
+}
+
+function renderTravel(d) {
+  const edges = d.edges || [];
+
+  // Build a route table: (origin, dest, count, memories[]) — one row per cell.
+  // Also aggregate per-axis totals so we can pick top-15.
+  const routes = new Map();
+  const originTotals = new Map();
+  const destTotals = new Map();
+  let totalInjections = 0;
+  let crossInjections = 0;
+  edges.forEach(e => {
+    const origin = e.origin_project || "(unscoped)";
+    const into = e.into_project || "(unscoped)";
+    const count = e.count || 0;
+    totalInjections += count;
+    if (origin !== into) crossInjections += count;
+    const key = origin + "\x1f" + into;
+    if (!routes.has(key)) routes.set(key, { origin, into, count: 0, memories: [] });
+    const r = routes.get(key);
+    r.count += count;
+    r.memories.push(e);
+    originTotals.set(origin, (originTotals.get(origin) || 0) + count);
+    destTotals.set(into, (destTotals.get(into) || 0) + count);
+  });
+
+  const topN = 15;
+  const origins = [...originTotals.entries()].sort((a, b) => b[1] - a[1]).slice(0, topN).map(x => x[0]);
+  const dests = [...destTotals.entries()].sort((a, b) => b[1] - a[1]).slice(0, topN).map(x => x[0]);
+
+  // Hero: % of injections that crossed scopes.
+  const pctCross = totalInjections ? (100 * crossInjections / totalInjections) : 0;
+  document.getElementById("travelHero").innerHTML =
+    `<div>` +
+      `<div class="n">${pctCross.toFixed(0)}%</div>` +
+    `</div>` +
+    `<div>` +
+      `<div class="lbl">of the <em>${fmtInt(totalInjections)}</em> tracked injections fired in a project ` +
+      `<em>different from where the memory was born</em>.</div>` +
+      `<div class="sub">${routes.size} distinct routes · ${originTotals.size} origins · ${destTotals.size} destinations</div>` +
+    `</div>`;
+
+  // Heatmap. Cells encode log(count) → mint alpha. Diagonal (same-project)
+  // rendered in --gray-3 so cross-project (mint) reads immediately.
+  const cellSize = 22, gap = 1;
+  const leftPad = 180, topPad = 90;
+  const W = leftPad + dests.length * (cellSize + gap) + 40;
+  const H = topPad + origins.length * (cellSize + gap) + 20;
+
+  const maxCount = Math.max(1, ...[...routes.values()].map(r => r.count));
+  const logC = v => Math.log10(Math.max(1, v));
+  const maxLog = logC(maxCount);
+
+  const originLabels = origins.map((o, i) => {
+    const y = topPad + i * (cellSize + gap) + cellSize / 2 + 4;
+    return `<text class="hm-label" x="${leftPad - 8}" y="${y}" text-anchor="end">${esc(o.length > 22 ? o.slice(0, 21) + "…" : o)}</text>`;
+  }).join("");
+  // Destination labels are rotated -60° so long project names fit above the columns.
+  const destLabels = dests.map((dst, j) => {
+    const x = leftPad + j * (cellSize + gap) + cellSize / 2;
+    return `<text class="hm-label" x="${x}" y="${topPad - 8}" text-anchor="start" transform="rotate(-60 ${x} ${topPad - 8})">${esc(dst.length > 22 ? dst.slice(0, 21) + "…" : dst)}</text>`;
+  }).join("");
+
+  let cells = "";
+  origins.forEach((o, i) => {
+    dests.forEach((dst, j) => {
+      const r = routes.get(o + "\x1f" + dst);
+      const c = r ? r.count : 0;
+      const isDiag = o === dst;
+      const alpha = c > 0 ? Math.max(0.08, logC(c) / maxLog) : 0;
+      const fill = c === 0 ? "var(--ink)" : isDiag ? "#3a3f4d" : "var(--signal)";
+      const opacity = c === 0 ? "1" : isDiag ? "0.6" : alpha.toFixed(2);
+      const x = leftPad + j * (cellSize + gap);
+      const y = topPad + i * (cellSize + gap);
+      const routeKey = o + "\x1f" + dst;
+      cells += `<rect class="hm-cell" data-route="${esc(routeKey)}" x="${x}" y="${y}" width="${cellSize}" height="${cellSize}" fill="${fill}" fill-opacity="${opacity}"><title>${esc(o)} → ${esc(dst)}: ${fmtInt(c)}${isDiag ? " (same-project)" : ""}</title></rect>`;
+    });
+  });
+
+  document.getElementById("travelMatrix").innerHTML =
+    `<div class="heatmap">` +
+      `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${destLabels}${originLabels}${cells}</svg>` +
+      `<div class="travel-legend">` +
+        `<span>low</span>` +
+        `<span class="cell" style="background:var(--signal); opacity:0.08"></span>` +
+        `<span class="cell" style="background:var(--signal); opacity:0.3"></span>` +
+        `<span class="cell" style="background:var(--signal); opacity:0.6"></span>` +
+        `<span class="cell" style="background:var(--signal); opacity:1"></span>` +
+        `<span>high · log-scale</span>` +
+        `<span style="margin-left:20px"><span class="cell" style="background:#3a3f4d"></span> same-project (dim)</span>` +
+      `</div>` +
+    `</div>`;
+
+  // Cell interaction: click to load route memories into inspector.
+  document.querySelectorAll(".hm-cell").forEach(el => {
+    el.addEventListener("click", () => {
+      const r = routes.get(el.dataset.route);
+      if (!r) return;
+      renderTravelRoute(r);
+    });
+  });
+
+  // Auto-select the highest cross-project (non-diagonal) route so the inspector
+  // shows something meaningful on load.
+  const topCross = [...routes.values()].filter(r => r.origin !== r.into).sort((a, b) => b.count - a.count)[0];
+  if (topCross) renderTravelRoute(topCross);
+}
+
+function renderTravelRoute(r) {
+  travelSelectedRoute = r;
+  const insp = document.getElementById("travelInspector");
+  const mems = [...r.memories].sort((a, b) => (b.count || 0) - (a.count || 0)).slice(0, 20);
+  const hueMap = { Constraint: "var(--t-constraint)", Procedure: "var(--t-procedure)", Decision: "var(--t-decision)", Deliberation: "var(--t-deliberation)" };
+  insp.innerHTML =
+    `<div class="route-header">` +
+      `<b>${esc(r.origin)}</b> <span class="arrow">→</span> <b>${esc(r.into)}</b>` +
+      `<div style="margin-top:6px">${fmtInt(r.count)} injections · ${mems.length} memories${r.origin === r.into ? " · same-project" : ""}</div>` +
+    `</div>` +
+    mems.map(m => {
+      const hue = hueMap[m.kind] || "var(--dust)";
+      return `<div class="route-mem">` +
+        `<div class="mem-title"><span class="mem-type" style="background:${hue}"></span>${esc(m.title || m.node_id)}</div>` +
+        `<div class="mem-meta"><span class="mem-count">${fmtInt(m.count)}×</span> · ${esc(m.kind || "")} · ${esc(m.last_at || "")}</div>` +
+      `</div>`;
+    }).join("");
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// CARDS — Champion + Four Voices + Rated table
+// Reuses the /api/cards fetch (loadMemoryCards stores in module scope).
+// ═══════════════════════════════════════════════════════════════════════
+let cardsCache = null;
+let cardsChampionOverride = null;
+// The openCypher that built the cards payload. /api/cards returns it alongside
+// the cards (app.py:499); v1 surfaced it and v2 previously dropped it. Kept here
+// so the Scope evidence section can show how the page was built.
+let cardsCypher = null;
+
+async function loadCardsSection() {
+  try {
+    if (!cardsCache) {
+      const d = await fetch("/api/cards").then(r => r.json());
+      cardsCache = d.cards || [];
+      cardsCypher = d.cypher_queries || [];
+    }
+    renderCardsChampion(cardsCache);
+    renderCardsVoices(cardsCache);
+    renderCardsRated(cardsCache);
+  } catch (e) { /* silent */ }
+}
+
+// ── Cards tab: type-dispatched rendering ───────────────────────────────────
+// Each memory kind has a distinct shape in the graph and should read that way
+// in the UI — a Procedure is a numbered runbook, not a paragraph; a Decision
+// is a Q → A pair; a Deliberation is competing positions with statuses; only
+// a Constraint is a prose rule. Rendering them all identically (the earlier
+// pass) made the tab impossible to scan.
+
+// Extract a numbered/bulleted step list from prose. Returns [] when the text
+// doesn't look enumerated — the caller falls back to a summary block.
+function _extractSteps(text) {
+  if (!text) return [];
+  const s = String(text);
+  // Match "1. ", "1) ", "Step 1:", "- ", "* " at line starts.
+  const numeric = s.split(/\n(?=\s*(?:\d+[.)]|Step\s+\d+[:.])\s+)/i).map(x => x.trim()).filter(Boolean);
+  if (numeric.length >= 2 && /^\s*(?:\d+[.)]|Step\s+\d+[:.])\s+/i.test(numeric[0])) {
+    return numeric.map(x => x.replace(/^\s*(?:\d+[.)]|Step\s+\d+[:.])\s+/i, "").trim());
+  }
+  const bulleted = s.split(/\n(?=\s*[-*•]\s+)/).map(x => x.trim()).filter(Boolean);
+  if (bulleted.length >= 3 && /^[-*•]\s+/.test(bulleted[0])) {
+    return bulleted.map(x => x.replace(/^[-*•]\s+/, "").trim());
+  }
+  return [];
+}
+
+// Constraint prose — highlight MUST / NEVER / ALWAYS as directive keywords.
+function _renderRuleBody(text) {
+  if (!text) return "";
+  const parts = esc(text).split(/(\bMUST(?:\s+NOT)?\b|\bNEVER\b|\bALWAYS\b|\bSHOULD(?:\s+NOT)?\b)/g);
+  return parts.map(p => {
+    if (/^MUST/i.test(p)) return `<span class="kw-must">${p}</span>`;
+    if (/^NEVER/i.test(p)) return `<span class="kw-never">${p}</span>`;
+    if (/^ALWAYS/i.test(p)) return `<span class="kw-always">${p}</span>`;
+    if (/^SHOULD/i.test(p)) return `<span class="kw-must">${p}</span>`;
+    return p;
+  }).join("");
+}
+
+// Provenance drawer — collapsible; toggled by the "provenance →" link on each card.
+function _provenanceHTML(c, idSuffix) {
+  const rows = [
+    ["Author",   c.author || null],
+    ["Operator", c.operator || null],
+    ["Session",  c.session_id ? (c.session_id.split("/").pop() || c.session_id) : null],
+    ["Seq",      c.seq != null ? String(c.seq) : null],
+    ["Created",  c.created || null],
+    ["Origin",   c.origin_project || null],
+    ["Scope",    c.origin_scope_id ? (c.origin_scope_id.split("/").pop() || c.origin_scope_id) : null],
+    ["Concept",  c.concept || null],
+    ["Derived from", c.derived_from_issue
+        ? `<a href="/entity?iri=${encodeURIComponent(c.derived_from_issue)}" target="_blank">${esc(c.derived_from_issue.split("/").pop() || c.derived_from_issue)}</a>`
+        : null],
+    ["Node id",  c.id ? `<a href="/entity?iri=${encodeURIComponent(c.id)}" target="_blank">${esc(c.id.split("/").pop() || c.id)}</a>` : null],
+  ].filter(r => r[1]);
+  return `<div class="prov-drawer" id="prov-${idSuffix}" style="display:none">` +
+    `<div class="prov-head">— Provenance —</div>` +
+    `<dl>` +
+      rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v.startsWith && v.startsWith("<a") ? v : esc(v)}</dd>`).join("") +
+    `</dl>` +
+  `</div>`;
+}
+
+function _toggleProv(idSuffix) {
+  const el = document.getElementById(`prov-${idSuffix}`);
+  if (!el) return;
+  el.style.display = el.style.display === "none" ? "" : "none";
+}
+
+// Type dispatcher — returns the inner HTML for a card's body given its kind.
+function _renderBodyForType(c) {
+  if (c.type === "incident") {
+    // Constraint: prose rule with directive keywords highlighted.
+    return `<div class="voice-body rule-body">${_renderRuleBody(c.learning || "")}</div>`;
+  }
+  if (c.type === "playbook") {
+    // Procedure: /api/cards doesn't include the summary; render title + an
+    // affordance to open the full body via /api/node. When the fetch lands
+    // and we can parse steps, we render them as an ordered list; otherwise
+    // the summary text.
+    return `<div class="voice-body proc-slot" id="proc-slot-${esc((c.id||'').split('/').pop())}">` +
+      `<div class="proc-summary" style="color:var(--slate); font-style:italic; font-size:12px;">Click below to load procedure body.</div>` +
+      `<button class="proc-open" onclick="loadProcedureBody('${esc(c.id||'')}')">open procedure →</button>` +
+    `</div>`;
+  }
+  if (c.type === "decision") {
+    // Decision: Q/A pair. Answer is the resolved verdict.
+    return `<div class="voice-body dec-qa">` +
+      `<div class="qa-label">Question</div>` +
+      `<div class="q">${esc(c.question || "")}</div>` +
+      `<div class="qa-label a">Resolution</div>` +
+      `<div class="a">${esc(c.answer || "")}</div>` +
+    `</div>`;
+  }
+  if (c.type === "deliberation") {
+    // Deliberation: question + positions with statuses. Empty positions is
+    // an honest "not resolved yet" — do not fabricate options.
+    const positions = c.positions || [];
+    let posHTML;
+    if (positions.length) {
+      posHTML = `<ul class="delib-positions">` +
+        positions.map(p => {
+          const status = (p.status || "").toLowerCase() || "considered";
+          const desc = p.desc || p.description || p.title || "";
+          return `<li>` +
+            `<span class="delib-status ${esc(status)}">${esc(status)}</span>` +
+            `<span>${esc(desc)}</span>` +
+          `</li>`;
+        }).join("") +
+      `</ul>`;
+    } else {
+      posHTML = `<div class="delib-empty">No positions recorded yet — this issue is still open.</div>`;
+    }
+    return `<div class="voice-body">` +
+      `<div class="delib-q">${esc(c.question || "")}</div>` +
+      posHTML +
+    `</div>`;
+  }
+  // Fallback: prose only.
+  return `<div class="voice-body">${esc(c.learning || c.title || "")}</div>`;
+}
+
+// Render Markdown body into structured HTML for the guide view:
+//   ## Section  → subheading
+//   0. Step / -/* bullet → an item in a stepped list
+//   plain para → prose paragraph
+// Not a general-purpose Markdown renderer — targeted at the shape the
+// NeptuneMemory Procedure bodies actually take (verified against the role
+// procedure at 5,405 chars). Anything unhandled falls through as prose.
+function _renderProcedureMarkdown(md) {
+  if (!md) return `<div class="proc-summary" style="color:var(--slate); font-style:italic;">Procedure body is empty.</div>`;
+  const lines = md.split(/\r?\n/);
+  const out = [];
+  let stepBuf = [];
+  let paraBuf = [];
+  let stepIdx = 0;
+
+  const flushSteps = () => {
+    if (!stepBuf.length) return;
+    out.push(`<ol class="proc-steps">` +
+      stepBuf.map(text => {
+        stepIdx += 1;
+        return `<li><span class="step-n">${String(stepIdx).padStart(2, "0")}</span><span>${_inlineMd(text)}</span></li>`;
+      }).join("") +
+    `</ol>`);
+    stepBuf = [];
+  };
+  const flushPara = () => {
+    if (!paraBuf.length) return;
+    out.push(`<p class="proc-para">${_inlineMd(paraBuf.join(" "))}</p>`);
+    paraBuf = [];
+  };
+
+  for (const raw of lines) {
+    const line = raw.trimEnd();
+    if (!line.trim()) { flushSteps(); flushPara(); continue; }
+    // Heading (title or section) — h1 becomes the doc title (already shown),
+    // h2+ become section labels in mono uppercase.
+    let m = line.match(/^(#{1,4})\s+(.+)$/);
+    if (m) {
+      flushSteps(); flushPara();
+      const level = m[1].length;
+      const text = m[2].trim();
+      if (level === 1) continue;  // duplicate of the card title; suppress
+      out.push(`<div class="proc-section">${esc(text)}</div>`);
+      stepIdx = 0;   // restart numbering under each section
+      continue;
+    }
+    // Numbered step: "1. ...", "1) ...", "Step 1: ..."
+    m = line.match(/^\s*(?:\d+[.)]|Step\s+\d+[:.])\s+(.+)$/i);
+    if (m) { flushPara(); stepBuf.push(m[1]); continue; }
+    // Bulleted step
+    m = line.match(/^\s*[-*•]\s+(.+)$/);
+    if (m) { flushPara(); stepBuf.push(m[1]); continue; }
+    // Prose
+    flushSteps();
+    paraBuf.push(line.trim());
+  }
+  flushSteps(); flushPara();
+  return out.join("");
+}
+
+// Very small inline-Markdown pass: `code`, **bold**, *italic*, [link](url).
+function _inlineMd(s) {
+  let t = esc(s);
+  t = t.replace(/`([^`]+)`/g, '<code>$1</code>');
+  t = t.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+  t = t.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, '<i>$1</i>');
+  return t;
+}
+
+async function loadProcedureBody(cardId) {
+  if (!cardId) return;
+  const local = cardId.split("/").pop();
+  const slot = document.getElementById(`proc-slot-${local}`);
+  if (!slot) return;
+  slot.innerHTML = `<div class="proc-summary" style="color:var(--dust)">Loading…</div>`;
+  try {
+    // /api/wiki/page/procedure/{local} returns the FULL Markdown body — the
+    // /api/node endpoint only returns the abstract, which is what led the
+    // earlier version to render a summary paragraph instead of a real guide.
+    const d = await fetch(`/api/wiki/page/procedure/${encodeURIComponent(local)}`).then(r => r.json());
+    const body = d.body || d.text || d.content || "";
+    slot.innerHTML =
+      `<div class="proc-guide">${_renderProcedureMarkdown(body)}</div>` +
+      `<div class="proc-foot">` +
+        `<span>v${esc(d.version || "1")} · ${esc(d.modified || d.created || "")}</span>` +
+        (d.editable ? ` · <a href="/wiki?ref=${encodeURIComponent('procedure/' + local)}" target="_blank">edit in wiki →</a>` : "") +
+      `</div>`;
+  } catch (e) {
+    slot.innerHTML = `<div class="proc-summary" style="color:var(--d-warn)">Failed to load: ${esc(e.message||e)}</div>`;
+  }
+}
+
+function renderCardsChampion(cards) {
+  const champ = cardsChampionOverride || [...cards]
+    .filter(c => (c.injection_count || 0) > 0)
+    .sort((a, b) => (b.injection_count || 0) - (a.injection_count || 0))[0];
+  if (!champ) return;
+  const injections = champ.injection_count || 0;
+  const days = champ.created ? Math.max(1, Math.round((Date.now() - new Date(champ.created + "T00:00:00Z").getTime()) / 86400000)) : 0;
+  const rate = days ? (injections / days).toFixed(1) : "—";
+  const local = (champ.id || "").split("/").pop() || "champ";
+  document.getElementById("cardsChampion").innerHTML =
+    `<div class="champ-head">` +
+      `<div class="champ-n">${fmtInt(injections)}</div>` +
+      `<div class="champ-label">` +
+        `times this one <span class="strong">${esc(TYPE_LABEL[champ.type] || champ.type)}</span> steered the agent` +
+        `<br>${rate}× per day since it was written` +
+      `</div>` +
+    `</div>` +
+    `<div class="champ-title" style="font-family:var(--sans); font-weight:600; font-size:18px; color:var(--bone); margin:0 0 12px;">${esc(champ.title || "(untitled)")}</div>` +
+    _renderBodyForType(champ) +
+    `<div class="champ-meta">` +
+      `created <b>${esc(champ.created || "")}</b> · origin <b>${esc(champ.origin_project || "(unscoped)")}</b>` +
+      ` &nbsp;·&nbsp; <span class="prov-link" style="color:var(--slate);cursor:pointer;font-size:11px;text-transform:uppercase;letter-spacing:0.14em" onclick="_toggleProv('champ-${esc(local)}')">provenance →</span>` +
+    `</div>` +
+    _provenanceHTML(champ, `champ-${local}`);
+}
+
+let _cardsFilter = "all";
+
+function renderCardsVoices(cards) {
+  // Default (filter=all): one representative per memory kind — the "four voices"
+  // survey lets a reader compare the DISTINCT shapes side-by-side.
+  // Filtered (a specific kind): show the top-N cards of that kind, ranked by
+  // (log injection_count × rating trust), so the reader can browse depth
+  // within a single voice.
+  const score = c => (Math.log(1 + (c.injection_count || 0))) + (c.rating_avg || 0) * 0.5;
+  let voices;
+  if (_cardsFilter === "all") {
+    const kinds = ["incident", "playbook", "decision", "deliberation"];
+    voices = kinds.map(k => {
+      const pool = cards.filter(c => c.type === k);
+      if (!pool.length) return null;
+      return [...pool].sort((a, b) => score(b) - score(a))[0];
+    }).filter(Boolean);
+  } else {
+    voices = cards.filter(c => c.type === _cardsFilter)
+      .sort((a, b) => score(b) - score(a))
+      .slice(0, 8);
+  }
+  document.getElementById("cardsVoices").innerHTML = voices.map(c => {
+    const title = c.title || (c.learning || c.question || "").slice(0, 60);
+    const local = (c.id || "").split("/").pop();
+    return `<div class="voice" data-type="${esc(c.type)}" data-cid="${esc(c.id || "")}">` +
+      `<div class="voice-kind">${esc(TYPE_LABEL[c.type] || c.type)}</div>` +
+      `<div class="voice-title">${esc(title)}</div>` +
+      _renderBodyForType(c) +
+      `<div class="voice-foot">` +
+        `<span>${fmtInt(c.injection_count || 0)}× injected` +
+          `<span class="origin">${esc(c.origin_project || "")}</span>` +
+        `</span>` +
+        `<span class="prov-link" onclick="event.stopPropagation(); _toggleProv('voice-${esc(local)}')">provenance →</span>` +
+      `</div>` +
+      _provenanceHTML(c, `voice-${local}`) +
+    `</div>`;
+  }).join("");
+  // Click anywhere on the voice card (except the prov link + step buttons)
+  // hydrates the Champion slot above. Clicks inside the provenance drawer
+  // or on procedure buttons bubble up to their handlers first.
+  document.querySelectorAll(".voice[data-cid]").forEach(el => {
+    el.addEventListener("click", (e) => {
+      // Ignore clicks on interactive children.
+      if (e.target.closest(".prov-link, .proc-open, .prov-drawer, a")) return;
+      const cid = el.dataset.cid;
+      const c = cards.find(x => x.id === cid);
+      if (c) { cardsChampionOverride = c; renderCardsChampion(cards); window.scrollTo({top: 0, behavior: "smooth"}); }
+    });
+  });
+}
+
+function renderCardsRated(cards) {
+  const rated = cards.filter(c => (c.rating_count || 0) >= 1 && (c.rating_avg || 0) > 0)
+    .sort((a, b) => (b.rating_avg || 0) - (a.rating_avg || 0) || (b.rating_count || 0) - (a.rating_count || 0));
+  const el = document.getElementById("cardsRated");
+  if (!rated.length) {
+    el.innerHTML =
+      `<h4>Rated population</h4>` +
+      `<div style="color:var(--slate); font-size:13px; line-height:1.6; max-width:44em;">No ratings recorded yet. When memories get an <span style="color:var(--paper)">AnnotationCreate</span> after retrieval, this table populates. The empty state is honest — the graph does not fabricate.</div>`;
+    return;
+  }
+  el.innerHTML =
+    `<h4>Rated population · ${rated.length} entries</h4>` +
+    rated.slice(0, 20).map(c => {
+      const stars = "★".repeat(Math.round(c.rating_avg)) + "☆".repeat(5 - Math.round(c.rating_avg));
+      return `<div class="rated-row">` +
+        `<span class="stars">${stars}</span>` +
+        `<span class="r-n">n=${c.rating_count}</span>` +
+        `<span class="r-inj">${fmtInt(c.injection_count || 0)}×</span>` +
+        `<span class="r-title">${esc(c.title || (c.learning || "").slice(0, 80))}</span>` +
+        `<span class="r-origin">${esc(c.origin_project || "")}</span>` +
+      `</div>`;
+    }).join("");
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// WIKI — read + edit the graph's Constraints and Procedures inline
+// Uses /api/wiki/index, /api/wiki/page/{kind}/{local}, POST .../edit
+// ═══════════════════════════════════════════════════════════════════════
+let wikiIndex = null;
+let wikiKindFilter = "all";
+let wikiSearchTerm = "";
+let wikiSelected = null;
+
+async function loadWiki() {
+  try {
+    if (!wikiIndex) {
+      const r = await fetch("/api/wiki/index").then(x => x.json());
+      // Wiki API returns {sections: [{kind, pages: [{ref, title, created, editable}]}]}.
+      // Flatten to a single list, splitting the "kind/local" ref onto its own field
+      // so the rest of the code can match by kind + local.
+      const sections = r.sections || [];
+      wikiIndex = sections.flatMap(s => (s.pages || []).map(p => {
+        const parts = (p.ref || "").split("/");
+        return {
+          kind: parts[0] || s.kind,
+          local: parts.slice(1).join("/") || p.local || "",
+          title: p.title || p.local || p.ref,
+          created: p.created,
+          updated: p.updated,
+          editable: p.editable,
+        };
+      }));
+    }
+    renderWikiList();
+  } catch (e) {
+    document.getElementById("wikiList").innerHTML =
+      `<div style="color:var(--d-warn); padding:24px 0">Failed to load index: ${esc(e.message||e)}</div>`;
+  }
+}
+
+function renderWikiList() {
+  const el = document.getElementById("wikiList");
+  const term = wikiSearchTerm.trim().toLowerCase();
+  const rows = wikiIndex
+    .filter(p => wikiKindFilter === "all" || (p.kind || "").toLowerCase() === wikiKindFilter)
+    .filter(p => !term || (p.title || "").toLowerCase().includes(term) || (p.local || "").toLowerCase().includes(term))
+    .slice(0, 200);
+  if (!rows.length) {
+    el.innerHTML = `<div style="color:var(--dust); padding:32px 0;">No pages match.</div>`;
+    return;
+  }
+  el.innerHTML = rows.map(p => {
+    const isSel = wikiSelected && wikiSelected.kind === p.kind && wikiSelected.local === p.local;
+    return `<div class="wiki-row${isSel ? ' selected' : ''}" data-kind="${esc(p.kind)}" data-local="${esc(p.local)}">` +
+      `<span class="wiki-row-kind">${esc(p.kind)}</span>` +
+      `<span class="wiki-row-title">${esc(p.title || p.local)}</span>` +
+      `<span class="wiki-row-meta">${p.updated ? esc(p.updated) : ""}</span>` +
+    `</div>`;
+  }).join("");
+  document.querySelectorAll(".wiki-row").forEach(row => {
+    row.addEventListener("click", () => openWikiPage(row.dataset.kind, row.dataset.local));
+  });
+}
+
+async function openWikiPage(kind, local) {
+  wikiSelected = { kind, local };
+  renderWikiList();
+  const el = document.getElementById("wikiPage");
+  el.innerHTML = `<div style="color:var(--dust); padding:24px 0;">Loading page…</div>`;
+  try {
+    const p = await fetch(`/api/wiki/page/${encodeURIComponent(kind)}/${encodeURIComponent(local)}`).then(r => r.json());
+    renderWikiPage(p, kind, local);
+  } catch (e) {
+    el.innerHTML = `<div style="color:var(--d-warn); padding:24px 0">Failed: ${esc(e.message||e)}</div>`;
+  }
+}
+
+function renderWikiPage(p, kind, local) {
+  const el = document.getElementById("wikiPage");
+  const editable = kind === "constraint" || kind === "procedure";
+  const body = p.body || p.text || p.learning || p.content || "";
+  const title = p.title || local;
+  el.innerHTML =
+    `<div class="wp-head">` +
+      `<div class="wp-kind">${esc(kind)}</div>` +
+      `<h2 class="wp-title">${esc(title)}</h2>` +
+      `<div class="wp-meta">` +
+        (p.created ? `<span>created <b>${esc(p.created)}</b></span>` : "") +
+        (p.updated ? `<span>updated <b>${esc(p.updated)}</b></span>` : "") +
+        (p.author ? `<span>author <b>${esc(p.author)}</b></span>` : "") +
+        (p.version ? `<span>v<b>${esc(p.version)}</b></span>` : "") +
+      `</div>` +
+    `</div>` +
+    `<div class="wp-body" id="wpBody">${esc(body)}</div>` +
+    (editable
+      ? `<div class="wp-actions">` +
+          `<button class="wp-btn" onclick="wikiEnterEdit('${esc(kind)}','${esc(local)}')">edit</button>` +
+        `</div>`
+      : `<div class="wp-noedit">${esc(kind)} pages are read-only from the wiki — edits happen at the graph write layer.</div>`) +
+    `<div class="wp-status" id="wpStatus"></div>`;
+  window._wikiPageBody = body;
+  window._wikiPageVersion = p.version;
+}
+
+function wikiEnterEdit(kind, local) {
+  const el = document.getElementById("wikiPage");
+  const body = window._wikiPageBody || "";
+  const head = el.querySelector(".wp-head");
+  const bodyEl = document.getElementById("wpBody");
+  bodyEl.outerHTML =
+    `<div class="wp-edit">` +
+      `<textarea id="wpEditText">${esc(body)}</textarea>` +
+      `<input class="note-input" id="wpEditNote" placeholder="Edit note (optional) — describes why this change" />` +
+      `<div class="wp-actions" style="margin-top:12px">` +
+        `<button class="wp-btn" onclick="wikiSaveEdit('${esc(kind)}','${esc(local)}')">save new version</button>` +
+        `<button class="wp-btn ghost" onclick="wikiCancelEdit('${esc(kind)}','${esc(local)}')">cancel</button>` +
+      `</div>` +
+    `</div>`;
+  // Hide the original "edit" button row (it's still in DOM but visually the
+  // new edit block replaces it — remove for clarity).
+  const oldActions = el.querySelector(".wp-actions");
+  if (oldActions && !oldActions.closest(".wp-edit")) oldActions.remove();
+}
+
+function wikiCancelEdit(kind, local) { openWikiPage(kind, local); }
+
+async function wikiSaveEdit(kind, local) {
+  const text = document.getElementById("wpEditText").value.trim();
+  const note = document.getElementById("wpEditNote").value.trim();
+  const status = document.getElementById("wpStatus");
+  if (!text) { status.textContent = "empty body — nothing to save"; status.className = "wp-status err"; return; }
+  status.textContent = "saving…"; status.className = "wp-status";
+  try {
+    const res = await fetch(`/api/wiki/page/${encodeURIComponent(kind)}/${encodeURIComponent(local)}/edit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ body: text, note: note || null,
+                             expected_version: window._wikiPageVersion }),
+    });
+    const j = await res.json();
+    if (res.ok && (j.ok !== false)) {
+      status.textContent = "saved · new version created · reloading…";
+      status.className = "wp-status ok";
+      // Invalidate wiki index cache so the new version's metadata shows next.
+      wikiIndex = null;
+      setTimeout(() => { loadWiki(); openWikiPage(kind, local); }, 700);
+    } else {
+      status.textContent = "error: " + (j.error || "save failed");
+      status.className = "wp-status err";
+    }
+  } catch (e) {
+    status.textContent = "network error: " + (e.message || e);
+    status.className = "wp-status err";
+  }
+}
+
+// Wiki filter chips + search
+document.querySelectorAll(".wiki-filter").forEach(b => b.addEventListener("click", () => {
+  wikiKindFilter = b.dataset.k;
+  document.querySelectorAll(".wiki-filter").forEach(x => x.classList.remove("active"));
+  b.classList.add("active");
+  renderWikiList();
+}));
+const wikiSearchEl = document.getElementById("wikiSearch");
+if (wikiSearchEl) wikiSearchEl.addEventListener("input", (e) => {
+  wikiSearchTerm = e.target.value;
+  renderWikiList();
+});
+
+// ═══════════════════════════════════════════════════════════════════════
+// MOMENTS — narrative view: one champion memory's retrieval trail + a live
+// feed of recent injections. Deliberately does NOT rebuild Travel's Sankey
+// (that's the aggregate view); Moments is the individual-story view.
+// ═══════════════════════════════════════════════════════════════════════
+async function loadMoments() {
+  try {
+    if (!cardsCache) {
+      const d = await fetch("/api/cards").then(r => r.json());
+      cardsCache = d.cards || [];
+    }
+    renderMomentsChampion(cardsCache);
+    renderMomentsFeed();  // pulls /api/moments separately (event-level data)
+  } catch (e) { /* silent */ }
+}
+
+function renderMomentsChampion(cards) {
+  // Champion = the constraint with the most injections. Same underlying card
+  // as Cards tab's Champion, but rendered as a TRAIL (temporal), not as
+  // "the money number." The story frame is "one memory, N events over T days."
+  const champ = [...cards]
+    .filter(c => c.type === "incident" && (c.injection_count || 0) > 0)
+    .sort((a, b) => (b.injection_count || 0) - (a.injection_count || 0))[0];
+  if (!champ) return;
+  const inj = champ.injection_count || 0;
+  const created = champ.created ? new Date(champ.created + "T00:00:00Z") : null;
+  const lastInj = champ.last_injected ? new Date(champ.last_injected + (champ.last_injected.length > 10 ? "" : "T00:00:00Z")) : null;
+  const days = (created && lastInj) ? Math.max(1, Math.round((lastInj - created) / 86400000)) : 0;
+  const rate = days ? (inj / days).toFixed(1) : "—";
+
+  // Trail: horizontal timeline of created → last_injected. Since /api/cards
+  // gives us aggregate counts (not per-day), draw the total-injection band
+  // with the endpoints marked. When per-injection timestamps become available,
+  // swap for hash marks per day.
+  const W = 800, H = 42, pad = 20;
+  const barY = H / 2;
+  const trailSvg =
+    `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">` +
+      `<line x1="${pad}" y1="${barY}" x2="${W - pad}" y2="${barY}" stroke="var(--smoke)" stroke-width="2"/>` +
+      `<line x1="${pad}" y1="${barY}" x2="${W - pad}" y2="${barY}" stroke="var(--signal)" stroke-width="2" stroke-opacity="0.5"/>` +
+      // Endpoints: created (dust) and last_injected (mint)
+      `<circle cx="${pad}" cy="${barY}" r="5" fill="var(--dust)"/>` +
+      `<circle cx="${W - pad}" cy="${barY}" r="5" fill="var(--signal)"/>` +
+      `<text x="${pad}" y="${H - 6}" font-family="IBM Plex Mono" font-size="10" fill="#6b7280">created ${esc(champ.created || "")}</text>` +
+      `<text x="${W - pad}" y="${H - 6}" font-family="IBM Plex Mono" font-size="10" fill="var(--signal)" text-anchor="end">last inject ${esc((champ.last_injected || "").slice(0, 10))}</text>` +
+      `<text x="${W/2}" y="${barY - 8}" font-family="IBM Plex Mono" font-size="11" fill="var(--paper)" text-anchor="middle">${fmtInt(inj)}× over ${days} days · ${rate}×/day</text>` +
+    `</svg>`;
+
+  document.getElementById("momentsChampion").innerHTML =
+    `<div class="mo-head">` +
+      `<div class="mo-count">${fmtInt(inj)}</div>` +
+      `<div class="mo-cap">times this <b>${esc(TYPE_LABEL[champ.type] || champ.type)}</b> was pulled into an agent's context. ` +
+      `Born ${esc(champ.created || "")}, still firing ${esc((champ.last_injected || "").slice(0, 10))}.</div>` +
+    `</div>` +
+    `<div class="mo-trail">${trailSvg}</div>` +
+    `<div class="mo-title">${esc(champ.title || "(untitled)")}</div>` +
+    `<div class="mo-body">${esc(champ.learning || "")}</div>` +
+    `<div class="mo-meta">origin ${esc(champ.origin_project || "(unscoped)")} · ${fmtInt(inj)} events · one written sentence, ${days} days of steering</div>`;
+}
+
+async function renderMomentsFeed() {
+  const el = document.getElementById("momentsFeed");
+  el.innerHTML = `<h4>Recent injections</h4><div style="color:var(--dust); padding:20px 0;">Loading feed…</div>`;
+  try {
+    const d = await fetch("/api/moments").then(r => r.json());
+    const moments = d.moments || [];
+    if (!moments.length) {
+      el.innerHTML =
+        `<h4>Recent injections</h4>` +
+        `<div style="color:var(--slate); font-size:13px; padding:12px 0; max-width:44em;">` +
+          `No individual retrieval events with timestamps yet — /api/moments is empty. ` +
+          `The champion trail above and Travel's heatmap already show aggregate injection counts; ` +
+          `event-level replay lights up when the retrieval telemetry writes per-event timestamps.` +
+        `</div>`;
+      return;
+    }
+    const hueMap = { Constraint: "var(--t-constraint)", Procedure: "var(--t-procedure)", Decision: "var(--t-decision)", Deliberation: "var(--t-deliberation)", incident: "var(--t-constraint)", playbook: "var(--t-procedure)", decision: "var(--t-decision)", deliberation: "var(--t-deliberation)" };
+    el.innerHTML =
+      `<h4>Recent injections · ${moments.length} events</h4>` +
+      moments.slice(0, 30).map(m => {
+        const when = m.ts || m.injected_at || m.at || m.time || "";
+        const kind = m.kind || m.type || "";
+        const hue = hueMap[kind] || "var(--dust)";
+        const target = m.into_project || m.target_scope || m.scope || "";
+        const title = m.title || m.learning || m.node_id || "";
+        const count = m.count || m.cumulative || m.injection_count || 0;
+        return `<div class="mo-item">` +
+          `<span class="mo-when">${esc(String(when).slice(0, 16))}</span>` +
+          `<span class="mo-dot" style="background:${hue}"></span>` +
+          `<span class="mo-text"><span class="cid">${esc((title || "").slice(0, 80))}</span>` +
+            (target ? ` → ${esc(target)}` : "") +
+          `</span>` +
+          `<span class="mo-count">${count ? fmtInt(count) + "×" : ""}</span>` +
+        `</div>`;
+      }).join("");
+  } catch (e) {
+    el.innerHTML =
+      `<h4>Recent injections</h4>` +
+      `<div style="color:var(--d-warn); padding:12px 0;">Feed unavailable: ${esc(e.message||e)}</div>`;
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// REUSE — write-once-read-many economics for Procedures.
+// Hero: avg retrievals per procedure. Curve: injection-count log distribution.
+// Top-10: named heavy-reuse procedures. Silent-reuse gap: procedures heavily
+// re-fetched but never rated (agent's investigation feeds this callout).
+// Amortization: reuse per origin project.
+// ═══════════════════════════════════════════════════════════════════════
+// Findings from the reuse-gap investigator agent, 2026-08-11.
+// Not fabricated — see the workflow output at /tmp/…/abf747ffeb7963344.output.
+// This block encodes the human-verified characterization; the raw list below
+// is still computed live from /api/cards so it stays current.
+const reuseGapFindings = {
+  pattern: "It's a project-culture gap, not a procedure-quality gap. Cousteau (11 unrated / 4 rated) and NeptuneMemory Development (7 unrated / 1 rated) account for 18 of the 36 offenders. tsifdb-brain runs the same graph with 14 rated / 4 unrated — same tools, wildly better rating hygiene. Heavy reuse isn't the trigger; the origin scope is.",
+  recommendation: "Rate the top-5 listed below — they alone account for 245 injections. Root cause is friction: the graph records 2 ratings across 1,300+ nodes because the AnnotationCreate flow is a tool call, not a click. The inline rate button on each row here is the smallest concrete action.",
+  verdict: "Working finding, not a keynote slide. Ship the callout + inline rate button.",
+};
+
+async function loadReuse() {
+  try {
+    if (!cardsCache) {
+      const d = await fetch("/api/cards").then(r => r.json());
+      cardsCache = d.cards || [];
+    }
+    const procs = cardsCache.filter(c => c.type === "playbook");
+    renderReuseHero(procs);
+    renderReuseCurve(procs);
+    renderReuseTop(procs);
+    renderReuseGap(procs);
+    renderReuseAmort(procs);
+  } catch (e) { /* silent */ }
+}
+
+function renderReuseHero(procs) {
+  const active = procs.filter(p => (p.injection_count || 0) + (p.retrieval_count || 0) > 0);
+  const totalRetrievals = procs.reduce((s, p) => s + (p.injection_count || 0) + (p.retrieval_count || 0), 0);
+  const avgPerProc = active.length ? Math.round(totalRetrievals / active.length) : 0;
+  document.getElementById("reuseHero").innerHTML =
+    `<div>` +
+      `<div class="n">${avgPerProc}<span class="x">×</span></div>` +
+    `</div>` +
+    `<div>` +
+      `<div class="lbl">average retrievals per authored <b>procedure</b>. ${fmtInt(totalRetrievals)} pulls across ${active.length} procedures with any usage — one write, many reads.</div>` +
+      `<div class="sub">${procs.length} total procedures in the graph · ${active.length} retrieved at least once</div>` +
+    `</div>`;
+}
+
+function renderReuseCurve(procs) {
+  const uses = procs.map(p => (p.injection_count || 0) + (p.retrieval_count || 0));
+  const nonZero = uses.filter(v => v > 0);
+  if (!nonZero.length) {
+    document.getElementById("reuseCurve").innerHTML =
+      `<h4>Reuse distribution</h4><div style="color:var(--slate); padding:8px 0;">No retrievals recorded yet.</div>`;
+    return;
+  }
+  nonZero.sort((a, b) => a - b);
+  const median = nonZero[Math.floor(nonZero.length / 2)];
+  const max = nonZero[nonZero.length - 1];
+
+  const W = 800, H = 60, pad = 24;
+  const logX = v => Math.log10(Math.max(1, v));
+  const maxLog = logX(max);
+  // Beeswarm-style horizontal density strip: one dot per procedure.
+  const dots = uses.map((v, i) => {
+    if (v === 0) return "";
+    const x = pad + (logX(v) / maxLog) * (W - pad * 2);
+    const yJitter = ((i * 13) % 20) - 10;
+    const y = H / 2 + yJitter * 0.6;
+    return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3" fill="var(--signal)" fill-opacity="0.5"><title>${v}× retrievals</title></circle>`;
+  }).join("");
+  const medianX = pad + (logX(median) / maxLog) * (W - pad * 2);
+  const medianTick = `<line x1="${medianX.toFixed(1)}" y1="6" x2="${medianX.toFixed(1)}" y2="${H - 6}" stroke="var(--signal)" stroke-width="1.5"/>` +
+    `<text x="${medianX.toFixed(1)}" y="${H + 12}" font-family="IBM Plex Mono" font-size="10" fill="var(--signal)" text-anchor="middle">median ${median}</text>`;
+  // Log ticks at 1, 10, 100, 1000
+  const axisTicks = [1, 10, 100, 1000].filter(v => v <= max).map(v => {
+    const x = pad + (logX(v) / maxLog) * (W - pad * 2);
+    return `<text x="${x.toFixed(1)}" y="12" font-family="IBM Plex Mono" font-size="10" fill="#3a3f4d" text-anchor="middle">${v}</text>`;
+  }).join("");
+
+  document.getElementById("reuseCurve").innerHTML =
+    `<h4>Reuse distribution · log scale</h4>` +
+    `<svg viewBox="0 0 ${W} ${H + 24}" preserveAspectRatio="none">${axisTicks}${dots}${medianTick}</svg>` +
+    `<div class="curve-note">${nonZero.length} procedures retrieved at least once · median <b>${median}×</b> · heaviest <b>${max}×</b>. Every dot is one procedure.</div>`;
+}
+
+function renderReuseTop(procs) {
+  const top = [...procs].sort((a, b) => (b.injection_count || 0) + (b.retrieval_count || 0) - (a.injection_count || 0) - (a.retrieval_count || 0)).slice(0, 10);
+  document.getElementById("reuseTop").innerHTML =
+    `<h4>Top 10 re-fetched procedures</h4>` +
+    top.map(c => {
+      const uses = (c.injection_count || 0) + (c.retrieval_count || 0);
+      return `<div class="reuse-row">` +
+        `<span class="r-n">${fmtInt(uses)}×</span>` +
+        `<span class="r-title">${esc(c.title || (c.learning || "").slice(0, 80))}</span>` +
+        `<span class="r-origin">${esc(c.origin_project || "")}</span>` +
+      `</div>`;
+    }).join("");
+}
+
+function renderReuseGap(procs) {
+  // Silent reuse gap: procedures re-fetched heavily but never rated. The
+  // investigator agent is running in the background; when it returns with
+  // reuseGapFindings, this function is re-called to swap in the deeper
+  // characterization (top-5 offenders + pattern + intervention CTA).
+  const HEAVY = 20;
+  const gap = procs.filter(p => {
+    const uses = (p.injection_count || 0) + (p.retrieval_count || 0);
+    const rated = (p.rating_count || 0) > 0;
+    return uses >= HEAVY && !rated;
+  }).sort((a, b) => (b.injection_count || 0) + (b.retrieval_count || 0) - (a.injection_count || 0) - (a.retrieval_count || 0));
+
+  const totalInj = gap.reduce((s, p) => s + (p.injection_count || 0) + (p.retrieval_count || 0), 0);
+  const el = document.getElementById("reuseGap");
+
+  // When the investigator returns, its finding overrides the raw preview.
+  const findingBlock = reuseGapFindings
+    ? `<div style="font-family:var(--sans); font-size:13px; color:var(--paper); max-width:44em; margin-top:14px; line-height:1.55;">` +
+        `<b style="color:var(--bone)">Investigator finding:</b> ${esc(reuseGapFindings.pattern || "")}` +
+        (reuseGapFindings.recommendation ? `<br><b style="color:var(--bone)">Recommendation:</b> ${esc(reuseGapFindings.recommendation)}` : "") +
+      `</div>`
+    : `<div class="gap-cta-note">Investigator agent running — deeper characterization + specific procedures + intervention CTA will land here shortly.</div>`;
+
+  el.innerHTML =
+    `<h4>Silent reuse gap · heavy retrieval, zero ratings</h4>` +
+    `<div class="gap-hero">` +
+      `<div class="gap-n">${gap.length}</div>` +
+      `<div class="gap-cap">procedures re-fetched <b>${HEAVY}+ times</b> but <b>never rated</b>. ` +
+      `Total unrated retrievals: <b>${fmtInt(totalInj)}</b>. Rating a retrieved procedure is how the operating guide says agents should close the loop — this gap is what the loop looks like when it's open.</div>` +
+    `</div>` +
+    `<div class="gap-list">` +
+      gap.slice(0, 8).map(p => {
+        const uses = (p.injection_count || 0) + (p.retrieval_count || 0);
+        return `<div class="gap-row">` +
+          `<span class="gap-inj">${fmtInt(uses)}×</span>` +
+          `<span class="r-title">${esc(p.title || (p.learning || "").slice(0, 70))}</span>` +
+          `<span class="gap-origin">${esc(p.origin_project || "(unscoped)")}</span>` +
+          `<span class="gap-cta" onclick="rateGap('${esc(p.id || "")}', '${esc(p.title || "")}')">rate now →</span>` +
+        `</div>`;
+      }).join("") +
+    `</div>` +
+    findingBlock;
+}
+
+function rateGap(cardId, title) {
+  // Cheap intervention: prompt for a 1-5 rating; POST to a placeholder route.
+  // Once the investigator returns with a real intervention design, this can be
+  // wired to /api/rate or AnnotationCreate directly.
+  const rating = prompt(`Rate this procedure 1–5 stars.\n\n${title}\n\n(1=broken, 3=useful, 5=essential)`);
+  const n = parseInt(rating, 10);
+  if (!n || n < 1 || n > 5) return;
+  fetch("/api/rate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ target_id: cardId, rating: n }),
+  }).then(r => r.json()).then(() => {
+    cardsCache = null;   // invalidate; next reuse-tab open re-fetches
+    alert(`Rated ${n}/5 — refresh the tab to see it move out of the gap list.`);
+  }).catch(e => alert("Rating failed: " + (e.message || e)));
+}
+
+function renderReuseAmort(procs) {
+  const byOrigin = new Map();
+  procs.forEach(p => {
+    const key = p.origin_project || "(unscoped)";
+    const uses = (p.injection_count || 0) + (p.retrieval_count || 0);
+    if (!byOrigin.has(key)) byOrigin.set(key, { count: 0, retrievals: 0 });
+    const b = byOrigin.get(key);
+    b.count += 1;
+    b.retrievals += uses;
+  });
+  const rows = [...byOrigin.entries()]
+    .map(([k, v]) => ({ origin: k, procs: v.count, uses: v.retrievals }))
+    .sort((a, b) => b.uses - a.uses)
+    .slice(0, 8);
+  const max = Math.max(1, ...rows.map(r => r.uses));
+  document.getElementById("reuseAmort").innerHTML =
+    `<h4>Amortization by origin project · total retrievals</h4>` +
+    rows.map(r => {
+      const w = 100 * r.uses / max;
+      return `<div class="amort-row">` +
+        `<span class="amort-label">${esc(r.origin.slice(0, 24))}</span>` +
+        `<span class="amort-bar"><i style="width:${w.toFixed(1)}%"></i></span>` +
+        `<span class="amort-n">${fmtInt(r.uses)} · ${r.procs}p</span>` +
+      `</div>`;
+    }).join("");
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// TASK TYPES — /api/task-types: Tasks and Bugs by their task-type tags
+// ═══════════════════════════════════════════════════════════════════════
+let taskTypesCache = null;
+const TT_UNCLASSIFIED = "(unclassified)";
+
+async function loadTaskTypes() {
+  try {
+    if (!taskTypesCache) {
+      taskTypesCache = await fetch("/api/task-types").then(r => r.json());
+    }
+    renderTaskTypesHero(taskTypesCache);
+    renderTaskTypesDist(taskTypesCache);
+    renderTaskTypesProjects(taskTypesCache);
+  } catch (e) { /* silent */ }
+}
+
+function renderTaskTypesHero(d) {
+  const total = d.total_tasks || 0, classified = d.classified_tasks || 0;
+  document.getElementById("ttHero").innerHTML =
+    `<div><div class="n">${total ? (100 * classified / total).toFixed(0) : 0}%</div></div>` +
+    `<div>` +
+      `<div class="lbl"><b>${fmtInt(classified)}</b> of <b>${fmtInt(total)}</b> tasks carry a task-type tag.</div>` +
+      `<div class="sub">${esc(d.note || "")}</div>` +
+    `</div>`;
+}
+
+function renderTaskTypesDist(d) {
+  const entries = Object.entries(d.totals || {}).sort((a, b) =>
+    (a[0] === TT_UNCLASSIFIED) - (b[0] === TT_UNCLASSIFIED) || b[1] - a[1]);
+  const max = Math.max(1, ...entries.map(([, n]) => n));
+  const sum = entries.reduce((s, [, n]) => s + n, 0) || 1;
+  document.getElementById("ttDist").innerHTML =
+    `<h4>Distribution · tasks by task type</h4>` +
+    (entries.length ? entries.map(([label, n]) =>
+      `<div class="tt-row">` +
+        `<span class="tt-label">${esc(label)}</span>` +
+        `<span class="tt-bar"><i style="width:${(100 * n / max).toFixed(1)}%"></i></span>` +
+        `<span class="tt-n">${fmtInt(n)}<span class="tt-pct"> · ${(100 * n / sum).toFixed(1)}%</span></span>` +
+      `</div>`).join("")
+      : `<div style="color:var(--dust)">No tasks in the graph.</div>`);
+}
+
+function renderTaskTypesProjects(d) {
+  const rows = Object.entries(d.by_scope || {}).map(([scope, dist]) => {
+    const total = Object.values(dist).reduce((a, b) => a + b, 0);
+    const top = Object.entries(dist).filter(([k]) => k !== TT_UNCLASSIFIED).sort((a, b) => b[1] - a[1])[0];
+    return { scope, total, top: top ? top[0] : TT_UNCLASSIFIED };
+  }).sort((a, b) => b.total - a.total).slice(0, 16);
+  document.getElementById("ttProjects").innerHTML = rows.length
+    ? `<h4>By scope · the most common task type</h4><div class="tt-projects-grid">` +
+      rows.map(r =>
+        `<div class="tt-proj-row">` +
+          `<span class="tt-proj-name" title="${esc(r.scope)}">${esc(r.scope)}</span>` +
+          `<span class="tt-proj-modal">most: ${esc(r.top)}</span>` +
+          `<span class="tt-proj-n">${fmtInt(r.total)} task${r.total === 1 ? '' : 's'}</span>` +
+        `</div>`).join("") + `</div>`
+    : "";
+}
+
+// Lazy-load section content on first tab click
+// ═══════════════════════════════════════════════════════════════════════
+const _sectionLoaders = { scoperuns: loadScopeRuns, cost: loadCost, travel: loadTravel, cards: loadCardsSection, wiki: loadWiki, moments: loadMoments, reuse: loadReuse, tasktypes: loadTaskTypes };
+const _sectionLoaded = { memory: true };  // eager-loaded
+document.getElementById("sectionNav").addEventListener("click", e => {
+  const btn = e.target.closest("button[data-section]");
+  if (!btn) return;
+  const key = btn.dataset.section;
+  if (_sectionLoaders[key] && !_sectionLoaded[key]) {
+    _sectionLoaded[key] = true;
+    _sectionLoaders[key]();
+  }
+});
+
+// Cards-tab filter chips — switch between the "four voices" survey (all)
+// and a deep list of one kind. Re-render on click.
+document.querySelectorAll(".cards-filter").forEach(b => b.addEventListener("click", () => {
+  _cardsFilter = b.dataset.k;
+  document.querySelectorAll(".cards-filter").forEach(x => x.classList.remove("active"));
+  b.classList.add("active");
+  if (cardsCache) renderCardsVoices(cardsCache);
+}));
+
+// ── Graph explorer (section 10) — lazy-init on first open ─────────────────
+let _gxInited = false;
+document.getElementById("sectionNav").addEventListener("click", e => {
+  const btn = e.target.closest("button[data-section]");
+  if (!btn || btn.dataset.section !== "graph" || _gxInited) return;
+  _gxInited = true;
+  initGraph();
+});
+
+function initGraph(){
+  const COLORS = {
+    Scope:"#f0f6fc",
+    Decision:"#58a6ff", Constraint:"#f85149", Procedure:"#3fb950", Issue:"#d29922",
+    Position:"#a371f7", Argument:"#db61a2", Evidence:"#e3b341", Resource:"#39c5cf",
+    Task:"#ff7b72", Episode:"#8b949e", Node:"#8b949e"
+  };
+  const isMembership = d => d.rel === "isPartOf";
+  const $ = id => document.getElementById(id);
+  const svg = d3.select("#gxSvg");
+  let W = 800, H = 600;
+  const measure = () => { const r = svg.node().getBoundingClientRect(); W = r.width || W; H = r.height || H; };
+  measure();
+
+  svg.append("defs").append("marker")
+    .attr("id","gxArrow").attr("viewBox","0 -5 10 10").attr("refX",17).attr("refY",0)
+    .attr("markerWidth",6).attr("markerHeight",6).attr("orient","auto")
+    .append("path").attr("d","M0,-4L9,0L0,4").attr("fill","#7d8590");
+  const g = svg.append("g");
+  const linkG = g.append("g"), nodeG = g.append("g"), labelG = g.append("g");
+  svg.call(d3.zoom().scaleExtent([0.15,4]).on("zoom", ev => g.attr("transform", ev.transform)));
+
+  let sim, NODES=[], LINKS=[], minT=0, maxT=0;
+
+  function nodeR(d){ if(d.kind==="Scope") return 20;
+    return d.count ? 9 + Math.min(26, Math.sqrt(d.count)*3.4)
+                   : 5 + Math.min(11, Math.sqrt(d.deg)*2.4); }
+  const parseT = s => { if(!s) return null; const d = Date.parse(s); return isNaN(d)?null:d; };
+  const fmt = ms => ms ? new Date(ms).toISOString().slice(0,10) : "—";
+
+  async function loadScopes(){
+    const sel = $("gxScope");
+    try{
+      const d = await (await fetch("/api/scopes")).json();
+      sel.innerHTML = d.scopes.map(s =>
+        `<option value="${s.id}">${s.name}${s.kind&&s.kind!=="Project"?" · "+s.kind:""}</option>`).join("");
+    }catch(e){ sel.innerHTML = ""; }
+  }
+
+  async function load(){
+    const scope = $("gxScope").value.trim();
+    const ep = $("gxEpisodes").checked ? "&episodes=true" : "";
+    $("gxStatus").textContent = "loading…";
+    const d = await (await fetch(`/api/graph?scope=${encodeURIComponent(scope)}&limit=500${ep}`)).json();
+    NODES = d.nodes.map(n => ({...n, t: parseT(n.created)}));
+    const byRef = new Set(NODES.map(n=>n.ref));
+    LINKS = d.edges.filter(e => byRef.has(e.source) && byRef.has(e.target)).map(e => ({...e}));
+    const times = NODES.map(n=>n.t).filter(Boolean);
+    minT = times.length ? Math.min(...times) : 0;
+    maxT = times.length ? Math.max(...times) : 0;
+    $("gxStatus").textContent = `${d.node_count} nodes · ${d.edge_count} edges${d.truncated?" · truncated":""}`;
+    buildLegend(); render(); setSlider(1000);
+  }
+
+  function buildLegend(){
+    const counts = {};
+    NODES.forEach(n => counts[n.kind]=(counts[n.kind]||0)+1);
+    $("gxLegend").innerHTML = Object.entries(counts).sort((a,b)=>b[1]-a[1]).map(([k,c]) =>
+      `<div class="row"><span class="dot" style="background:${COLORS[k]||COLORS.Node}"></span>${k} <b>${c}</b></div>`).join("");
+  }
+
+  function render(){
+    measure();
+    const deg = {};
+    LINKS.forEach(l=>{ deg[l.source]=(deg[l.source]||0)+1; deg[l.target]=(deg[l.target]||0)+1; });
+    NODES.forEach(n=> n.deg = deg[n.ref]||0);
+    const hub = NODES.find(n=>n.kind==="Scope");
+    if(hub){ hub.fx=W/2; hub.fy=H/2; }
+
+    const link = linkG.selectAll("line").data(LINKS,(d,i)=>i)
+      .join("line")
+        .attr("stroke", d=> isMembership(d)?"#30363d":"#7d8590")
+        .attr("stroke-opacity", d=> isMembership(d)?.22:.85)
+        .attr("stroke-width", d=> isMembership(d)?.7:1.4)
+        .attr("marker-end", d=> isMembership(d)?null:"url(#gxArrow)");
+    link.append("title").text(d=>d.rel);
+    const node = nodeG.selectAll("circle").data(NODES,d=>d.ref)
+      .join("circle")
+        .attr("r", nodeR).attr("fill", d=>COLORS[d.kind]||COLORS.Node)
+        .attr("fill-opacity", d=> (d.count||d.deg)?1:.38)
+        .attr("stroke","#08090c").attr("stroke-width",1.5)
+        .style("cursor","pointer").on("click",(e,d)=>showPanel(d)).call(drag());
+    node.append("title").text(d=>`${d.kind}: ${d.label}`);
+    const label = labelG.selectAll("text").data(NODES,d=>d.ref)
+      .join("text").attr("class","gx-nlabel")
+        .attr("font-size", d=> d.kind==="Scope"?14 : d.count?12:10)
+        .attr("fill", d=> (d.kind==="Scope"||d.count)?"#ecebe6":null)
+        .text(d=> d.label.length>26? d.label.slice(0,26)+"…" : d.label);
+
+    sim = d3.forceSimulation(NODES)
+      .force("link", d3.forceLink(LINKS).id(d=>d.ref).distance(70).strength(.35))
+      .force("charge", d3.forceManyBody().strength(-160))
+      .force("center", d3.forceCenter(W/2,H/2))
+      .force("collide", d3.forceCollide(d=> nodeR(d)+2))
+      .on("tick", ()=>{
+        link.attr("x1",d=>d.source.x).attr("y1",d=>d.source.y).attr("x2",d=>d.target.x).attr("y2",d=>d.target.y);
+        node.attr("cx",d=>d.x).attr("cy",d=>d.y);
+        label.attr("x",d=>d.x+9).attr("y",d=>d.y+3);
+      });
+  }
+
+  function drag(){
+    return d3.drag()
+      .on("start",(e,d)=>{ if(!e.active) sim.alphaTarget(.3).restart(); d.fx=d.x; d.fy=d.y; })
+      .on("drag",(e,d)=>{ d.fx=e.x; d.fy=e.y; })
+      .on("end",(e,d)=>{ if(!e.active) sim.alphaTarget(0); if(d.kind!=="Scope"){ d.fx=null; d.fy=null; } });
+  }
+
+  function showPanel(d){
+    const rels = LINKS.filter(l=>l.source.ref===d.ref||l.target.ref===d.ref);
+    const p = $("gxPanel"); p.style.display="block";
+    p.innerHTML = `<div class="k">${d.kind}</div><div class="l">${d.label}</div>`+
+      `<div class="r">${d.ref}${d.created?" · "+fmt(d.t):""}</div>`+
+      `<div class="rel">${rels.length} connection${rels.length===1?"":"s"}</div>`+
+      rels.slice(0,12).map(l=>{
+        const other = l.source.ref===d.ref? l.target : l.source;
+        const dir = l.source.ref===d.ref? "→":"←";
+        return `<div class="rel">${dir} <i>${l.rel}</i> · ${other.kind}: ${(other.label||other.ref).slice(0,30)}</div>`;
+      }).join("");
+  }
+
+  function setSlider(v){
+    $("gxSlider").value = v;
+    const cutoff = minT + (maxT-minT)*(v/1000);
+    const showAll = (v>=1000) || !(maxT>minT);
+    $("gxTlabel").textContent = showAll ? "all time" : `≤ ${fmt(cutoff)}`;
+    const vis = d => showAll || d.t===null || d.t<=cutoff;
+    nodeG.selectAll("circle").style("display",d=>vis(d)?null:"none");
+    labelG.selectAll("text").style("display",d=>vis(d)?null:"none");
+    linkG.selectAll("line").style("display",l=>(vis(l.source)&&vis(l.target))?null:"none");
+  }
+  $("gxSlider").addEventListener("input", e=>setSlider(+e.target.value));
+
+  let playing=null;
+  $("gxPlay").addEventListener("click", ()=>{
+    if(playing){ clearInterval(playing); playing=null; $("gxPlay").textContent="▶ Play growth"; return; }
+    $("gxPlay").textContent="⏸ Pause"; let v=0; setSlider(0);
+    playing=setInterval(()=>{ v+=12; if(v>=1000){ v=1000; clearInterval(playing); playing=null; $("gxPlay").textContent="▶ Play growth"; } setSlider(v); }, 90);
+  });
+
+  $("gxReload").addEventListener("click", load);
+  $("gxScope").addEventListener("change", load);
+  $("gxEpisodes").addEventListener("change", load);
+  window.addEventListener("resize", ()=>{ measure(); if(sim){ sim.force("center",d3.forceCenter(W/2,H/2)); sim.alpha(.3).restart(); } });
+
+  (async()=>{ await loadScopes(); await load(); })();
+}
+
+loadMemoryCards();
+
+/* ── Onboarding & configuration health (section 11) ──────────────────────────
+   Lazy: the probes touch the filesystem and the graph, so they run on first
+   reveal rather than on page load. Hash support is added here too — v2 had none,
+   so an inbound deep link silently landed on the default section. */
+(function(){
+  const esc = s => String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  const LED = {ok:"#93c47d", warn:"#d4a24c", fail:"#d97a7a", unknown:"#6b7280"};
+  let loaded = false;
+
+  async function loadHealth(){
+    let d; try { d = await (await fetch("/api/onboarding/health")).json(); }
+    catch(e){ document.getElementById("obHealth").innerHTML =
+      '<div style="color:var(--d-llm)">could not reach the local server</div>'; return; }
+    const V = {ok:["Configuration complete","Every probe passed."],
+               warn:["Usable, with gaps","Nothing is broken; some checks need a look."],
+               fail:["Setup incomplete","A required piece is missing."],
+               unknown:["Could not verify","A probe did not complete — not evidence of health."]};
+    document.getElementById("obReadiness").innerHTML =
+      '<div style="display:flex;gap:26px;align-items:center;border:1px solid var(--smoke);'+
+      'border-left:3px solid '+LED[d.overall]+';background:var(--ink);padding:20px 24px">'+
+      '<div style="font-family:var(--mono);font-size:34px;font-weight:600;color:'+LED[d.overall]+'">'+
+        d.completeness+'%</div>'+
+      '<div><div style="font-family:var(--cond);font-size:18px;color:var(--bone)">'+esc(V[d.overall][0])+'</div>'+
+      '<div style="font-size:12.5px;color:var(--slate);margin-top:3px">'+esc(V[d.overall][1])+'</div></div>'+
+      '<div style="margin-left:auto;display:flex;gap:18px;font-family:var(--mono);font-size:11px">'+
+        ["ok","warn","fail","unknown"].filter(k=>d.counts[k]).map(k=>
+          '<div style="text-align:right"><b style="display:block;font-size:19px;color:'+LED[k]+'">'+
+          d.counts[k]+'</b><span style="font-size:8.5px;letter-spacing:.15em;text-transform:uppercase;color:var(--slate)">'+
+          k+'</span></div>').join("")+
+      '</div></div>';
+
+    document.getElementById("obHealth").innerHTML = d.groups.map(g=>{
+      const worst = g.checks.some(c=>c.status==="fail") ? "fail"
+                  : g.checks.some(c=>c.status==="warn") ? "warn"
+                  : g.checks.some(c=>c.status==="unknown") ? "unknown" : "ok";
+      return '<div style="border:1px solid var(--smoke);background:var(--ink);margin-bottom:14px">'+
+        '<div style="font-family:var(--cond);font-size:12px;font-weight:700;letter-spacing:.14em;'+
+        'text-transform:uppercase;color:var(--bone);padding:12px 18px;border-bottom:1px solid var(--smoke);'+
+        'background:var(--graphite);display:flex;gap:10px;align-items:center">'+esc(g.harness)+
+        '<span style="font-family:var(--mono);font-size:9px;letter-spacing:.1em;padding:2px 6px;'+
+        'border:1px solid '+LED[worst]+';color:'+LED[worst]+'">'+worst+'</span></div>'+
+        g.checks.map(c=>
+          '<div style="display:grid;grid-template-columns:14px 1fr;gap:12px;padding:12px 18px;'+
+          'border-bottom:1px solid rgba(42,46,57,.5);align-items:start">'+
+          '<span style="width:9px;height:9px;border-radius:50%;margin-top:5px;background:'+LED[c.status]+'"></span>'+
+          '<div><div style="font-size:13px;color:var(--bone)">'+esc(c.name)+'</div>'+
+          '<div style="font-size:12.5px;color:var(--slate);margin-top:2px">'+esc(c.detail)+'</div>'+
+          (c.fix ? '<div style="font-family:var(--mono);font-size:11px;color:var(--d-warn);margin-top:6px;'+
+                   'padding:6px 9px;background:rgba(212,162,76,.07);border-left:2px solid rgba(212,162,76,.5)">'+
+                   esc(c.fix)+'</div>' : "")+
+          (c.looked_at ? '<div style="font-family:var(--mono);font-size:10px;color:var(--dust);margin-top:4px;'+
+                   'word-break:break-all">looked at '+esc(c.looked_at)+'</div>' : "")+
+          '</div></div>').join("")+'</div>';
+    }).join("");
+  }
+
+  const roots = [];
+  function drawRoots(){
+    document.getElementById("obRoots").innerHTML = roots.map((r,i)=>
+      '<span style="font-family:var(--mono);font-size:11px;background:var(--graphite);'+
+      'border:1px solid var(--dust);padding:4px 8px">'+esc(r)+
+      ' <b data-i="'+i+'" style="cursor:pointer;color:var(--slate)">×</b></span>').join("");
+    document.querySelectorAll("#obRoots b[data-i]").forEach(b=>
+      b.onclick = ()=>{ roots.splice(+b.dataset.i,1); drawRoots(); });
+  }
+
+  // ── Seed from the tools you already use ─────────────────────────────────────
+  // Nobody should have to remember where their own harness keeps its rules, and
+  // these directories are the densest rule material on the machine: measured 8.6
+  // normative markers per 1000 characters for Kiro steering and 7.5 for Claude
+  // Code rules, against 3.3 for a folder of design docs, with real constraints in
+  // the graph at 7.7. A steering file already IS a rule set, so reading one is
+  // nearly lossless where reading a design doc is inference.
+  async function loadHarnesses(){
+    const box = document.getElementById("obHarness");
+    if (!box) return;
+    let d;
+    try { d = await (await fetch("/api/onboarding/harnesses")).json(); }
+    catch (e) { box.innerHTML = '<div style="color:var(--slate)">could not read harness config</div>'; return; }
+    if (d.error || !d.harnesses || !d.harnesses.length) {
+      box.innerHTML = '<div style="color:var(--slate)">no supported tools found on this machine</div>'; return; }
+    box.innerHTML = d.harnesses.map(h=>{
+      // "installed with nothing to offer" and "not found" are different facts and
+      // both are shown; hiding the first reads as though we did not look.
+      const tag = h.detected===null ? "could not check"
+                : h.has_authored_knowledge ? (h.detected ? "" : "config found in your home")
+                : h.detected ? "installed, nothing to seed from" : "not found";
+      const rows = (h.roots||[]).map(r=>
+        '<label style="display:flex;gap:9px;align-items:flex-start;margin-top:8px;font-size:12px;cursor:pointer">'+
+          '<input type="checkbox" class="obHx" data-path="'+esc(r.scan_path)+'" style="margin-top:3px">'+
+          '<span><b style="color:var(--bone)">'+esc(r.label)+'</b><br>'+
+            '<span style="color:var(--slate)">'+esc(r.why)+'</span><br>'+
+            '<span style="font-family:var(--mono);font-size:10.5px;color:var(--slate);opacity:.8">'+
+              esc(r.path)+(r.is_file?" (single file)":"")+'</span></span></label>').join("");
+      return '<div style="border:1px solid var(--dust);padding:10px 12px;margin-bottom:8px;'+
+             (h.has_authored_knowledge?'':'opacity:.5')+'">'+
+             '<span style="font-family:var(--cond);font-size:14px;color:var(--bone)">'+esc(h.label)+'</span>'+
+             '<span style="font-size:11px;color:var(--slate);margin-left:8px">'+esc(tag)+'</span>'+
+             rows+'</div>';
+    }).join("");
+    box.querySelectorAll(".obHx").forEach(cb=>cb.addEventListener("change", ()=>{
+      const pth = cb.dataset.path;
+      if (cb.checked) { if (!roots.includes(pth)) roots.push(pth); }
+      else { const i = roots.indexOf(pth); if (i>=0) roots.splice(i,1); }
+      drawRoots();
+    }));
+  }
+
+  function wireSeed(){
+    loadHarnesses();
+    document.getElementById("obAdd").onclick = ()=>{
+      const el = document.getElementById("obRoot"), v = el.value.trim();
+      if (v && !roots.includes(v)) { roots.push(v); el.value=""; drawRoots(); }
+    };
+    document.getElementById("obRoot").addEventListener("keydown", e=>{
+      if (e.key === "Enter") { e.preventDefault(); document.getElementById("obAdd").click(); }});
+    document.getElementById("obScan").onclick = async ()=>{
+      if (!roots.length) return;
+      const out = document.getElementById("obSeed");
+      out.innerHTML = '<div style="color:var(--slate);font-style:italic;padding:18px 0">reading and classifying…</div>';
+      let d; try {
+        d = await (await fetch("/api/onboarding/seed-preview",{method:"POST",
+          headers:{"Content-Type":"application/json"},body:JSON.stringify({roots})})).json();
+      } catch(e){ out.innerHTML='<div style="color:var(--d-llm)">scan failed</div>'; return; }
+      if (d.error){ out.innerHTML='<div style="color:var(--d-warn)">'+esc(d.error)+'</div>'; return; }
+      const t = d.totals, C = {Constraint:"var(--t-constraint)",Procedure:"var(--t-procedure)",Resource:"#a99bd6"};
+      out.innerHTML =
+        '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:1px;'+
+        'background:var(--smoke);border:1px solid var(--smoke);margin-bottom:16px">'+
+        [['proposals',t.proposals,'var(--bone)']].concat(
+          Object.entries(t.by_type).map(([k,v])=>[k+'s',v,C[k]||'var(--bone)']),
+          [['need review',t.needs_review,'var(--d-warn)'],['unplaced',t.unplaced,'var(--d-warn)']]
+        ).map(([l,v,c])=>'<div style="background:var(--ink);padding:14px 16px">'+
+          '<b style="display:block;font-family:var(--mono);font-size:22px;color:'+c+'">'+v+'</b>'+
+          '<span style="font-family:var(--mono);font-size:8.5px;letter-spacing:.14em;'+
+          'text-transform:uppercase;color:var(--slate)">'+esc(l)+'</span></div>').join("")+'</div>'+
+        '<div style="border-left:2px solid var(--signal);background:rgba(127,219,202,.05);padding:12px 16px;'+
+        'font-size:12.5px;margin-bottom:16px"><b style="color:var(--signal)">Nothing has been written.</b> '+
+        esc(d.sources.map(s=>s.source+": "+s.items+" items, "+s.skipped+" skipped").join(" · "))+'</div>'+
+        '<table style="width:100%;border-collapse:collapse;font-size:12.5px"><thead><tr>'+
+        ['Scope','Items','Note'].map(h=>'<th style="font-family:var(--mono);font-size:9px;letter-spacing:.14em;'+
+          'text-transform:uppercase;color:var(--slate);text-align:left;padding:9px 11px;'+
+          'border-bottom:1px solid var(--smoke)">'+h+'</th>').join("")+'</tr></thead><tbody>'+
+        Object.entries(d.proposed_scopes).sort((a,b)=>b[1]-a[1]).map(([n,c])=>{
+          const g = n==="General", u = n==="(unplaced)";
+          return '<tr><td style="padding:10px 11px;border-bottom:1px solid rgba(42,46,57,.5);'+
+            'font-family:var(--mono);color:'+(g?"var(--signal)":u?"var(--d-warn)":"var(--paper)")+'">'+esc(n)+'</td>'+
+            '<td style="padding:10px 11px;border-bottom:1px solid rgba(42,46,57,.5);font-family:var(--mono)">'+c+'</td>'+
+            '<td style="padding:10px 11px;border-bottom:1px solid rgba(42,46,57,.5);font-size:11.5px;color:var(--slate)">'+
+            (g?"cross-cutting — human approval required":u?"no scope signal — needs you to place it"
+              :"derived from a project or role signal")+'</td></tr>';
+        }).join("")+'</tbody></table>';
+    };
+  }
+
+  function reveal(){ if (loaded) return; loaded = true; loadHealth(); wireSeed(); drawRoots(); }
+  document.getElementById("sectionNav").addEventListener("click", e=>{
+    const b = e.target.closest('button[data-section="onboarding"]');
+    if (b) reveal();
+  });
+
+  /* Hash deep-linking: v2 toggles sections in JS and never read location.hash,
+     so /v2#section-cost previously landed on the default section. */
+  function openFromHash(){
+    const m = (location.hash||"").match(/^#section-([a-z]+)$/);
+    if (!m) return;
+    const b = document.querySelector('#sectionNav button[data-section="'+m[1]+'"]');
+    if (b) b.click();
+  }
+  window.addEventListener("hashchange", openFromHash);
+  openFromHash();
+})();
+
+// Query provenance, inline (v1 used a modal; v2's idiom is the collapsible drawer).
+function renderCypher(queries){
+  const body = document.getElementById("cyBody");
+  if (!body) return;
+  const qs = queries || [];
+  if (!qs.length){
+    body.innerHTML = `<div class="cy-label">No queries recorded for this page yet — ` +
+      `open the Memory or Cards section first, then reopen this.</div>`;
+    return;
+  }
+  // Payload shape is v1's, verified live: {stage, query, rows, ms, error?}.
+  // Rows and ms are the useful part — they are what let you see which query is
+  // expensive, not just which query ran.
+  body.innerHTML = qs.map((cq, i) => {
+    const stage = cq.stage ? ` · ${esc(cq.stage)}` : "";
+    const rows  = (cq.rows != null) ? ` · ${cq.rows} row${cq.rows === 1 ? "" : "s"}` : "";
+    const ms    = (cq.ms != null) ? ` · ${cq.ms}ms` : "";
+    const err   = cq.error ? ` · <span style="color:var(--d-warn)">${esc(cq.error)}</span>` : "";
+    return `<div class="cy-label">#${i + 1}${stage}${rows}${ms}${err}</div>` +
+           `<pre>${esc(cq.query || "")}</pre>`;
+  }).join("");
+}
+
+(function(){
+  const btn = document.getElementById("cyToggle");
+  if (!btn) return;
+  btn.addEventListener("click", async () => {
+    const drawer = document.getElementById("cyDrawer");
+    if (!drawer) return;
+    const open = drawer.style.display !== "none" && drawer.style.display !== "";
+    if (open){
+      drawer.style.display = "none";
+      btn.textContent = "show the openCypher that built this page →";
+      return;
+    }
+    // Populate lazily: if no section has fetched /api/cards yet, fetch it here
+    // rather than showing an empty drawer.
+    if (cardsCypher === null){
+      try {
+        const d = await fetch("/api/cards").then(r => r.json());
+        cardsCypher = d.cypher_queries || [];
+      } catch (e) { cardsCypher = []; }
+    }
+    renderCypher(cardsCypher);
+    drawer.style.display = "block";
+    btn.textContent = "hide openCypher ↑";
+  });
+})();
+
+</script>
+</body>
+</html>

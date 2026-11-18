@@ -152,3 +152,7 @@ value foo.github.io  # placeholder host in tests
 value new.url  # placeholder host in tests
 value db.host  # placeholder host in tests
 email evil.com  # attacker address in redaction tests
+host integrations.showcase.app  # Python module path of the showcase server (uvicorn target), not a host
+host d3js.org  # public CDN for the D3 library loaded by the showcase pages
+host fonts.googleapis.com  # public web-font CSS loaded by the showcase page
+host fonts.gstatic.com  # public web-font files loaded by the showcase page

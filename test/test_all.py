@@ -293,6 +293,7 @@ SUITES = [
     ("test_mca_output_steering.py",        "MCA output-matched steering", "PYTEST"),
     ("test_steering_hook_wiring.py",       "Steering hook wiring",      "PYTEST"),
     ("test_run_scope.py",                  "Run-dir scope-id",          "PYTEST"),
+    ("test_showcase_unit.py",              "Showcase UI (in-process)",  "PYTEST"),
     ("test_human_active_heat_reset.py",    "Human-active heat reset",   "PYTEST"),
     ("test_steering_hook_subprocess.py",   "Steering hook subprocess",  None),
     ("test_steering_feedback.py",          "Steering feedback",         None),

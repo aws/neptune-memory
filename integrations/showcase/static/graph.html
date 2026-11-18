@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NeptuneMemory — Graph</title>
+<script src="https://d3js.org/d3.v7.min.js"></script>
+<style>
+  :root{ --bg:#0e1116; --panel:#161b22; --ink:#e6edf3; --dim:#8b949e; --line:#30363d; --accent:#58a6ff; }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);
+    font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif}
+  #bar{position:fixed;top:0;left:0;right:0;height:52px;display:flex;align-items:center;gap:14px;
+    padding:0 16px;background:var(--panel);border-bottom:1px solid var(--line);z-index:10}
+  #bar h1{font-size:15px;margin:0;font-weight:600;letter-spacing:.2px}
+  #bar .sub{color:var(--dim);font-size:12px}
+  #bar input[type=text]{background:#0d1117;border:1px solid var(--line);color:var(--ink);
+    border-radius:6px;padding:5px 8px;width:150px;font-size:12px}
+  #bar select{background:#0d1117;border:1px solid var(--line);color:var(--ink);
+    border-radius:6px;padding:5px 8px;font-size:12px;max-width:230px}
+  #bar button{background:#21262d;border:1px solid var(--line);color:var(--ink);border-radius:6px;
+    padding:5px 10px;cursor:pointer;font-size:12px}
+  #bar button:hover{border-color:var(--accent)}
+  #bar label{color:var(--dim);font-size:12px;display:flex;align-items:center;gap:4px;cursor:pointer}
+  svg{position:fixed;top:52px;left:0;right:0;bottom:78px;width:100vw;
+    height:calc(100vh - 130px);display:block;background:
+    radial-gradient(circle at 50% 40%, #131a24 0%, var(--bg) 70%)}
+  #time{position:fixed;left:0;right:0;bottom:0;height:78px;background:var(--panel);
+    border-top:1px solid var(--line);display:flex;align-items:center;gap:14px;padding:0 18px;z-index:10}
+  #time input[type=range]{flex:1;accent-color:var(--accent)}
+  #time .t{color:var(--dim);font-variant-numeric:tabular-nums;min-width:150px}
+  #play{background:var(--accent);color:#0d1117;border:none;border-radius:6px;padding:7px 14px;
+    font-weight:600;cursor:pointer}
+  #legend{position:fixed;top:64px;right:14px;background:rgba(22,27,34,.9);border:1px solid var(--line);
+    border-radius:8px;padding:10px 12px;z-index:9;max-width:210px}
+  #legend .row{display:flex;align-items:center;gap:7px;margin:3px 0;font-size:12px;color:var(--dim)}
+  #legend .row b{color:var(--ink);font-variant-numeric:tabular-nums}
+  .dot{width:11px;height:11px;border-radius:50%;flex:none}
+  #panel{position:fixed;top:64px;left:14px;width:280px;background:rgba(22,27,34,.96);
+    border:1px solid var(--line);border-radius:8px;padding:12px 14px;z-index:9;display:none}
+  #panel .k{color:var(--accent);font-size:11px;text-transform:uppercase;letter-spacing:.4px}
+  #panel .l{margin:6px 0;font-size:14px}
+  #panel .r{color:var(--dim);font-size:11px;word-break:break-all}
+  #panel .rel{margin-top:8px;color:var(--dim);font-size:12px}
+  #panel a{color:var(--accent)}
+  node,line{stroke-linecap:round}
+  text.nlabel{fill:var(--dim);font-size:10px;pointer-events:none;paint-order:stroke;
+    stroke:#0e1116;stroke-width:3px}
+  #hint{color:var(--dim);font-size:11px}
+  #status{color:var(--dim);font-size:12px}
+</style>
+</head>
+<body>
+<div id="bar">
+  <h1>NeptuneMemory <span class="sub">· graph</span></h1>
+  <select id="scope" title="scope"></select>
+  <label><input id="episodes" type="checkbox"> episodes</label>
+  <button id="reload">Reload</button>
+  <span id="status">…</span>
+  <span id="hint" style="margin-left:auto">drag to move · scroll to zoom · click a node</span>
+</div>
+<svg></svg>
+<div id="legend"></div>
+<div id="panel"></div>
+<div id="time">
+  <button id="play">▶ Play growth</button>
+  <input id="slider" type="range" min="0" max="1000" value="1000" />
+  <span class="t" id="tlabel">all time</span>
+</div>
+<script>
+const COLORS = {
+  Scope:"#f0f6fc",
+  Decision:"#58a6ff", Constraint:"#f85149", Procedure:"#3fb950", Issue:"#d29922",
+  Position:"#a371f7", Argument:"#db61a2", Evidence:"#e3b341", Resource:"#39c5cf",
+  Task:"#ff7b72", Episode:"#8b949e", Node:"#8b949e"
+};
+const isMembership = d => d.rel==="isPartOf";
+const svg = d3.select("svg");
+let W = 800, H = 600;
+function measure(){ const r = svg.node().getBoundingClientRect(); W = r.width || W; H = r.height || H; }
+measure();
+// arrowhead marker so edges read as directional
+svg.append("defs").append("marker")
+  .attr("id","arrow").attr("viewBox","0 -5 10 10").attr("refX",17).attr("refY",0)
+  .attr("markerWidth",6).attr("markerHeight",6).attr("orient","auto")
+  .append("path").attr("d","M0,-4L9,0L0,4").attr("fill","#7d8590");
+const g = svg.append("g");           // zoom container
+const linkG = g.append("g");
+const nodeG = g.append("g");
+const labelG = g.append("g");
+svg.call(d3.zoom().scaleExtent([0.15, 4]).on("zoom", e => g.attr("transform", e.transform)));
+
+let sim, NODES=[], LINKS=[], minT=0, maxT=0;
+
+// the scope hub is the biggest; supernodes size by count; others by degree
+function nodeR(d){ if(d.kind==="Scope") return 20;
+  return d.count ? 9 + Math.min(26, Math.sqrt(d.count)*3.4)
+                 : 5 + Math.min(11, Math.sqrt(d.deg)*2.4); }
+function parseT(s){ if(!s) return null; const d = Date.parse(s); return isNaN(d)?null:d; }
+function fmt(ms){ return ms ? new Date(ms).toISOString().slice(0,10) : "—"; }
+
+async function loadScopes(){
+  const sel = document.getElementById("scope");
+  try{
+    const d = await (await fetch("/api/scopes")).json();
+    sel.innerHTML = d.scopes.map(s =>
+      `<option value="${s.id}">${s.name}${s.kind&&s.kind!=="Project"?" · "+s.kind:""}</option>`).join("");
+  }catch(e){ sel.innerHTML = ""; }
+}
+
+async function load(){
+  const scope = document.getElementById("scope").value.trim();
+  const ep = document.getElementById("episodes").checked ? "&episodes=true" : "";
+  document.getElementById("status").textContent = "loading…";
+  const d = await (await fetch(`/api/graph?scope=${encodeURIComponent(scope)}&limit=500${ep}`)).json();
+  NODES = d.nodes.map(n => ({...n, t: parseT(n.created)}));
+  const byRef = new Set(NODES.map(n=>n.ref));
+  LINKS = d.edges.filter(e => byRef.has(e.source) && byRef.has(e.target))
+                 .map(e => ({...e}));
+  const times = NODES.map(n=>n.t).filter(Boolean);
+  minT = times.length ? Math.min(...times) : 0;
+  maxT = times.length ? Math.max(...times) : 0;
+  document.getElementById("status").textContent =
+    `${d.node_count} nodes · ${d.edge_count} edges${d.truncated?" · truncated":""} · ${scope}`;
+  buildLegend();
+  render();
+  setSlider(1000);
+}
+
+function buildLegend(){
+  const counts = {};
+  NODES.forEach(n => counts[n.kind] = (counts[n.kind]||0)+1);
+  const el = document.getElementById("legend");
+  el.innerHTML = Object.entries(counts).sort((a,b)=>b[1]-a[1]).map(([k,c]) =>
+    `<div class="row"><span class="dot" style="background:${COLORS[k]||COLORS.Node}"></span>${k} <b>${c}</b></div>`
+  ).join("");
+}
+
+function render(){
+  measure();
+  // degree per node (source/target are still ref-strings before forceLink mutates them)
+  const deg = {};
+  LINKS.forEach(l=>{ deg[l.source]=(deg[l.source]||0)+1; deg[l.target]=(deg[l.target]||0)+1; });
+  NODES.forEach(n=> n.deg = deg[n.ref]||0);
+  const hub = NODES.find(n=>n.kind==="Scope");   // pin the scope at center
+  if(hub){ hub.fx = W/2; hub.fy = H/2; }
+
+  const link = linkG.selectAll("line").data(LINKS, (d,i)=>i)
+    .join("line")
+      .attr("stroke", d=> isMembership(d) ? "#30363d" : "#7d8590")
+      .attr("stroke-opacity", d=> isMembership(d) ? .22 : .85)
+      .attr("stroke-width", d=> isMembership(d) ? .7 : 1.4)
+      .attr("marker-end", d=> isMembership(d) ? null : "url(#arrow)");
+  link.append("title").text(d=>d.rel);
+  const node = nodeG.selectAll("circle").data(NODES, d=>d.ref)
+    .join("circle")
+      .attr("r", nodeR)
+      .attr("fill", d=>COLORS[d.kind]||COLORS.Node)
+      .attr("fill-opacity", d=> (d.count||d.deg)? 1 : .38)
+      .attr("stroke","#0e1116").attr("stroke-width",1.5)
+      .style("cursor","pointer")
+      .on("click", (e,d)=>showPanel(d))
+      .call(drag());
+  node.append("title").text(d=>`${d.kind}: ${d.label}`);
+  const label = labelG.selectAll("text").data(NODES, d=>d.ref)
+    .join("text").attr("class","nlabel")
+      .attr("font-size", d=> d.kind==="Scope"? 14 : d.count? 12 : 10)
+      .attr("fill", d=> (d.kind==="Scope"||d.count)? "#e6edf3" : null)
+      .text(d=> d.label.length>26? d.label.slice(0,26)+"…" : d.label);
+
+  sim = d3.forceSimulation(NODES)
+    .force("link", d3.forceLink(LINKS).id(d=>d.ref).distance(70).strength(.35))
+    .force("charge", d3.forceManyBody().strength(-160))
+    .force("center", d3.forceCenter(W/2, H/2))
+    .force("collide", d3.forceCollide(d=> nodeR(d)+2))
+    .on("tick", ()=>{
+      link.attr("x1",d=>d.source.x).attr("y1",d=>d.source.y)
+          .attr("x2",d=>d.target.x).attr("y2",d=>d.target.y);
+      node.attr("cx",d=>d.x).attr("cy",d=>d.y);
+      label.attr("x",d=>d.x+9).attr("y",d=>d.y+3);
+    });
+}
+
+function drag(){
+  return d3.drag()
+    .on("start",(e,d)=>{ if(!e.active) sim.alphaTarget(.3).restart(); d.fx=d.x; d.fy=d.y; })
+    .on("drag",(e,d)=>{ d.fx=e.x; d.fy=e.y; })
+    .on("end",(e,d)=>{ if(!e.active) sim.alphaTarget(0); d.fx=null; d.fy=null; });
+}
+
+function showPanel(d){
+  const p = document.getElementById("panel");
+  const rels = LINKS.filter(l=>l.source.ref===d.ref||l.target.ref===d.ref);
+  p.style.display="block";
+  p.innerHTML = `<div class="k">${d.kind}</div><div class="l">${d.label}</div>`+
+    `<div class="r">${d.ref}${d.created?" · "+fmt(d.t):""}</div>`+
+    `<div class="rel">${rels.length} connection${rels.length===1?"":"s"}</div>`+
+    rels.slice(0,12).map(l=>{
+      const other = l.source.ref===d.ref? l.target : l.source;
+      const dir = l.source.ref===d.ref? "→":"←";
+      return `<div class="rel">${dir} <i>${l.rel}</i> · ${other.kind}: ${(other.label||other.ref).slice(0,30)}</div>`;
+    }).join("")+
+    `<div class="rel"><a href="/v2" target="_blank">open v2 ↗</a></div>`;
+}
+
+// ── time scrubber: reveal nodes/edges with created <= cutoff (null = always) ──
+function setSlider(v){
+  document.getElementById("slider").value = v;
+  const cutoff = minT + (maxT-minT)*(v/1000);
+  const showAll = (v>=1000) || !(maxT>minT);
+  document.getElementById("tlabel").textContent = showAll ? "all time" : `≤ ${fmt(cutoff)}`;
+  const vis = d => showAll || d.t===null || d.t<=cutoff;
+  nodeG.selectAll("circle").style("display",d=>vis(d)?null:"none");
+  labelG.selectAll("text").style("display",d=>vis(d)?null:"none");
+  linkG.selectAll("line").style("display",l=>(vis(l.source)&&vis(l.target))?null:"none");
+}
+document.getElementById("slider").addEventListener("input",e=>setSlider(+e.target.value));
+
+let playing=null;
+document.getElementById("play").addEventListener("click",()=>{
+  if(playing){ clearInterval(playing); playing=null; document.getElementById("play").textContent="▶ Play growth"; return; }
+  document.getElementById("play").textContent="⏸ Pause";
+  let v=0; setSlider(0);
+  playing=setInterval(()=>{ v+=12; if(v>=1000){ v=1000; clearInterval(playing); playing=null;
+    document.getElementById("play").textContent="▶ Play growth"; } setSlider(v); }, 90);
+});
+
+document.getElementById("reload").addEventListener("click",load);
+document.getElementById("scope").addEventListener("change",load);
+document.getElementById("episodes").addEventListener("change",load);
+window.addEventListener("resize",()=>{ measure();
+  if(sim){sim.force("center",d3.forceCenter(W/2,H/2));sim.alpha(.3).restart();}});
+(async()=>{ await loadScopes(); await load(); })();
+</script>
+</body>
+</html>

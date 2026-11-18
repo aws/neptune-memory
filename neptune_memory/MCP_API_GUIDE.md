@@ -1164,6 +1164,8 @@ Common properties (short name → IRI):
     name=schema:name (actors), login=memory:login (Person)
     memory: claim, warrant, qualifier, rebuttal, priority, body, executable
     memory:model (Task/Bug — kiro-cli worker model ID; no short key, compacts as memory:model)
+    memory:engine (Episode — harness that ran the turn: claude-code | kiro-v2 | kiro-v3; written by the
+                   stop hook, absent when it cannot tell; no short key, compacts as memory:engine)
 
 CX Relevance counter properties (memory: namespace, best-effort updates):
 

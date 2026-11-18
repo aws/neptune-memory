@@ -388,6 +388,9 @@ do not confuse `s.dcterms:created` (when the session was created) with
     tools_used           memory:tools_used               Tools invoked                      Episode
     files_modified       memory:files_modified           Files changed                      Episode
     session_id           memory:session_id               Session reference                  Episode, Interaction
+    engine               memory:engine                   Harness that ran the turn:         Episode (written by hooks/stop,
+                                                         claude-code | kiro-v2 | kiro-v3    graph and local JSONL; absent
+                                                                                            when the hook cannot tell)
     cwd_slug             memory:cwd_slug                 File-family slug of a local        Episode (local JSONL only; the
                                                          episode file (pre-2.42.2 room      episode index reads it; room
                                                          posts: ORG-{hex8}, migration       posts carry it only in pre-2.42.2

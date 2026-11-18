@@ -24,6 +24,8 @@ sys.path.insert(0, os.path.dirname(
     os.path.dirname(os.path.abspath(__file__))))
 
 from neptune_memory import prompt_file  # noqa: E402
+from neptune_memory.vocab import (  # noqa: E402
+    ENGINE_CLAUDE_CODE, ENGINE_KIRO_V2, ENGINE_KIRO_V3)
 
 # Telemetry import — used for hooks integration per design doc §"Integration Point 4"
 try:
@@ -448,6 +450,17 @@ def _main():
     # Claude Code is told by NEPTUNE_MEMORY_CLIENT, which bin/setup puts in its
     # hook commands: kiro-cli V3 also sends "Stop".
     claude_code = os.environ.get("NEPTUNE_MEMORY_CLIENT") == "claude-code"
+    # The harness that ran this turn, recorded on the Episode as memory:engine.
+    # Told apart the same way the response is read below: Claude Code by
+    # NEPTUNE_MEMORY_CLIENT, kiro-cli V3 by the response key being absent,
+    # kiro-cli V2 by its assistant_response key. Anything else is left
+    # unrecorded rather than guessed.
+    if claude_code:
+        engine = ENGINE_CLAUDE_CODE
+    elif "assistant_response" in hook_input:
+        engine = ENGINE_KIRO_V2
+    else:
+        engine = None  # set to kiro-v3 below when the V3 path reads the turn
     # kiro-cli V3 is recognised by the response key being absent, not by an
     # empty value: a V2 Stop with an empty response keeps the V2 path. Claude
     # Code also leaves last_assistant_message out (an answer with no text).
@@ -471,6 +484,7 @@ def _main():
         # placeholder is stored as agentResponse, so it is embedded and
         # searchable like any response text.
         assistant_response = v3 or _V3_NO_TEXT
+        engine = ENGINE_KIRO_V3
     # Per-agent hook state lives in the state tree (never touched by the
     # deploy, G4): <project>/neptune-memory-state/{agent}/, the folder
     # hooks/userPromptSubmit uses (see the comment there). The same folder is
@@ -695,6 +709,7 @@ def _main():
                 "memory:cwd_slug": _cwd_slug(),
             }
             if local_scope_id: local_doc["memory:scope_id"] = local_scope_id  # portable path form
+            if engine: local_doc["memory:engine"] = engine
             if prev_ep_head: local_doc["memory:prev_episode_id"] = prev_ep_head
             if injected_paths: local_doc["prov:used"] = injected_paths
 
@@ -881,6 +896,7 @@ def _main():
             if h_uri: doc["source"] = h_uri
             if a_uri: doc["agentResponseUri"] = a_uri
             if scope_id: doc["dcterms:isPartOf"] = scope_id
+            if engine: doc["memory:engine"] = engine
 
             # ── Atomic Episode batch: create + Session link ──
             # One CypherBatch = one transaction. No partial Episode state. The
