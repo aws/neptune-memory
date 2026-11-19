@@ -26,7 +26,11 @@ What each harness records:
   ``usage_summary``, so a Stop usually sees the previous turn's credits, not
   its own: :func:`kiro_v3_turn_usage` returns both, and a reader keeps one
   record per kiro turn id.
-* **kiro-cli V2** records neither tokens nor a model the hook can read.
+* **The Strands worker** (bin/strands-worker) passes the turn's model id and
+  token counts in the Stop payload (``nm_usage``), from the Strands agent's
+  metrics, which hold the usage Bedrock returned for each model call.
+
+A worker turn also carries its ``task_id`` (NEPTUNE_TASK_ID).
 
 The Claude Code transcript and the kiro session log are undocumented formats
 that a release of either tool can change. Every reader here returns nothing
@@ -58,9 +62,13 @@ LOG_MAX_BYTES = kiro_v3_turn.TURN_MAX_BYTES
 ENGINE_CLAUDE_CODE = "claude-code"
 ENGINE_KIRO_V3 = "kiro-v3"
 ENGINE_KIRO_V2 = "kiro-v2"
+ENGINE_STRANDS = "strands"
 
 SOURCE_CLAUDE_TRANSCRIPT = "claude-code-transcript"
 SOURCE_KIRO_SESSION_LOG = "kiro-session-log"
+SOURCE_STRANDS = "strands-agent-metrics"
+
+_TASK_ID_RE = re.compile(r"T-[0-9a-f]{8}$")
 
 # Claude Code's usage keys -> the property names emitted.
 _CLAUDE_FIELDS = {
@@ -359,13 +367,51 @@ def _session_model(cwd: str, sid: str) -> Optional[str]:
 # ── the records the stop hook emits ──────────────────────────────────────
 
 def engine_of(hook_input: dict, *, claude_code: bool) -> str:
-    """The harness engine that ran this turn. kiro-cli V3 is recognised, as
-    in hooks/stop, by the Stop payload having no response key."""
+    """The harness engine that ran this turn. Claude Code and the Strands
+    worker are told by NEPTUNE_MEMORY_CLIENT (bin/setup's hook commands,
+    bin/strands-worker's hook env). kiro-cli V3 is recognised, as in
+    hooks/stop, by the Stop payload having no response key."""
     if claude_code:
         return ENGINE_CLAUDE_CODE
+    if os.environ.get("NEPTUNE_MEMORY_CLIENT") == ENGINE_STRANDS:
+        return ENGINE_STRANDS
     if "assistant_response" in hook_input or "last_assistant_message" in hook_input:
         return ENGINE_KIRO_V2
     return ENGINE_KIRO_V3
+
+
+# Strands' Usage keys (strands.types.event_loop.Usage) -> the names emitted.
+_STRANDS_FIELDS = {
+    "inputTokens": "input_tokens",
+    "outputTokens": "output_tokens",
+    "cacheReadInputTokens": "cached_input_tokens",
+    "cacheWriteInputTokens": "cache_creation_input_tokens",
+}
+
+
+def strands_usage(hook_input: dict) -> Optional[dict]:
+    """The turn's model and token counts that bin/strands-worker passes in
+    the Stop payload (``nm_usage``), read by Strands from Bedrock's
+    responses; None when there are none."""
+    raw = hook_input.get("nm_usage")
+    if not isinstance(raw, dict):
+        return None
+    counts = {dst: _count(raw.get(src)) for src, dst in _STRANDS_FIELDS.items()}
+    if not any(counts.values()):
+        return None
+    model = clean_text(raw.get("model"))
+    return {**({"model": model} if model else {}), **counts}
+
+
+def task_id() -> Optional[str]:
+    """The worker's task (NEPTUNE_TASK_ID, set by bin/worker-loop), in the
+    bare ``T-xxxxxxxx`` form the server's tool telemetry uses; None outside
+    a worker run."""
+    value = os.environ.get("NEPTUNE_TASK_ID") or ""
+    m = _TASK_ID_RE.search(value)
+    if not m or not (value == m.group(0) or value.endswith("/" + m.group(0))):
+        return None
+    return m.group(0)
 
 
 def turn_usage(hook_input: dict, *, claude_code: bool, started_at: object,
@@ -383,6 +429,9 @@ def turn_usage(hook_input: dict, *, claude_code: bool, started_at: object,
         ended = ended_at_ms if ended_at_ms is not None else now_ms()
         engine = engine_of(hook_input, claude_code=claude_code)
         props["engine"] = engine
+        tid = task_id()
+        if tid:
+            props["task_id"] = tid
         duration = turn_duration_ms(started_at, ended)
         if duration is not None:
             props["turn_duration_ms"] = duration
@@ -401,6 +450,11 @@ def turn_usage(hook_input: dict, *, claude_code: bool, started_at: object,
                 props["usage_source"] = SOURCE_CLAUDE_TRANSCRIPT
                 if usage["partial"]:
                     props["usage_partial"] = True
+        elif engine == ENGINE_STRANDS:
+            usage = strands_usage(hook_input)
+            if usage:
+                props.update(usage)
+                props["usage_source"] = SOURCE_STRANDS
         elif engine == ENGINE_KIRO_V3:
             info = kiro_v3_turn_usage(hook_input.get("cwd"), hook_input.get("session_id"))
             if info:

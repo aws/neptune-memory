@@ -60,6 +60,7 @@ Files are read in arbitrary order. Always `sort` by timestamp. `fromjson?` skips
 - `outcome`: Claim's `already_claimed` / `deps_unsatisfied`.
 - `error_type`: for an error the tool returned, its error code (such as `task_not_backlog`) or `structured_error` when it has none; for an exception the tool raised, the exception class name. `error_message` holds the first line, at most 256 characters.
 - Sub-durations, present only when non-zero, so use `// 0`: `neptune_ms`, `neptune_count`, `bedrock_ms`, `bedrock_input_tokens`, `bedrock_output_tokens`, `s3_ms` (S3 and S3 Vectors), `index_ms` (episode-daemon searches only).
+- Bedrock tokens per purpose, present only when the tool call made that kind of call: `bedrock_{embed,summary,pdf}_model`, `_input_tokens` and `_output_tokens` (embeddings report input tokens only). The `bedrock_input_tokens` / `bedrock_output_tokens` totals sum all purposes; price each purpose with its own model.
 
 **SupervisorTick:** one record per supervisor per window of at least 60 s, emitted even when idle. A window closes when the first tick after the 60 s mark finishes, so a healthy supervisor writes a little under 60 per hour. Fields:
 - `ticks`, `tick_errors`, `partition`, `max_workers`.
@@ -91,7 +92,7 @@ Files are read in arbitrary order. Always `sort` by timestamp. `fromjson?` skips
 - `injected` / `injected_src` (2.43.0): the injected items as full IRIs (at most 50) and each one's source (`rule`, `output_rule`, `constraint`, `mca`). Properties, never dimensions. Absent when the hook has no graph endpoint.
 - SteeringFeedback server records carry `steering_signal` and `steering_target` (the rated entity's full IRI, as a property, never a dimension). Join a rating to the turn that injected it on `session_id`, `steering_target` ∈ `injected`, and the window between that turn's userPromptSubmit and the next.
 - `EpisodeCreated` and `S3Tiered`.
-- `TurnUsage` (stop hook): one record per captured turn, with `episode_id`, `scope_id` and `engine` (`claude-code`, `kiro-v3`, `kiro-v2`). `Duration` is the turn's duration (prompt submitted to Stop), also in `turn_duration_ms`; `Duration` is 0 when the turn's start is not known. When the harness records them: `model` (raw, as the harness names it), and for Claude Code the provider-reported `input_tokens`, `output_tokens`, `cached_input_tokens`, `cache_creation_input_tokens`, with `usage_source=claude-code-transcript` and `usage_partial=true` when the turn used several models (the counts are the main model's) or its start was beyond 8 MiB of the transcript. kiro-cli V3 adds `kiro_turn_id`. kiro records no token counts, and V2 no model either. Counts and ids only, never prompt or response text.
+- `TurnUsage` (stop hook): one record per captured turn, with `episode_id`, `scope_id` and `engine` (`claude-code`, `kiro-v3`, `strands`, `kiro-v2`), plus `task_id` (bare `T-…`) on worker turns. `Duration` is the turn's duration (prompt submitted to Stop), also in `turn_duration_ms`; `Duration` is 0 when the turn's start is not known. When the harness records them: `model` (raw, as the harness names it), and the provider-reported `input_tokens`, `output_tokens`, `cached_input_tokens`, `cache_creation_input_tokens`: for Claude Code from its transcript (`usage_source=claude-code-transcript`, and `usage_partial=true` when the turn used several models, the counts being the main model's, or its start was beyond 8 MiB of the transcript), for the Strands worker from the agent's metrics (`usage_source=strands-agent-metrics`). kiro-cli V3 adds `kiro_turn_id`. kiro records no token counts. Counts and ids only, never prompt or response text.
 - `TurnCredits` (stop hook, kiro-cli V3): `kiro_turn_id`, `credits`, `usage_source=kiro-session-log`. kiro writes a turn's credits after its Stop hooks run, so a Stop usually reports the previous turn's: join to `TurnUsage` on `kiro_turn_id` and keep one record per `kiro_turn_id`. The last turn of a session gets its credits only if kiro had written them by its Stop. No record for accounts kiro does not bill in credits.
 - `EpisodeScopeLink` and `EpisodeSessionLink`, from `bin/neptune-memory-capture`, error only: the Episode was stored but its scope or session link was not written (the turn's ToolActions are still written). `error_type` is the exception class name.
 
@@ -189,12 +190,6 @@ crontab -l | grep telemetry-upload                       # the CloudWatch upload
 ```
 CloudWatch metric queries (`aws cloudwatch get-metric-statistics --namespace NeptuneMemory`) need all four dimensions. Logs Insights runs against `/neptune-memory/mcp-server` and `/neptune-memory/worker`.
 
-## Bedrock usage
-
-```bash
-jq -r 'select(.bedrock_input_tokens)|"\(.Tool)\t\(.bedrock_input_tokens)"' /tmp/nm-server.jsonl | awk -F'\t' '{s[$1]+=$2}END{for(t in s)print s[t],t}' | sort -rn | head
-```
-
 ## Agent usage per turn
 
 Tokens, credits and time by day, scope, engine and model, from `TurnUsage` and `TurnCredits` (stop hook). Locally:
@@ -223,6 +218,13 @@ filter Tool = "TurnCredits"
 Sum the second query's `turn_credits` (one row per kiro turn) for totals. Cost is not recorded: a reader multiplies tokens by the provider's rates, or credits by the plan's dollar rate, and labels the result an estimate.
 
 ## Bedrock usage of the server itself
+
+Tokens of NeptuneMemory's own Bedrock calls (embeddings, summaries, PDF extraction), per purpose and model:
+
+```bash
+jq -r 'select(.Component=="server")|. as $r|("embed","summary","pdf")|. as $p|select($r["bedrock_\($p)_model"])|[$p,$r["bedrock_\($p)_model"],($r["bedrock_\($p)_input_tokens"]//0),($r["bedrock_\($p)_output_tokens"]//0)]|@tsv' /tmp/nm-server.jsonl \
+ | awk -F'\t' '{k=$1"\t"$2;n[k]++;i[k]+=$3;o[k]+=$4}END{for(k in n)printf "%s\tcalls=%d\tin=%d\tout=%d\n",k,n[k],i[k],o[k]}' | sort
+```
 
 ## References
 

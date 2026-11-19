@@ -205,11 +205,40 @@ def test_kiro_no_log_or_bad_session_id(home, tmp_path):
     ({"last_assistant_message": "x"}, False, "kiro-v2"),
     ({}, False, "kiro-v3"),
 ])
-def test_engine_of(payload, claude, engine):
+def test_engine_of(payload, claude, engine, monkeypatch):
+    monkeypatch.delenv("NEPTUNE_MEMORY_CLIENT", raising=False)
     assert turn_usage.engine_of(payload, claude_code=claude) == engine
 
 
-def test_claude_turn_without_a_start_records_no_tokens(home):
+def test_engine_of_strands_worker(monkeypatch):
+    monkeypatch.setenv("NEPTUNE_MEMORY_CLIENT", "strands")
+    assert turn_usage.engine_of({"assistant_response": "x"}, claude_code=False) == "strands"
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("T-0000a001", "T-0000a001"),
+    ("task/T-0000a001", "T-0000a001"),
+    ("https://g-example010.example.com/task/T-0000a001", "T-0000a001"),
+    ("XT-0000a001", None), ("T-0000A001", None), ("", None),
+])
+def test_task_id_from_worker_env(value, expected, monkeypatch):
+    monkeypatch.setenv("NEPTUNE_TASK_ID", value)
+    assert turn_usage.task_id() == expected
+
+
+def test_strands_usage_from_the_stop_payload():
+    payload = {"nm_usage": {"model": "m\tx", "inputTokens": 10, "outputTokens": 4,
+                            "cacheWriteInputTokens": 2, "totalTokens": 16}}
+    assert turn_usage.strands_usage(payload) == {
+        "model": "m", "input_tokens": 10, "output_tokens": 4,
+        "cached_input_tokens": 0, "cache_creation_input_tokens": 2}
+    assert turn_usage.strands_usage({"nm_usage": {"inputTokens": 0}}) is None
+    assert turn_usage.strands_usage({"nm_usage": "x"}) is None
+    assert turn_usage.strands_usage({}) is None
+
+
+def test_claude_turn_without_a_start_records_no_tokens(home, monkeypatch):
+    monkeypatch.delenv("NEPTUNE_TASK_ID", raising=False)
     path = _transcript(home, [_user(T0), _assistant("a", T0 + 1, input_tokens=5)])
     props, credits = turn_usage.turn_usage({"transcript_path": path}, claude_code=True,
                                            started_at=None, ended_at_ms=T0 + 10)
@@ -221,6 +250,99 @@ def test_turn_usage_never_raises(monkeypatch):
         raise RuntimeError("x")
     monkeypatch.setattr(turn_usage, "engine_of", boom)
     assert turn_usage.turn_usage({}, claude_code=False, started_at=T0) == ({}, [])
+
+
+# ── the server's own Bedrock calls (neptune_memory/graph.py) ─────────────
+
+class _Body:
+    def __init__(self, doc):
+        self._b = json.dumps(doc).encode()
+
+    def read(self, *a):
+        return self._b
+
+    def close(self):
+        pass
+
+
+class _Bedrock:
+    def __init__(self, doc):
+        self.doc, self.calls = doc, []
+
+    def invoke_model(self, **kw):
+        self.calls.append(kw)
+        return {"body": _Body(self.doc)}
+
+
+@pytest.fixture
+def graph_mod(monkeypatch):
+    from neptune_memory import graph
+    graph._reset_timing()
+    yield graph
+    graph._drain_timing()
+
+
+def test_tokens_are_kept_per_purpose_and_model(graph_mod, monkeypatch):
+    g = graph_mod
+    monkeypatch.setattr(g, "_embedding_model_cached", "amazon.titan-embed-text-v2:0")
+    monkeypatch.setattr(g, "_get_bedrock",
+                        lambda: _Bedrock({"embedding": [0.0], "inputTextTokenCount": 11}))
+    g._embed("hello")
+    monkeypatch.setattr(g, "_get_bedrock", lambda: _Bedrock({
+        "usage": {"inputTokens": 40, "outputTokens": 9},
+        "output": {"message": {"content": [{"text": "short"}]}}}))
+    assert g._generate_abstract("x" * 500, max_length=50) == "short"
+    got = g._drain_timing()
+    assert got["bedrock_embed_model"] == "amazon.titan-embed-text-v2:0"
+    assert got["bedrock_embed_input_tokens"] == 11
+    assert got["bedrock_summary_model"] == "amazon.nova-micro-v1:0"
+    assert (got["bedrock_summary_input_tokens"], got["bedrock_summary_output_tokens"]) == (40, 9)
+    assert (got["bedrock_input_tokens"], got["bedrock_output_tokens"]) == (51, 9)
+    assert not any(k.startswith("bedrock_pdf_") for k in got)
+    g._reset_timing()   # the fixture drains again
+
+
+def test_pdf_extraction_is_counted(graph_mod, monkeypatch):
+    g = graph_mod
+    monkeypatch.setattr(g, "_resource_s3_bucket", lambda: "b")
+
+    class _S3:
+        def get_object(self, **kw):
+            return {"Body": _Body({})}
+
+    monkeypatch.setattr(g, "_s3_client", lambda: _S3())
+    monkeypatch.setattr(g, "_get_bedrock", lambda: _Bedrock({
+        "usage": {"input_tokens": 1500, "output_tokens": 200},
+        "content": [{"type": "text", "text": "the text"}]}))
+    assert g._extract_pdf_text("s3://b/doc.pdf") == "the text"
+    got = g._drain_timing()
+    assert got["bedrock_pdf_model"] == g._PDF_EXTRACTION_MODEL
+    assert (got["bedrock_pdf_input_tokens"], got["bedrock_pdf_output_tokens"]) == (1500, 200)
+    assert (got["bedrock_input_tokens"], got["bedrock_output_tokens"]) == (1500, 200)
+    g._reset_timing()
+
+
+def test_nested_tool_call_keeps_the_outer_calls_tokens(graph_mod):
+    g = graph_mod
+    g._record_bedrock_usage("embed", "m-outer", input_tokens=3)
+    g._reset_timing()                       # a nested tool call starts
+    g._record_bedrock_usage("summary", "m-inner", input_tokens=5, output_tokens=1)
+    inner = g._drain_timing()
+    assert inner["bedrock_summary_model"] == "m-inner"
+    assert "bedrock_embed_model" not in inner
+    outer = g._drain_timing()
+    assert (outer["bedrock_embed_model"], outer["bedrock_embed_input_tokens"]) == ("m-outer", 3)
+    assert "bedrock_summary_model" not in outer
+    g._reset_timing()
+
+
+def test_bad_usage_values_count_as_zero(graph_mod):
+    g = graph_mod
+    g._record_bedrock_usage("embed", "m", input_tokens="12", output_tokens=-4)
+    g._record_bedrock_usage("other", "m", input_tokens=True)
+    got = g._drain_timing()
+    assert got == {"bedrock_embed_model": "m"}
+    g._reset_timing()
 
 
 # ── the hooks, end to end ────────────────────────────────────────────────
@@ -275,7 +397,9 @@ def _turn_pair(home, run_dir, payload, extra=None, response=None):
     return _records(home, "TurnUsage"), _records(home, "TurnCredits")
 
 
-def test_hooks_emit_turn_usage_for_kiro_v2(home, run):
+def test_hooks_emit_turn_usage_without_usage_data(home, run):
+    """A turn whose harness records nothing we read: the record has the
+    engine and duration only."""
     usage, credits = _turn_pair(home, run, {}, response={"assistant_response": "hi"})
     assert len(usage) == 1 and credits == []
     rec = usage[0]

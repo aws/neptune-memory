@@ -442,6 +442,8 @@ def _hook_env(session_id: str) -> dict:
     # Backend identity: ToolActions/Episodes this worker captures carry it as
     # dcterms:creator (the worker contract asserts it).
     env["NEPTUNE_MEMORY_AGENT_NAME"] = AGENT_NAME
+    # The harness, for the stop hook's TurnUsage telemetry (turn_usage.py).
+    env["NEPTUNE_MEMORY_CLIENT"] = "strands"
     env["NEPTUNE_MEMORY_HOOK_STRICT"] = "1"  # tooltrap: unparseable -> exit 1
     return env
 
@@ -610,6 +612,23 @@ def _tool_result_text(result) -> object:
     return _cap_field(out)
 
 
+def _turn_usage(agent, model_id: str) -> dict | None:
+    """The model id and token counts of the agent's latest invocation (this
+    turn), as Strands recorded them from Bedrock's responses; None when the
+    agent was never built or ran no model call. Never raises."""
+    try:
+        inv = agent.event_loop_metrics.latest_agent_invocation() if agent else None
+        usage = dict(inv.usage) if inv is not None else {}
+    except Exception:  # noqa: BLE001 — telemetry never fails the turn
+        return None
+    counts = {k: usage[k] for k in ("inputTokens", "outputTokens",
+                                    "cacheReadInputTokens", "cacheWriteInputTokens")
+              if isinstance(usage.get(k), int) and not isinstance(usage.get(k), bool)}
+    if not any(counts.values()):
+        return None
+    return {"model": model_id, **counts}
+
+
 class CaptureBridge:
     """Runs the NeptuneMemory hooks for a Strands agent.
 
@@ -672,10 +691,14 @@ class CaptureBridge:
         ctx = out.strip()[:_MAX_INJECTED_CHARS]
         return f"{ctx}\n\n{prompt}" if ctx else prompt
 
-    def stop(self, assistant_response: str) -> None:
-        """stop: writes the episode and stages this turn's tool calls."""
-        self._run("stop", {**self._base("stop"),
-                           "assistant_response": assistant_response})
+    def stop(self, assistant_response: str, usage: dict | None = None) -> None:
+        """stop: writes the episode and stages this turn's tool calls.
+        usage: the turn's model id and Strands token counts (_turn_usage),
+        for the stop hook's TurnUsage telemetry (neptune_memory/turn_usage.py)."""
+        payload = {**self._base("stop"), "assistant_response": assistant_response}
+        if usage:
+            payload["nm_usage"] = usage
+        self._run("stop", payload)
 
     # -- tool calls (Strands HookProvider) -------------------------
     def register_hooks(self, registry, **kwargs) -> None:
@@ -822,7 +845,8 @@ def execute_task(task_id: str, prompt: str) -> dict:
             if not stopped:
                 stopped = True
                 try:
-                    capture.stop(response_text or "[no response]")
+                    capture.stop(response_text or "[no response]",
+                                 usage=_turn_usage(agent, model_id))
                 finally:
                     _in_turn = False
 

@@ -47,26 +47,17 @@ def _reset_timing():
         stack = _timing._stack
     # Save current values (may be 0 for top-level call)
     saved = {}
-    for key in ("neptune_ms", "neptune_count", "bedrock_ms",
-                "bedrock_input_tokens", "bedrock_output_tokens",
-                "s3_ms", "index_ms"):
+    for key in _TIMING_KEYS:
         saved[key] = getattr(_timing, key, 0) or 0
     stack.append(saved)
     # Reset for the new (possibly nested) tool call
-    _timing.neptune_ms = 0
-    _timing.neptune_count = 0
-    _timing.bedrock_ms = 0
-    _timing.bedrock_input_tokens = 0
-    _timing.bedrock_output_tokens = 0
-    _timing.s3_ms = 0
-    _timing.index_ms = 0
+    for key in _TIMING_KEYS:
+        setattr(_timing, key, 0)
 
 def _drain_timing() -> dict:
     """Harvest accumulated sub-durations, reset, and restore outer frame."""
     result = {}
-    for key in ("neptune_ms", "neptune_count", "bedrock_ms",
-                "bedrock_input_tokens", "bedrock_output_tokens",
-                "s3_ms", "index_ms"):
+    for key in _TIMING_KEYS:
         val = getattr(_timing, key, 0) or 0
         if val:
             result[key] = val
@@ -78,14 +69,49 @@ def _drain_timing() -> dict:
             setattr(_timing, key, val)
     else:
         # Top-level — just zero out
-        _timing.neptune_ms = 0
-        _timing.neptune_count = 0
-        _timing.bedrock_ms = 0
-        _timing.bedrock_input_tokens = 0
-        _timing.bedrock_output_tokens = 0
-        _timing.s3_ms = 0
-        _timing.index_ms = 0
+        for key in _TIMING_KEYS:
+            setattr(_timing, key, 0)
     return result
+
+
+# Bedrock calls the server makes, by purpose. One tool call can make several
+# (a tiered write embeds and summarises), each on its own model, so the
+# tokens are kept per purpose with that purpose's model id, besides the
+# bedrock_* totals: bedrock_{purpose}_model, _input_tokens, _output_tokens.
+# Within one tool call a purpose uses one model (the graph's embedding model,
+# the summary model, NEPTUNE_MEMORY_PDF_MODEL).
+BEDROCK_PURPOSES = ("embed", "summary", "pdf")
+_TIMING_KEYS = (
+    "neptune_ms", "neptune_count", "bedrock_ms",
+    "bedrock_input_tokens", "bedrock_output_tokens",
+    *(f"bedrock_{p}_{k}" for p in BEDROCK_PURPOSES
+      for k in ("model", "input_tokens", "output_tokens")),
+    "s3_ms", "index_ms",
+)
+
+
+def _tokens(value) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        return 0
+    return int(value)
+
+
+def _record_bedrock_usage(purpose: str, model_id: str, input_tokens=0,
+                          output_tokens=0, elapsed_ms: int = 0) -> None:
+    """Add one Bedrock call to this tool call's telemetry. Never raises."""
+    try:
+        i, o = _tokens(input_tokens), _tokens(output_tokens)
+        _timing.bedrock_input_tokens = (getattr(_timing, "bedrock_input_tokens", 0) or 0) + i
+        _timing.bedrock_output_tokens = (getattr(_timing, "bedrock_output_tokens", 0) or 0) + o
+        _timing.bedrock_ms = (getattr(_timing, "bedrock_ms", 0) or 0) + max(0, int(elapsed_ms))
+        if purpose in BEDROCK_PURPOSES:
+            pre = f"bedrock_{purpose}_"
+            if model_id:
+                setattr(_timing, pre + "model", str(model_id)[:128])
+            setattr(_timing, pre + "input_tokens", (getattr(_timing, pre + "input_tokens", 0) or 0) + i)
+            setattr(_timing, pre + "output_tokens", (getattr(_timing, pre + "output_tokens", 0) or 0) + o)
+    except Exception:
+        pass
 
 import contextlib as _contextlib
 
@@ -3345,14 +3371,8 @@ def _embed(text: str) -> list[float]:
         else:
             raise
     body = json.loads(resp["body"].read())
-    # CX Relevance: capture Bedrock token usage for telemetry (best-effort)
-    try:
-        _tl = getattr(_timing, 'bedrock_input_tokens', 0) or 0
-        _tl += body.get("inputTextTokenCount", 0)
-        _timing.bedrock_input_tokens = _tl
-        _timing.bedrock_ms = (getattr(_timing, 'bedrock_ms', 0) or 0) + int((time.time() - _t0) * 1000)
-    except Exception:
-        pass
+    _record_bedrock_usage("embed", model_id, input_tokens=body.get("inputTextTokenCount", 0),
+                          elapsed_ms=int((time.time() - _t0) * 1000))
     return body["embedding"]
 
 def _embed_node(node_id: str, text: str):
@@ -3447,16 +3467,11 @@ def _generate_abstract(content: str, content_type: str = "text/plain",
             else:
                 raise
         result = json.loads(resp["body"].read())
-        # CX Relevance: capture Bedrock token usage for telemetry (best-effort)
-        try:
-            usage = result.get("usage", {})
-            _tl_in = getattr(_timing, 'bedrock_input_tokens', 0) or 0
-            _tl_out = getattr(_timing, 'bedrock_output_tokens', 0) or 0
-            _timing.bedrock_input_tokens = _tl_in + usage.get("inputTokens", 0)
-            _timing.bedrock_output_tokens = _tl_out + usage.get("outputTokens", 0)
-            _timing.bedrock_ms = (getattr(_timing, 'bedrock_ms', 0) or 0) + int((time.time() - _t0) * 1000)
-        except Exception:
-            pass
+        usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+        _record_bedrock_usage("summary", kw["modelId"],
+                              input_tokens=usage.get("inputTokens", 0),
+                              output_tokens=usage.get("outputTokens", 0),
+                              elapsed_ms=int((time.time() - _t0) * 1000))
         text = result["output"]["message"]["content"][0]["text"].strip()
         # Cap at 2x target to prevent graph pollution from verbose output
         return text[:max_length * 2]
@@ -3889,6 +3904,7 @@ def _extract_pdf_text(s3_uri: str, max_chars: int = S3V_EMBED_LENGTH) -> str:
     )
 
     bedrock = _get_bedrock()
+    _t0 = time.time()
     try:
         br_resp = bedrock.invoke_model(**kw)
     except Exception as e:
@@ -3908,6 +3924,13 @@ def _extract_pdf_text(s3_uri: str, max_chars: int = S3V_EMBED_LENGTH) -> str:
         result = json.loads(br_resp["body"].read())
     finally:
         br_resp["body"].close()
+
+    usage = result.get("usage") if isinstance(result, dict) else None
+    if isinstance(usage, dict):
+        _record_bedrock_usage("pdf", _PDF_EXTRACTION_MODEL,
+                              input_tokens=usage.get("input_tokens", 0),
+                              output_tokens=usage.get("output_tokens", 0),
+                              elapsed_ms=int((time.time() - _t0) * 1000))
 
     content = result.get("content") or []
     text = content[0].get("text", "") if content else ""

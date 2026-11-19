@@ -162,6 +162,50 @@ class TestCaptureBridgeRealHooks(_CaptureEnv):
         self.assertEqual(self.tool_events(), [], "stop hook consumes the turn's events")
         self.assertEqual(self.bridge.failures, 0)
 
+    def turn_usage_records(self):
+        recs = []
+        for f in (Path(os.environ["HOME"]) / ".local" / "share" / "neptune-memory"
+                  / "telemetry").rglob("*.jsonl"):
+            recs += [json.loads(l) for l in f.read_text().splitlines() if '"TurnUsage"' in l]
+        return [r for r in recs if r.get("Tool") == "TurnUsage"]
+
+    def test_turn_usage_carries_strands_tokens_and_task(self):
+        """A worker turn's TurnUsage has the engine, the task and the token
+        counts Strands recorded from Bedrock, as kiro-cli worker turns do."""
+        with patch.dict(os.environ, {"NEPTUNE_TASK_ID": "T-0000a001"}):
+            bridge = _sw.CaptureBridge(HOOKS, str(self.cwd), SID)
+        self.assertEqual(bridge.env["NEPTUNE_MEMORY_CLIENT"], "strands")
+        bridge.prompt_submit("Read the task")
+        bridge.stop("Done.", usage={"model": "us.anthropic.claude-sonnet-4-6",
+                                    "inputTokens": 120, "outputTokens": 30,
+                                    "cacheReadInputTokens": 7})
+        (rec,) = self.turn_usage_records()
+        self.assertEqual(rec["engine"], "strands")
+        self.assertEqual(rec["task_id"], "T-0000a001")
+        self.assertEqual(rec["model"], "us.anthropic.claude-sonnet-4-6")
+        self.assertEqual((rec["input_tokens"], rec["output_tokens"], rec["cached_input_tokens"],
+                          rec["cache_creation_input_tokens"]), (120, 30, 7, 0))
+        self.assertEqual(rec["usage_source"], "strands-agent-metrics")
+        self.assertEqual(bridge.failures, 0)
+
+    def test_turn_usage_without_model_calls_has_no_tokens(self):
+        self.bridge.prompt_submit("Read the task")
+        self.bridge.stop("[worker error] x", usage=None)
+        (rec,) = self.turn_usage_records()
+        self.assertEqual(rec["engine"], "strands")
+        self.assertNotIn("input_tokens", rec)
+
+    def test_turn_usage_helper_reads_the_latest_invocation(self):
+        E = types.SimpleNamespace
+        inv = E(usage={"inputTokens": 5, "outputTokens": 2, "totalTokens": 7})
+        agent = E(event_loop_metrics=E(latest_agent_invocation=lambda: inv))
+        self.assertEqual(_sw._turn_usage(agent, "m"),
+                         {"model": "m", "inputTokens": 5, "outputTokens": 2})
+        none = E(event_loop_metrics=E(latest_agent_invocation=lambda: None))
+        self.assertIsNone(_sw._turn_usage(none, "m"))
+        self.assertIsNone(_sw._turn_usage(None, "m"))
+        self.assertIsNone(_sw._turn_usage(E(), "m"))   # never raises
+
     def test_hooks_env_carries_no_session(self):
         """the hooks read the run dir's file, never the env."""
         self.assertNotIn("NEPTUNE_MEMORY_SESSION_ID", self.bridge.env)
