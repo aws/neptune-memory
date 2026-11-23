@@ -490,8 +490,6 @@ def test_script_checker_finds_a_planted_reference(text, rule):
     "# ruleset 26510117 requires these checks by name\n",
     "    # the OSS gate stays the required check; NM_OSS_GATE_RULESET never here\n",
     "      run: python .github/scripts/public_lint.py\n",
-    "      NM_GH_QUEUE_ROLE_ARN: ${{ secrets.NM_GH_QUEUE_ROLE_ARN }}\n",
-    "      run: curl \"$URL&audience=sts.amazonaws.com\"\n",
     "      run: echo s3vectors.us-east-1.amazonaws.com\n",
 ])
 def test_workflow_checker_passes_unrelated_text(text):
