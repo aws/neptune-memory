@@ -56,7 +56,7 @@ Policy definitions used here:
   violation, so no workflow fetches from a private source host.
 * No workflow requests an OIDC token: ``id-token: write`` is refused in
   every job and at workflow level (``id_token_problems``). The trusted
-  lane is started by the broker's poll (M4), so nothing on
+  lane is started by a scheduled poll from the CI account, so nothing on
   GitHub holds or requests an AWS credential, and ``aws-invocation`` has
   no exception.
 """
@@ -920,9 +920,9 @@ def id_token_problems(paths: Iterable[Path]) -> list[str]:
     """Why the repository's ``id-token: write`` grants break the rule, or [].
 
     No workflow may request an OIDC token, at workflow level or in any job,
-    under any trigger. The trusted lane is started by the broker's poll
-    (M4), so no GitHub job needs an AWS credential; the M2 OIDC
-    trigger (T145) was removed with this rule."""
+    under any trigger. The trusted lane is started by a scheduled poll from
+    the CI account, so no GitHub job needs an AWS credential; the OIDC
+    merge-queue trigger was removed with this rule."""
     problems = []
     for p in paths:
         doc = _load(p)
@@ -1087,8 +1087,9 @@ def test_every_ci_job_runs_one_hosted_lane_that_exists() -> None:
 
 
 def test_no_workflow_requests_id_token() -> None:
-    """Repo-wide: no workflow and no job requests an OIDC token. Under M4
-    the trusted lane is started by the broker's poll, not by a workflow."""
+    """Repo-wide: no workflow and no job requests an OIDC token. The trusted
+    lane is started by a scheduled poll from the CI account, not by a
+    workflow."""
     assert id_token_problems(repo_workflows()) == []
     assert id_token_grants(repo_workflows()) == []
 

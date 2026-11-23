@@ -925,7 +925,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-floor_reason = "M2 OIDC merge-queue trigger removed (M4 poll adopted): its exemption cases and fixtures are gone"
+floor_reason = "OIDC merge-queue trigger removed (the trusted lane is started by a scheduled poll): its exemption cases and fixtures are gone"
 baseline = "new"
 
 [[file]]
@@ -3870,7 +3870,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-floor_reason = "M2 OIDC merge-queue trigger removed (M4 poll adopted): its exemption cases and fixtures are gone"
+floor_reason = "OIDC merge-queue trigger removed (the trusted lane is started by a scheduled poll): its exemption cases and fixtures are gone"
 baseline = "new"
 
 [[file]]
@@ -4051,7 +4051,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-floor_reason = "M2 OIDC merge-queue trigger removed (M4 poll adopted): its exemption cases and fixtures are gone"
+floor_reason = "OIDC merge-queue trigger removed (the trusted lane is started by a scheduled poll): its exemption cases and fixtures are gone"
 baseline = "new"
 
 [[file]]
@@ -4064,7 +4064,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-floor_reason = "M2 OIDC merge-queue trigger removed (M4 poll adopted): its exemption cases and fixtures are gone"
+floor_reason = "OIDC merge-queue trigger removed (the trusted lane is started by a scheduled poll): its exemption cases and fixtures are gone"
 baseline = "new"
 
 [[file]]
