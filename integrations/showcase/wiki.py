@@ -23,6 +23,7 @@ Design stance (see the wiki-vs-cards IBIS issue):
     to the old agent actedOnBehalfOf edge). So a human edit is as traceable as an
     agent write.
 """
+import logging
 import os
 
 from fastapi import Request
@@ -42,9 +43,12 @@ from .app import (  # noqa: E402
 
 # Production typed write tools — same code path the MCP agents use.
 from neptune_memory import server as _srv  # noqa: E402
-from neptune_memory.graph import _current_login  # noqa: E402
+from neptune_memory.graph import GraphError, _current_login  # noqa: E402
 
 import json as _json  # noqa: E402
+
+# A FastAPI app has no .logger (that is Flask); the route handlers log here.
+logger = logging.getLogger(__name__)
 
 
 # ── Page taxonomy ────────────────────────────────────────────────────────────
@@ -94,6 +98,11 @@ def _ref_local(node_id: str) -> str:
     return (node_id or "").split("/")[-1]
 
 
+def _status_name(iri: str) -> str:
+    """memory:status-open -> "open" (the status Concepts are vocabulary IRIs)."""
+    return iri.rsplit("status-", 1)[-1] if "status-" in iri else _ref_local(iri.split("#")[-1])
+
+
 # ── Read: index + pages ───────────────────────────────────────────────────────
 
 def wiki_index() -> dict:
@@ -140,9 +149,15 @@ def _procedure_body(node_id: str) -> str | None:
     """Latest procedure version body (handles S3 tiering) via ProcedureGet."""
     try:
         res = _json.loads(_srv.ProcedureGet(node_id, include_body=True, echo=False))
-        return res.get("body")
-    except Exception:
+    except GraphError:
+        raise  # the app-level handler logs it and answers 400
+    except Exception:  # noqa: BLE001 — show the abstract, but record why
+        logger.exception("ProcedureGet failed for %s", node_id)
         return None
+    if res.get("error"):
+        logger.warning("ProcedureGet failed for %s: %s", node_id, res["error"])
+        return None
+    return res.get("body")
 
 
 def wiki_page(kind: str, local: str) -> dict:
@@ -217,14 +232,28 @@ def wiki_page(kind: str, local: str) -> dict:
     )
     pr = prov[0] if prov else {}
 
+    # Status and scope are edges, not properties (ARCHITECTURE.md): a
+    # memory:status edge to a status Concept, dcterms:isPartOf edges to Scopes.
+    st = q(
+        f"MATCH (n {{id: $id}}) "
+        f"OPTIONAL MATCH (n)-[:`{V}status`]->(s) "
+        f"OPTIONAL MATCH (n)-[:`{DC}isPartOf`]->(sc) WHERE sc.id CONTAINS '/scope/' "
+        f"RETURN collect(DISTINCT s.id) AS statuses, "
+        f"  collect(DISTINCT coalesce(sc.`{RDFS}label`, sc.`{DC}title`)) AS scopes",
+        {"id": node_id},
+    )
+    st = st[0] if st else {}
+    statuses = sorted(_status_name(s) for s in st.get("statuses") or [] if s)
+    scopes = sorted(s for s in st.get("scopes") or [] if s)
+
     return {
         "ref": f"{kind}/{local}",
         "kind": kind,
         "title": _title_for(kind, props),
         "body": body,
         "format": fmt,
-        "scope": props.get(f"{V}scope"),
-        "status": _ref_local(props.get(f"{V}status")) if props.get(f"{V}status") else None,
+        "scope": ", ".join(scopes) or None,
+        "status": ", ".join(statuses) or None,
         "created": _date(props.get(f"{DC}created")),
         "modified": _date(props.get(f"{DC}modified")),
         "author": pr.get("author"),
@@ -239,8 +268,7 @@ def wiki_page(kind: str, local: str) -> dict:
 
 # ── Write: append-only edits through production tools ──────────────────────────
 
-def edit_procedure(local: str, body: str, note: str | None,
-                   expected_version: int) -> dict:
+def edit_procedure(local: str, body: str, expected_version: int) -> dict:
     """Enhance a Procedure: mint a NEW version (old kept). Human-attributed.
     ``expected_version`` is the version the editor loaded; a stale one fails
     with version_conflict and writes nothing."""
@@ -256,8 +284,7 @@ def edit_procedure(local: str, body: str, note: str | None,
             "message": "New version created. Previous version retained."}
 
 
-def enhance_constraint(local: str, text: str, note: str | None,
-                       expected_version: int) -> dict:
+def enhance_constraint(local: str, text: str, expected_version: int) -> dict:
     """Enhance a Constraint: ConstraintUpdate mints a NEW version of the same
     constraint and keeps the previous one in its version history. A stale
     ``expected_version`` fails with version_conflict and writes nothing."""
@@ -293,8 +320,10 @@ def register_wiki(app):
     def api_wiki_index():
         try:
             return wiki_index()
+        except GraphError:
+            raise  # the app-level handler answers 400, like every other route
         except Exception:  # noqa: BLE001
-            app.logger.exception("Unhandled error in /api/wiki/index")
+            logger.exception("Unhandled error in /api/wiki/index")
             return JSONResponse({"error": "Internal server error"}, status_code=500)
 
     @app.get("/api/wiki/page/{kind}/{local}")
@@ -304,30 +333,40 @@ def register_wiki(app):
             if "error" in page:
                 return JSONResponse(page, status_code=404)
             return page
+        except GraphError:
+            raise  # the app-level handler answers 400, like every other route
         except Exception:  # noqa: BLE001
-            app.logger.exception("Unhandled error in /api/wiki/page/%s/%s", kind, local)
+            logger.exception("Unhandled error in /api/wiki/page/%s/%s", kind, local)
             return JSONResponse({"error": "Internal server error"}, status_code=500)
 
     @app.post("/api/wiki/page/{kind}/{local}/edit")
     async def api_wiki_edit(kind: str, local: str, request: Request):
         if kind not in _EDITABLE:
             return JSONResponse({"error": f"{kind} pages are not editable"}, status_code=400)
-        payload = await request.json()
-        text = (payload.get("body") or "").strip()
-        note = payload.get("note")
-        if not text:
+        try:
+            payload = await request.json()
+        except ValueError:  # json.JSONDecodeError, and a body that is not UTF-8
+            payload = None
+        if not isinstance(payload, dict):
+            return JSONResponse({"error": "the request body must be a JSON object"},
+                                status_code=400)
+        body = payload.get("body")
+        if not isinstance(body, str) or not body.strip():
             return JSONResponse({"error": "body is required"}, status_code=400)
+        text = body.strip()
         expected = payload.get("expected_version")
         if isinstance(expected, bool) or not isinstance(expected, int) or expected < 0:
             return JSONResponse({"error": "expected_version is required: reload the "
                                           "page and edit again"}, status_code=400)
         try:
             if kind == "procedure":
-                result = edit_procedure(local, text, note, expected)
+                result = edit_procedure(local, text, expected)
             else:  # constraint
-                result = enhance_constraint(local, text, note, expected)
+                result = enhance_constraint(local, text, expected)
             status = 200 if result.get("ok") else 400
             return JSONResponse(result, status_code=status)
+        except GraphError:
+            raise  # the app-level handler answers 400, like every other route
         except Exception:  # noqa: BLE001
-            app.logger.exception("Unhandled error in /api/wiki/page/%s/%s/edit", kind, local)
+            logger.exception("Unhandled error in /api/wiki/page/%s/%s/edit", kind, local)
             return JSONResponse({"error": "Internal server error"}, status_code=500)

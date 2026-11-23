@@ -19,6 +19,7 @@ its own graph id so it never depends on the repo's working .env.
 The API contract matches the documented /api/memgraph?view=cards shape:
     { hero: {...}, cards: [...], timeline: [...] }
 """
+import logging
 import os
 import pathlib
 import sys
@@ -86,6 +87,17 @@ _EP_CACHE_TTL = 300  # episode count: 5 min TTL (changes slowly)
 _ep_cache: dict = {"val": 0, "ts": 0}
 
 app = FastAPI(title="NeptuneMemory Showcase", docs_url=None, redoc_url=None, openapi_url=None)
+
+_log = logging.getLogger(__name__)
+
+
+@app.exception_handler(GraphError)
+async def _graph_error(request, exc):
+    """Every GraphError (a malformed id, a failed query or write) is a 400
+    with no graph details. Routes do not answer it themselves; the details
+    go to the server log only."""
+    _log.warning("graph error on %s: %s", request.url.path, exc)
+    return JSONResponse({"error": "graph query failed"}, status_code=400)
 
 
 # ── Loopback only ────────────────────────────────────────────────────────────
@@ -244,6 +256,29 @@ def _episode_count() -> int:
     return val
 
 
+def _one_row_per(rows: list[dict], key, prefer: tuple = ()) -> list[dict]:
+    """One row per key, in first-seen order.
+
+    Chained OPTIONAL MATCHes return a row per combination of their matches, so
+    a node that is part of two Projects, or was written by two Interactions,
+    comes back as several rows. The row kept for a key is the one with values
+    in ``prefer`` (in that order); ties go to the smallest value, so the
+    choice does not depend on the order the graph returns rows in.
+    """
+    keyf = key if callable(key) else (lambda r: r.get(key))
+    best: dict = {}
+    for r in rows:
+        k = keyf(r)
+        rank = tuple((r.get(f) is None, str(r.get(f) or "")) for f in prefer)
+        if k not in best or rank < best[k][0]:
+            best[k] = (rank, r)
+    return [r for _rank, r in best.values()]
+
+
+_PROVENANCE_PREFER = ("session_id", "seq", "author", "operator", "derived_from_issue",
+                      "origin_project", "origin_scope_id")
+
+
 def build_incident_cards() -> list[dict]:
     """Incident cards backed by REAL provenance.
 
@@ -266,7 +301,7 @@ def build_incident_cards() -> list[dict]:
         f"OPTIONAL MATCH (c)-[:`{DC}isPartOf`]->(gen:`{V}Workspace`) "
         f"RETURN c.id AS id, c.`{DC}title` AS title, "
         f"  coalesce(c.`{DC}description`, c.`{V}text`) AS learning, "
-        f"  c.`{V}scope` AS scope, c.`{DC}created` AS created, "
+        f"  c.`{DC}created` AS created, "
         f"  c.`{INJ_COUNT}` AS inj_count, c.`{INJ_LAST}` AS inj_last, "
         f"  i.`{V}session_id` AS session_id, i.`{V}seq` AS seq, "
         f"  coalesce(ag.`https://schema.org/name`, ag.`{V}name`) AS author, "
@@ -277,7 +312,7 @@ def build_incident_cards() -> list[dict]:
         f"ORDER BY created DESC"
     )
     cards = []
-    for r in rows:
+    for r in _one_row_per(rows, "id", _PROVENANCE_PREFER):
         if not r.get("learning"):
             continue
         cards.append({
@@ -286,7 +321,6 @@ def build_incident_cards() -> list[dict]:
             "title": r.get("title") or _fallback_title(r["learning"]),
             "title_generated": not r.get("title"),
             "learning": r["learning"],
-            "scope": r.get("scope") or "project",
             "created": _date(r.get("created")),
             "author": r.get("author"),
             "operator": r.get("operator"),
@@ -320,7 +354,9 @@ def build_deliberation_cards() -> list[dict]:
         f"  collect(DISTINCT [a.`{V}claim`, a.`{V}warrant`, a.`{V}qualifier`, a.`{V}rebuttal`]) AS args_raw"
     )
     cards = []
-    for r in rows:
+    # The origin columns are grouping keys next to the collect()s: an Issue in
+    # two Projects is two rows.
+    for r in _one_row_per(rows, "id", ("origin_project", "origin_scope_id")):
         positions = []
         for pair in r.get("positions_raw") or []:
             if pair[0] is None:
@@ -398,7 +434,7 @@ def build_decision_cards() -> list[dict]:
             "origin_project": r.get("origin_project"),
             "origin_scope_id": (r.get("origin_scope_id") or "").split("/")[-1] or None,
         }
-        for r in rows
+        for r in _one_row_per(rows, "id", _PROVENANCE_PREFER)
         if r.get("question")
     ]
 
@@ -427,7 +463,7 @@ def build_playbook_cards() -> list[dict]:
             "origin_project": r.get("origin_project"),
             "origin_scope_id": (r.get("origin_scope_id") or "").split("/")[-1] or None,
         }
-        for r in rows
+        for r in _one_row_per(rows, "id", ("origin_project", "origin_scope_id"))
         if r.get("title")
     ]
 
@@ -517,8 +553,9 @@ def cards():
         _cards_cache["ts"] = now
         return result
     except GraphError:
-        return JSONResponse({"error": "Invalid graph request."}, status_code=400)
+        raise  # the app-level handler logs it and answers 400
     except Exception:  # noqa: BLE001 — do not expose internal error details to the UI
+        _log.exception("Unhandled error in /api/cards")
         return JSONResponse({"error": "An internal error has occurred."}, status_code=500)
     finally:
         _cy_log.reset(log_token)
@@ -831,8 +868,9 @@ def inspect(kind: str, local: str, depth: int = 2):
                 "graph_shape": {"nodes": list(nodes.values()), "edges": edges},
                 "cypher_queries": _cy_log.get() or []}
     except GraphError:
-        return JSONResponse({"error": "request failed"}, status_code=400)
+        raise  # the app-level handler logs it and answers 400
     except Exception:  # noqa: BLE001
+        _log.exception("Unhandled error in /api/inspect/%s/%s", kind, local)
         return JSONResponse({"error": "internal server error"}, status_code=500)
     finally:
         _cy_log.reset(log_token)
@@ -911,8 +949,10 @@ def rate(kind: str, local: str, payload: RatePayload):
                 "new_avg_rating": res.get("new_avg_rating"),
                 "operator": _current_login()}
     except GraphError:
-        return JSONResponse({"error": "Unable to process rating request."}, status_code=400)
+        raise  # the app-level handler logs it and answers 400
     except Exception:  # noqa: BLE001
+        # The rating (an AnnotationCreate write) was lost: log it.
+        _log.exception("Unhandled error in /api/rate/%s/%s", kind, local)
         return JSONResponse({"error": "Internal server error."}, status_code=500)
 
 
@@ -958,16 +998,21 @@ def moments():
             f"  coalesce(n.`{DC}description`, n.`{V}text`, n.`{V}question`) AS body, "
             f"  n.`{INJ_COUNT}` AS uses, n.`{INJ_LAST}` AS last_used, "
             f"  n.`{V}lastRetrievalSource` AS source, n.`{DC}created` AS born, "
-            f"  coalesce(ag.`https://schema.org/name`, ag.`{V}name`) AS author, "
-            f"  iss.id AS issue_id, iss.`{DC}title` AS issue_title, "
-            f"  coalesce(iss.`{DC}description`, '') AS issue_text, "
-            f"  collect(DISTINCT proj.`{RDFS}label`)[0] AS origin_project, "
+            # Every optional value is aggregated, so the rows group by the
+            # node alone: one row per memory, and LIMIT 15 counts memories.
+            f"  collect(DISTINCT coalesce(ag.`https://schema.org/name`, ag.`{V}name`)) AS authors, "
+            f"  collect(DISTINCT [iss.id, iss.`{DC}title`, coalesce(iss.`{DC}description`, '')]) AS issues, "
+            f"  collect(DISTINCT proj.`{RDFS}label`) AS origins, "
             f"  collect(DISTINCT sc.`{RDFS}label`) AS into_scopes "
-            f"ORDER BY uses DESC LIMIT 15"
+            f"ORDER BY uses DESC, id LIMIT 15"
         )
         for r in rows:
             into = [s for s in (r.get("into_scopes") or []) if s]
-            origin = r.get("origin_project")
+            # collect() has no order: take the smallest of each, so a memory
+            # with two authors, Issues or Projects reads the same every time.
+            author = min((a for a in r.get("authors") or [] if a), default=None)
+            issue = min((i for i in r.get("issues") or [] if i and i[0]), default=None)
+            origin = min((o for o in r.get("origins") or [] if o), default=None)
             out.append({
                 "kind": kind,
                 "ref": "/".join((r.get("id") or "").split("/")[-2:]),
@@ -976,12 +1021,11 @@ def moments():
                 "last_used": _date(r.get("last_used")),
                 "source": r.get("source"),
                 "born": _date(r.get("born")),
-                "author": r.get("author"),
+                "author": author,
                 "origin_project": origin,
-                "derived_from": ({"ref": "/".join(r["issue_id"].split("/")[-2:]),
-                                  "title": r.get("issue_title") or
-                                           _fallback_title(r.get("issue_text") or "")}
-                                 if r.get("issue_id") else None),
+                "derived_from": ({"ref": "/".join(issue[0].split("/")[-2:]),
+                                  "title": issue[1] or _fallback_title(issue[2] or "")}
+                                 if issue else None),
                 "into_scopes": into,
                 "cross_pollinated": bool(into and origin and
                                          any(s != origin for s in into)),
@@ -1026,8 +1070,8 @@ def effort():
             t0 = datetime.fromisoformat(str(r["t0"]).replace("Z", "+00:00"))
             t1 = datetime.fromisoformat(str(r["t1"]).replace("Z", "+00:00"))
             span_h = round((t1 - t0).total_seconds() / 3600, 1)
-        except Exception:
-            pass
+        except (KeyError, TypeError, ValueError):
+            pass  # a missing or unparseable timestamp: the span stays unknown
         total_steps_reused += steps * uses
         items.append({
             "ref": "/".join((r.get("id") or "").split("/")[-2:]),
@@ -1073,10 +1117,7 @@ def scope_runs_all(window: str = "30d"):
     """
     if window not in _RUN_WINDOWS and window != "all":
         window = "30d"
-    try:
-        runs = _scope_runs.scope_runs(q, since=_since(window))
-    except GraphError:  # do not expose graph error details to the page
-        return JSONResponse({"error": "graph query failed"}, status_code=400)
+    runs = _scope_runs.scope_runs(q, since=_since(window))
     return {"window": window, "runs": runs, "summary": _scope_runs.summarize(runs),
             "note": _scope_runs.REQUIREMENT_NOTE}
 
@@ -1087,10 +1128,7 @@ def scope_runs_api(scope_id: str):
     within its whole Session, so a Session that moved between scopes shows
     where this Scope fell in it."""
     canonical_id = _resolve_id(scope_id)
-    try:
-        runs = _scope_runs.scope_runs(q, scope_iri=canonical_id)
-    except GraphError:  # do not expose graph error details to the page
-        return JSONResponse({"error": "graph query failed"}, status_code=400)
+    runs = _scope_runs.scope_runs(q, scope_iri=canonical_id)
     return {"scope_id": canonical_id, "runs": runs, "sample_size": len(runs),
             "note": _scope_runs.REQUIREMENT_NOTE}
 
@@ -1113,18 +1151,15 @@ def task_types_api(scope_id: str = ""):
         head = (f"MATCH (t)-[:`{DCTERMS_IS_PART_OF}`]->({{id: $scope}}) "
                 f"WHERE (t:`{MEMORY_TASK}` OR t:`{MEMORY_BUG}`) ")
         params["scope"] = canonical_id
-    try:
-        rows = q(
-            head +
-            f"OPTIONAL MATCH (t)-[:`{DCTERMS_SUBJECT}`]->(c)-[:`{SKOS_IN_SCHEME}`]->"
-            f"(f {{id: $facet}}) "
-            f"OPTIONAL MATCH (t)-[:`{DCTERMS_IS_PART_OF}`]->(sc) "
-            f"WHERE sc.id CONTAINS '/scope/' "
-            f"RETURN t.id AS task, collect(DISTINCT c.`{SKOS_PREF_LABEL}`) AS types, "
-            f"  collect(DISTINCT coalesce(sc.`{RDFS}label`, sc.`{DC}title`)) AS scopes",
-            params)
-    except GraphError:  # do not expose graph error details to the page
-        return JSONResponse({"error": "graph query failed"}, status_code=400)
+    rows = q(
+        head +
+        f"OPTIONAL MATCH (t)-[:`{DCTERMS_SUBJECT}`]->(c)-[:`{SKOS_IN_SCHEME}`]->"
+        f"(f {{id: $facet}}) "
+        f"OPTIONAL MATCH (t)-[:`{DCTERMS_IS_PART_OF}`]->(sc) "
+        f"WHERE sc.id CONTAINS '/scope/' "
+        f"RETURN t.id AS task, collect(DISTINCT c.`{SKOS_PREF_LABEL}`) AS types, "
+        f"  collect(DISTINCT coalesce(sc.`{RDFS}label`, sc.`{DC}title`)) AS scopes",
+        params)
     totals: dict = {}
     by_scope: dict = {}
     classified = 0
@@ -1181,6 +1216,7 @@ def crosspollination():
         f"ORDER BY r.`{V}count` DESC"
     )
     edges = []
+    rows = _one_row_per(rows, lambda r: (r.get("cid"), r.get("into_id")), ("origin",))
     for r in rows:
         origin, into = r.get("origin"), r.get("into_name")
         kind = next((_XPOLL_KIND[l] for l in (r.get("labels") or [])
@@ -1195,7 +1231,8 @@ def crosspollination():
             "count": r.get("count") or 0,
             "last_at": _date(r.get("last_at")),
             "source": r.get("source"),
-            "is_cross_pollination": bool(into) and origin != into,
+            # An unknown origin is not evidence of travel (same rule as moments()).
+            "is_cross_pollination": bool(into) and bool(origin) and origin != into,
         })
     return {
         "edges": edges,
@@ -1233,10 +1270,19 @@ def graph(scope: str = "", limit: int = 300, episodes: bool = False):
     that set. Episodes are EXCLUDED by default (thousands = hairball); pass
     episodes=true. Each node carries `created` so the client can animate the
     graph growing over time."""
-    from neptune_memory.graph import _resolve_id
     if not scope:
         return {"scope": "", "nodes": [], "edges": [], "node_count": 0,
                 "edge_count": 0, "truncated": False}
+    # Same bound idea as /api/inspect's depth: the page asks for 500.
+    return _scope_graph(scope, max(1, min(int(limit), _GRAPH_LIMIT_MAX)), episodes)
+
+
+_GRAPH_LIMIT_MAX = 1000
+
+
+def _scope_graph(scope: str, limit: int, episodes: bool) -> dict:
+    """The body of /api/graph. A GraphError (a malformed scope id, a failed
+    query) goes to the app-level handler: a 400."""
     sid = _resolve_id(scope)
     types = [DECISION, CONSTRAINT, PROCEDURE, ISSUE, POSITION, ARGUMENT,
              f"{V}Evidence", f"{V}Resource", f"{V}Task"]

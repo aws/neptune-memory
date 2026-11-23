@@ -951,13 +951,6 @@
     line-height: 1.55; padding: 12px; resize: vertical;
   }
   .wp-edit textarea:focus { outline: none; border-color: var(--signal); }
-  .wp-edit .note-input {
-    width: 100%; margin-top: 10px;
-    background: var(--ink); border: 1px solid var(--smoke);
-    color: var(--paper); font-family: var(--sans); font-size: 13px;
-    padding: 8px 12px;
-  }
-  .wp-edit .note-input:focus { outline: none; border-color: var(--signal); }
   .wp-status {
     font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em;
     padding: 8px 0; color: var(--slate);
@@ -1693,6 +1686,19 @@ const fmtSec = v => {
   return v.toFixed(1) + "s";
 };
 const fmtInt = v => (v == null) ? "—" : Number(v).toLocaleString("en-US");
+// A value passed to an inline handler (onclick="f(...)"): a JSON string
+// literal, HTML-escaped for the attribute. esc() alone is not enough there:
+// the HTML parser turns &#39; back into ' before the handler runs.
+const jsArg = v => esc(JSON.stringify(v == null ? "" : String(v)));
+// GET a JSON API route. A non-2xx answer or an {error} body is an exception,
+// so a failed call reaches the caller's catch instead of being rendered.
+async function getJSON(url) {
+  const res = await fetch(url);
+  let d = null;
+  try { d = await res.json(); } catch (e) { /* not JSON: reported below */ }
+  if (!res.ok || !d || d.error) throw new Error((d && d.error) || `HTTP ${res.status}`);
+  return d;
+}
 document.getElementById("sectionNav").addEventListener("click", e => {
   const btn = e.target.closest("button[data-section]");
   if (!btn) return;
@@ -1721,7 +1727,7 @@ async function loadScopeRuns() {
   const body = document.getElementById("srBody");
   body.innerHTML = `<div style="color:var(--dust); font-family:var(--sans); padding:60px 0;">Loading scope runs…</div>`;
   try {
-    const d = await fetch(`/api/scope-runs?window=${encodeURIComponent(srWin)}`).then(r => r.json());
+    const d = await getJSON(`/api/scope-runs?window=${encodeURIComponent(srWin)}`);
     if (d.error) throw new Error(d.error);
     srData = d;
     renderSrTotals(d);
@@ -1884,7 +1890,7 @@ async function loadCost() {
   const body = document.getElementById("costBody");
   let d;
   try {
-    d = await fetch(`/api/cost?window=${encodeURIComponent(costWin)}`).then(r => r.json());
+    d = await getJSON(`/api/cost?window=${encodeURIComponent(costWin)}`);
   } catch (e) {
     body.innerHTML = `<div style="color:var(--d-warn); font-family:var(--sans); padding:40px 0;">Failed to load /api/cost — ${esc(e.message||e)}</div>`;
     return;
@@ -1919,7 +1925,7 @@ document.querySelectorAll(".cost-win").forEach(b => b.addEventListener("click", 
 
 fetch("/healthz").then(r => r.json()).then(d => {
   if (d && d.graph) document.getElementById("graphidTop").textContent = d.graph;
-}).catch(()=>{});
+}).catch(e => console.error("healthz failed:", e));
 
 // ── Cover stats + steering banner + memory analytics ─────────────────────
 // All four analytics charts read /api/cards, computed locally so they match
@@ -1932,7 +1938,7 @@ const TYPE_LABEL = {
 
 async function loadMemoryCards() {
   try {
-    const d = await fetch("/api/cards").then(r => r.json());
+    const d = await getJSON("/api/cards");
     const h = d.hero || {};
     const cards = d.cards || [];
     const m = d.memory_in_action || {};
@@ -2014,8 +2020,7 @@ function renderCoverAtoms(cards) {
       const title = c.title && c.title.trim() ? c.title : (c.learning || "").slice(0, 60) + "…";
       const full = c.learning || c.title || "";
       const origin = (c.origin_project && c.origin_project !== "General")
-        ? c.origin_project
-        : (c.scope || "");
+        ? c.origin_project : "";
       return `<div class="cover-atom">` +
         `<div class="atom-count">${fmtInt(c.injection_count || 0)}×</div>` +
         `<div class="atom-learning" title="${esc(full)}">${esc(title)}</div>` +
@@ -2350,7 +2355,7 @@ let travelSelectedRoute = null;
 async function loadTravel() {
   try {
     if (!travelData) {
-      const r = await fetch("/api/crosspollination").then(x => x.json());
+      const r = await getJSON("/api/crosspollination");
       travelData = r;
     }
     renderTravel(travelData);
@@ -2375,7 +2380,7 @@ function renderTravel(d) {
     const into = e.into_project || "(unscoped)";
     const count = e.count || 0;
     totalInjections += count;
-    if (origin !== into) crossInjections += count;
+    if (e.is_cross_pollination) crossInjections += count;  // the server's rule
     const key = origin + "\x1f" + into;
     if (!routes.has(key)) routes.set(key, { origin, into, count: 0, memories: [] });
     const r = routes.get(key);
@@ -2500,14 +2505,14 @@ let cardsCypher = null;
 async function loadCardsSection() {
   try {
     if (!cardsCache) {
-      const d = await fetch("/api/cards").then(r => r.json());
+      const d = await getJSON("/api/cards");
       cardsCache = d.cards || [];
       cardsCypher = d.cypher_queries || [];
     }
     renderCardsChampion(cardsCache);
     renderCardsVoices(cardsCache);
     renderCardsRated(cardsCache);
-  } catch (e) { /* silent */ }
+  } catch (e) { console.error("loadCardsSection failed:", e); }
 }
 
 // ── Cards tab: type-dispatched rendering ───────────────────────────────────
@@ -2559,14 +2564,14 @@ function _provenanceHTML(c, idSuffix) {
     ["Scope",    c.origin_scope_id ? (c.origin_scope_id.split("/").pop() || c.origin_scope_id) : null],
     ["Concept",  c.concept || null],
     ["Derived from", c.derived_from_issue
-        ? `<a href="/entity?iri=${encodeURIComponent(c.derived_from_issue)}" target="_blank">${esc(c.derived_from_issue.split("/").pop() || c.derived_from_issue)}</a>`
+        ? {html: `<a href="/entity?iri=${encodeURIComponent(c.derived_from_issue)}" target="_blank">${esc(c.derived_from_issue.split("/").pop() || c.derived_from_issue)}</a>`}
         : null],
-    ["Node id",  c.id ? `<a href="/entity?iri=${encodeURIComponent(c.id)}" target="_blank">${esc(c.id.split("/").pop() || c.id)}</a>` : null],
+    ["Node id",  c.id ? {html: `<a href="/entity?iri=${encodeURIComponent(c.id)}" target="_blank">${esc(c.id.split("/").pop() || c.id)}</a>`} : null],
   ].filter(r => r[1]);
-  return `<div class="prov-drawer" id="prov-${idSuffix}" style="display:none">` +
+  return `<div class="prov-drawer" id="prov-${esc(idSuffix)}" style="display:none">` +
     `<div class="prov-head">— Provenance —</div>` +
     `<dl>` +
-      rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v.startsWith && v.startsWith("<a") ? v : esc(v)}</dd>`).join("") +
+      rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v.html ? v.html : esc(v)}</dd>`).join("") +
     `</dl>` +
   `</div>`;
 }
@@ -2590,7 +2595,7 @@ function _renderBodyForType(c) {
     // the summary text.
     return `<div class="voice-body proc-slot" id="proc-slot-${esc((c.id||'').split('/').pop())}">` +
       `<div class="proc-summary" style="color:var(--slate); font-style:italic; font-size:12px;">Click below to load procedure body.</div>` +
-      `<button class="proc-open" onclick="loadProcedureBody('${esc(c.id||'')}')">open procedure →</button>` +
+      `<button class="proc-open" onclick="loadProcedureBody(${jsArg(c.id||'')})">open procedure →</button>` +
     `</div>`;
   }
   if (c.type === "decision") {
@@ -2709,7 +2714,7 @@ async function loadProcedureBody(cardId) {
     // /api/wiki/page/procedure/{local} returns the FULL Markdown body — the
     // /api/node endpoint only returns the abstract, which is what led the
     // earlier version to render a summary paragraph instead of a real guide.
-    const d = await fetch(`/api/wiki/page/procedure/${encodeURIComponent(local)}`).then(r => r.json());
+    const d = await getJSON(`/api/wiki/page/procedure/${encodeURIComponent(local)}`);
     const body = d.body || d.text || d.content || "";
     slot.innerHTML =
       `<div class="proc-guide">${_renderProcedureMarkdown(body)}</div>` +
@@ -2743,7 +2748,7 @@ function renderCardsChampion(cards) {
     _renderBodyForType(champ) +
     `<div class="champ-meta">` +
       `created <b>${esc(champ.created || "")}</b> · origin <b>${esc(champ.origin_project || "(unscoped)")}</b>` +
-      ` &nbsp;·&nbsp; <span class="prov-link" style="color:var(--slate);cursor:pointer;font-size:11px;text-transform:uppercase;letter-spacing:0.14em" onclick="_toggleProv('champ-${esc(local)}')">provenance →</span>` +
+      ` &nbsp;·&nbsp; <span class="prov-link" style="color:var(--slate);cursor:pointer;font-size:11px;text-transform:uppercase;letter-spacing:0.14em" onclick="_toggleProv(${jsArg('champ-' + local)})">provenance →</span>` +
     `</div>` +
     _provenanceHTML(champ, `champ-${local}`);
 }
@@ -2781,7 +2786,7 @@ function renderCardsVoices(cards) {
         `<span>${fmtInt(c.injection_count || 0)}× injected` +
           `<span class="origin">${esc(c.origin_project || "")}</span>` +
         `</span>` +
-        `<span class="prov-link" onclick="event.stopPropagation(); _toggleProv('voice-${esc(local)}')">provenance →</span>` +
+        `<span class="prov-link" onclick="event.stopPropagation(); _toggleProv(${jsArg('voice-' + local)})">provenance →</span>` +
       `</div>` +
       _provenanceHTML(c, `voice-${local}`) +
     `</div>`;
@@ -2836,7 +2841,7 @@ let wikiSelected = null;
 async function loadWiki() {
   try {
     if (!wikiIndex) {
-      const r = await fetch("/api/wiki/index").then(x => x.json());
+      const r = await getJSON("/api/wiki/index");
       // Wiki API returns {sections: [{kind, pages: [{ref, title, created, editable}]}]}.
       // Flatten to a single list, splitting the "kind/local" ref onto its own field
       // so the rest of the code can match by kind + local.
@@ -2890,7 +2895,7 @@ async function openWikiPage(kind, local) {
   const el = document.getElementById("wikiPage");
   el.innerHTML = `<div style="color:var(--dust); padding:24px 0;">Loading page…</div>`;
   try {
-    const p = await fetch(`/api/wiki/page/${encodeURIComponent(kind)}/${encodeURIComponent(local)}`).then(r => r.json());
+    const p = await getJSON(`/api/wiki/page/${encodeURIComponent(kind)}/${encodeURIComponent(local)}`);
     renderWikiPage(p, kind, local);
   } catch (e) {
     el.innerHTML = `<div style="color:var(--d-warn); padding:24px 0">Failed: ${esc(e.message||e)}</div>`;
@@ -2916,7 +2921,7 @@ function renderWikiPage(p, kind, local) {
     `<div class="wp-body" id="wpBody">${esc(body)}</div>` +
     (editable
       ? `<div class="wp-actions">` +
-          `<button class="wp-btn" onclick="wikiEnterEdit('${esc(kind)}','${esc(local)}')">edit</button>` +
+          `<button class="wp-btn" onclick="wikiEnterEdit(${jsArg(kind)},${jsArg(local)})">edit</button>` +
         `</div>`
       : `<div class="wp-noedit">${esc(kind)} pages are read-only from the wiki — edits happen at the graph write layer.</div>`) +
     `<div class="wp-status" id="wpStatus"></div>`;
@@ -2932,10 +2937,9 @@ function wikiEnterEdit(kind, local) {
   bodyEl.outerHTML =
     `<div class="wp-edit">` +
       `<textarea id="wpEditText">${esc(body)}</textarea>` +
-      `<input class="note-input" id="wpEditNote" placeholder="Edit note (optional) — describes why this change" />` +
       `<div class="wp-actions" style="margin-top:12px">` +
-        `<button class="wp-btn" onclick="wikiSaveEdit('${esc(kind)}','${esc(local)}')">save new version</button>` +
-        `<button class="wp-btn ghost" onclick="wikiCancelEdit('${esc(kind)}','${esc(local)}')">cancel</button>` +
+        `<button class="wp-btn" onclick="wikiSaveEdit(${jsArg(kind)},${jsArg(local)})">save new version</button>` +
+        `<button class="wp-btn ghost" onclick="wikiCancelEdit(${jsArg(kind)},${jsArg(local)})">cancel</button>` +
       `</div>` +
     `</div>`;
   // Hide the original "edit" button row (it's still in DOM but visually the
@@ -2948,7 +2952,6 @@ function wikiCancelEdit(kind, local) { openWikiPage(kind, local); }
 
 async function wikiSaveEdit(kind, local) {
   const text = document.getElementById("wpEditText").value.trim();
-  const note = document.getElementById("wpEditNote").value.trim();
   const status = document.getElementById("wpStatus");
   if (!text) { status.textContent = "empty body — nothing to save"; status.className = "wp-status err"; return; }
   status.textContent = "saving…"; status.className = "wp-status";
@@ -2956,8 +2959,7 @@ async function wikiSaveEdit(kind, local) {
     const res = await fetch(`/api/wiki/page/${encodeURIComponent(kind)}/${encodeURIComponent(local)}/edit`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ body: text, note: note || null,
-                             expected_version: window._wikiPageVersion }),
+      body: JSON.stringify({ body: text, expected_version: window._wikiPageVersion }),
     });
     const j = await res.json();
     if (res.ok && (j.ok !== false)) {
@@ -2997,12 +2999,12 @@ if (wikiSearchEl) wikiSearchEl.addEventListener("input", (e) => {
 async function loadMoments() {
   try {
     if (!cardsCache) {
-      const d = await fetch("/api/cards").then(r => r.json());
+      const d = await getJSON("/api/cards");
       cardsCache = d.cards || [];
     }
     renderMomentsChampion(cardsCache);
     renderMomentsFeed();  // pulls /api/moments separately (event-level data)
-  } catch (e) { /* silent */ }
+  } catch (e) { console.error("loadMoments failed:", e); }
 }
 
 function renderMomentsChampion(cards) {
@@ -3053,7 +3055,7 @@ async function renderMomentsFeed() {
   const el = document.getElementById("momentsFeed");
   el.innerHTML = `<h4>Recent injections</h4><div style="color:var(--dust); padding:20px 0;">Loading feed…</div>`;
   try {
-    const d = await fetch("/api/moments").then(r => r.json());
+    const d = await getJSON("/api/moments");
     const moments = d.moments || [];
     if (!moments.length) {
       el.innerHTML =
@@ -3111,7 +3113,7 @@ const reuseGapFindings = {
 async function loadReuse() {
   try {
     if (!cardsCache) {
-      const d = await fetch("/api/cards").then(r => r.json());
+      const d = await getJSON("/api/cards");
       cardsCache = d.cards || [];
     }
     const procs = cardsCache.filter(c => c.type === "playbook");
@@ -3120,7 +3122,7 @@ async function loadReuse() {
     renderReuseTop(procs);
     renderReuseGap(procs);
     renderReuseAmort(procs);
-  } catch (e) { /* silent */ }
+  } catch (e) { console.error("loadReuse failed:", e); }
 }
 
 function renderReuseHero(procs) {
@@ -3226,7 +3228,7 @@ function renderReuseGap(procs) {
           `<span class="gap-inj">${fmtInt(uses)}×</span>` +
           `<span class="r-title">${esc(p.title || (p.learning || "").slice(0, 70))}</span>` +
           `<span class="gap-origin">${esc(p.origin_project || "(unscoped)")}</span>` +
-          `<span class="gap-cta" onclick="rateGap('${esc(p.id || "")}', '${esc(p.title || "")}')">rate now →</span>` +
+          `<span class="gap-cta" onclick="rateGap(${jsArg(p.id)}, ${jsArg(p.title)})">rate now →</span>` +
         `</div>`;
       }).join("") +
     `</div>` +
@@ -3234,17 +3236,20 @@ function renderReuseGap(procs) {
 }
 
 function rateGap(cardId, title) {
-  // Cheap intervention: prompt for a 1-5 rating; POST to a placeholder route.
-  // Once the investigator returns with a real intervention design, this can be
-  // wired to /api/rate or AnnotationCreate directly.
+  // Prompt for a 1-5 rating and POST it to /api/rate/{kind}/{local}
+  // (AnnotationCreate): kind/local are the last two segments of the node IRI.
   const rating = prompt(`Rate this procedure 1–5 stars.\n\n${title}\n\n(1=broken, 3=useful, 5=essential)`);
   const n = parseInt(rating, 10);
   if (!n || n < 1 || n > 5) return;
-  fetch("/api/rate", {
+  const ref = String(cardId || "").split("/").slice(-2).map(encodeURIComponent).join("/");
+  fetch(`/api/rate/${ref}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ target_id: cardId, rating: n }),
-  }).then(r => r.json()).then(() => {
+    body: JSON.stringify({ rating: n }),
+  }).then(async r => {
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+  }).then(() => {
     cardsCache = null;   // invalidate; next reuse-tab open re-fetches
     alert(`Rated ${n}/5 — refresh the tab to see it move out of the gap list.`);
   }).catch(e => alert("Rating failed: " + (e.message || e)));
@@ -3286,12 +3291,12 @@ const TT_UNCLASSIFIED = "(unclassified)";
 async function loadTaskTypes() {
   try {
     if (!taskTypesCache) {
-      taskTypesCache = await fetch("/api/task-types").then(r => r.json());
+      taskTypesCache = await getJSON("/api/task-types");
     }
     renderTaskTypesHero(taskTypesCache);
     renderTaskTypesDist(taskTypesCache);
     renderTaskTypesProjects(taskTypesCache);
-  } catch (e) { /* silent */ }
+  } catch (e) { console.error("loadTaskTypes failed:", e); }
 }
 
 function renderTaskTypesHero(d) {
@@ -3404,7 +3409,7 @@ function initGraph(){
     try{
       const d = await (await fetch("/api/scopes")).json();
       sel.innerHTML = d.scopes.map(s =>
-        `<option value="${s.id}">${s.name}${s.kind&&s.kind!=="Project"?" · "+s.kind:""}</option>`).join("");
+        `<option value="${esc(s.id)}">${esc(s.name)}${s.kind&&s.kind!=="Project"?" · "+esc(s.kind):""}</option>`).join("");
     }catch(e){ sel.innerHTML = ""; }
   }
 
@@ -3412,7 +3417,15 @@ function initGraph(){
     const scope = $("gxScope").value.trim();
     const ep = $("gxEpisodes").checked ? "&episodes=true" : "";
     $("gxStatus").textContent = "loading…";
-    const d = await (await fetch(`/api/graph?scope=${encodeURIComponent(scope)}&limit=500${ep}`)).json();
+    let d;
+    try{
+      const res = await fetch(`/api/graph?scope=${encodeURIComponent(scope)}&limit=500${ep}`);
+      d = await res.json();
+      if(!res.ok || d.error) throw new Error(d.error || `HTTP ${res.status}`);
+    }catch(e){
+      $("gxStatus").textContent = `could not load the graph: ${e.message}`;
+      return;
+    }
     NODES = d.nodes.map(n => ({...n, t: parseT(n.created)}));
     const byRef = new Set(NODES.map(n=>n.ref));
     LINKS = d.edges.filter(e => byRef.has(e.source) && byRef.has(e.target)).map(e => ({...e}));
@@ -3427,7 +3440,7 @@ function initGraph(){
     const counts = {};
     NODES.forEach(n => counts[n.kind]=(counts[n.kind]||0)+1);
     $("gxLegend").innerHTML = Object.entries(counts).sort((a,b)=>b[1]-a[1]).map(([k,c]) =>
-      `<div class="row"><span class="dot" style="background:${COLORS[k]||COLORS.Node}"></span>${k} <b>${c}</b></div>`).join("");
+      `<div class="row"><span class="dot" style="background:${COLORS[k]||COLORS.Node}"></span>${esc(k)} <b>${c}</b></div>`).join("");
   }
 
   function render(){
@@ -3458,6 +3471,7 @@ function initGraph(){
         .attr("fill", d=> (d.kind==="Scope"||d.count)?"#ecebe6":null)
         .text(d=> d.label.length>26? d.label.slice(0,26)+"…" : d.label);
 
+    if (sim) sim.stop();  // a reload must not leave the old one ticking
     sim = d3.forceSimulation(NODES)
       .force("link", d3.forceLink(LINKS).id(d=>d.ref).distance(70).strength(.35))
       .force("charge", d3.forceManyBody().strength(-160))
@@ -3480,13 +3494,13 @@ function initGraph(){
   function showPanel(d){
     const rels = LINKS.filter(l=>l.source.ref===d.ref||l.target.ref===d.ref);
     const p = $("gxPanel"); p.style.display="block";
-    p.innerHTML = `<div class="k">${d.kind}</div><div class="l">${d.label}</div>`+
-      `<div class="r">${d.ref}${d.created?" · "+fmt(d.t):""}</div>`+
+    p.innerHTML = `<div class="k">${esc(d.kind)}</div><div class="l">${esc(d.label)}</div>`+
+      `<div class="r">${esc(d.ref)}${d.created?" · "+fmt(d.t):""}</div>`+
       `<div class="rel">${rels.length} connection${rels.length===1?"":"s"}</div>`+
       rels.slice(0,12).map(l=>{
         const other = l.source.ref===d.ref? l.target : l.source;
         const dir = l.source.ref===d.ref? "→":"←";
-        return `<div class="rel">${dir} <i>${l.rel}</i> · ${other.kind}: ${(other.label||other.ref).slice(0,30)}</div>`;
+        return `<div class="rel">${dir} <i>${esc(l.rel)}</i> · ${esc(other.kind)}: ${esc((other.label||other.ref).slice(0,30))}</div>`;
       }).join("");
   }
 
@@ -3731,7 +3745,7 @@ function renderCypher(queries){
     // rather than showing an empty drawer.
     if (cardsCypher === null){
       try {
-        const d = await fetch("/api/cards").then(r => r.json());
+        const d = await getJSON("/api/cards");
         cardsCypher = d.cypher_queries || [];
       } catch (e) { cardsCypher = []; }
     }

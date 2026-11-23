@@ -147,6 +147,104 @@ def test_graph_explorer_returns_the_scope_hub(client, showcase_app, monkeypatch)
     assert hubs[0]["label"] == "S-0000abcd"  # no name in the graph: the scope id
 
 
+@pytest.mark.parametrize("path", [
+    "/api/scopes/not-an-id/runs",
+    "/api/task-types?scope_id=not-an-id",
+    "/api/graph?scope=not-an-id",
+])
+def test_a_malformed_scope_id_is_a_400(client, path):
+    # _resolve_id raises GraphError for an id it cannot resolve; the route
+    # answers 400 with no graph details instead of an unhandled 500.
+    r = client.get(path)
+    assert r.status_code == 400, r.text
+    assert r.json() == {"error": "graph query failed"}
+    assert client.calls == []
+
+
+@pytest.mark.parametrize("path", [
+    "/api/moments", "/api/effort", "/api/crosspollination", "/api/scopes",
+    "/api/provenance/decision/D-0000abcd", "/api/node/decision/D-0000abcd",
+    "/api/annotations/decision/D-0000abcd",
+])
+def test_a_graph_error_in_any_route_is_a_400(client, showcase_app, monkeypatch, path):
+    # Routes without their own handler: the app-wide one answers, with no
+    # graph details in the body.
+    from neptune_memory.graph import GraphError
+
+    def fail(cypher, params=None):
+        raise GraphError("secret detail")
+
+    monkeypatch.setattr(showcase_app, "_raw_query", fail)
+    r = client.get(path)
+    assert r.status_code == 400, r.text
+    assert r.json() == {"error": "graph query failed"}
+
+
+def test_wiki_edit_takes_no_note(showcase_app):
+    # ProcedureUpdate and ConstraintUpdate cannot store a note, so the edit
+    # contract does not offer one (it was accepted and then dropped).
+    import inspect
+    from integrations.showcase import wiki
+    for fn in (wiki.edit_procedure, wiki.enhance_constraint):
+        assert "note" not in inspect.signature(fn).parameters
+    assert "wpEditNote" not in (SHOWCASE / "static" / "index-v2.html").read_text()
+
+
+def test_a_wiki_error_is_a_json_500(client, monkeypatch):
+    # FastAPI has no app.logger: the handler must log with a module logger.
+    from integrations.showcase import wiki
+
+    def boom():
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(wiki, "wiki_index", boom)
+    r = client.get("/api/wiki/index")
+    assert r.status_code == 500
+    assert r.json() == {"error": "Internal server error"}
+
+
+def test_unknown_origin_is_not_cross_pollination(client, showcase_app, monkeypatch):
+    # A node with no origin Project has not travelled anywhere we can tell.
+    def fake_raw(cypher, params=None):
+        if "retrievedInto" in cypher:
+            return [{"cid": "https://g-test.example/constraint/CN-0000aaaa",
+                     "labels": [], "origin": None, "into_name": "alpha", "count": 3},
+                    {"cid": "https://g-test.example/constraint/CN-0000bbbb",
+                     "labels": [], "origin": "beta", "into_name": "alpha", "count": 2},
+                    {"cid": "https://g-test.example/constraint/CN-0000cccc",
+                     "labels": [], "origin": "alpha", "into_name": "alpha", "count": 1}]
+        return []
+
+    monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
+    d = client.get("/api/crosspollination").json()
+    assert [e["is_cross_pollination"] for e in d["edges"]] == [False, True, False]
+    assert d["cross_count"] == 1
+
+
+@pytest.mark.parametrize("page", ["graph.html", "index-v2.html"])
+def test_graph_explorer_reports_a_failed_load(page):
+    # A 400 from /api/graph (or a network error) must show on the status line,
+    # not leave the page on "loading…" with d.nodes undefined.
+    src = (SHOWCASE / "static" / page).read_text()
+    body = src[src.index("async function load("):]
+    body = body[:body.index("d.nodes.map")]
+    assert "!res.ok || d.error" in body and "could not load the graph" in body
+
+
+@pytest.mark.parametrize("page", ["graph.html", "index-v2.html"])
+def test_graph_explorer_escapes_graph_values(page):
+    # Titles, labels and ids come from the graph, which many agents write:
+    # none may reach innerHTML unescaped. d3 .text() sets textContent, so
+    # those lines are safe and skipped.
+    src = "\n".join(line for line in
+                    (SHOWCASE / "static" / page).read_text().splitlines()
+                    if ".text(" not in line)
+    for raw in ("${s.id}", "${s.name}", "${d.kind}", "${d.label}", "${d.ref}",
+                "${l.rel}", "${other.kind}", "${(other.label||other.ref)",
+                "</span>${k} "):
+        assert raw not in src, f"{page}: unescaped {raw}"
+
+
 # ── loopback only ───────────────────────────────────────────────────────
 
 def test_requests_from_another_machine_are_refused(showcase_app):
@@ -342,6 +440,22 @@ def test_a_failing_cost_source_does_not_break_the_page(client):
     assert "secret detail" not in r.text
 
 
+def test_a_failing_cost_source_is_logged(client, caplog):
+    from integrations.showcase import cost
+
+    def source(window, scope_id):
+        raise RuntimeError("secret detail")
+
+    cost.register_provider(source)
+    try:
+        with caplog.at_level("ERROR", logger=cost.__name__):
+            client.get("/api/cost")
+    finally:
+        cost.register_provider(None)
+    assert any(rec.exc_info and "secret detail" in str(rec.exc_info[1])
+               for rec in caplog.records)
+
+
 # ── onboarding: not available in this build ─────────────────────────────
 
 @pytest.mark.parametrize("method,path", [
@@ -398,6 +512,335 @@ def test_edit_requires_expected_version(wiki_env, payload):
     r = client.post("/api/wiki/page/constraint/CN-0000abcd/edit", json=payload)
     assert r.status_code == 400 and "expected_version" in r.json()["error"]
     assert updates == []
+
+
+@pytest.mark.parametrize("content", [b"", b"{not json", b"[1, 2]", b'"text"', b"\xff\xfe"])
+def test_edit_with_a_malformed_body_is_a_400(wiki_env, content):
+    client, updates, _ = wiki_env
+    r = client.post("/api/wiki/page/constraint/CN-0000abcd/edit", content=content,
+                    headers={"Content-Type": "application/json"})
+    assert r.status_code == 400, r.text
+    assert r.json() == {"error": "the request body must be a JSON object"}
+    assert updates == []
+
+
+@pytest.mark.parametrize("method,path", [
+    ("get", "/api/cards"),
+    ("get", "/api/inspect/decision/D-0000abcd"),
+    ("post", "/api/rate/decision/D-0000abcd"),
+])
+def test_an_unexpected_error_is_logged(client, showcase_app, monkeypatch, caplog,
+                                       method, path):
+    # A catch-all 500 must leave a traceback in the server log, and show
+    # nothing of the error to the page.
+    from neptune_memory import server
+
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(showcase_app, "_raw_query", boom)    # cards, inspect
+    monkeypatch.setattr(server, "AnnotationCreate", boom)    # rate
+    monkeypatch.setitem(showcase_app._cards_cache, "data", None)
+    with caplog.at_level("ERROR", logger=showcase_app.__name__):
+        r = getattr(client, method)(path, **({"json": {"rating": 5}} if method == "post" else {}))
+    assert r.status_code == 500, r.text
+    assert "boom" not in r.text
+    assert any(rec.exc_info and "boom" in str(rec.exc_info[1]) for rec in caplog.records)
+
+
+@pytest.mark.parametrize("body", [123, ["a"], {"a": 1}, True, None, "   "])
+def test_edit_with_a_non_string_body_field_is_a_400(wiki_env, body):
+    client, updates, _ = wiki_env
+    r = client.post("/api/wiki/page/constraint/CN-0000abcd/edit",
+                    json={"body": body, "expected_version": 1})
+    assert r.status_code == 400, r.text
+    assert r.json() == {"error": "body is required"}
+    assert updates == []
+
+
+@pytest.mark.parametrize("method,path,target", [
+    ("get", "/api/wiki/index", "wiki_index"),
+    ("get", "/api/wiki/page/constraint/CN-0000abcd", "wiki_page"),
+    ("post", "/api/wiki/page/constraint/CN-0000abcd/edit", "enhance_constraint"),
+])
+def test_a_graph_error_in_a_wiki_route_is_a_400(client, monkeypatch, method, path, target):
+    # The wiki routes' catch-all must not turn a GraphError into a 500.
+    from integrations.showcase import wiki
+    from neptune_memory.graph import GraphError
+
+    def fail(*a, **k):
+        raise GraphError("secret detail")
+
+    monkeypatch.setattr(wiki, target, fail)
+    kw = {"json": {"body": "x", "expected_version": 1}} if method == "post" else {}
+    r = getattr(client, method)(path, **kw)
+    assert r.status_code == 400, r.text
+    assert r.json() == {"error": "graph query failed"}
+
+
+@pytest.mark.parametrize("method,path", [
+    ("get", "/api/cards"),
+    ("get", "/api/inspect/decision/D-0000abcd"),
+    ("get", "/api/scope-runs"),
+    ("get", "/api/scopes/S-0000abcd/runs"),
+    ("get", "/api/task-types"),
+    ("get", "/api/graph?scope=S-0000abcd"),
+    ("post", "/api/rate/decision/D-0000abcd"),
+])
+def test_every_route_gives_the_same_graph_error_answer(client, showcase_app, monkeypatch,
+                                                       caplog, method, path):
+    # One answer for a GraphError, from the app-level handler, which also logs it.
+    from neptune_memory import server
+    from neptune_memory.graph import GraphError
+
+    def fail(*a, **k):
+        raise GraphError("secret detail")
+
+    monkeypatch.setattr(showcase_app, "_raw_query", fail)
+    monkeypatch.setattr(server, "AnnotationCreate", fail)
+    monkeypatch.setitem(showcase_app._cards_cache, "data", None)
+    with caplog.at_level("WARNING", logger=showcase_app.__name__):
+        r = getattr(client, method)(path, **({"json": {"rating": 5}} if method == "post" else {}))
+    assert r.status_code == 400, r.text
+    assert r.json() == {"error": "graph query failed"}
+    assert any("secret detail" in rec.getMessage() for rec in caplog.records)
+
+
+@pytest.mark.parametrize("asked,sent", [("100000", 1000), ("-5", 1), ("0", 1), ("40", 40)])
+def test_graph_limit_is_bounded(client, asked, sent):
+    client.get(f"/api/graph?scope=S-0000abcd&limit={asked}")
+    limits = [p["limit"] for _c, p in client.calls if p and "limit" in p]
+    assert limits == [sent]
+
+
+def test_a_failed_procedure_body_is_logged(showcase_app, monkeypatch, caplog):
+    # The page falls back to the abstract, and the failure is in the log.
+    from integrations.showcase import wiki
+    from neptune_memory import server
+
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(server, "ProcedureGet", boom)
+    with caplog.at_level("ERROR", logger=wiki.__name__):
+        assert wiki._procedure_body("https://g-test.example/procedure/PR-0000abcd") is None
+    assert any(rec.exc_info and "boom" in str(rec.exc_info[1]) for rec in caplog.records)
+
+    monkeypatch.setattr(server, "ProcedureGet", lambda *a, **k: json.dumps({"error": "gone"}))
+    caplog.clear()
+    with caplog.at_level("WARNING", logger=wiki.__name__):
+        assert wiki._procedure_body("https://g-test.example/procedure/PR-0000abcd") is None
+    assert any("gone" in rec.getMessage() for rec in caplog.records)
+
+
+def _page_source(page):
+    return (SHOWCASE / "static" / page).read_text()
+
+
+@pytest.mark.parametrize("page", ["index-v2.html", "wiki.html", "graph.html"])
+def test_inline_handlers_pass_values_as_json(page):
+    # esc() output inside a quoted JS string in an onclick attribute is not
+    # safe: the HTML parser decodes &#39; back to ' before the handler runs.
+    # Values go in through jsArg() (a JSON literal) instead.
+    import re
+    src = _page_source(page)
+    assert not re.search(r"""on[a-z]+="[^"]*'\$\{""", src)
+
+
+def test_the_provenance_drawer_marks_its_links_as_html():
+    # A graph value that happens to start with "<a" must still be escaped.
+    src = _page_source("index-v2.html")
+    assert 'v.startsWith("<a")' not in src and "v.html ? v.html : esc(v)" in src
+    assert 'id="prov-${esc(idSuffix)}"' in src
+
+
+def test_api_calls_check_the_response():
+    # Every awaited API GET goes through getJSON (a non-2xx or {error} answer
+    # is an exception), and no failure is swallowed without a trace.
+    src = _page_source("index-v2.html")
+    assert ".then(r => r.json())" not in src.replace('fetch("/healthz").then(r => r.json())', "")
+    assert ".then(x => x.json())" not in src
+    assert "/* silent */" not in src and ".catch(()=>{})" not in src
+
+
+def test_rate_gap_posts_to_the_rating_route():
+    # rateGap posted to /api/rate, which does not exist, and then reported
+    # "Rated" whatever the answer was.
+    src = _page_source("index-v2.html")
+    body = src[src.index("function rateGap("):]
+    body = body[:body.index("\n}\n")]
+    assert "fetch(`/api/rate/${ref}`" in body and "!r.ok || d.error" in body
+
+
+def test_wiki_index_failure_is_shown():
+    src = _page_source("wiki.html")
+    body = src[src.index("async function loadIndex("):]
+    body = body[:body.index("renderToc();")]
+    assert "!r.ok" in body and "Could not load the wiki" in body
+
+
+def test_wiki_page_reads_status_and_scope_from_edges(client, showcase_app, monkeypatch):
+    # memory:status and the scope are edges; properties(n) has neither.
+    node = "https://g-test.example/constraint/CN-0000abcd"
+    V = "http://aws.amazon.com/neptune/memory/vocab#"
+
+    def fake_raw(cypher, params=None):
+        if "labels(n) AS labels, properties(n) AS props" in cypher:
+            return [{"id": node, "labels": [V + "Constraint"],
+                     "props": {"http://purl.org/dc/terms/description": "a rule"}}]
+        if "AS statuses" in cypher:
+            assert params == {"id": node}
+            return [{"statuses": [V + "status-active"], "scopes": ["beta", "alpha"]}]
+        return []
+
+    monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
+    from integrations.showcase import wiki
+    monkeypatch.setattr(wiki, "_current_version", lambda node_id: 1)
+    p = client.get("/api/wiki/page/constraint/CN-0000abcd").json()
+    assert p["status"] == "active" and p["scope"] == "alpha, beta"
+
+
+def test_wiki_page_without_status_or_scope(client, showcase_app, monkeypatch):
+    node = "https://g-test.example/constraint/CN-0000abcd"
+
+    def fake_raw(cypher, params=None):
+        if "labels(n) AS labels, properties(n) AS props" in cypher:
+            return [{"id": node, "labels": [], "props": {}}]
+        if "AS statuses" in cypher:
+            return [{"statuses": [], "scopes": []}]
+        return []
+
+    monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
+    from integrations.showcase import wiki
+    monkeypatch.setattr(wiki, "_current_version", lambda node_id: 1)
+    p = client.get("/api/wiki/page/constraint/CN-0000abcd").json()
+    assert p["status"] is None and p["scope"] is None
+
+
+def test_wiki_open_page_reports_a_failed_load():
+    # A network failure or a non-404 error is shown; only a 404 is "not found".
+    src = (SHOWCASE / "static" / "wiki.html").read_text()
+    body = src[src.index("async function openPage("):]
+    body = body[:body.index("renderPage(p);")]
+    assert "catch(e)" in body and "r.status === 404" in body and "!r.ok || p.error" in body
+
+
+def test_cards_do_not_read_the_removed_scope_property():
+    # memory:scope was removed (ARCHITECTURE.md): scope is the isPartOf edge.
+    src = (SHOWCASE / "app.py").read_text()
+    assert "c.`{V}scope`" not in src and '"scope": r.get("scope")' not in src
+    assert "c.scope" not in (SHOWCASE / "static" / "index-v2.html").read_text()
+
+
+def _rows_for(marker, rows):
+    def fake_raw(cypher, params=None):
+        return rows if marker in cypher else []
+    return fake_raw
+
+
+def test_one_row_per_prefers_values_and_is_order_free(showcase_app):
+    one = showcase_app._one_row_per
+    a = {"id": "x", "session_id": None, "origin_project": "beta"}
+    b = {"id": "x", "session_id": "s-1", "origin_project": "beta"}
+    c = {"id": "x", "session_id": "s-1", "origin_project": "alpha"}
+    d = {"id": "y", "session_id": None, "origin_project": None}
+    prefer = ("session_id", "origin_project")
+    assert one([a, b, c, d], "id", prefer) == [c, d]
+    assert one([d, c, b, a], "id", prefer) == [d, c]
+
+
+@pytest.mark.parametrize("marker,key,base", [
+    ("MATCH (c:`http://aws.amazon.com/neptune/memory/vocab#Constraint`) ", "learning",
+     {"learning": "a rule"}),
+    ("MATCH (d:`http://aws.amazon.com/neptune/memory/vocab#Decision`) ", "question",
+     {"question": "why?"}),
+    ("MATCH (p:`http://aws.amazon.com/neptune/memory/vocab#Procedure`) "
+     "OPTIONAL MATCH (p)-[:`http://www.iana.org/assignments/relation/version-history`]", "title",
+     {"title": "a playbook"}),
+])
+def test_a_node_in_two_projects_is_one_card(client, showcase_app, monkeypatch, marker, key, base):
+    rows = [{"id": "https://g-test.example/x/X-1", **base, "origin_project": p,
+             "origin_scope_id": f"https://g-test.example/scope/S-{p}"} for p in ("beta", "alpha")]
+    monkeypatch.setattr(showcase_app, "_raw_query", _rows_for(marker, rows))
+    monkeypatch.setitem(showcase_app._cards_cache, "data", None)
+    cards = [c for c in client.get("/api/cards").json()["cards"]
+             if c["id"] == "https://g-test.example/x/X-1"]
+    assert len(cards) == 1
+    assert cards[0]["origin_project"] == "alpha"
+
+
+def test_a_retrieval_edge_is_counted_once(client, showcase_app, monkeypatch):
+    rows = [{"cid": "https://g-test.example/constraint/CN-1", "labels": [], "origin": o,
+             "into_name": "gamma", "into_id": "https://g-test.example/scope/S-g", "count": 4}
+            for o in ("beta", "alpha")]
+    monkeypatch.setattr(showcase_app, "_raw_query", _rows_for("retrievedInto", rows))
+    d = client.get("/api/crosspollination").json()
+    assert len(d["edges"]) == 1 and d["edges"][0]["origin_project"] == "alpha"
+    assert d["cross_count"] == 1
+
+
+@pytest.mark.parametrize("page", ["graph.html", "index-v2.html"])
+def test_graph_reload_stops_the_old_simulation(page):
+    src = (SHOWCASE / "static" / page).read_text()
+    i = src.index("sim = d3.forceSimulation(NODES)")
+    assert "if (sim) sim.stop();" in src[i - 120:i]
+
+
+def test_an_issue_in_two_projects_is_one_deliberation_card(client, showcase_app, monkeypatch):
+    rows = [{"id": "https://g-test.example/issue/I-1", "title": "t", "question": "q?",
+             "origin_project": p, "origin_scope_id": f"https://g-test.example/scope/S-{p}",
+             "positions_raw": [], "args_raw": []} for p in ("beta", "alpha")]
+    marker = "MATCH (i:`https://vocab.methodandstructure.com/ibis#Issue`) OPTIONAL MATCH (p:"
+    monkeypatch.setattr(showcase_app, "_raw_query", _rows_for(marker, rows))
+    monkeypatch.setitem(showcase_app._cards_cache, "data", None)
+    d = client.get("/api/cards").json()
+    cards = [c for c in d["cards"] if c["id"] == "https://g-test.example/issue/I-1"]
+    assert len(cards) == 1 and cards[0]["origin_project"] == "alpha"
+    assert d["counts"]["deliberation"] == 1
+
+
+def test_moments_are_one_row_per_memory(client, showcase_app, monkeypatch):
+    # The query groups by the node alone (LIMIT 15 counts memories, not rows),
+    # and a memory with two authors, Issues or Projects reads the same every
+    # time: the smallest of each.
+    import re
+    seen = []
+
+    def fake_raw(cypher, params=None):
+        if "retrievedInto" in cypher and "Constraint" in cypher and not seen:
+            seen.append(cypher)
+            return [{"id": "https://g-test.example/constraint/CN-1", "title": "t", "uses": 3,
+                     "authors": ["bob", None, "amy"],
+                     "issues": [[None, None, ""],
+                                ["https://g-test.example/issue/I-b", "B", ""],
+                                ["https://g-test.example/issue/I-a", "A", ""]],
+                     "origins": ["beta", "alpha"], "into_scopes": ["gamma"]}]
+        return []
+
+    monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
+    m = client.get("/api/moments").json()["moments"]
+    assert len(m) == 1
+    assert m[0]["author"] == "amy" and m[0]["origin_project"] == "alpha"
+    assert m[0]["derived_from"] == {"ref": "issue/I-a", "title": "A"}
+    assert m[0]["cross_pollinated"] is True
+    ret = seen[0][seen[0].rindex("RETURN"):]
+    plain = re.sub(r"collect\(DISTINCT (?:[^()]|\([^()]*\))*\)", "", ret)
+    assert not re.search(r"\b(ag|iss|proj|sc|i)\.", plain), plain
+    assert "ORDER BY uses DESC, id LIMIT 15" in ret
+
+
+def test_a_moment_without_optional_values(client, showcase_app, monkeypatch):
+    def fake_raw(cypher, params=None):
+        if "retrievedInto" in cypher and "Constraint" in cypher:
+            return [{"id": "https://g-test.example/constraint/CN-1", "title": "t", "uses": 1,
+                     "authors": [], "issues": [[None, None, ""]], "origins": [],
+                     "into_scopes": []}]
+        return []
+
+    monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
+    m = client.get("/api/moments").json()["moments"][0]
+    assert m["author"] is None and m["origin_project"] is None
+    assert m["derived_from"] is None and m["cross_pollinated"] is False
 
 
 def test_issue_pages_are_not_editable(wiki_env):

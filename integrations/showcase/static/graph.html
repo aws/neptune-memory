@@ -99,12 +99,17 @@ function nodeR(d){ if(d.kind==="Scope") return 20;
 function parseT(s){ if(!s) return null; const d = Date.parse(s); return isNaN(d)?null:d; }
 function fmt(ms){ return ms ? new Date(ms).toISOString().slice(0,10) : "—"; }
 
+// Graph values (titles, labels, ids) are written by many agents: escape every
+// one before it goes into innerHTML.
+const esc = s => (s==null?"":String(s)).replace(/[&<>"']/g, c =>
+  ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
 async function loadScopes(){
   const sel = document.getElementById("scope");
   try{
     const d = await (await fetch("/api/scopes")).json();
     sel.innerHTML = d.scopes.map(s =>
-      `<option value="${s.id}">${s.name}${s.kind&&s.kind!=="Project"?" · "+s.kind:""}</option>`).join("");
+      `<option value="${esc(s.id)}">${esc(s.name)}${s.kind&&s.kind!=="Project"?" · "+esc(s.kind):""}</option>`).join("");
   }catch(e){ sel.innerHTML = ""; }
 }
 
@@ -112,7 +117,16 @@ async function load(){
   const scope = document.getElementById("scope").value.trim();
   const ep = document.getElementById("episodes").checked ? "&episodes=true" : "";
   document.getElementById("status").textContent = "loading…";
-  const d = await (await fetch(`/api/graph?scope=${encodeURIComponent(scope)}&limit=500${ep}`)).json();
+  let d;
+  try{
+    const res = await fetch(`/api/graph?scope=${encodeURIComponent(scope)}&limit=500${ep}`);
+    d = await res.json();
+    if(!res.ok || d.error) throw new Error(d.error || `HTTP ${res.status}`);
+  }catch(e){
+    // textContent: the message is shown as text, so it needs no escaping.
+    document.getElementById("status").textContent = `could not load the graph: ${e.message}`;
+    return;
+  }
   NODES = d.nodes.map(n => ({...n, t: parseT(n.created)}));
   const byRef = new Set(NODES.map(n=>n.ref));
   LINKS = d.edges.filter(e => byRef.has(e.source) && byRef.has(e.target))
@@ -132,7 +146,7 @@ function buildLegend(){
   NODES.forEach(n => counts[n.kind] = (counts[n.kind]||0)+1);
   const el = document.getElementById("legend");
   el.innerHTML = Object.entries(counts).sort((a,b)=>b[1]-a[1]).map(([k,c]) =>
-    `<div class="row"><span class="dot" style="background:${COLORS[k]||COLORS.Node}"></span>${k} <b>${c}</b></div>`
+    `<div class="row"><span class="dot" style="background:${COLORS[k]||COLORS.Node}"></span>${esc(k)} <b>${c}</b></div>`
   ).join("");
 }
 
@@ -168,6 +182,7 @@ function render(){
       .attr("fill", d=> (d.kind==="Scope"||d.count)? "#e6edf3" : null)
       .text(d=> d.label.length>26? d.label.slice(0,26)+"…" : d.label);
 
+  if (sim) sim.stop();  // a reload must not leave the old one ticking
   sim = d3.forceSimulation(NODES)
     .force("link", d3.forceLink(LINKS).id(d=>d.ref).distance(70).strength(.35))
     .force("charge", d3.forceManyBody().strength(-160))
@@ -192,13 +207,13 @@ function showPanel(d){
   const p = document.getElementById("panel");
   const rels = LINKS.filter(l=>l.source.ref===d.ref||l.target.ref===d.ref);
   p.style.display="block";
-  p.innerHTML = `<div class="k">${d.kind}</div><div class="l">${d.label}</div>`+
-    `<div class="r">${d.ref}${d.created?" · "+fmt(d.t):""}</div>`+
+  p.innerHTML = `<div class="k">${esc(d.kind)}</div><div class="l">${esc(d.label)}</div>`+
+    `<div class="r">${esc(d.ref)}${d.created?" · "+fmt(d.t):""}</div>`+
     `<div class="rel">${rels.length} connection${rels.length===1?"":"s"}</div>`+
     rels.slice(0,12).map(l=>{
       const other = l.source.ref===d.ref? l.target : l.source;
       const dir = l.source.ref===d.ref? "→":"←";
-      return `<div class="rel">${dir} <i>${l.rel}</i> · ${other.kind}: ${(other.label||other.ref).slice(0,30)}</div>`;
+      return `<div class="rel">${dir} <i>${esc(l.rel)}</i> · ${esc(other.kind)}: ${esc((other.label||other.ref).slice(0,30))}</div>`;
     }).join("")+
     `<div class="rel"><a href="/v2" target="_blank">open v2 ↗</a></div>`;
 }

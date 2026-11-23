@@ -129,7 +129,16 @@ function toast(msg, isErr){
 }
 
 async function loadIndex(){
-  const r = await fetch("/api/wiki/index"); INDEX = await r.json();
+  let r = null;
+  try { r = await fetch("/api/wiki/index"); INDEX = await r.json(); }
+  catch(e){ INDEX = null; }
+  if (!r || !r.ok || !INDEX || INDEX.error){
+    const why = (INDEX && INDEX.error) || (r ? `HTTP ${r.status}` : "the server did not answer");
+    INDEX = {sections: []};
+    document.getElementById("toc").innerHTML =
+      `<div class="empty">Could not load the wiki: ${esc(why)}</div>`;
+    return;
+  }
   document.getElementById("gid").textContent = INDEX.graph || "";
   document.getElementById("who").innerHTML = INDEX.operator
     ? `👤 <b>${esc(INDEX.operator)}</b>` : "";
@@ -146,7 +155,7 @@ function renderToc(filter){
     const pages = sec.pages.filter(p=>!f || p.title.toLowerCase().includes(f) || p.ref.toLowerCase().includes(f));
     if (!pages.length) return "";
     return `<div class="sec"><div class="sec-h">${sec.icon} ${esc(sec.section)} <span class="cnt">${pages.length}</span></div>`+
-      pages.map(p=>`<div class="pagelink ${sec.kind} ${CURRENT===p.ref?'active':''}" data-ref="${esc(p.ref)}" title="${esc(p.title)}">${esc(p.title)}</div>`).join("")+
+      pages.map(p=>`<div class="pagelink ${esc(sec.kind)} ${CURRENT===p.ref?'active':''}" data-ref="${esc(p.ref)}" title="${esc(p.title)}">${esc(p.title)}</div>`).join("")+
       `</div>`;
   }).join("") || `<div class="empty">No pages match.</div>`;
   toc.querySelectorAll(".pagelink").forEach(el=>el.onclick=()=>openPage(el.dataset.ref));
@@ -157,9 +166,19 @@ async function openPage(ref){
   renderToc(document.getElementById("search").value);
   const main = document.getElementById("main");
   main.innerHTML = `<div class="placeholder">Loading…</div>`;
-  const r = await fetch("/api/wiki/page/"+ref);
-  if (!r.ok){ main.innerHTML = `<div class="placeholder">Page not found.</div>`; return; }
-  const p = await r.json();
+  let r, p;
+  try {
+    r = await fetch("/api/wiki/page/"+ref);
+    p = await r.json().catch(() => ({}));
+  } catch(e){
+    main.innerHTML = `<div class="placeholder">Could not load the page: ${esc(e.message || e)}</div>`;
+    return;
+  }
+  if (r.status === 404){ main.innerHTML = `<div class="placeholder">Page not found.</div>`; return; }
+  if (!r.ok || p.error){
+    main.innerHTML = `<div class="placeholder">Could not load the page: ${esc(p.error || `HTTP ${r.status}`)}</div>`;
+    return;
+  }
   renderPage(p);
 }
 
@@ -205,7 +224,7 @@ function renderPage(p){
     </div>` : "";
 
   main.innerHTML =
-    `<div class="page-kind ${p.kind}">${esc(p.kind)}</div>`+
+    `<div class="page-kind ${esc(p.kind)}">${esc(p.kind)}</div>`+
     `<h1 class="page-title">${esc(p.title)}</h1>`+
     `<div class="page-meta">${meta}</div>`+
     `<div class="prose">${mdLite(p.body||"")}</div>`+

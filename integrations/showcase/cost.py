@@ -27,7 +27,10 @@ of ``WINDOWS``; ``scope_id`` is a scope id or None for every scope.
 
 from __future__ import annotations
 
+import logging
 from typing import Callable
+
+_log = logging.getLogger(__name__)
 
 WINDOWS = ("today", "7d", "30d", "all")
 
@@ -86,6 +89,7 @@ def report(window: str = "all", scope_id: str | None = None) -> dict:
     try:
         table = _check_table(_provider(window=window, scope_id=scope_id))
     except Exception as exc:  # noqa: BLE001 — a failing source must not break the page
+        _log.exception("cost source failed")
         return {**base, "available": False,
                 "note": f"The cost source failed ({type(exc).__name__}).",
                 "dimensions": [], "metrics": [], "rows": []}

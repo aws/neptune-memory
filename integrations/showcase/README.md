@@ -160,7 +160,7 @@ page and its endpoints answer with that message (HTTP 501).
 | `GET /api/task-types?scope_id=…` | `{ scope_id, total_tasks, classified_tasks, coverage, totals, by_scope, note }` |
 | `GET /api/cost?window=today\|7d\|30d\|all&scope_id=…` | `{ window, scope_id, available, note, source, as_of, dimensions[], metrics[], rows[] }` |
 | `GET /api/wiki/index`, `GET /api/wiki/page/{kind}/{local}` | Wiki sections; one page with links, backlinks and `version` |
-| `POST /api/wiki/page/{kind}/{local}/edit` | body `{body, expected_version, note?}`; procedure and constraint pages only |
+| `POST /api/wiki/page/{kind}/{local}/edit` | body `{body, expected_version}`; procedure and constraint pages only |
 | `GET /healthz` | `{ ok, graph }` |
 
 ---
