@@ -107,7 +107,18 @@ async def _graph_error(request, exc):
 # not come from this machine, or whose Host header is not a loopback name: a
 # web page on another site cannot reach it by DNS rebinding. From another
 # machine, use an SSH tunnel (ssh -L 8900:127.0.0.1:8900 <host>).
+#
+# Loopback does not stop cross-site request forgery: a page on any site the
+# user visits can make the browser POST here, and that request comes from
+# loopback with a loopback Host header. So a request that is not GET or HEAD
+# is refused when the browser marks it as coming from another origin: an
+# Origin header that is not this server's own origin, or a Sec-Fetch-Site
+# header other than same-origin or none. "same-site" is refused too, because
+# every port on localhost is the same site. A request with neither header
+# (curl, a script) is not from a web page and is served.
 _LOOPBACK_NAMES = {"localhost", "127.0.0.1", "::1"}
+_SAFE_METHODS = {"GET", "HEAD"}
+_SAME_ORIGIN_FETCH_SITES = {"same-origin", "none"}
 
 
 def _is_loopback(addr: str | None) -> bool:
@@ -120,6 +131,29 @@ def _is_loopback(addr: str | None) -> bool:
         return False
 
 
+def _origin_key(scheme: str | None, host: str | None, port: int | None):
+    scheme = (scheme or "").lower()
+    default = {"http": 80, "https": 443}.get(scheme)
+    return scheme, (host or "").lower(), port or default
+
+
+def _is_cross_origin(request) -> bool:
+    from urllib.parse import urlsplit
+    site = request.headers.get("sec-fetch-site")
+    if site is not None and site.lower() not in _SAME_ORIGIN_FETCH_SITES:
+        return True
+    origin = request.headers.get("origin")
+    if origin is None:
+        return False
+    try:
+        o = urlsplit(origin)
+        theirs = _origin_key(o.scheme, o.hostname, o.port)
+    except ValueError:  # "null", or a malformed port
+        return True
+    ours = _origin_key(request.url.scheme, request.url.hostname, request.url.port)
+    return theirs != ours
+
+
 @app.middleware("http")
 async def _loopback_only(request, call_next):
     client = request.client.host if request.client else None
@@ -127,6 +161,8 @@ async def _loopback_only(request, call_next):
     if not _is_loopback(client) or not (host in _LOOPBACK_NAMES or _is_loopback(host)):
         return JSONResponse({"error": "the showcase serves only this machine (loopback)"},
                             status_code=403)
+    if request.method not in _SAFE_METHODS and _is_cross_origin(request):
+        return JSONResponse({"error": "cross-origin writes are refused"}, status_code=403)
     return await call_next(request)
 
 # Read-only by default: the server writes to the graph only when a person

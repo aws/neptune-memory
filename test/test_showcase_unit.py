@@ -273,6 +273,79 @@ def test_loopback_host_names_are_served(showcase_app, host):
     assert c.get("/healthz").status_code == 200
 
 
+# ── cross-site request forgery ──────────────────────────────────────────
+# A page on another site can POST to the showcase from the user's browser:
+# the request comes from loopback and carries a loopback Host header, so
+# _loopback_only alone admits it. A text/plain POST is a CORS simple request
+# and is sent without a preflight.
+
+_EDIT = "/api/wiki/page/constraint/CN-0000abcd/edit"
+_ATTACK = json.dumps({"body": "attacker text", "expected_version": 2})
+
+
+@pytest.mark.parametrize("headers", [
+    {"Origin": "https://evil.example"},
+    {"Origin": "null"},                      # sandboxed frame, file:// page
+    {"Origin": "http://127.0.0.1:3000"},     # another server on this machine
+    {"Origin": "http://localhost:8900.evil.example"},
+    {"Sec-Fetch-Site": "cross-site"},
+    {"Sec-Fetch-Site": "same-site"},         # another port on localhost
+])
+def test_cross_origin_text_plain_edit_is_refused(wiki_env, headers):
+    client, updates, _ = wiki_env
+    r = client.post(_EDIT, content=_ATTACK,
+                    headers={"Content-Type": "text/plain", **headers})
+    assert r.status_code == 403, r.text
+    assert updates == []
+
+
+def test_cross_origin_json_writes_are_refused(wiki_env):
+    client, updates, _ = wiki_env
+    evil = {"Origin": "https://evil.example"}
+    assert client.post(_EDIT, content=_ATTACK, headers={
+        "Content-Type": "application/json", **evil}).status_code == 403
+    assert client.post("/api/rate/constraint/CN-0000abcd", json={"rating": 1},
+                       headers=evil).status_code == 403
+    assert updates == []
+
+
+def test_edit_requires_a_json_content_type(wiki_env):
+    # Without an Origin header (curl, an old browser) the content type still
+    # stops a form or text/plain POST: application/json forces a preflight,
+    # which the app never answers.
+    client, updates, _ = wiki_env
+    for ctype in ("text/plain", "application/x-www-form-urlencoded",
+                  "multipart/form-data; boundary=x"):
+        r = client.post(_EDIT, content=_ATTACK, headers={"Content-Type": ctype})
+        assert r.status_code == 415, (ctype, r.text)
+    r = client.post(_EDIT, content=_ATTACK)  # no Content-Type at all
+    assert r.status_code == 415, r.text
+    assert updates == []
+
+
+@pytest.mark.parametrize("headers", [
+    {},                                                   # curl
+    {"Origin": "http://127.0.0.1:8900", "Sec-Fetch-Site": "same-origin"},
+    {"Sec-Fetch-Site": "none"},                           # typed by the user
+])
+def test_same_origin_edit_is_served(wiki_env, headers):
+    client, updates, node = wiki_env
+    r = client.post(_EDIT, content=_ATTACK, headers={
+        "Content-Type": "application/json; charset=utf-8", **headers})
+    assert r.status_code == 200, r.text
+    assert updates == [(node, 2, "attacker text")]
+
+
+def test_cross_site_navigation_is_served(client):
+    # A link to the showcase from another page is a cross-site GET; reads
+    # are not refused (and no CORS headers are sent, so a script cannot read
+    # the response).
+    r = client.get("/healthz", headers={"Sec-Fetch-Site": "cross-site",
+                                        "Origin": "https://evil.example"})
+    assert r.status_code == 200
+    assert "access-control-allow-origin" not in r.headers
+
+
 # ── scope runs: computed from Episodes ──────────────────────────────────
 
 G = "https://g-test.example"

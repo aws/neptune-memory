@@ -42,9 +42,17 @@ coordinates are never committed.
 | `NEPTUNE_MEMORY_AGENT_NAME` | `showcase-wiki` | Agent identity for edits and ratings made in the UI |
 
 > ⚠️ **No authentication, loopback only.** The server serves the whole graph
-> and accepts ratings and wiki edits, which write to it. `run.sh` binds only
-> to loopback. To use it from another machine, tunnel:
-> `ssh -L 8900:127.0.0.1:8900 <host>`.
+> and accepts ratings and wiki edits, which write to it with your AWS
+> credentials. `run.sh` binds only to loopback, and the app refuses requests
+> from other machines and cross-origin writes from web pages. To use it from
+> another machine, tunnel: `ssh -L 8900:127.0.0.1:8900 <host>`. Do not widen
+> the bind.
+>
+> Loopback is not a boundary between users of the same host: on a shared
+> machine, any local user or process can read the graph and write to it
+> through the server. Run it only on a machine you alone use. To share it with
+> others, put an authenticated tunnel in front of it that admits only them,
+> never a wider bind.
 
 > ⚠️ Do not set `NEPTUNE_ANALYTICS_ENDPOINT_URL` to the full graph host: the
 > `neptune-graph` client prepends the graph id itself, so the full host doubles
@@ -173,6 +181,7 @@ page and its endpoints answer with that message (HTTP 501).
 | `EndpointConnectionError: …g-xxx.g-xxx.<region>…` | `NEPTUNE_ANALYTICS_ENDPOINT_URL` holds the full graph host. Unset it. |
 | `ExpiredTokenException` / credential errors | Refresh the AWS credentials for the graph's account. |
 | `refusing SHOWCASE_HOST=…` | Intended: loopback only. Tunnel with `ssh -L` instead. |
+| Edit or rating fails with `cross-origin writes are refused` | Intended: the request came from a page on another origin. Open the UI at the address the server runs on. |
 | Edit fails with `version_conflict` | The page changed since it was loaded. Reload and edit again. |
 | Retrieval panels empty | Expected until retrievals are recorded (forward-only). |
 | Scope runs empty | Episodes are not in the graph: set `NEPTUNE_MEMORY_EPISODE_STORAGE=graph` or `both` for the agents. |

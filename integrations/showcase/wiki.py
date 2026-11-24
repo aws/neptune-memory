@@ -343,6 +343,14 @@ def register_wiki(app):
     async def api_wiki_edit(kind: str, local: str, request: Request):
         if kind not in _EDITABLE:
             return JSONResponse({"error": f"{kind} pages are not editable"}, status_code=400)
+        # request.json() ignores Content-Type. Requiring application/json means
+        # a browser can send this only after a CORS preflight, which the app
+        # never answers, so a form or text/plain POST from another site fails
+        # even where the browser sends no Origin header.
+        ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            return JSONResponse({"error": "the request body must be application/json"},
+                                status_code=415)
         try:
             payload = await request.json()
         except ValueError:  # json.JSONDecodeError, and a body that is not UTF-8
