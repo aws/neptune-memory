@@ -367,7 +367,7 @@ results = []
 
 # ── Safety guard: ONLY local containers allowed ───────────────────────
 # Tests clear the graph on startup. Running against a production graph
-# will destroy all data. There is NO override — use a local container.
+# will destroy all data. There is NO override — use the local test engine.
 ep = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
 gid = os.environ.get("NEPTUNE_GRAPH_ID", "")
 sys.path.insert(0, os.path.dirname(_dir))
@@ -375,9 +375,9 @@ from neptune_memory.graph import _is_local_endpoint
 if not ep or not _is_local_endpoint():
     print(f"FATAL: Tests MUST run against a local Neptune Analytics container.")
     print(f"  Tests CLEAR THE ENTIRE GRAPH on startup. All data will be destroyed.")
-    print(f"  Start a local container and run with:")
+    print(f"  Start the test engine and run with:")
     print(f"    NEPTUNE_ANALYTICS_ENDPOINT_URL=http://localhost:9876 NEPTUNE_GRAPH_ID=local python3 test/test_all.py")
-    print(f"  See test/README.md for local container setup instructions.")
+    print(f"  See test/README.md: the test engine runs only in the project's CI.")
     sys.exit(1)
 
 # Pre-condition: graph backend is reachable

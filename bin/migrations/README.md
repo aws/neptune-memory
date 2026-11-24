@@ -12,7 +12,7 @@
      [Neptune Analytics snapshots](https://docs.aws.amazon.com/neptune-analytics/latest/userguide/snapshots.html)
 
 3. **Run a dry-run first.** The dry-run exports your production data
-   into a local container, runs the full migration, and validates the
+   into a scratch graph, runs the full migration, and validates the
    result — without touching production.
 
 ## Files
@@ -22,7 +22,7 @@
 | `001_v1_to_v2.py` | Migration script: v1 → v2 (IRI keys, open-world types, scope hierarchy) |
 | `001_v1_to_v2_validate.py` | Post-migration validator (closed-world check against known IA vocabulary) |
 | `framework.py` | Shared utilities: graph connection, GraphVersion management, verification helpers |
-| `graph_snapshot.py` | Export/import graph data via openCypher (for local containers) |
+| `graph_snapshot.py` | Export/import graph data via openCypher (backups and dry-run copies) |
 
 ## Snapshots
 
@@ -40,25 +40,29 @@ by the server on next write).
 # Export
 python3 graph_snapshot.py export -o snapshots/pre-v2.json
 
-# Import (into a different endpoint)
-NEPTUNE_ANALYTICS_ENDPOINT_URL=http://localhost:9877 \
+# Import (into a different graph, such as a scratch graph)
+NEPTUNE_ANALYTICS_ENDPOINT_URL=https://<scratch-graph-id>.<region>.neptune-graph.amazonaws.com \
 python3 graph_snapshot.py import --clear -i snapshots/pre-v2.json
 ```
 
 ## Dry-Run (Run This First)
 
-A dry-run exports production data, imports it into a local container,
-runs the full migration, and validates the result — without touching
+A dry-run exports production data, imports it into a scratch graph, runs
+the full migration, and validates the result — without touching
 production. The exported snapshot also serves as your production backup.
+
+The scratch graph is a separate Neptune Analytics graph you create for the
+dry-run (vector search dimension 1024, as for your production graph; see
+`docs/getting-a-graph.md`) and delete afterwards. The dry-run clears it
+before importing, so never point it at a graph that holds data you need.
+Below, `<scratch-endpoint>` is its endpoint,
+`https://<scratch-graph-id>.<region>.neptune-graph.amazonaws.com`.
 
 ### Automated dry-run
 
 ```bash
-# Start a local Neptune Analytics container (port 9877)
-# See test/README.md for container setup instructions.
-# Then:
-NEPTUNE_ANALYTICS_ENDPOINT_URL=http://localhost:9877 \
-NEPTUNE_GRAPH_ID=local \
+NEPTUNE_ANALYTICS_ENDPOINT_URL=<scratch-endpoint> \
+NEPTUNE_GRAPH_ID=<scratch-graph-id> \
 python3 001_v1_to_v2.py migrate --dry-run \
   --source-url https://g-xxx.us-east-1.neptune-graph.amazonaws.com \
   --confirm-clear
@@ -67,8 +71,8 @@ python3 001_v1_to_v2.py migrate --dry-run \
 Or with an existing snapshot (skips the export step):
 
 ```bash
-NEPTUNE_ANALYTICS_ENDPOINT_URL=http://localhost:9877 \
-NEPTUNE_GRAPH_ID=local \
+NEPTUNE_ANALYTICS_ENDPOINT_URL=<scratch-endpoint> \
+NEPTUNE_GRAPH_ID=<scratch-graph-id> \
 python3 001_v1_to_v2.py migrate --dry-run \
   --snapshot snapshots/pre-v2.json \
   --confirm-clear
@@ -83,20 +87,20 @@ If you prefer to run each step yourself:
 NEPTUNE_GRAPH_ID=g-xxx AWS_DEFAULT_REGION=us-east-1 \
 python3 graph_snapshot.py export -o snapshots/prod-backup.json
 
-# 2. Import into local container and verify counts match
-NEPTUNE_ANALYTICS_ENDPOINT_URL=http://localhost:9877 \
-NEPTUNE_GRAPH_ID=g-migration AWS_DEFAULT_REGION=us-east-1 \
+# 2. Import into the scratch graph and verify counts match
+NEPTUNE_ANALYTICS_ENDPOINT_URL=<scratch-endpoint> \
+NEPTUNE_GRAPH_ID=<scratch-graph-id> AWS_DEFAULT_REGION=us-east-1 \
 python3 graph_snapshot.py import --clear -i snapshots/prod-backup.json
 # Output shows "Verification: nodes N/N, edges M/M" — both must match
 
 # 3. Run migration
-NEPTUNE_ANALYTICS_ENDPOINT_URL=http://localhost:9877 \
-NEPTUNE_GRAPH_ID=g-migration AWS_DEFAULT_REGION=us-east-1 \
+NEPTUNE_ANALYTICS_ENDPOINT_URL=<scratch-endpoint> \
+NEPTUNE_GRAPH_ID=<scratch-graph-id> AWS_DEFAULT_REGION=us-east-1 \
 python3 001_v1_to_v2.py migrate --force --i-have-a-backup
 
 # 4. Validate
-NEPTUNE_ANALYTICS_ENDPOINT_URL=http://localhost:9877 \
-NEPTUNE_GRAPH_ID=g-migration AWS_DEFAULT_REGION=us-east-1 \
+NEPTUNE_ANALYTICS_ENDPOINT_URL=<scratch-endpoint> \
+NEPTUNE_GRAPH_ID=<scratch-graph-id> AWS_DEFAULT_REGION=us-east-1 \
 python3 001_v1_to_v2_validate.py
 ```
 
@@ -167,8 +171,9 @@ Validating graph g-xxx...
 
 1. Stop all agents
 2. Restore from backup:
-   - AWS: Restore from snapshot
-   - Local: `python3 graph_snapshot.py import --clear -i snapshots/pre-v2.json`
+   - AWS: restore from the Neptune Analytics snapshot
+   - Query-based: `python3 graph_snapshot.py import --clear -i snapshots/pre-v2.json`
+     against the graph to restore
 3. Restart agents — the restored graph has the old GraphVersion, so
    v1-compatible agents will work normally. V2 agents will refuse to
    start (correct — the graph is back to v1).

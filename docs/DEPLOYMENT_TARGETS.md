@@ -195,7 +195,7 @@ run:
 | Steering `.kiro/steering/neptune-memory/*.md`, loaded every turn | Inlined in the body of the agent and of each role |
 | Always-on skill `neptune-memory-architecture` (`EAGER_SKILLS`), a `resources` entry of every kiro NeptuneMemory agent | Inlined in the body of the agent and of each role. Claude Code's `skills:` frontmatter field is not used: `claude --agent NeptuneMemory` does not apply it |
 | Skills `.kiro/steering/neptune-memory/skills/*/SKILL.md` | `.claude/skills/<name>/` (the user-level skills folder for a global install) |
-| `--global-agents`: `~/.kiro/skills/`, `~/.kiro/steering/neptune-memory/` | Also `rules/neptune-memory/` and `skills/` in `$CLAUDE_CONFIG_DIR` (else `~/.claude`). Every Claude Code session loads those rules; the agent and role bodies then name them instead of inlining. `skills/` gets the skills `~/.kiro/skills` gets, so also `fargate-ci-setup` from a NeptuneMemory checkout |
+| `--global-agents`: `~/.kiro/skills/`, `~/.kiro/steering/neptune-memory/` | Also `rules/neptune-memory/` and `skills/` in `$CLAUDE_CONFIG_DIR` (else `~/.claude`). Every Claude Code session loads those rules; the agent and role bodies then name them instead of inlining. `skills/` gets the skills `~/.kiro/skills` gets |
 | `NEPTUNE_MEMORY_AGENT_NAME` from the setup shell, else the `kiro-cli` default | `claude-code` in the MCP server env and in each hook command, unless `NEPTUNE_MEMORY_AGENT_NAME` is set for setup. It is the `caller` in audit entries and the creator on graph writes |
 | `NEPTUNE_MEMORY_AGENT` unset: the hooks' state folder is `neptune-memory-state/default/`; a role sets its name | `claude-code` in each hook command (not in the MCP env), so the state folder is `neptune-memory-state/claude-code/`; a role's own setting comes after it and wins. The session file, `neptune-memory-state/session-id`, is one per project folder for both |
 
@@ -304,7 +304,6 @@ claude mcp remove neptune-memory -s user        # global install
 rm <claude-dir>/agents/NeptuneMemory*.md
 rm -r <claude-dir>/skills/neptune-memory-* <claude-dir>/skills/agent-fleet-management
 rm -r <claude-home>/rules/neptune-memory        # written by --global-agents
-rm -r <claude-home>/skills/fargate-ci-setup     # --global-agents from a NeptuneMemory checkout
 ```
 
 `<claude-home>` is `$CLAUDE_CONFIG_DIR`, else `~/.claude`. `<claude-dir>` is
@@ -330,13 +329,13 @@ Optional. Equivalent to kiro-cli steering — place project-specific guidance in
 ## Running Tests
 
 ```bash
-# Against local container (both targets):
+# Against the local test engine, as in the project's CI (both targets):
 NEPTUNE_GRAPH_ID=local \
 NEPTUNE_ANALYTICS_ENDPOINT_URL=http://localhost:9878 \
 AWS_DEFAULT_REGION=us-east-1 \
 NEPTUNE_MEMORY_S3_BUCKET=neptune-memory-local \
   python3 test/test_all.py
-# Requests to the local container are still SigV4-signed, so some AWS
+# Requests to the local test engine are still SigV4-signed, so some AWS
 # credentials must be set, but any values work: no STS check is needed.
 
 # Individual target tests:
@@ -348,16 +347,14 @@ NEPTUNE_GRAPH_ID=<graph-id> python3 test/test_112_integration_claude_code.py
 
 `test_all.py` runs `test_112_integration_claude_code.py`, and stops when
 `claude` is not on PATH (`NM_SKIP_CLAUDE_CODE=1` skips the test instead). In
-the project's CI (its runner and image tooling are not in this repository) it
-runs in its own shard, `nm-shard-10c`, only with a task role that may call
-Bedrock, and is reported as skipped where that role or Claude Code is
-missing. There it installs the public Claude Code release, signature-checked, at least
+the project's CI it runs in its own shard, only with credentials that may
+call Bedrock, and is reported as skipped where those credentials or Claude
+Code are missing. There it installs the public Claude Code release, signature-checked, at least
 `claude_min_age_days` (default 3) old (when none of the last 40 patch
 releases in its minor is that old, as right after a new minor, the newest
 one that old at or below the release the `stable` channel names). It calls
-Amazon Bedrock (us-west-2 by default; the Fargate shard pins Claude Haiku
-4.5) with the shell's AWS credentials (in Fargate, the
-shard's task role), through a Claude Code config folder of its own.
+Amazon Bedrock (us-west-2 by default; CI pins Claude Haiku 4.5) with the
+shell's AWS credentials, through a Claude Code config folder of its own.
 It runs `claude` locked down: `--disallowedTools` turns off every built-in
 tool (Bash, file, web and agent tools), and `--permission-mode dontAsk` denies
 every call not in `--allowedTools` (only `IBISCreateIssue`, in one of the two
