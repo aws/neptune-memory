@@ -1107,6 +1107,10 @@ def test_no_workflow_requests_id_token() -> None:
     ("on: merge_group\npermissions: {}\njobs:\n  j:\n    permissions: write-all\n"
      "    runs-on: ubuntu-latest\n", False),
     ("on: push\npermissions: write-all\njobs:\n  j:\n    runs-on: ubuntu-latest\n", False),
+    # read-all grants no id-token: write, at either level.
+    ("on: push\npermissions: read-all\njobs:\n  j:\n    runs-on: ubuntu-latest\n", True),
+    ("on: merge_group\npermissions: {}\njobs:\n  j:\n    permissions: read-all\n"
+     "    runs-on: ubuntu-latest\n", True),
 ])
 def test_id_token_rule_refuses_every_grant(tmp_path: Path, text: str, ok: bool) -> None:
     (tmp_path / "w.yml").write_text(text)

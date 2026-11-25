@@ -39,7 +39,6 @@ host api.github.com  # GitHub REST API used by CI tooling
 host docs.github.com  # GitHub documentation
 host raw.githubusercontent.com  # raw files of public repositories
 host objects.githubusercontent.com  # release assets
-host token.actions.githubusercontent.com  # GitHub Actions OIDC issuer
 host gist.github.com  # public gists
 host users.noreply.github.com  # the noreply address domain below
 host noreply.github.com  # the notification address domain below
