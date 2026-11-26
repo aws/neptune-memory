@@ -43,8 +43,8 @@ from neptune_memory.vocab import (
     AS_AUDIENCE, DCTERMS_CREATED, DCTERMS_IS_PART_OF, DCTERMS_SUBJECT,
     DCTERMS_TITLE, FACET_TASK_TYPE, MEMORY_BUG, MEMORY_ENGINE, MEMORY_EPISODE,
     MEMORY_LOGIN, MEMORY_SESSION, MEMORY_TASK, PROV_ATTRIBUTED_TO, PROV_PERSON,
-    PROV_SOFTWARE_AGENT, RDFS_LABEL, SCHEMA_NAME, SKOS_IN_SCHEME,
-    SKOS_PREF_LABEL,
+    PROV_SOFTWARE_AGENT, RDFS_LABEL, SCHEMA_NAME, SCOPE_KIND_LABELS,
+    SKOS_IN_SCHEME, SKOS_PREF_LABEL,
 )
 
 Query = Callable[[str, dict | None], list]
@@ -54,7 +54,18 @@ REQUIREMENT_NOTE = (
     "written to the graph only when NEPTUNE_MEMORY_EPISODE_STORAGE is graph or "
     "both; with the default (local) there are none to show.")
 
-_SCOPE_MARK = "/scope/"
+
+def scope_predicate(var: str, exclude: Iterable[str] = ()) -> str:
+    """An openCypher predicate that is true when ``var`` is a Scope.
+
+    A node's type is its labels (ARCHITECTURE.md), so a Scope is a node with
+    one of the scope kind labels in vocab.SCOPE_KIND_LABELS. Its id says
+    nothing: ids are IRIs under the graph's @base. ``exclude`` drops kinds
+    (for example memory:Focus) by label IRI.
+    """
+    skip = set(exclude)
+    labels = sorted(iri for iri in SCOPE_KIND_LABELS.values() if iri not in skip)
+    return "(" + " OR ".join(f"{var}:`{iri}`" for iri in labels) + ")"
 
 
 def _episode_columns() -> str:
@@ -92,7 +103,7 @@ def episode_rows(query: Query, since: str | None = None,
     cypher = (
         head + where +
         f"OPTIONAL MATCH (e)-[:`{DCTERMS_IS_PART_OF}`]->(sc) "
-        f"WHERE sc.id CONTAINS '{_SCOPE_MARK}' "
+        f"WHERE {scope_predicate('sc')} "
         f"OPTIONAL MATCH (e)-[:`{AS_AUDIENCE}`]->(rm) "
         f"WITH s, e, sc, rm "
         f"RETURN s.id AS session, " + _episode_columns())

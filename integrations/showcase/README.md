@@ -1,6 +1,6 @@
 # NeptuneMemory — Showcase UI
 
-A local, read-mostly web UI over a **live** NeptuneMemory graph: learning
+A local, read-only web UI over a **live** NeptuneMemory graph: learning
 cards with provenance audit trails, a wiki view of every Constraint,
 Procedure, Decision and Issue, a graph explorer, and scope runs (which
 scopes each session worked on, in order). Everything shown comes from the
@@ -39,18 +39,17 @@ coordinates are never committed.
 | `SHOWCASE_PORT` | `8900` | Bind port |
 | `SHOWCASE_CACHE_TTL` | `30` | Seconds `/api/cards` is cached in the process |
 | `NEPTUNE_MEMORY_AWS_PROFILE` | _(unset)_ | Named AWS profile, if you use one |
-| `NEPTUNE_MEMORY_AGENT_NAME` | `showcase-wiki` | Agent identity for edits and ratings made in the UI |
 
-> ⚠️ **No authentication, loopback only.** The server serves the whole graph
-> and accepts ratings and wiki edits, which write to it with your AWS
-> credentials. `run.sh` binds only to loopback, and the app refuses requests
-> from other machines and cross-origin writes from web pages. To use it from
+> ⚠️ **No authentication, loopback only.** The server reads the whole graph
+> with your AWS credentials and serves it to anyone who can reach it. `run.sh`
+> binds only to loopback, and the app refuses requests from other machines and
+> cross-origin requests other than GET from web pages. To use it from
 > another machine, tunnel: `ssh -L 8900:127.0.0.1:8900 <host>`. Do not widen
 > the bind.
 >
 > Loopback is not a boundary between users of the same host: on a shared
-> machine, any local user or process can read the graph and write to it
-> through the server. Run it only on a machine you alone use. To share it with
+> machine, any local user or process can read the graph through the
+> server. Run it only on a machine you alone use. To share it with
 > others, put an authenticated tunnel in front of it that admits only them,
 > never a wider bind.
 
@@ -61,26 +60,22 @@ coordinates are never committed.
 
 ---
 
-## What the server writes
+## Read-only
 
-Viewing is read-only. The graph is written only when a person acts in the UI,
-always through the production tools (full provenance: Interaction → agent
-`showcase-wiki` → on behalf of the human):
+The showcase never writes to the graph: no route creates, updates or rates
+anything. Agents change memories through the MCP tools (`ProcedureUpdate`,
+`ConstraintUpdate`, `AnnotationCreate`), which keep the history and the
+provenance; the showcase shows the result. Ratings on cards are the
+`oa:Annotation`s agents wrote.
 
-| Action | Tool | Effect |
-|--------|------|--------|
-| Rate a card | `AnnotationCreate` | One `oa:Annotation` on the node |
-| Edit a Procedure page | `ProcedureUpdate` | New version; previous kept |
-| Edit a Constraint page | `ConstraintUpdate` | New version; previous kept |
+Nodes without a `dcterms:title` (Constraints, Decisions and Issues usually
+have none: their content is a description or a question) get a headline
+derived from their text when shown (`_fallback_title()` in `app.py`).
 
-Edits send the version the page was loaded at (`expected_version`); if someone
-else changed the page since, the edit fails with `version_conflict` and
-nothing is written.
-
-There is no background writer. Nodes without a `dcterms:title` (Constraints,
-Decisions and Issues usually have none: their content is a description or a
-question) get a headline derived from their text when shown
-(`_fallback_title()` in `app.py`).
+The pages load nothing from another site. The graph explorer uses d3, a
+pinned copy of which ships in `static/vendor/d3/` (ISC license, in
+`static/vendor/d3/LICENSE`; see `static/vendor/d3/README.md`), and the pages
+use system fonts.
 
 ---
 
@@ -88,7 +83,7 @@ question) get a headline derived from their text when shown
 
 | Path | What it shows |
 |------|---------------|
-| `/` (also `/v2`) | Analytics, scope runs, cost (placeholder), travel, moments, reuse, task types, cards, wiki, graph explorer |
+| `/` | Analytics, scope runs, moments, reuse, task types, cards, wiki, graph explorer (`/v2` redirects here) |
 | `/wiki` | Every Constraint, Procedure, Decision and Issue as a page; typed edges as links |
 | `/graph` | Scoped subgraph explorer, animated over creation time |
 | `/onboarding` | Not available in this build (see below) |
@@ -96,13 +91,17 @@ question) get a headline derived from their text when shown
 **Cards.** Constraints (🔥 incident → learning), IBIS Issues (🕵️ deliberation),
 Decisions (⚖️) and Procedures (📋). Each card can expand its provenance trail
 (who minted it, in which session, the ordered writes of that session) and
-show the subgraph and the exact openCypher that built it.
+show the subgraph and the exact openCypher that built it. Deprecated
+Constraints and Procedures, and deprecated or superseded Decisions, are left
+out; an item with no status is active. Each card's project is the nearest
+Project above the item's Scope (`skos:narrower`), or a Workspace when there is
+none.
 
-**Retrieval panels** ("memory in action", cross-pollination, memory moments)
-read `memory:injectionCount` and `memory:lastInjectedAt` (which the
-`userPromptSubmit` hook updates when it injects a constraint) and
-`memory:retrievedInto` (which nothing in this package writes yet, so
-cross-pollination stays empty). Counts are forward-only and never back-dated.
+**Retrieval panels** ("memory in action", memory moments) read
+`memory:injectionCount` and `memory:lastInjectedAt`, which the
+`userPromptSubmit` hook updates when it injects a constraint. Counts are
+forward-only and never back-dated. Where a memory was retrieved into is not
+shown: the core records no edge for it.
 
 **Scope runs.** A scope run is a stretch of one session's turns (Episodes)
 that all belong to the same scope; a new scope run starts only when the
@@ -134,7 +133,7 @@ Concepts in the task-type facet). Tasks with no task-type tag count as
 "(unclassified)". Interactive turns have no task, so they carry no task type.
 
 **Cost** is a placeholder. This build has no cost source, so `/api/cost`
-answers `available: false` and the tab says cost is not available. A cost
+answers `available: false` and the Cost tab is hidden. A cost
 source is a function registered with `cost.register_provider()`; it receives
 `window` and `scope_id` and returns a table of declared dimensions and metrics
 (see the docstring in `cost.py`). The tab draws whatever dimensions and
@@ -144,7 +143,8 @@ source.
 **Onboarding** (harness health checks and folder seeding) needs the host and
 seeding modules (`neptune_memory.hosts`, `neptune_memory.seeding`,
 `neptune_memory.seed_sources`), which are not part of this package yet. The
-page and its endpoints answer with that message (HTTP 501).
+page and its endpoints answer with that message (HTTP 501), and the Setup tab
+is hidden.
 
 ---
 
@@ -156,19 +156,16 @@ page and its endpoints answer with that message (HTTP 501).
 | `GET /api/provenance/{kind}/{local}` | `{ has_provenance, author, session, seq, trail[], episodes[] }` |
 | `GET /api/node/{kind}/{local}` | `{ type, ref, fields[], relations[] }` — the detail drawer |
 | `GET /api/inspect/{kind}/{local}?depth=2` | `{ ref, depth, graph_shape: {nodes[], edges[]}, cypher_queries[] }` |
-| `POST /api/rate/{kind}/{local}` | body `{rating: 1–5, comment?}` → `{ ok, id, new_avg_rating, operator }` |
 | `GET /api/annotations/{kind}/{local}` | `{ ref, ratings[] }` |
 | `GET /api/moments` | `{ moments[], count }` |
 | `GET /api/effort` | `{ procedures[], totals }` |
-| `GET /api/crosspollination` | `{ edges[], cross_count, tracking }` |
-| `GET /api/scopes` | `{ scopes[] }` |
-| `GET /api/graph?scope=S-…` | `{ scope, nodes[], edges[], node_count, edge_count, truncated }` (empty without `scope`) |
+| `GET /api/scopes` | `{ scopes[] }`: id (full IRI), name, kind |
+| `GET /api/graph?scope=…` | `{ scope, nodes[], edges[], node_count, edge_count, truncated }` (empty without `scope`) |
 | `GET /api/scope-runs?window=7d\|30d\|90d\|all` | `{ window, runs[], summary, note }` (default 30d) |
 | `GET /api/scopes/{scope}/runs` | `{ scope_id, runs[], sample_size, note }` |
 | `GET /api/task-types?scope_id=…` | `{ scope_id, total_tasks, classified_tasks, coverage, totals, by_scope, note }` |
 | `GET /api/cost?window=today\|7d\|30d\|all&scope_id=…` | `{ window, scope_id, available, note, source, as_of, dimensions[], metrics[], rows[] }` |
-| `GET /api/wiki/index`, `GET /api/wiki/page/{kind}/{local}` | Wiki sections; one page with links, backlinks and `version` |
-| `POST /api/wiki/page/{kind}/{local}/edit` | body `{body, expected_version}`; procedure and constraint pages only |
+| `GET /api/wiki/index`, `GET /api/wiki/page/{kind}/{local}` | Wiki sections; one page with links and backlinks |
 | `GET /healthz` | `{ ok, graph }` |
 
 ---
@@ -181,8 +178,6 @@ page and its endpoints answer with that message (HTTP 501).
 | `EndpointConnectionError: …g-xxx.g-xxx.<region>…` | `NEPTUNE_ANALYTICS_ENDPOINT_URL` holds the full graph host. Unset it. |
 | `ExpiredTokenException` / credential errors | Refresh the AWS credentials for the graph's account. |
 | `refusing SHOWCASE_HOST=…` | Intended: loopback only. Tunnel with `ssh -L` instead. |
-| Edit or rating fails with `cross-origin writes are refused` | Intended: the request came from a page on another origin. Open the UI at the address the server runs on. |
-| Edit fails with `version_conflict` | The page changed since it was loaded. Reload and edit again. |
 | Retrieval panels empty | Expected until retrievals are recorded (forward-only). |
 | Scope runs empty | Episodes are not in the graph: set `NEPTUNE_MEMORY_EPISODE_STORAGE=graph` or `both` for the agents. |
 | Port in use | `SHOWCASE_PORT=8901 bash integrations/showcase/run.sh` |
@@ -193,14 +188,16 @@ page and its endpoints answer with that message (HTTP 501).
 
 ```
 integrations/showcase/
-  app.py               FastAPI server: cards, provenance, node/inspect, ratings,
-                       moments, effort, graph explorer, scope runs, task types, cost.
+  app.py               FastAPI server: cards, provenance, node/inspect, ratings
+                       (read), moments, effort, graph explorer, scope runs, task
+                       types, cost.
   scope_runs.py        Scope runs computed from Episodes (no graph writes).
   cost.py              Cost placeholder and the cost-source extension point.
-  wiki.py              /wiki routes; edits through ProcedureUpdate/ConstraintUpdate.
+  wiki.py              /wiki routes (read-only).
   run.sh               uvicorn launcher (loopback only).
-  static/index-v2.html Main page (vanilla HTML/CSS/JS, no build step).
+  static/index.html    Main page (vanilla HTML/CSS/JS, no build step).
   static/wiki.html     Wiki page.
   static/graph.html    Graph explorer page.
+  static/vendor/d3/    Pinned d3 build (third-party, ISC) and its LICENSE.
   README.md            This file.
 ```

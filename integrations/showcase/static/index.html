@@ -4,10 +4,7 @@
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>NeptuneMemory · Ledger</title>
-<script src="https://d3js.org/d3.v7.min.js"></script>
-<link rel="preconnect" href="https://fonts.googleapis.com"/>
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@300;400;500;600;700&family=IBM+Plex+Sans+Condensed:wght@400;500;600;700&family=IBM+Plex+Mono:wght@300;400;500;600&display=swap"/>
+<script src="/static/vendor/d3/d3-7.9.2.min.js"></script>
 <style>
   /* ── Design tokens — editorial-instrument ─────────────────────────────
      Four grays + one accent. Data hues never touch the chrome.
@@ -38,9 +35,10 @@
     --t-procedure:    #93c47d;   /* reusable recipe */
     --t-deliberation: #d4a24c;   /* competing alternatives */
 
-    --sans:      "IBM Plex Sans", -apple-system, sans-serif;
-    --sans-cond: "IBM Plex Sans Condensed", "IBM Plex Sans", sans-serif;
-    --mono:      "IBM Plex Mono", ui-monospace, Menlo, monospace;
+    /* System fonts: the page loads nothing from another site. */
+    --sans:      -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --sans-cond: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --mono:      ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; }
@@ -567,75 +565,6 @@
   }
   .other-panel .link-back a { color: var(--signal); }
 
-  /* ── Travel · cross-project heatmap ─────────────────────────────────── */
-  .travel-hero {
-    padding: 24px 0 32px;
-    display: flex; align-items: baseline; gap: 32px;
-  }
-  .travel-hero .n {
-    font-family: var(--mono); font-variant-numeric: tabular-nums;
-    font-size: 72px; font-weight: 400; color: var(--signal); line-height: 1;
-    letter-spacing: -0.03em;
-  }
-  .travel-hero .lbl {
-    font-family: var(--sans); font-weight: 500;
-    font-size: 15px; color: var(--paper); line-height: 1.45;
-    max-width: 24em;
-  }
-  .travel-hero .lbl em { color: var(--bone); font-weight: 600; font-style: normal; }
-  .travel-hero .sub {
-    font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em;
-    text-transform: uppercase; color: var(--slate); margin-top: 6px;
-  }
-
-  .heatmap { padding: 4px 0; overflow-x: auto; }
-  .heatmap svg { display: block; }
-  .heatmap .hm-label {
-    font-family: var(--mono); font-size: 10px; fill: var(--slate);
-  }
-  .heatmap .hm-label.active { fill: var(--signal); }
-  .heatmap .hm-cell {
-    cursor: pointer;
-    transition: stroke 100ms;
-  }
-  .heatmap .hm-cell:hover { stroke: var(--signal); stroke-width: 1.5; }
-
-  .travel-legend {
-    display: flex; gap: 4px; align-items: center;
-    font-family: var(--mono); font-size: 10px; letter-spacing: 0.1em;
-    text-transform: uppercase; color: var(--slate);
-    margin-top: 8px;
-  }
-  .travel-legend .cell {
-    display: inline-block; width: 14px; height: 10px;
-  }
-
-  /* Travel inspector – memories on the selected route */
-  .route-header {
-    font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em;
-    text-transform: uppercase; color: var(--slate); margin-bottom: 14px;
-    padding-bottom: 10px; border-bottom: 1px solid var(--smoke);
-  }
-  .route-header b { color: var(--paper); font-weight: 500; letter-spacing: 0; text-transform: none; font-family: var(--sans); font-size: 14px; }
-  .route-header .arrow { color: var(--signal); margin: 0 6px; }
-  .route-mem {
-    padding: 10px 0; border-top: 1px solid var(--smoke);
-  }
-  .route-mem:first-of-type { border-top: none; }
-  .route-mem .mem-title {
-    font-family: var(--sans); font-size: 14px; color: var(--bone); font-weight: 500;
-    line-height: 1.35;
-  }
-  .route-mem .mem-meta {
-    font-family: var(--mono); font-size: 11px; color: var(--slate);
-    margin-top: 4px; letter-spacing: 0.04em;
-  }
-  .route-mem .mem-count { color: var(--signal); }
-  .route-mem .mem-type {
-    display: inline-block; width: 6px; height: 6px; margin-right: 6px;
-    vertical-align: middle;
-  }
-
   /* ── Cards · human-readable memories ────────────────────────────────── */
   .cards-champion {
     padding: 28px 0 32px; margin-bottom: 24px;
@@ -871,7 +800,7 @@
     letter-spacing: 0.06em; text-transform: uppercase;
   }
 
-  /* ── Wiki · read + edit ─────────────────────────────────────────────── */
+  /* ── Wiki · read ─────────────────────────────────────────────── */
   .wiki-md { grid-template-columns: minmax(0, 1fr) 480px; }
   .wiki-search {
     background: none; border: none; border-bottom: 1px solid var(--smoke);
@@ -930,38 +859,6 @@
     white-space: pre-wrap;
     padding: 8px 0 20px;
   }
-  .wp-actions {
-    display: flex; gap: 12px; margin-top: 12px;
-    padding-top: 16px; border-top: 1px solid var(--smoke);
-  }
-  .wp-btn {
-    font-family: var(--mono); font-size: 12px; letter-spacing: 0.1em;
-    text-transform: uppercase; color: var(--signal);
-    background: none; border: 1px solid var(--signal);
-    padding: 8px 14px; cursor: pointer;
-    transition: background 120ms;
-  }
-  .wp-btn:hover { background: var(--signal); color: var(--void); }
-  .wp-btn.ghost { color: var(--slate); border-color: var(--smoke); }
-  .wp-btn.ghost:hover { color: var(--paper); background: none; border-color: var(--dust); }
-  .wp-edit textarea {
-    width: 100%; min-height: 320px;
-    background: var(--ink); border: 1px solid var(--smoke);
-    color: var(--paper); font-family: var(--mono); font-size: 13px;
-    line-height: 1.55; padding: 12px; resize: vertical;
-  }
-  .wp-edit textarea:focus { outline: none; border-color: var(--signal); }
-  .wp-status {
-    font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em;
-    padding: 8px 0; color: var(--slate);
-  }
-  .wp-status.ok { color: var(--signal); }
-  .wp-status.err { color: var(--d-warn); }
-  .wp-noedit {
-    font-family: var(--sans); font-size: 12px; color: var(--slate);
-    padding: 8px 0; font-style: italic;
-  }
-
   /* ── Moments · retrieval narrative ──────────────────────────────────── */
   .mo-champion {
     padding: 24px 0 32px; margin-bottom: 32px;
@@ -1006,7 +903,7 @@
     letter-spacing: 0.06em;
   }
 
-  /* Feed: right rail-style list of recent injections */
+  /* Feed: right rail-style list of the most retrieved memories */
   .mo-feed h4 {
     font-family: var(--mono); font-size: 11px; letter-spacing: 0.2em;
     text-transform: uppercase; color: var(--slate); font-weight: 400;
@@ -1130,11 +1027,6 @@
     font-family: var(--mono); font-size: 11px; color: var(--slate);
     letter-spacing: 0.06em; text-transform: uppercase;
   }
-  .reuse-gap .gap-row .gap-cta {
-    font-family: var(--mono); font-size: 11px; color: var(--signal);
-    letter-spacing: 0.06em; text-transform: uppercase; cursor: pointer;
-  }
-  .reuse-gap .gap-row .gap-cta:hover { color: var(--bone); }
   .reuse-gap .gap-cta-note {
     font-family: var(--sans); font-size: 12px; color: var(--slate);
     padding-top: 12px; margin-top: 12px;
@@ -1273,7 +1165,7 @@
   .sr-chip.here { color:var(--bone); border-color:var(--signal); }
   .sr-arrow { color:var(--dust); font-size:10px; }
 
-  /* ── Graph explorer (section 10) — scoped so nothing leaks ── */
+  /* ── Graph explorer — scoped so nothing leaks ── */
   #section-graph .gx-bar { display:flex; align-items:center; gap:14px; margin:18px 0 12px;
     flex-wrap:wrap; font-family:var(--sans); }
   #section-graph .gx-bar select, #section-graph .gx-bar button {
@@ -1372,20 +1264,22 @@
   <nav class="sections" id="sectionNav">
     <button class="active" data-section="memory"><span class="n">01</span>Analytics</button>
     <button data-section="scoperuns"><span class="n">02</span>Scope runs</button>
-    <button data-section="cost"><span class="n">03</span>Cost</button>
-    <button data-section="travel"><span class="n">04</span>Travel</button>
-    <button data-section="moments"><span class="n">05</span>Moments</button>
-    <button data-section="reuse"><span class="n">06</span>Reuse</button>
-    <button data-section="tasktypes"><span class="n">07</span>Task types</button>
-    <button data-section="cards"><span class="n">08</span>Cards</button>
-    <button data-section="wiki"><span class="n">09</span>Wiki</button>
-    <button data-section="graph"><span class="n">10</span>Graph</button>
-    <button data-section="onboarding"><span class="n">11</span>Setup</button>
+    <button data-section="moments"><span class="n">03</span>Moments</button>
+    <button data-section="reuse"><span class="n">04</span>Reuse</button>
+    <button data-section="tasktypes"><span class="n">05</span>Task types</button>
+    <button data-section="cards"><span class="n">06</span>Cards</button>
+    <button data-section="wiki"><span class="n">07</span>Wiki</button>
+    <button data-section="graph"><span class="n">08</span>Graph</button>
+    <!-- Placeholders in this build, so hidden: Cost until /api/cost answers
+         available: true (showOptionalSections below); Setup until the
+         onboarding modules exist (its endpoints answer 501). -->
+    <button data-section="cost" hidden><span class="n">09</span>Cost</button>
+    <button data-section="onboarding" hidden><span class="n">10</span>Setup</button>
   </nav>
 
   <!-- ── Section: Onboarding & configuration health ───────────────── -->
   <section id="section-onboarding" style="display:none">
-    <div class="kicker">— 11 — Setup</div>
+    <div class="kicker">— 10 — Setup</div>
     <h1 class="section-title">Configuration <em>health</em>.</h1>
     <p class="dek">Every check names the file it inspected. A probe that cannot
       complete reports unknown, never green — a health board that shows green
@@ -1496,7 +1390,7 @@
 
   <!-- ── Section: Cost · shown once a cost source exists (cost.py) ────── -->
   <section id="section-cost" style="display:none">
-    <div class="kicker">— 03 — Cost</div>
+    <div class="kicker">— 09 — Cost</div>
     <h1 class="section-title">What the work <em>cost</em>.</h1>
     <p class="dek">This tab draws the table a cost source returns, with the dimensions and metrics the
       source declares (<span class="inline-code">integrations/showcase/cost.py</span>). Until a source is
@@ -1515,35 +1409,12 @@
     </div>
   </section>
 
-  <!-- ── Section: Travel · cross-project reuse matrix ─────────────────── -->
-  <section id="section-travel" style="display:none">
-    <div class="kicker">— 03 — Portability</div>
-    <h1 class="section-title">Where memory <em>travels</em>.</h1>
-    <p class="dek">A constraint written in one project fires inside another — this is the shared-team-memory
-      argument the graph makes. Left: origin × destination scope heatmap, top scopes by outflow.
-      Right: the individual memories that make each cell.</p>
-
-    <div class="travel-hero" id="travelHero"></div>
-
-    <div class="md">
-      <div id="travelMatrix">
-        <div style="color:var(--dust); padding:40px 0;">Loading matrix…</div>
-      </div>
-      <aside class="inspector">
-        <div id="travelInspector">
-          <div class="insp-empty">Click a cell to see the memories that traveled that route.</div>
-        </div>
-      </aside>
-    </div>
-  </section>
-
   <!-- ── Section: Moments · retrieval narrative ───────────────────────── -->
   <section id="section-moments" style="display:none">
-    <div class="kicker">— 04 — Narrative</div>
+    <div class="kicker">— 03 — Narrative</div>
     <h1 class="section-title">Retrievals worth <em>telling</em>.</h1>
-    <p class="dek">Travel shows the aggregate; Moments shows the individual events.
-      One memory's retrieval trail as a full-width timeline, and a live feed of the
-      last N injections as they landed in different scopes.</p>
+    <p class="dek">One memory's retrieval trail as a full-width timeline, and the
+      memories retrieved most, with when each was last used.</p>
 
     <div id="momentsChampion" class="mo-champion"></div>
     <div id="momentsFeed" class="mo-feed"></div>
@@ -1551,7 +1422,7 @@
 
   <!-- ── Section: Reuse · write-once-read-many economics ───────────────── -->
   <section id="section-reuse" style="display:none">
-    <div class="kicker">— 05 — Economics</div>
+    <div class="kicker">— 04 — Economics</div>
     <h1 class="section-title">Write once, <em>read many</em>.</h1>
     <p class="dek">Procedures are recipes. Each is written once and then retrieved
       many times — that's the amortization argument. Below: the reuse distribution,
@@ -1567,7 +1438,7 @@
 
   <!-- ── Section: Task types · what kind of work happened ───────────── -->
   <section id="section-tasktypes" style="display:none">
-    <div class="kicker">— 06 — Classification</div>
+    <div class="kicker">— 05 — Classification</div>
     <h1 class="section-title">What kind of work <em>happened</em>.</h1>
     <p class="dek">Tasks and Bugs by the task-type tags they carry (the task-type facet). A task
       with no task-type tag counts as unclassified; a task with two tags counts under both.
@@ -1580,7 +1451,7 @@
 
   <!-- ── Section: Cards · human-readable memories ─────────────────────── -->
   <section id="section-cards" style="display:none">
-    <div class="kicker">— 04 — Artifacts</div>
+    <div class="kicker">— 06 — Artifacts</div>
     <h1 class="section-title">The memories, in their <em>own words</em>.</h1>
     <p class="dek">The counts on the cover are aggregates. Here are the actual sentences —
       one Champion (the most-injected constraint), four representative Voices (one per memory kind),
@@ -1613,13 +1484,13 @@
     </div>
   </section>
 
-  <!-- ── Section: Wiki · read + edit ──────────────────────────────────── -->
+  <!-- ── Section: Wiki · read ───────────────────────────────────────────── -->
   <section id="section-wiki" style="display:none">
-    <div class="kicker">— 05 — Content editor</div>
-    <h1 class="section-title">Wiki · <em>read and edit</em>.</h1>
-    <p class="dek">The graph is not a black box. Every Constraint and Procedure is a page you can
-      inspect and — where the edit affordance exists — improve. Edits create a new version;
-      history is preserved on the graph.</p>
+    <div class="kicker">— 07 — Content</div>
+    <h1 class="section-title">Wiki · <em>read</em>.</h1>
+    <p class="dek">The graph is not a black box. Every Constraint, Procedure, Decision and
+      deliberation is a page you can read, with its links and backlinks. The showcase is
+      read-only: agents change memories through the MCP tools, which keep the history.</p>
 
     <div class="filter-tabs">
       <span class="label">Kind</span>
@@ -1637,7 +1508,7 @@
       </div>
       <aside class="inspector">
         <div id="wikiPage">
-          <div class="insp-empty">Select a page to read. Constraints and Procedures are editable.</div>
+          <div class="insp-empty">Select a page to read.</div>
         </div>
       </aside>
     </div>
@@ -1645,7 +1516,7 @@
 
   <!-- ── Section: Graph · visual explorer ─────────────────────────────────── -->
   <section id="section-graph" style="display:none">
-    <div class="kicker">— 06 — Visual explorer</div>
+    <div class="kicker">— 08 — Visual explorer</div>
     <h1 class="section-title">Graph · <em>cross-connections and growth</em>.</h1>
     <p class="dek">The scope as a living structure. Every node belongs to the central scope
       (faint spokes); the bright arrows are the real relationships — Positions answering Issues,
@@ -1672,7 +1543,7 @@
   </section>
 
   <footer class="v2-footer">
-    Analytics · Scope runs · Cost · Travel · Moments · Reuse · Task types · Cards · Wiki · Graph · Setup
+    Analytics · Scope runs · Moments · Reuse · Task types · Cards · Wiki · Graph
   </footer>
 
 </div>
@@ -1923,6 +1794,21 @@ document.querySelectorAll(".cost-win").forEach(b => b.addEventListener("click", 
   loadCost();
 }));
 
+// Cost is a placeholder in this build: its nav button starts hidden and is
+// shown only when /api/cost answers available: true (a registered cost
+// source). Setup stays hidden: the onboarding endpoints answer 501 in this
+// build, and probing them on every page load would run their checks.
+async function showOptionalSections() {
+  let d = null;
+  try { d = await getJSON("/api/cost"); } catch (e) { d = null; }
+  if (!d || d.available !== true) return;
+  const btn = document.querySelector('#sectionNav button[data-section="cost"]');
+  if (!btn) return;
+  btn.hidden = false;
+  if (location.hash === "#section-cost") btn.click();
+}
+showOptionalSections();
+
 fetch("/healthz").then(r => r.json()).then(d => {
   if (d && d.graph) document.getElementById("graphidTop").textContent = d.graph;
 }).catch(e => console.error("healthz failed:", e));
@@ -2108,7 +1994,7 @@ function renderVelocity(cards) {
       stacks += `<rect x="${x.toFixed(1)}" y="${cursorY.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" fill="${TYPE_HUE_HEX[t]}"><title>${k} · ${esc(TYPE_LABEL[t])}: ${n}</title></rect>`;
     });
     if (i % Math.ceil(keys.length / 4) === 0) {
-      stacks += `<text x="${(x + bw / 2).toFixed(1)}" y="${H - 2}" font-family="IBM Plex Mono" font-size="10" fill="#3a3f4d" text-anchor="middle">${k.slice(5)}</text>`;
+      stacks += `<text x="${(x + bw / 2).toFixed(1)}" y="${H - 2}" font-family="ui-monospace, Menlo, monospace" font-size="10" fill="#3a3f4d" text-anchor="middle">${k.slice(5)}</text>`;
     }
   });
   document.getElementById("chartVelocity").innerHTML =
@@ -2171,7 +2057,7 @@ function renderRetention(cards) {
     const meanX = pad + (logX(mean) / maxLogX) * (W - pad * 2);
     const ticks = median > 0
       ? `<line x1="${medianX.toFixed(1)}" y1="2" x2="${medianX.toFixed(1)}" y2="${stripH - 2}" stroke="${hueVar}" stroke-width="1.5" stroke-opacity="0.9"/>` +
-        `<text x="${medianX.toFixed(1)}" y="${stripH - 6}" font-family="IBM Plex Mono" font-size="9" fill="${hueVar}" text-anchor="middle" dy="14">med ${fmtInt(median)}</text>`
+        `<text x="${medianX.toFixed(1)}" y="${stripH - 6}" font-family="ui-monospace, Menlo, monospace" font-size="9" fill="${hueVar}" text-anchor="middle" dy="14">med ${fmtInt(median)}</text>`
       : "";
     return `<svg viewBox="0 0 ${W} ${stripH + 16}" preserveAspectRatio="none">${dots}${ticks}</svg>`;
   };
@@ -2179,7 +2065,7 @@ function renderRetention(cards) {
   // Log axis: mono ticks at 1, 10, 100, 1000 (drawn once above Block 1).
   const axisTicks = [1, 10, 100, 1000].filter(v => v <= maxUse).map(v => {
     const x = pad + (logX(v) / maxLogX) * (W - pad * 2);
-    return `<text x="${x.toFixed(1)}" y="9" font-family="IBM Plex Mono" font-size="9" fill="#3a3f4d" text-anchor="middle">${v}</text>`;
+    return `<text x="${x.toFixed(1)}" y="9" font-family="ui-monospace, Menlo, monospace" font-size="9" fill="#3a3f4d" text-anchor="middle">${v}</text>`;
   }).join("");
   const axisSvg = `<svg viewBox="0 0 ${W} 12" preserveAspectRatio="none" style="margin-bottom:2px">${axisTicks}</svg>`;
 
@@ -2264,7 +2150,7 @@ function renderConcentration(cards) {
   const projectCount = entries.filter(([n]) => n !== "(unscoped)").length;
   document.getElementById("noteConcentration").innerHTML =
     `<b>${fmtInt(scoped)}</b> of <b>${fmtInt(total)}</b> memories carry an origin project — across <b>${fmtInt(projectCount)}</b> projects. ` +
-    `Knowledge concentrates where work happens (top: <b>${esc(top[0]?.[0] || "—")}</b>, <b>${fmtInt(top[0]?.[1] || 0)}</b> memories), but it isn't trapped there — cross-project retrieval is what makes reuse detectable at all.`;
+    `Knowledge concentrates where work happens (top: <b>${esc(top[0]?.[0] || "—")}</b>, <b>${fmtInt(top[0]?.[1] || 0)}</b> memories), and the panels below show how often each memory is pulled back into an agent's context.`;
 }
 
 // D. Longevity — scatter dots (age × uses) with oldest highlighted.
@@ -2320,20 +2206,20 @@ function renderShelfLife(cards) {
   const grid = gridPositions.map(v => {
     const y = H - pad - (logY(v) / maxLogUse) * (H - pad * 2);
     return `<line x1="${pad}" y1="${y.toFixed(1)}" x2="${W - pad}" y2="${y.toFixed(1)}" stroke="var(--smoke)" stroke-dasharray="2 3" stroke-opacity="0.6" />` +
-      `<text x="${W - pad + 2}" y="${(y + 3).toFixed(1)}" font-family="IBM Plex Mono" font-size="10" fill="#3a3f4d">${v}</text>`;
+      `<text x="${W - pad + 2}" y="${(y + 3).toFixed(1)}" font-family="ui-monospace, Menlo, monospace" font-size="10" fill="#3a3f4d">${v}</text>`;
   }).join("");
   // Age ticks at every 14 days so the reader can read "still working after 2 weeks".
   const ageTicks = [14, 30, 60, 98].filter(v => v > 0 && v < maxAge).map(v => {
     const x = pad + (v / maxAge) * (W - pad * 2);
     return `<line x1="${x.toFixed(1)}" y1="${H - pad}" x2="${x.toFixed(1)}" y2="${H - pad + 3}" stroke="var(--dust)" />` +
-      `<text x="${x.toFixed(1)}" y="${H - 4}" font-family="IBM Plex Mono" font-size="10" fill="#3a3f4d" text-anchor="middle">${v}d</text>`;
+      `<text x="${x.toFixed(1)}" y="${H - 4}" font-family="ui-monospace, Menlo, monospace" font-size="10" fill="#3a3f4d" text-anchor="middle">${v}d</text>`;
   }).join("");
   const axes =
     `<line x1="${pad}" y1="${H - pad}" x2="${W - pad}" y2="${H - pad}" stroke="var(--smoke)" />` +
     `<line x1="${pad}" y1="${pad}" x2="${pad}" y2="${H - pad}" stroke="var(--smoke)" />` +
-    `<text x="${pad}" y="${H - 4}" font-family="IBM Plex Mono" font-size="10" fill="#3a3f4d">0d</text>` +
-    `<text x="${pad - 6}" y="${pad + 8}" font-family="IBM Plex Mono" font-size="10" fill="#3a3f4d" text-anchor="end">uses ↑</text>` +
-    `<text x="${pad - 6}" y="${H - pad - 2}" font-family="IBM Plex Mono" font-size="9" fill="#3a3f4d" text-anchor="end">log</text>`;
+    `<text x="${pad}" y="${H - 4}" font-family="ui-monospace, Menlo, monospace" font-size="10" fill="#3a3f4d">0d</text>` +
+    `<text x="${pad - 6}" y="${pad + 8}" font-family="ui-monospace, Menlo, monospace" font-size="10" fill="#3a3f4d" text-anchor="end">uses ↑</text>` +
+    `<text x="${pad - 6}" y="${H - pad - 2}" font-family="ui-monospace, Menlo, monospace" font-size="9" fill="#3a3f4d" text-anchor="end">log</text>`;
   document.getElementById("chartShelfLife").innerHTML =
     `<svg viewBox="0 0 ${W + 20} ${H}" preserveAspectRatio="none">${grid}${ageTicks}${axes}${marks}</svg>` +
     `<div class="type-legend">${typeLegendHTML(countByType)}</div>`;
@@ -2341,154 +2227,6 @@ function renderShelfLife(cards) {
     `<span class="ana-callout">${twoWeeks}</span> memories still working after two weeks. ` +
     `Each dot is one memory, colored by kind: how old it was (→) when last used, and how many times (↑). ` +
     `The oldest — <b>${esc((oldest.c.headline || oldest.c.learning || "").slice(0, 50))}${(oldest.c.headline || oldest.c.learning || "").length > 50 ? "…" : ""}</b> — was <b>${Math.round(oldest.ageDays)} days</b> old at its last retrieval.`;
-}
-
-// ═══════════════════════════════════════════════════════════════════════
-// TRAVEL — cross-project reuse heatmap
-// Reads /api/crosspollination (2071 edges: origin_project × into_project × count).
-// Caps to top-15 projects on each axis to keep the matrix readable per the
-// reviewer's concern that a 42×42 grid is unreadable.
-// ═══════════════════════════════════════════════════════════════════════
-let travelData = null;
-let travelSelectedRoute = null;
-
-async function loadTravel() {
-  try {
-    if (!travelData) {
-      const r = await getJSON("/api/crosspollination");
-      travelData = r;
-    }
-    renderTravel(travelData);
-  } catch (e) {
-    document.getElementById("travelMatrix").innerHTML =
-      `<div style="color:var(--d-warn); padding:24px 0">Failed to load: ${esc(e.message||e)}</div>`;
-  }
-}
-
-function renderTravel(d) {
-  const edges = d.edges || [];
-
-  // Build a route table: (origin, dest, count, memories[]) — one row per cell.
-  // Also aggregate per-axis totals so we can pick top-15.
-  const routes = new Map();
-  const originTotals = new Map();
-  const destTotals = new Map();
-  let totalInjections = 0;
-  let crossInjections = 0;
-  edges.forEach(e => {
-    const origin = e.origin_project || "(unscoped)";
-    const into = e.into_project || "(unscoped)";
-    const count = e.count || 0;
-    totalInjections += count;
-    if (e.is_cross_pollination) crossInjections += count;  // the server's rule
-    const key = origin + "\x1f" + into;
-    if (!routes.has(key)) routes.set(key, { origin, into, count: 0, memories: [] });
-    const r = routes.get(key);
-    r.count += count;
-    r.memories.push(e);
-    originTotals.set(origin, (originTotals.get(origin) || 0) + count);
-    destTotals.set(into, (destTotals.get(into) || 0) + count);
-  });
-
-  const topN = 15;
-  const origins = [...originTotals.entries()].sort((a, b) => b[1] - a[1]).slice(0, topN).map(x => x[0]);
-  const dests = [...destTotals.entries()].sort((a, b) => b[1] - a[1]).slice(0, topN).map(x => x[0]);
-
-  // Hero: % of injections that crossed scopes.
-  const pctCross = totalInjections ? (100 * crossInjections / totalInjections) : 0;
-  document.getElementById("travelHero").innerHTML =
-    `<div>` +
-      `<div class="n">${pctCross.toFixed(0)}%</div>` +
-    `</div>` +
-    `<div>` +
-      `<div class="lbl">of the <em>${fmtInt(totalInjections)}</em> tracked injections fired in a project ` +
-      `<em>different from where the memory was born</em>.</div>` +
-      `<div class="sub">${routes.size} distinct routes · ${originTotals.size} origins · ${destTotals.size} destinations</div>` +
-    `</div>`;
-
-  // Heatmap. Cells encode log(count) → mint alpha. Diagonal (same-project)
-  // rendered in --gray-3 so cross-project (mint) reads immediately.
-  const cellSize = 22, gap = 1;
-  const leftPad = 180, topPad = 90;
-  const W = leftPad + dests.length * (cellSize + gap) + 40;
-  const H = topPad + origins.length * (cellSize + gap) + 20;
-
-  const maxCount = Math.max(1, ...[...routes.values()].map(r => r.count));
-  const logC = v => Math.log10(Math.max(1, v));
-  const maxLog = logC(maxCount);
-
-  const originLabels = origins.map((o, i) => {
-    const y = topPad + i * (cellSize + gap) + cellSize / 2 + 4;
-    return `<text class="hm-label" x="${leftPad - 8}" y="${y}" text-anchor="end">${esc(o.length > 22 ? o.slice(0, 21) + "…" : o)}</text>`;
-  }).join("");
-  // Destination labels are rotated -60° so long project names fit above the columns.
-  const destLabels = dests.map((dst, j) => {
-    const x = leftPad + j * (cellSize + gap) + cellSize / 2;
-    return `<text class="hm-label" x="${x}" y="${topPad - 8}" text-anchor="start" transform="rotate(-60 ${x} ${topPad - 8})">${esc(dst.length > 22 ? dst.slice(0, 21) + "…" : dst)}</text>`;
-  }).join("");
-
-  let cells = "";
-  origins.forEach((o, i) => {
-    dests.forEach((dst, j) => {
-      const r = routes.get(o + "\x1f" + dst);
-      const c = r ? r.count : 0;
-      const isDiag = o === dst;
-      const alpha = c > 0 ? Math.max(0.08, logC(c) / maxLog) : 0;
-      const fill = c === 0 ? "var(--ink)" : isDiag ? "#3a3f4d" : "var(--signal)";
-      const opacity = c === 0 ? "1" : isDiag ? "0.6" : alpha.toFixed(2);
-      const x = leftPad + j * (cellSize + gap);
-      const y = topPad + i * (cellSize + gap);
-      const routeKey = o + "\x1f" + dst;
-      cells += `<rect class="hm-cell" data-route="${esc(routeKey)}" x="${x}" y="${y}" width="${cellSize}" height="${cellSize}" fill="${fill}" fill-opacity="${opacity}"><title>${esc(o)} → ${esc(dst)}: ${fmtInt(c)}${isDiag ? " (same-project)" : ""}</title></rect>`;
-    });
-  });
-
-  document.getElementById("travelMatrix").innerHTML =
-    `<div class="heatmap">` +
-      `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${destLabels}${originLabels}${cells}</svg>` +
-      `<div class="travel-legend">` +
-        `<span>low</span>` +
-        `<span class="cell" style="background:var(--signal); opacity:0.08"></span>` +
-        `<span class="cell" style="background:var(--signal); opacity:0.3"></span>` +
-        `<span class="cell" style="background:var(--signal); opacity:0.6"></span>` +
-        `<span class="cell" style="background:var(--signal); opacity:1"></span>` +
-        `<span>high · log-scale</span>` +
-        `<span style="margin-left:20px"><span class="cell" style="background:#3a3f4d"></span> same-project (dim)</span>` +
-      `</div>` +
-    `</div>`;
-
-  // Cell interaction: click to load route memories into inspector.
-  document.querySelectorAll(".hm-cell").forEach(el => {
-    el.addEventListener("click", () => {
-      const r = routes.get(el.dataset.route);
-      if (!r) return;
-      renderTravelRoute(r);
-    });
-  });
-
-  // Auto-select the highest cross-project (non-diagonal) route so the inspector
-  // shows something meaningful on load.
-  const topCross = [...routes.values()].filter(r => r.origin !== r.into).sort((a, b) => b.count - a.count)[0];
-  if (topCross) renderTravelRoute(topCross);
-}
-
-function renderTravelRoute(r) {
-  travelSelectedRoute = r;
-  const insp = document.getElementById("travelInspector");
-  const mems = [...r.memories].sort((a, b) => (b.count || 0) - (a.count || 0)).slice(0, 20);
-  const hueMap = { Constraint: "var(--t-constraint)", Procedure: "var(--t-procedure)", Decision: "var(--t-decision)", Deliberation: "var(--t-deliberation)" };
-  insp.innerHTML =
-    `<div class="route-header">` +
-      `<b>${esc(r.origin)}</b> <span class="arrow">→</span> <b>${esc(r.into)}</b>` +
-      `<div style="margin-top:6px">${fmtInt(r.count)} injections · ${mems.length} memories${r.origin === r.into ? " · same-project" : ""}</div>` +
-    `</div>` +
-    mems.map(m => {
-      const hue = hueMap[m.kind] || "var(--dust)";
-      return `<div class="route-mem">` +
-        `<div class="mem-title"><span class="mem-type" style="background:${hue}"></span>${esc(m.title || m.node_id)}</div>` +
-        `<div class="mem-meta"><span class="mem-count">${fmtInt(m.count)}×</span> · ${esc(m.kind || "")} · ${esc(m.last_at || "")}</div>` +
-      `</div>`;
-    }).join("");
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -2719,8 +2457,7 @@ async function loadProcedureBody(cardId) {
     slot.innerHTML =
       `<div class="proc-guide">${_renderProcedureMarkdown(body)}</div>` +
       `<div class="proc-foot">` +
-        `<span>v${esc(d.version || "1")} · ${esc(d.modified || d.created || "")}</span>` +
-        (d.editable ? ` · <a href="/wiki?ref=${encodeURIComponent('procedure/' + local)}" target="_blank">edit in wiki →</a>` : "") +
+        `<span>${esc(d.modified || d.created || "")}</span>` +
       `</div>`;
   } catch (e) {
     slot.innerHTML = `<div class="proc-summary" style="color:var(--d-warn)">Failed to load: ${esc(e.message||e)}</div>`;
@@ -2830,8 +2567,8 @@ function renderCardsRated(cards) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// WIKI — read + edit the graph's Constraints and Procedures inline
-// Uses /api/wiki/index, /api/wiki/page/{kind}/{local}, POST .../edit
+// WIKI — read the graph's Constraints, Procedures, Decisions and Issues
+// Uses /api/wiki/index and /api/wiki/page/{kind}/{local} (read-only)
 // ═══════════════════════════════════════════════════════════════════════
 let wikiIndex = null;
 let wikiKindFilter = "all";
@@ -2842,7 +2579,7 @@ async function loadWiki() {
   try {
     if (!wikiIndex) {
       const r = await getJSON("/api/wiki/index");
-      // Wiki API returns {sections: [{kind, pages: [{ref, title, created, editable}]}]}.
+      // Wiki API returns {sections: [{kind, pages: [{ref, title, created}]}]}.
       // Flatten to a single list, splitting the "kind/local" ref onto its own field
       // so the rest of the code can match by kind + local.
       const sections = r.sections || [];
@@ -2854,7 +2591,6 @@ async function loadWiki() {
           title: p.title || p.local || p.ref,
           created: p.created,
           updated: p.updated,
-          editable: p.editable,
         };
       }));
     }
@@ -2904,7 +2640,6 @@ async function openWikiPage(kind, local) {
 
 function renderWikiPage(p, kind, local) {
   const el = document.getElementById("wikiPage");
-  const editable = kind === "constraint" || kind === "procedure";
   const body = p.body || p.text || p.learning || p.content || "";
   const title = p.title || local;
   el.innerHTML =
@@ -2915,67 +2650,9 @@ function renderWikiPage(p, kind, local) {
         (p.created ? `<span>created <b>${esc(p.created)}</b></span>` : "") +
         (p.updated ? `<span>updated <b>${esc(p.updated)}</b></span>` : "") +
         (p.author ? `<span>author <b>${esc(p.author)}</b></span>` : "") +
-        (p.version ? `<span>v<b>${esc(p.version)}</b></span>` : "") +
       `</div>` +
     `</div>` +
-    `<div class="wp-body" id="wpBody">${esc(body)}</div>` +
-    (editable
-      ? `<div class="wp-actions">` +
-          `<button class="wp-btn" onclick="wikiEnterEdit(${jsArg(kind)},${jsArg(local)})">edit</button>` +
-        `</div>`
-      : `<div class="wp-noedit">${esc(kind)} pages are read-only from the wiki — edits happen at the graph write layer.</div>`) +
-    `<div class="wp-status" id="wpStatus"></div>`;
-  window._wikiPageBody = body;
-  window._wikiPageVersion = p.version;
-}
-
-function wikiEnterEdit(kind, local) {
-  const el = document.getElementById("wikiPage");
-  const body = window._wikiPageBody || "";
-  const head = el.querySelector(".wp-head");
-  const bodyEl = document.getElementById("wpBody");
-  bodyEl.outerHTML =
-    `<div class="wp-edit">` +
-      `<textarea id="wpEditText">${esc(body)}</textarea>` +
-      `<div class="wp-actions" style="margin-top:12px">` +
-        `<button class="wp-btn" onclick="wikiSaveEdit(${jsArg(kind)},${jsArg(local)})">save new version</button>` +
-        `<button class="wp-btn ghost" onclick="wikiCancelEdit(${jsArg(kind)},${jsArg(local)})">cancel</button>` +
-      `</div>` +
-    `</div>`;
-  // Hide the original "edit" button row (it's still in DOM but visually the
-  // new edit block replaces it — remove for clarity).
-  const oldActions = el.querySelector(".wp-actions");
-  if (oldActions && !oldActions.closest(".wp-edit")) oldActions.remove();
-}
-
-function wikiCancelEdit(kind, local) { openWikiPage(kind, local); }
-
-async function wikiSaveEdit(kind, local) {
-  const text = document.getElementById("wpEditText").value.trim();
-  const status = document.getElementById("wpStatus");
-  if (!text) { status.textContent = "empty body — nothing to save"; status.className = "wp-status err"; return; }
-  status.textContent = "saving…"; status.className = "wp-status";
-  try {
-    const res = await fetch(`/api/wiki/page/${encodeURIComponent(kind)}/${encodeURIComponent(local)}/edit`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ body: text, expected_version: window._wikiPageVersion }),
-    });
-    const j = await res.json();
-    if (res.ok && (j.ok !== false)) {
-      status.textContent = "saved · new version created · reloading…";
-      status.className = "wp-status ok";
-      // Invalidate wiki index cache so the new version's metadata shows next.
-      wikiIndex = null;
-      setTimeout(() => { loadWiki(); openWikiPage(kind, local); }, 700);
-    } else {
-      status.textContent = "error: " + (j.error || "save failed");
-      status.className = "wp-status err";
-    }
-  } catch (e) {
-    status.textContent = "network error: " + (e.message || e);
-    status.className = "wp-status err";
-  }
+    `<div class="wp-body" id="wpBody">${esc(body)}</div>`;
 }
 
 // Wiki filter chips + search
@@ -2992,9 +2669,8 @@ if (wikiSearchEl) wikiSearchEl.addEventListener("input", (e) => {
 });
 
 // ═══════════════════════════════════════════════════════════════════════
-// MOMENTS — narrative view: one champion memory's retrieval trail + a live
-// feed of recent injections. Deliberately does NOT rebuild Travel's Sankey
-// (that's the aggregate view); Moments is the individual-story view.
+// MOMENTS — narrative view: one champion memory's retrieval trail + the
+// memories retrieved most (/api/moments).
 // ═══════════════════════════════════════════════════════════════════════
 async function loadMoments() {
   try {
@@ -3034,9 +2710,9 @@ function renderMomentsChampion(cards) {
       // Endpoints: created (dust) and last_injected (mint)
       `<circle cx="${pad}" cy="${barY}" r="5" fill="var(--dust)"/>` +
       `<circle cx="${W - pad}" cy="${barY}" r="5" fill="var(--signal)"/>` +
-      `<text x="${pad}" y="${H - 6}" font-family="IBM Plex Mono" font-size="10" fill="#6b7280">created ${esc(champ.created || "")}</text>` +
-      `<text x="${W - pad}" y="${H - 6}" font-family="IBM Plex Mono" font-size="10" fill="var(--signal)" text-anchor="end">last inject ${esc((champ.last_injected || "").slice(0, 10))}</text>` +
-      `<text x="${W/2}" y="${barY - 8}" font-family="IBM Plex Mono" font-size="11" fill="var(--paper)" text-anchor="middle">${fmtInt(inj)}× over ${days} days · ${rate}×/day</text>` +
+      `<text x="${pad}" y="${H - 6}" font-family="ui-monospace, Menlo, monospace" font-size="10" fill="#6b7280">created ${esc(champ.created || "")}</text>` +
+      `<text x="${W - pad}" y="${H - 6}" font-family="ui-monospace, Menlo, monospace" font-size="10" fill="var(--signal)" text-anchor="end">last inject ${esc((champ.last_injected || "").slice(0, 10))}</text>` +
+      `<text x="${W/2}" y="${barY - 8}" font-family="ui-monospace, Menlo, monospace" font-size="11" fill="var(--paper)" text-anchor="middle">${fmtInt(inj)}× over ${days} days · ${rate}×/day</text>` +
     `</svg>`;
 
   document.getElementById("momentsChampion").innerHTML =
@@ -3053,42 +2729,41 @@ function renderMomentsChampion(cards) {
 
 async function renderMomentsFeed() {
   const el = document.getElementById("momentsFeed");
-  el.innerHTML = `<h4>Recent injections</h4><div style="color:var(--dust); padding:20px 0;">Loading feed…</div>`;
+  el.innerHTML = `<h4>Most retrieved</h4><div style="color:var(--dust); padding:20px 0;">Loading…</div>`;
   try {
     const d = await getJSON("/api/moments");
     const moments = d.moments || [];
     if (!moments.length) {
       el.innerHTML =
-        `<h4>Recent injections</h4>` +
+        `<h4>Most retrieved</h4>` +
         `<div style="color:var(--slate); font-size:13px; padding:12px 0; max-width:44em;">` +
-          `No individual retrieval events with timestamps yet — /api/moments is empty. ` +
-          `The champion trail above and Travel's heatmap already show aggregate injection counts; ` +
-          `event-level replay lights up when the retrieval telemetry writes per-event timestamps.` +
+          `No retrievals recorded yet: /api/moments is empty. ` +
+          `It lists the memories agents have retrieved, by how often, once retrieval telemetry exists.` +
         `</div>`;
       return;
     }
     const hueMap = { Constraint: "var(--t-constraint)", Procedure: "var(--t-procedure)", Decision: "var(--t-decision)", Deliberation: "var(--t-deliberation)", incident: "var(--t-constraint)", playbook: "var(--t-procedure)", decision: "var(--t-decision)", deliberation: "var(--t-deliberation)" };
     el.innerHTML =
-      `<h4>Recent injections · ${moments.length} events</h4>` +
+      `<h4>Most retrieved · ${moments.length} memories</h4>` +
       moments.slice(0, 30).map(m => {
-        const when = m.ts || m.injected_at || m.at || m.time || "";
-        const kind = m.kind || m.type || "";
+        const when = m.last_used || "";
+        const kind = m.kind || "";
         const hue = hueMap[kind] || "var(--dust)";
-        const target = m.into_project || m.target_scope || m.scope || "";
-        const title = m.title || m.learning || m.node_id || "";
-        const count = m.count || m.cumulative || m.injection_count || 0;
+        const origin = m.origin_project || "";
+        const title = m.title || m.ref || "";
+        const count = m.uses || 0;
         return `<div class="mo-item">` +
           `<span class="mo-when">${esc(String(when).slice(0, 16))}</span>` +
           `<span class="mo-dot" style="background:${hue}"></span>` +
           `<span class="mo-text"><span class="cid">${esc((title || "").slice(0, 80))}</span>` +
-            (target ? ` → ${esc(target)}` : "") +
+            (origin ? ` · from ${esc(origin)}` : "") +
           `</span>` +
           `<span class="mo-count">${count ? fmtInt(count) + "×" : ""}</span>` +
         `</div>`;
       }).join("");
   } catch (e) {
     el.innerHTML =
-      `<h4>Recent injections</h4>` +
+      `<h4>Most retrieved</h4>` +
       `<div style="color:var(--d-warn); padding:12px 0;">Feed unavailable: ${esc(e.message||e)}</div>`;
   }
 }
@@ -3106,8 +2781,8 @@ async function renderMomentsFeed() {
 // is still computed live from /api/cards so it stays current.
 const reuseGapFindings = {
   pattern: "It's a project-culture gap, not a procedure-quality gap. Cousteau (11 unrated / 4 rated) and NeptuneMemory Development (7 unrated / 1 rated) account for 18 of the 36 offenders. tsifdb-brain runs the same graph with 14 rated / 4 unrated — same tools, wildly better rating hygiene. Heavy reuse isn't the trigger; the origin scope is.",
-  recommendation: "Rate the top-5 listed below — they alone account for 245 injections. Root cause is friction: the graph records 2 ratings across 1,300+ nodes because the AnnotationCreate flow is a tool call, not a click. The inline rate button on each row here is the smallest concrete action.",
-  verdict: "Working finding, not a keynote slide. Ship the callout + inline rate button.",
+  recommendation: "Rate the top-5 listed below — they alone account for 245 injections. Root cause is friction: the graph records 2 ratings across 1,300+ nodes because the AnnotationCreate flow is a tool call, not a click.",
+  verdict: "Working finding, not a keynote slide.",
 };
 
 async function loadReuse() {
@@ -3164,11 +2839,11 @@ function renderReuseCurve(procs) {
   }).join("");
   const medianX = pad + (logX(median) / maxLog) * (W - pad * 2);
   const medianTick = `<line x1="${medianX.toFixed(1)}" y1="6" x2="${medianX.toFixed(1)}" y2="${H - 6}" stroke="var(--signal)" stroke-width="1.5"/>` +
-    `<text x="${medianX.toFixed(1)}" y="${H + 12}" font-family="IBM Plex Mono" font-size="10" fill="var(--signal)" text-anchor="middle">median ${median}</text>`;
+    `<text x="${medianX.toFixed(1)}" y="${H + 12}" font-family="ui-monospace, Menlo, monospace" font-size="10" fill="var(--signal)" text-anchor="middle">median ${median}</text>`;
   // Log ticks at 1, 10, 100, 1000
   const axisTicks = [1, 10, 100, 1000].filter(v => v <= max).map(v => {
     const x = pad + (logX(v) / maxLog) * (W - pad * 2);
-    return `<text x="${x.toFixed(1)}" y="12" font-family="IBM Plex Mono" font-size="10" fill="#3a3f4d" text-anchor="middle">${v}</text>`;
+    return `<text x="${x.toFixed(1)}" y="12" font-family="ui-monospace, Menlo, monospace" font-size="10" fill="#3a3f4d" text-anchor="middle">${v}</text>`;
   }).join("");
 
   document.getElementById("reuseCurve").innerHTML =
@@ -3228,31 +2903,10 @@ function renderReuseGap(procs) {
           `<span class="gap-inj">${fmtInt(uses)}×</span>` +
           `<span class="r-title">${esc(p.title || (p.learning || "").slice(0, 70))}</span>` +
           `<span class="gap-origin">${esc(p.origin_project || "(unscoped)")}</span>` +
-          `<span class="gap-cta" onclick="rateGap(${jsArg(p.id)}, ${jsArg(p.title)})">rate now →</span>` +
         `</div>`;
       }).join("") +
     `</div>` +
     findingBlock;
-}
-
-function rateGap(cardId, title) {
-  // Prompt for a 1-5 rating and POST it to /api/rate/{kind}/{local}
-  // (AnnotationCreate): kind/local are the last two segments of the node IRI.
-  const rating = prompt(`Rate this procedure 1–5 stars.\n\n${title}\n\n(1=broken, 3=useful, 5=essential)`);
-  const n = parseInt(rating, 10);
-  if (!n || n < 1 || n > 5) return;
-  const ref = String(cardId || "").split("/").slice(-2).map(encodeURIComponent).join("/");
-  fetch(`/api/rate/${ref}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ rating: n }),
-  }).then(async r => {
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
-  }).then(() => {
-    cardsCache = null;   // invalidate; next reuse-tab open re-fetches
-    alert(`Rated ${n}/5 — refresh the tab to see it move out of the gap list.`);
-  }).catch(e => alert("Rating failed: " + (e.message || e)));
 }
 
 function renderReuseAmort(procs) {
@@ -3344,7 +2998,7 @@ function renderTaskTypesProjects(d) {
 
 // Lazy-load section content on first tab click
 // ═══════════════════════════════════════════════════════════════════════
-const _sectionLoaders = { scoperuns: loadScopeRuns, cost: loadCost, travel: loadTravel, cards: loadCardsSection, wiki: loadWiki, moments: loadMoments, reuse: loadReuse, tasktypes: loadTaskTypes };
+const _sectionLoaders = { scoperuns: loadScopeRuns, cost: loadCost, cards: loadCardsSection, wiki: loadWiki, moments: loadMoments, reuse: loadReuse, tasktypes: loadTaskTypes };
 const _sectionLoaded = { memory: true };  // eager-loaded
 document.getElementById("sectionNav").addEventListener("click", e => {
   const btn = e.target.closest("button[data-section]");
@@ -3365,7 +3019,7 @@ document.querySelectorAll(".cards-filter").forEach(b => b.addEventListener("clic
   if (cardsCache) renderCardsVoices(cardsCache);
 }));
 
-// ── Graph explorer (section 10) — lazy-init on first open ─────────────────
+// ── Graph explorer — lazy-init on first open ──────────────────────────────
 let _gxInited = false;
 document.getElementById("sectionNav").addEventListener("click", e => {
   const btn = e.target.closest("button[data-section]");
@@ -3533,7 +3187,7 @@ function initGraph(){
 
 loadMemoryCards();
 
-/* ── Onboarding & configuration health (section 11) ──────────────────────────
+/* ── Onboarding & configuration health ───────────────────────────────────────
    Lazy: the probes touch the filesystem and the graph, so they run on first
    reveal rather than on page load. Hash support is added here too — v2 had none,
    so an inbound deep link silently landed on the default section. */
@@ -3695,12 +3349,12 @@ loadMemoryCards();
   });
 
   /* Hash deep-linking: v2 toggles sections in JS and never read location.hash,
-     so /v2#section-cost previously landed on the default section. */
+     so a #section-… link previously landed on the default section. */
   function openFromHash(){
     const m = (location.hash||"").match(/^#section-([a-z]+)$/);
     if (!m) return;
     const b = document.querySelector('#sectionNav button[data-section="'+m[1]+'"]');
-    if (b) b.click();
+    if (b && !b.hidden) b.click();
   }
   window.addEventListener("hashchange", openFromHash);
   openFromHash();

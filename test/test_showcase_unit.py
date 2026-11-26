@@ -109,14 +109,21 @@ def test_wiki_does_not_pass_removed_scope_param():
 
 # ── pages and read endpoints ────────────────────────────────────────────
 
-@pytest.mark.parametrize("path", ["/", "/v2", "/graph", "/wiki"])
+@pytest.mark.parametrize("path", ["/", "/graph", "/wiki"])
 def test_pages_are_served(client, path):
     r = client.get(path)
     assert r.status_code == 200 and "<html" in r.text.lower()
 
 
+def test_v2_redirects_to_the_page(client):
+    # / and /v2 served the same file; the old address now redirects.
+    r = client.get("/v2", follow_redirects=False)
+    assert r.status_code == 308 and r.headers["location"] == "/"
+    assert not (SHOWCASE / "static" / "index-v2.html").exists()
+
+
 @pytest.mark.parametrize("path", [
-    "/healthz", "/api/cards", "/api/moments", "/api/effort", "/api/crosspollination",
+    "/healthz", "/api/cards", "/api/moments", "/api/effort",
     "/api/scopes", "/api/wiki/index", "/api/task-types", "/api/cost",
     "/api/scope-runs", "/api/scopes/S-0000abcd/runs",
 ])
@@ -162,7 +169,7 @@ def test_a_malformed_scope_id_is_a_400(client, path):
 
 
 @pytest.mark.parametrize("path", [
-    "/api/moments", "/api/effort", "/api/crosspollination", "/api/scopes",
+    "/api/moments", "/api/effort", "/api/scopes",
     "/api/provenance/decision/D-0000abcd", "/api/node/decision/D-0000abcd",
     "/api/annotations/decision/D-0000abcd",
 ])
@@ -180,14 +187,60 @@ def test_a_graph_error_in_any_route_is_a_400(client, showcase_app, monkeypatch, 
     assert r.json() == {"error": "graph query failed"}
 
 
-def test_wiki_edit_takes_no_note(showcase_app):
-    # ProcedureUpdate and ConstraintUpdate cannot store a note, so the edit
-    # contract does not offer one (it was accepted and then dropped).
-    import inspect
-    from integrations.showcase import wiki
-    for fn in (wiki.edit_procedure, wiki.enhance_constraint):
-        assert "note" not in inspect.signature(fn).parameters
-    assert "wpEditNote" not in (SHOWCASE / "static" / "index-v2.html").read_text()
+# The onboarding placeholders answer 501 to any method; they write nothing.
+_PLACEHOLDER_POSTS = {"/api/onboarding/impact", "/api/onboarding/seed-preview",
+                      "/api/onboarding/seed-apply"}
+
+
+def test_the_showcase_is_read_only(showcase_app):
+    # No route writes: every route is GET or HEAD except the onboarding
+    # placeholders, and no write tool is imported.
+    from fastapi.routing import APIRoute
+    writes = {(r.path, m) for r in showcase_app.app.routes if isinstance(r, APIRoute)
+              for m in r.methods if m not in ("GET", "HEAD")}
+    assert writes == {(path, "POST") for path in _PLACEHOLDER_POSTS}
+    for name in ("app.py", "wiki.py", "scope_runs.py", "cost.py"):
+        src = (SHOWCASE / name).read_text()
+        for call in ("AnnotationCreate(", "ProcedureUpdate(", "ConstraintUpdate(",
+                     "_current_login", "_annotate_current_version",
+                     "NEPTUNE_MEMORY_AGENT_NAME"):
+            assert call not in src, f"{name} uses {call}"
+
+
+_READ_ROUTES = [
+    "/api/cards", "/api/provenance/constraint/CN-0000abcd", "/api/node/constraint/CN-0000abcd",
+    "/api/inspect/constraint/CN-0000abcd", "/api/annotations/constraint/CN-0000abcd",
+    "/api/moments", "/api/effort", "/api/scope-runs?window=all", "/api/scopes/S-0000abcd/runs",
+    "/api/task-types", "/api/scopes", "/api/graph?scope=S-0000abcd", "/api/wiki/index",
+    "/api/wiki/page/constraint/CN-0000abcd", "/api/cost", "/healthz",
+]
+
+
+def test_no_route_sends_a_write_query(client, showcase_app, monkeypatch):
+    # Rows that make each route run all of its queries, not stop at "not found".
+    node = "https://g-test.example/constraint/CN-0000abcd"
+    rows = [{"id": node, "labels": [showcase_app.CONSTRAINT], "props": {},
+             "session_id": "https://g-test.example/session/s-1"}]
+    monkeypatch.setattr(showcase_app, "_raw_query",
+                        lambda c, p=None: client.calls.append((c, p)) or rows)
+    monkeypatch.setitem(showcase_app._cards_cache, "data", None)
+    for path in _READ_ROUTES:
+        client.get(path)
+    assert len(client.calls) > 20
+    for cypher, _p in client.calls:
+        assert not re.search(r"\b(CREATE|MERGE|SET|DELETE|REMOVE|DROP|LOAD|FOREACH)\b",
+                             cypher), cypher
+
+
+@pytest.mark.parametrize("page", ["index.html", "wiki.html", "graph.html"])
+def test_the_pages_offer_no_edit_or_rating(page):
+    src = _page_source(page)
+    for gone in ("/api/rate", "/edit", "rateGap", "wikiSaveEdit", "expected_version",
+                 "editBtn", "wpEditText"):
+        assert gone not in src, f"{page}: {gone}"
+    # The only POST a page sends is to an onboarding placeholder.
+    for m in re.finditer(r'method:\s*"POST"', src):
+        assert "/api/onboarding/" in src[max(0, m.start() - 200):m.start()]
 
 
 def test_a_wiki_error_is_a_json_500(client, monkeypatch):
@@ -203,25 +256,19 @@ def test_a_wiki_error_is_a_json_500(client, monkeypatch):
     assert r.json() == {"error": "Internal server error"}
 
 
-def test_unknown_origin_is_not_cross_pollination(client, showcase_app, monkeypatch):
-    # A node with no origin Project has not travelled anywhere we can tell.
-    def fake_raw(cypher, params=None):
-        if "retrievedInto" in cypher:
-            return [{"cid": "https://g-test.example/constraint/CN-0000aaaa",
-                     "labels": [], "origin": None, "into_name": "alpha", "count": 3},
-                    {"cid": "https://g-test.example/constraint/CN-0000bbbb",
-                     "labels": [], "origin": "beta", "into_name": "alpha", "count": 2},
-                    {"cid": "https://g-test.example/constraint/CN-0000cccc",
-                     "labels": [], "origin": "alpha", "into_name": "alpha", "count": 1}]
-        return []
-
-    monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
-    d = client.get("/api/crosspollination").json()
-    assert [e["is_cross_pollination"] for e in d["edges"]] == [False, True, False]
-    assert d["cross_count"] == 1
+def test_cross_pollination_is_gone(client):
+    # memory:retrievedInto is never written by the core, so the panel was
+    # always empty; the route, the Travel section and the moments fields went.
+    assert client.get("/api/crosspollination").status_code == 404
+    for name in ("app.py", "wiki.py"):
+        assert "retrievedInto" not in (SHOWCASE / name).read_text()
+    page = _page_source("index.html")
+    for gone in ("crosspollination", 'data-section="travel"', "into_scopes",
+                 "cross_pollinated", "section-travel"):
+        assert gone not in page, gone
 
 
-@pytest.mark.parametrize("page", ["graph.html", "index-v2.html"])
+@pytest.mark.parametrize("page", ["graph.html", "index.html"])
 def test_graph_explorer_reports_a_failed_load(page):
     # A 400 from /api/graph (or a network error) must show on the status line,
     # not leave the page on "loading…" with d.nodes undefined.
@@ -231,7 +278,7 @@ def test_graph_explorer_reports_a_failed_load(page):
     assert "!res.ok || d.error" in body and "could not load the graph" in body
 
 
-@pytest.mark.parametrize("page", ["graph.html", "index-v2.html"])
+@pytest.mark.parametrize("page", ["graph.html", "index.html"])
 def test_graph_explorer_escapes_graph_values(page):
     # Titles, labels and ids come from the graph, which many agents write:
     # none may reach innerHTML unescaped. d3 .text() sets textContent, so
@@ -252,7 +299,7 @@ def test_requests_from_another_machine_are_refused(showcase_app):
     c = TestClient(showcase_app.app, base_url="http://127.0.0.1:8900",
                    client=("10.0.0.5", 50000))
     assert c.get("/healthz").status_code == 403
-    assert c.post("/api/rate/constraint/CN-0000abcd", json={"rating": 5}).status_code == 403
+    assert c.post("/api/onboarding/seed-apply", json={}).status_code == 403
 
 
 @pytest.mark.parametrize("host", ["evil.example", "10.0.0.5", "testserver"])
@@ -275,12 +322,14 @@ def test_loopback_host_names_are_served(showcase_app, host):
 
 # ── cross-site request forgery ──────────────────────────────────────────
 # A page on another site can POST to the showcase from the user's browser:
-# the request comes from loopback and carries a loopback Host header, so
-# _loopback_only alone admits it. A text/plain POST is a CORS simple request
-# and is sent without a preflight.
+# the request comes from loopback and carries a loopback Host header, so the
+# loopback check alone admits it. A text/plain POST is a CORS simple request
+# and is sent without a preflight. The showcase has no write route now; the
+# middleware still refuses such requests, so a route added later is covered.
+# The onboarding placeholders answer 501 when a request reaches them.
 
-_EDIT = "/api/wiki/page/constraint/CN-0000abcd/edit"
-_ATTACK = json.dumps({"body": "attacker text", "expected_version": 2})
+_POST = "/api/onboarding/seed-apply"
+_ATTACK = json.dumps({"roots": ["~"]})
 
 
 @pytest.mark.parametrize("headers", [
@@ -291,36 +340,11 @@ _ATTACK = json.dumps({"body": "attacker text", "expected_version": 2})
     {"Sec-Fetch-Site": "cross-site"},
     {"Sec-Fetch-Site": "same-site"},         # another port on localhost
 ])
-def test_cross_origin_text_plain_edit_is_refused(wiki_env, headers):
-    client, updates, _ = wiki_env
-    r = client.post(_EDIT, content=_ATTACK,
-                    headers={"Content-Type": "text/plain", **headers})
+@pytest.mark.parametrize("ctype", ["text/plain", "application/json"])
+def test_a_cross_origin_post_is_refused(client, headers, ctype):
+    r = client.post(_POST, content=_ATTACK, headers={"Content-Type": ctype, **headers})
     assert r.status_code == 403, r.text
-    assert updates == []
-
-
-def test_cross_origin_json_writes_are_refused(wiki_env):
-    client, updates, _ = wiki_env
-    evil = {"Origin": "https://evil.example"}
-    assert client.post(_EDIT, content=_ATTACK, headers={
-        "Content-Type": "application/json", **evil}).status_code == 403
-    assert client.post("/api/rate/constraint/CN-0000abcd", json={"rating": 1},
-                       headers=evil).status_code == 403
-    assert updates == []
-
-
-def test_edit_requires_a_json_content_type(wiki_env):
-    # Without an Origin header (curl, an old browser) the content type still
-    # stops a form or text/plain POST: application/json forces a preflight,
-    # which the app never answers.
-    client, updates, _ = wiki_env
-    for ctype in ("text/plain", "application/x-www-form-urlencoded",
-                  "multipart/form-data; boundary=x"):
-        r = client.post(_EDIT, content=_ATTACK, headers={"Content-Type": ctype})
-        assert r.status_code == 415, (ctype, r.text)
-    r = client.post(_EDIT, content=_ATTACK)  # no Content-Type at all
-    assert r.status_code == 415, r.text
-    assert updates == []
+    assert r.json() == {"error": "cross-origin requests are refused"}
 
 
 @pytest.mark.parametrize("headers", [
@@ -328,12 +352,10 @@ def test_edit_requires_a_json_content_type(wiki_env):
     {"Origin": "http://127.0.0.1:8900", "Sec-Fetch-Site": "same-origin"},
     {"Sec-Fetch-Site": "none"},                           # typed by the user
 ])
-def test_same_origin_edit_is_served(wiki_env, headers):
-    client, updates, node = wiki_env
-    r = client.post(_EDIT, content=_ATTACK, headers={
-        "Content-Type": "application/json; charset=utf-8", **headers})
-    assert r.status_code == 200, r.text
-    assert updates == [(node, 2, "attacker text")]
+def test_a_same_origin_post_reaches_the_route(client, headers):
+    r = client.post(_POST, content=_ATTACK, headers={
+        "Content-Type": "application/json", **headers})
+    assert r.status_code == 501, r.text
 
 
 def test_cross_site_navigation_is_served(client):
@@ -550,93 +572,27 @@ def test_onboarding_health_keeps_the_panel_shape(client):
     assert group["checks"][0]["status"] == "unknown"
 
 
-# ── wiki edits: versioned, compare-and-swap ─────────────────────────────
-
-@pytest.fixture
-def wiki_env(client, monkeypatch):
-    from integrations.showcase import wiki
-    from neptune_memory import server
-    node = "https://g-test.example/constraint/CN-0000abcd"
-    monkeypatch.setattr(wiki, "_resolve", lambda kind, local: (node, [wiki.CONSTRAINT], {}))
-    updates = []
-
-    def fake_update(cid, expected_version, text=None, echo=False, **kw):
-        updates.append((cid, expected_version, text))
-        return json.dumps({"id": cid, "current_version": expected_version + 1})
-
-    monkeypatch.setattr(server, "ConstraintUpdate", fake_update)
-    return client, updates, node
-
-
-def test_constraint_edit_is_a_new_version(wiki_env):
-    client, updates, node = wiki_env
-    r = client.post("/api/wiki/page/constraint/CN-0000abcd/edit",
-                    json={"body": "new text", "expected_version": 2})
-    assert r.status_code == 200 and r.json()["ok"] is True
-    assert r.json()["ref"] == "constraint/CN-0000abcd"  # same constraint, not a new one
-    assert updates == [(node, 2, "new text")]
-
-
-@pytest.mark.parametrize("payload", [{"body": "x"}, {"body": "x", "expected_version": "2"},
-                                     {"body": "x", "expected_version": True},
-                                     {"body": "x", "expected_version": -1}])
-def test_edit_requires_expected_version(wiki_env, payload):
-    client, updates, _ = wiki_env
-    r = client.post("/api/wiki/page/constraint/CN-0000abcd/edit", json=payload)
-    assert r.status_code == 400 and "expected_version" in r.json()["error"]
-    assert updates == []
-
-
-@pytest.mark.parametrize("content", [b"", b"{not json", b"[1, 2]", b'"text"', b"\xff\xfe"])
-def test_edit_with_a_malformed_body_is_a_400(wiki_env, content):
-    client, updates, _ = wiki_env
-    r = client.post("/api/wiki/page/constraint/CN-0000abcd/edit", content=content,
-                    headers={"Content-Type": "application/json"})
-    assert r.status_code == 400, r.text
-    assert r.json() == {"error": "the request body must be a JSON object"}
-    assert updates == []
-
-
-@pytest.mark.parametrize("method,path", [
-    ("get", "/api/cards"),
-    ("get", "/api/inspect/decision/D-0000abcd"),
-    ("post", "/api/rate/decision/D-0000abcd"),
-])
-def test_an_unexpected_error_is_logged(client, showcase_app, monkeypatch, caplog,
-                                       method, path):
+@pytest.mark.parametrize("path", ["/api/cards", "/api/inspect/decision/D-0000abcd"])
+def test_an_unexpected_error_is_logged(client, showcase_app, monkeypatch, caplog, path):
     # A catch-all 500 must leave a traceback in the server log, and show
     # nothing of the error to the page.
-    from neptune_memory import server
-
     def boom(*a, **k):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(showcase_app, "_raw_query", boom)    # cards, inspect
-    monkeypatch.setattr(server, "AnnotationCreate", boom)    # rate
+    monkeypatch.setattr(showcase_app, "_raw_query", boom)
     monkeypatch.setitem(showcase_app._cards_cache, "data", None)
     with caplog.at_level("ERROR", logger=showcase_app.__name__):
-        r = getattr(client, method)(path, **({"json": {"rating": 5}} if method == "post" else {}))
+        r = client.get(path)
     assert r.status_code == 500, r.text
     assert "boom" not in r.text
     assert any(rec.exc_info and "boom" in str(rec.exc_info[1]) for rec in caplog.records)
 
 
-@pytest.mark.parametrize("body", [123, ["a"], {"a": 1}, True, None, "   "])
-def test_edit_with_a_non_string_body_field_is_a_400(wiki_env, body):
-    client, updates, _ = wiki_env
-    r = client.post("/api/wiki/page/constraint/CN-0000abcd/edit",
-                    json={"body": body, "expected_version": 1})
-    assert r.status_code == 400, r.text
-    assert r.json() == {"error": "body is required"}
-    assert updates == []
-
-
-@pytest.mark.parametrize("method,path,target", [
-    ("get", "/api/wiki/index", "wiki_index"),
-    ("get", "/api/wiki/page/constraint/CN-0000abcd", "wiki_page"),
-    ("post", "/api/wiki/page/constraint/CN-0000abcd/edit", "enhance_constraint"),
+@pytest.mark.parametrize("path,target", [
+    ("/api/wiki/index", "wiki_index"),
+    ("/api/wiki/page/constraint/CN-0000abcd", "wiki_page"),
 ])
-def test_a_graph_error_in_a_wiki_route_is_a_400(client, monkeypatch, method, path, target):
+def test_a_graph_error_in_a_wiki_route_is_a_400(client, monkeypatch, path, target):
     # The wiki routes' catch-all must not turn a GraphError into a 500.
     from integrations.showcase import wiki
     from neptune_memory.graph import GraphError
@@ -645,35 +601,28 @@ def test_a_graph_error_in_a_wiki_route_is_a_400(client, monkeypatch, method, pat
         raise GraphError("secret detail")
 
     monkeypatch.setattr(wiki, target, fail)
-    kw = {"json": {"body": "x", "expected_version": 1}} if method == "post" else {}
-    r = getattr(client, method)(path, **kw)
+    r = client.get(path)
     assert r.status_code == 400, r.text
     assert r.json() == {"error": "graph query failed"}
 
 
-@pytest.mark.parametrize("method,path", [
-    ("get", "/api/cards"),
-    ("get", "/api/inspect/decision/D-0000abcd"),
-    ("get", "/api/scope-runs"),
-    ("get", "/api/scopes/S-0000abcd/runs"),
-    ("get", "/api/task-types"),
-    ("get", "/api/graph?scope=S-0000abcd"),
-    ("post", "/api/rate/decision/D-0000abcd"),
+@pytest.mark.parametrize("path", [
+    "/api/cards", "/api/inspect/decision/D-0000abcd", "/api/scope-runs",
+    "/api/scopes/S-0000abcd/runs", "/api/task-types", "/api/graph?scope=S-0000abcd",
+    "/api/wiki/page/constraint/CN-0000abcd",
 ])
 def test_every_route_gives_the_same_graph_error_answer(client, showcase_app, monkeypatch,
-                                                       caplog, method, path):
+                                                       caplog, path):
     # One answer for a GraphError, from the app-level handler, which also logs it.
-    from neptune_memory import server
     from neptune_memory.graph import GraphError
 
     def fail(*a, **k):
         raise GraphError("secret detail")
 
     monkeypatch.setattr(showcase_app, "_raw_query", fail)
-    monkeypatch.setattr(server, "AnnotationCreate", fail)
     monkeypatch.setitem(showcase_app._cards_cache, "data", None)
     with caplog.at_level("WARNING", logger=showcase_app.__name__):
-        r = getattr(client, method)(path, **({"json": {"rating": 5}} if method == "post" else {}))
+        r = client.get(path)
     assert r.status_code == 400, r.text
     assert r.json() == {"error": "graph query failed"}
     assert any("secret detail" in rec.getMessage() for rec in caplog.records)
@@ -710,7 +659,7 @@ def _page_source(page):
     return (SHOWCASE / "static" / page).read_text()
 
 
-@pytest.mark.parametrize("page", ["index-v2.html", "wiki.html", "graph.html"])
+@pytest.mark.parametrize("page", ["index.html", "wiki.html", "graph.html"])
 def test_inline_handlers_pass_values_as_json(page):
     # esc() output inside a quoted JS string in an onclick attribute is not
     # safe: the HTML parser decodes &#39; back to ' before the handler runs.
@@ -722,7 +671,7 @@ def test_inline_handlers_pass_values_as_json(page):
 
 def test_the_provenance_drawer_marks_its_links_as_html():
     # A graph value that happens to start with "<a" must still be escaped.
-    src = _page_source("index-v2.html")
+    src = _page_source("index.html")
     assert 'v.startsWith("<a")' not in src and "v.html ? v.html : esc(v)" in src
     assert 'id="prov-${esc(idSuffix)}"' in src
 
@@ -730,19 +679,10 @@ def test_the_provenance_drawer_marks_its_links_as_html():
 def test_api_calls_check_the_response():
     # Every awaited API GET goes through getJSON (a non-2xx or {error} answer
     # is an exception), and no failure is swallowed without a trace.
-    src = _page_source("index-v2.html")
+    src = _page_source("index.html")
     assert ".then(r => r.json())" not in src.replace('fetch("/healthz").then(r => r.json())', "")
     assert ".then(x => x.json())" not in src
     assert "/* silent */" not in src and ".catch(()=>{})" not in src
-
-
-def test_rate_gap_posts_to_the_rating_route():
-    # rateGap posted to /api/rate, which does not exist, and then reported
-    # "Rated" whatever the answer was.
-    src = _page_source("index-v2.html")
-    body = src[src.index("function rateGap("):]
-    body = body[:body.index("\n}\n")]
-    assert "fetch(`/api/rate/${ref}`" in body and "!r.ok || d.error" in body
 
 
 def test_wiki_index_failure_is_shown():
@@ -767,10 +707,9 @@ def test_wiki_page_reads_status_and_scope_from_edges(client, showcase_app, monke
         return []
 
     monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
-    from integrations.showcase import wiki
-    monkeypatch.setattr(wiki, "_current_version", lambda node_id: 1)
     p = client.get("/api/wiki/page/constraint/CN-0000abcd").json()
     assert p["status"] == "active" and p["scope"] == "alpha, beta"
+    assert "editable" not in p and "version" not in p
 
 
 def test_wiki_page_without_status_or_scope(client, showcase_app, monkeypatch):
@@ -784,8 +723,6 @@ def test_wiki_page_without_status_or_scope(client, showcase_app, monkeypatch):
         return []
 
     monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
-    from integrations.showcase import wiki
-    monkeypatch.setattr(wiki, "_current_version", lambda node_id: 1)
     p = client.get("/api/wiki/page/constraint/CN-0000abcd").json()
     assert p["status"] is None and p["scope"] is None
 
@@ -802,7 +739,7 @@ def test_cards_do_not_read_the_removed_scope_property():
     # memory:scope was removed (ARCHITECTURE.md): scope is the isPartOf edge.
     src = (SHOWCASE / "app.py").read_text()
     assert "c.`{V}scope`" not in src and '"scope": r.get("scope")' not in src
-    assert "c.scope" not in (SHOWCASE / "static" / "index-v2.html").read_text()
+    assert "c.scope" not in (SHOWCASE / "static" / "index.html").read_text()
 
 
 def _rows_for(marker, rows):
@@ -822,72 +759,144 @@ def test_one_row_per_prefers_values_and_is_order_free(showcase_app):
     assert one([d, c, b, a], "id", prefer) == [d, c]
 
 
+_PROJECTS_QUERY = "length(path) AS hops"
+_P = "https://g-test.example/scope/S-"
+
+
+def _proj(nid, pid, label, hops, workspace=False):
+    return {"id": nid, "pid": _P + pid, "plabel": label, "hops": hops,
+            "rank": 1 if workspace else 0}
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_the_nearest_project_is_chosen_the_same_way_every_time(showcase_app, monkeypatch,
+                                                               order):
+    # A Feature two levels under a Project, and the same item directly in
+    # another Project: the nearest wins; ties go to the smaller label, then
+    # id; a Workspace counts only when there is no Project. Row order does
+    # not matter.
+    rows = [_proj("x", "0000000a", "far", 2), _proj("x", "0000000b", "beta", 1),
+            _proj("x", "0000000c", "alpha", 1),
+            _proj("y", "0000000d", "ws", 0, workspace=True), _proj("y", "0000000e", "p", 3),
+            _proj("z", "0000000f", "only-ws", 0, workspace=True)][::order]
+    monkeypatch.setattr(showcase_app, "_raw_query", _rows_for(_PROJECTS_QUERY, rows))
+    got = showcase_app._origin_projects(showcase_app.CONSTRAINT)
+    assert got == {"x": (_P + "0000000c", "alpha"), "y": (_P + "0000000e", "p"),
+                   "z": (_P + "0000000f", "only-ws")}
+
+
+def test_the_project_walk_goes_up_skos_narrower(showcase_app, monkeypatch):
+    seen = []
+    monkeypatch.setattr(showcase_app, "_raw_query",
+                        lambda c, p=None: seen.append(c) or [])
+    showcase_app._origin_projects(showcase_app.CONSTRAINT)
+    (cypher,) = seen
+    from neptune_memory.server import MAX_SCOPE_DEPTH
+    assert (f"-[:`http://www.w3.org/2004/02/skos/core#narrower`*0..{MAX_SCOPE_DEPTH}]->(s)"
+            in cypher)
+    assert "http://aws.amazon.com/neptune/memory/vocab#Project" in cypher
+    # A Focus scope is a working set, not where an item comes from.
+    assert "WHERE NOT s:`http://aws.amazon.com/neptune/memory/vocab#Focus`" in cypher
+
+
 @pytest.mark.parametrize("marker,key,base", [
     ("MATCH (c:`http://aws.amazon.com/neptune/memory/vocab#Constraint`) ", "learning",
      {"learning": "a rule"}),
     ("MATCH (d:`http://aws.amazon.com/neptune/memory/vocab#Decision`) ", "question",
      {"question": "why?"}),
-    ("MATCH (p:`http://aws.amazon.com/neptune/memory/vocab#Procedure`) "
-     "OPTIONAL MATCH (p)-[:`http://www.iana.org/assignments/relation/version-history`]", "title",
+    ("MATCH (p:`http://aws.amazon.com/neptune/memory/vocab#Procedure`) ", "title",
      {"title": "a playbook"}),
+    ("MATCH (i:`https://vocab.methodandstructure.com/ibis#Issue`) ", "question",
+     {"question": "which?", "positions_raw": [], "args_raw": []}),
 ])
-def test_a_node_in_two_projects_is_one_card(client, showcase_app, monkeypatch, marker, key, base):
-    rows = [{"id": "https://g-test.example/x/X-1", **base, "origin_project": p,
-             "origin_scope_id": f"https://g-test.example/scope/S-{p}"} for p in ("beta", "alpha")]
-    monkeypatch.setattr(showcase_app, "_raw_query", _rows_for(marker, rows))
+def test_a_card_shows_its_nearest_project(client, showcase_app, monkeypatch, marker, key, base):
+    nid = "https://g-test.example/x/X-1"
+    card_rows = [{"id": nid, **base}]
+    proj_rows = [_proj(nid, "0000000b", "beta", 1), _proj(nid, "0000000a", "alpha", 0)]
+
+    def fake_raw(cypher, params=None):
+        if _PROJECTS_QUERY in cypher:
+            return proj_rows
+        return card_rows if cypher.startswith(marker) else []
+
+    monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
     monkeypatch.setitem(showcase_app._cards_cache, "data", None)
-    cards = [c for c in client.get("/api/cards").json()["cards"]
-             if c["id"] == "https://g-test.example/x/X-1"]
+    cards = [c for c in client.get("/api/cards").json()["cards"] if c["id"] == nid]
     assert len(cards) == 1
-    assert cards[0]["origin_project"] == "alpha"
+    assert cards[0]["origin_project"] == "alpha" and cards[0]["origin_scope_id"] == "S-0000000a"
 
 
-def test_a_retrieval_edge_is_counted_once(client, showcase_app, monkeypatch):
-    rows = [{"cid": "https://g-test.example/constraint/CN-1", "labels": [], "origin": o,
-             "into_name": "gamma", "into_id": "https://g-test.example/scope/S-g", "count": 4}
-            for o in ("beta", "alpha")]
-    monkeypatch.setattr(showcase_app, "_raw_query", _rows_for("retrievedInto", rows))
-    d = client.get("/api/crosspollination").json()
-    assert len(d["edges"]) == 1 and d["edges"][0]["origin_project"] == "alpha"
-    assert d["cross_count"] == 1
+def test_the_card_queries_have_no_project_columns(client, showcase_app, monkeypatch):
+    # The project comes from _origin_projects, so the card queries no longer
+    # join Projects (which made a row per Project).
+    monkeypatch.setitem(showcase_app._cards_cache, "data", None)
+    client.get("/api/cards")
+    from neptune_memory.vocab import MEMORY_PROJECT, MEMORY_WORKSPACE
+    for cypher, _p in client.calls:
+        if _PROJECTS_QUERY not in cypher:
+            assert MEMORY_PROJECT not in cypher and MEMORY_WORKSPACE not in cypher, cypher
 
 
-@pytest.mark.parametrize("page", ["graph.html", "index-v2.html"])
+@pytest.mark.parametrize("label,statuses", [
+    ("Constraint", ["status-deprecated"]),
+    ("Procedure", ["status-deprecated"]),
+    ("Decision", ["status-deprecated", "status-superseded"]),
+])
+def test_retired_items_are_not_cards(client, showcase_app, monkeypatch, label, statuses):
+    # Filter on "is retired", never on "has a status": a missing status edge
+    # means active (ARCHITECTURE.md).
+    monkeypatch.setitem(showcase_app._cards_cache, "data", None)
+    client.get("/api/cards")
+    V = "http://aws.amazon.com/neptune/memory/vocab#"
+    (cypher,) = [c for c, _p in client.calls
+                 if re.match(rf"MATCH \(\w+:`{re.escape(V + label)}`\) WHERE", c)]
+    for st in statuses:
+        assert f"-[:`{V}status`]->({{id: '{V}{st}'}})" in cypher
+        assert "NOT (" in cypher
+    assert "IS NULL" not in cypher.split("OPTIONAL MATCH")[0]
+
+
+def test_issues_are_cards_whatever_their_status(client, showcase_app, monkeypatch):
+    monkeypatch.setitem(showcase_app._cards_cache, "data", None)
+    client.get("/api/cards")
+    (cypher,) = [c for c, _p in client.calls
+                 if c.startswith("MATCH (i:`https://vocab.methodandstructure.com/ibis#Issue`)")]
+    assert "status-deprecated" not in cypher
+
+
+def test_procedure_versions_are_counted_on_the_version_edge(client, showcase_app, monkeypatch):
+    # iana:version-history points from a ProcedureVersion to its Procedure.
+    monkeypatch.setitem(showcase_app._cards_cache, "data", None)
+    client.get("/api/cards")
+    (cypher,) = [c for c, _p in client.calls if "version-history" in c]
+    assert ("OPTIONAL MATCH (v)-[:`http://www.iana.org/assignments/relation/version-history`]"
+            "->(p)") in cypher
+
+
+@pytest.mark.parametrize("page", ["graph.html", "index.html"])
 def test_graph_reload_stops_the_old_simulation(page):
     src = (SHOWCASE / "static" / page).read_text()
     i = src.index("sim = d3.forceSimulation(NODES)")
     assert "if (sim) sim.stop();" in src[i - 120:i]
 
 
-def test_an_issue_in_two_projects_is_one_deliberation_card(client, showcase_app, monkeypatch):
-    rows = [{"id": "https://g-test.example/issue/I-1", "title": "t", "question": "q?",
-             "origin_project": p, "origin_scope_id": f"https://g-test.example/scope/S-{p}",
-             "positions_raw": [], "args_raw": []} for p in ("beta", "alpha")]
-    marker = "MATCH (i:`https://vocab.methodandstructure.com/ibis#Issue`) OPTIONAL MATCH (p:"
-    monkeypatch.setattr(showcase_app, "_raw_query", _rows_for(marker, rows))
-    monkeypatch.setitem(showcase_app._cards_cache, "data", None)
-    d = client.get("/api/cards").json()
-    cards = [c for c in d["cards"] if c["id"] == "https://g-test.example/issue/I-1"]
-    assert len(cards) == 1 and cards[0]["origin_project"] == "alpha"
-    assert d["counts"]["deliberation"] == 1
-
-
 def test_moments_are_one_row_per_memory(client, showcase_app, monkeypatch):
     # The query groups by the node alone (LIMIT 15 counts memories, not rows),
-    # and a memory with two authors, Issues or Projects reads the same every
-    # time: the smallest of each.
-    import re
+    # and a memory with two authors or Issues reads the same every time: the
+    # smallest of each. Its project is the nearest one (_origin_projects).
     seen = []
+    nid = "https://g-test.example/constraint/CN-1"
 
     def fake_raw(cypher, params=None):
-        if "retrievedInto" in cypher and "Constraint" in cypher and not seen:
+        if _PROJECTS_QUERY in cypher:
+            return [_proj(nid, "0000000b", "beta", 1), _proj(nid, "0000000a", "alpha", 1)]
+        if "AS authors" in cypher and "Constraint" in cypher and not seen:
             seen.append(cypher)
-            return [{"id": "https://g-test.example/constraint/CN-1", "title": "t", "uses": 3,
+            return [{"id": nid, "title": "t", "uses": 3,
                      "authors": ["bob", None, "amy"],
                      "issues": [[None, None, ""],
                                 ["https://g-test.example/issue/I-b", "B", ""],
-                                ["https://g-test.example/issue/I-a", "A", ""]],
-                     "origins": ["beta", "alpha"], "into_scopes": ["gamma"]}]
+                                ["https://g-test.example/issue/I-a", "A", ""]]}]
         return []
 
     monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
@@ -895,7 +904,7 @@ def test_moments_are_one_row_per_memory(client, showcase_app, monkeypatch):
     assert len(m) == 1
     assert m[0]["author"] == "amy" and m[0]["origin_project"] == "alpha"
     assert m[0]["derived_from"] == {"ref": "issue/I-a", "title": "A"}
-    assert m[0]["cross_pollinated"] is True
+    assert "into_scopes" not in m[0] and "cross_pollinated" not in m[0]
     ret = seen[0][seen[0].rindex("RETURN"):]
     plain = re.sub(r"collect\(DISTINCT (?:[^()]|\([^()]*\))*\)", "", ret)
     assert not re.search(r"\b(ag|iss|proj|sc|i)\.", plain), plain
@@ -904,23 +913,125 @@ def test_moments_are_one_row_per_memory(client, showcase_app, monkeypatch):
 
 def test_a_moment_without_optional_values(client, showcase_app, monkeypatch):
     def fake_raw(cypher, params=None):
-        if "retrievedInto" in cypher and "Constraint" in cypher:
+        if "AS authors" in cypher and "Constraint" in cypher:
             return [{"id": "https://g-test.example/constraint/CN-1", "title": "t", "uses": 1,
-                     "authors": [], "issues": [[None, None, ""]], "origins": [],
-                     "into_scopes": []}]
+                     "authors": [], "issues": [[None, None, ""]]}]
         return []
 
     monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
     m = client.get("/api/moments").json()["moments"][0]
     assert m["author"] is None and m["origin_project"] is None
-    assert m["derived_from"] is None and m["cross_pollinated"] is False
+    assert m["derived_from"] is None
 
 
-def test_issue_pages_are_not_editable(wiki_env):
-    client, updates, _ = wiki_env
-    r = client.post("/api/wiki/page/issue/I-0000abcd/edit",
-                    json={"body": "x", "expected_version": 0})
-    assert r.status_code == 400 and updates == []
+# ── scopes by label, nodes by exact id, IRIs from vocab.py ──────────────
+
+_SHOWCASE_PY = ("app.py", "wiki.py", "scope_runs.py", "cost.py")
+
+
+def test_scopes_are_found_by_their_kind_labels(showcase_app):
+    from integrations.showcase import scope_runs
+    from neptune_memory.vocab import MEMORY_FOCUS, SCOPE_KIND_LABELS
+    for name in _SHOWCASE_PY:
+        src = (SHOWCASE / name).read_text()
+        assert "'/scope/'" not in src and '"/scope/"' not in src, name
+    pred = scope_runs.scope_predicate("sc")
+    assert all(f"sc:`{iri}`" in pred for iri in SCOPE_KIND_LABELS.values())
+    assert f"`{MEMORY_FOCUS}`" not in scope_runs.scope_predicate("n", exclude=[MEMORY_FOCUS])
+
+
+def test_the_scope_picker_lists_scopes_by_label(client, showcase_app, monkeypatch):
+    from neptune_memory.vocab import MEMORY_FOCUS, MEMORY_PROJECT
+    seen = []
+
+    def fake_raw(cypher, params=None):
+        seen.append(cypher)
+        return [{"id": "https://g-test.example/scope/S-0000000b", "name": "beta", "kind": "Project"},
+                {"id": "https://g-test.example/scope/S-0000000a", "name": "alpha", "kind": "Feature"}]
+
+    monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
+    d = client.get("/api/scopes").json()
+    assert [s["name"] for s in d["scopes"]] == ["alpha", "beta"]
+    assert d["scopes"][0]["id"] == "https://g-test.example/scope/S-0000000a"
+    (cypher,) = seen
+    assert f"n:`{MEMORY_PROJECT}`" in cypher and f"n:`{MEMORY_FOCUS}`" not in cypher.split("RETURN")[0]
+
+
+def test_nodes_are_looked_up_by_their_exact_id(client):
+    for name in _SHOWCASE_PY:
+        assert "ENDS WITH" not in (SHOWCASE / name).read_text(), name
+    for path in ("/api/node/constraint/CN-0000abcd", "/api/provenance/constraint/CN-0000abcd",
+                 "/api/inspect/constraint/CN-0000abcd", "/api/annotations/constraint/CN-0000abcd",
+                 "/api/wiki/page/constraint/CN-0000abcd"):
+        client.calls.clear()
+        client.get(path)
+        params = [p for _c, p in client.calls if p]
+        assert params and params[0] == {"iri": "https://g-test.example/constraint/CN-0000abcd"}, path
+
+
+@pytest.mark.parametrize("path", ["/api/node/nonsense/zzz", "/api/wiki/page/constraint/zzz"])
+def test_a_ref_this_graph_cannot_resolve_is_a_400(client, path):
+    r = client.get(path)
+    assert r.status_code == 400 and r.json() == {"error": "graph query failed"}
+    assert client.calls == []
+
+
+def test_iris_come_from_vocab_py():
+    # The queries use the vocab.py constants; no showcase module spells out
+    # a vocabulary namespace or class IRI itself.
+    for name in _SHOWCASE_PY:
+        code = "\n".join(line for line in (SHOWCASE / name).read_text().splitlines()
+                         if not line.lstrip().startswith("#"))
+        assert not re.search(r"https?://(?!g-)", code), name
+
+
+# ── third-party code: a pinned d3, no other site ───────────────────────
+
+_D3 = SHOWCASE / "static" / "vendor" / "d3" / "d3-7.9.2.min.js"
+_D3_SHA256 = "912111098ea99503a6f4967361d2bbdc9dbf58cf9c678c8e27e5b02d1a07f0c1"
+
+
+def test_d3_is_the_pinned_build_with_its_license():
+    import hashlib
+    assert hashlib.sha256(_D3.read_bytes()).hexdigest() == _D3_SHA256
+    assert _D3.read_text()[:60].startswith("// https://d3js.org v7.9.2")
+    lic = (_D3.parent / "LICENSE").read_text()
+    assert "Mike Bostock" in lic and "Permission to use, copy, modify" in lic
+
+
+@pytest.mark.parametrize("page", ["index.html", "graph.html"])
+def test_the_graph_explorer_loads_d3_from_static(client, page):
+    src = _page_source(page)
+    assert '<script src="/static/vendor/d3/d3-7.9.2.min.js"></script>' in src
+    assert client.get("/static/vendor/d3/d3-7.9.2.min.js").status_code == 200
+
+
+@pytest.mark.parametrize("page", ["index.html", "wiki.html", "graph.html"])
+def test_no_page_loads_anything_from_another_site(page):
+    src = _page_source(page)
+    assert not re.search(r"""<(script|link|img|iframe)\b[^>]*\b(src|href)=["']?(https?:)?//""",
+                         src, re.I), page
+    assert "@import" not in src and "fonts.googleapis" not in src and "IBM Plex" not in src
+
+
+# ── Cost and Setup: hidden while not available ─────────────────────────
+
+def test_cost_and_setup_are_hidden_until_available():
+    src = _page_source("index.html")
+    for key in ("cost", "onboarding"):
+        assert re.search(rf'<button data-section="{key}" hidden>', src), key
+    body = src[src.index("async function showOptionalSections("):]
+    body = body[:body.index("\n}\n")]
+    # Cost shows only on an explicit available: true (an error answer is not
+    # available); Setup is not probed on page load.
+    assert 'getJSON("/api/cost")' in body and "d.available !== true" in body
+    assert "btn.hidden = false" in body and "/api/onboarding" not in body
+    # The hidden ones come last, so the visible numbers have no gap.
+    nav = src[src.index('id="sectionNav"'):src.index("</nav>")]
+    keys = re.findall(r'data-section="(\w+)"', nav)
+    assert keys[-2:] == ["cost", "onboarding"]
+    # A #section- link does not open a hidden section.
+    assert "if (b && !b.hidden) b.click();" in src
 
 
 # ── launcher: loopback only ─────────────────────────────────────────────

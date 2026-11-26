@@ -65,15 +65,26 @@ if str(_REPO_ROOT) not in sys.path:
 
 try:
     from fastapi import FastAPI  # noqa: E402
-    from fastapi.responses import FileResponse, JSONResponse  # noqa: E402
+    from fastapi.responses import FileResponse, JSONResponse, RedirectResponse  # noqa: E402
     from fastapi.staticfiles import StaticFiles  # noqa: E402
 except ImportError:  # the web extra is optional; the core does not need it
     sys.exit('showcase: fastapi is not installed. Install the web extra: pip install ".[web]"')
 
 from neptune_memory.graph import _raw_query, _resolve_id, GraphError  # noqa: E402
+# Every IRI comes from neptune_memory/vocab.py (the IA's single source).
 from neptune_memory.vocab import (  # noqa: E402
-    DCTERMS_IS_PART_OF, DCTERMS_SUBJECT, FACET_TASK_TYPE, MEMORY_BUG,
-    MEMORY_TASK, SKOS_IN_SCHEME, SKOS_PREF_LABEL)
+    DCTERMS, DCTERMS_IS_PART_OF, DCTERMS_SUBJECT, FACET_TASK_TYPE, IANA_VER_HISTORY,
+    IBIS, IBIS_ARGUMENT, IBIS_ISSUE, IBIS_POSITION, MEMORY, MEMORY_BUG,
+    MEMORY_CONSTRAINT, MEMORY_DECISION, MEMORY_EPISODE, MEMORY_EVIDENCE,
+    MEMORY_FOCUS, MEMORY_INJECTION_COUNT, MEMORY_INTERACTION,
+    MEMORY_LAST_INJECTED_AT, MEMORY_LOGIN, MEMORY_PROC_VER, MEMORY_PROCEDURE,
+    MEMORY_PROJECT, MEMORY_RESOURCE, MEMORY_SCOPE_TYPE, MEMORY_SESSION,
+    MEMORY_TASK, MEMORY_WORKSPACE, OA_ANNOTATION, OA_BODY_VALUE, OA_HAS_TARGET,
+    PROV, PROV_PERSON, PROV_SOFTWARE_AGENT, RDFS, RDFS_LABEL, SCHEMA_NAME,
+    SCHEMA_RATING, SCOPE_KIND_LABELS, SKOS_CONCEPT, SKOS_IN_SCHEME, SKOS_NARROWER,
+    SKOS_PREF_LABEL, MEMORY_STATUS, STATUS_DEPRECATED, STATUS_SUPERSEDED)
+
+from neptune_memory.server import MAX_SCOPE_DEPTH  # noqa: E402
 
 from . import cost as _cost  # noqa: E402
 from . import scope_runs as _scope_runs  # noqa: E402
@@ -93,7 +104,7 @@ _log = logging.getLogger(__name__)
 
 @app.exception_handler(GraphError)
 async def _graph_error(request, exc):
-    """Every GraphError (a malformed id, a failed query or write) is a 400
+    """Every GraphError (a malformed id, a failed query) is a 400
     with no graph details. Routes do not answer it themselves; the details
     go to the server log only."""
     _log.warning("graph error on %s: %s", request.url.path, exc)
@@ -101,8 +112,8 @@ async def _graph_error(request, exc):
 
 
 # ── Loopback only ────────────────────────────────────────────────────────────
-# The server has no authentication and two routes write to the graph (ratings,
-# wiki edits). run.sh binds to loopback, but the app can be started by other
+# The server has no authentication and reads the whole graph with the user's
+# AWS credentials. run.sh binds to loopback, but the app can be started by other
 # means (uvicorn --host ...), so the app itself refuses any request that does
 # not come from this machine, or whose Host header is not a loopback name: a
 # web page on another site cannot reach it by DNS rebinding. From another
@@ -110,7 +121,9 @@ async def _graph_error(request, exc):
 #
 # Loopback does not stop cross-site request forgery: a page on any site the
 # user visits can make the browser POST here, and that request comes from
-# loopback with a loopback Host header. So a request that is not GET or HEAD
+# loopback with a loopback Host header. The showcase has no write route, but
+# a route added later must not be reachable that way, so a request that is
+# not GET or HEAD
 # is refused when the browser marks it as coming from another origin: an
 # Origin header that is not this server's own origin, or a Sec-Fetch-Site
 # header other than same-origin or none. "same-site" is refused too, because
@@ -162,35 +175,29 @@ async def _loopback_only(request, call_next):
         return JSONResponse({"error": "the showcase serves only this machine (loopback)"},
                             status_code=403)
     if request.method not in _SAFE_METHODS and _is_cross_origin(request):
-        return JSONResponse({"error": "cross-origin writes are refused"}, status_code=403)
+        return JSONResponse({"error": "cross-origin requests are refused"}, status_code=403)
     return await call_next(request)
 
-# Read-only by default: the server writes to the graph only when a person
-# acts in the UI (a rating, a wiki edit). There is no background writer; nodes
-# without a dcterms:title get a headline derived from their text when shown
-# (_fallback_title).
+# Read-only: no route writes to the graph. Nodes without a dcterms:title get a
+# headline derived from their text when shown (_fallback_title).
 
 _STATIC_DIR = pathlib.Path(__file__).resolve().parent / "static"
 
-# ── Vocabulary IRIs (single source of truth: ARCHITECTURE.md) ───────────────
-V = "http://aws.amazon.com/neptune/memory/vocab#"
-DC = "http://purl.org/dc/terms/"
-IBIS = "https://vocab.methodandstructure.com/ibis#"
-RDFS = "http://www.w3.org/2000/01/rdf-schema#"
-PROV = "http://www.w3.org/ns/prov#"
-SKOS = "http://www.w3.org/2004/02/skos/core#"
+# ── Vocabulary IRIs: short names for the vocab.py constants ─────────────────
+V = MEMORY
+DC = DCTERMS
 
-EPISODE = f"{V}Episode"
-CONSTRAINT = f"{V}Constraint"
-DECISION = f"{V}Decision"
-PROCEDURE = f"{V}Procedure"
-ISSUE = f"{IBIS}Issue"
-POSITION = f"{IBIS}Position"
-ARGUMENT = f"{IBIS}Argument"
+EPISODE = MEMORY_EPISODE
+CONSTRAINT = MEMORY_CONSTRAINT
+DECISION = MEMORY_DECISION
+PROCEDURE = MEMORY_PROCEDURE
+ISSUE = IBIS_ISSUE
+POSITION = IBIS_POSITION
+ARGUMENT = IBIS_ARGUMENT
 
 # Injection-telemetry property IRIs (written by hooks/userPromptSubmit).
-INJ_COUNT = f"{V}injectionCount"
-INJ_LAST = f"{V}lastInjectedAt"
+INJ_COUNT = MEMORY_INJECTION_COUNT
+INJ_LAST = MEMORY_LAST_INJECTED_AT
 
 # Tie each card's friendly framing to the REAL NeptuneMemory concept, with a
 # one-line explainer of what the concept is and how it comes to exist.
@@ -311,8 +318,59 @@ def _one_row_per(rows: list[dict], key, prefer: tuple = ()) -> list[dict]:
     return [r for _rank, r in best.values()]
 
 
-_PROVENANCE_PREFER = ("session_id", "seq", "author", "operator", "derived_from_issue",
-                      "origin_project", "origin_scope_id")
+_PROVENANCE_PREFER = ("session_id", "seq", "author", "operator", "derived_from_issue")
+
+# ── Where an item comes from: its nearest Project ───────────────────────────
+# An item is part of a Scope (dcterms:isPartOf), and Scopes nest with
+# skos:narrower (parent -> child), so an item in a Feature or Component
+# belongs to the Project above it. The walk is bounded by the core's scope
+# depth; a Workspace is used only when no Project is found. A Focus scope is
+# someone's working set, not where an item comes from, so it is not a start.
+_PROJECT_HOPS = MAX_SCOPE_DEPTH
+
+
+def _not_status(var: str, *statuses: str) -> str:
+    """A predicate that is true unless ``var`` has one of these statuses.
+    A missing status edge means active (ARCHITECTURE.md), so items are kept
+    unless they are marked retired, never dropped for having no status."""
+    return " AND ".join(
+        f"NOT ({var})-[:`{MEMORY_STATUS}`]->({{id: '{s}'}})"
+        for s in statuses)
+
+
+def _origin_projects(label: str) -> dict:
+    """The nearest Project of every ``label`` node in a Scope:
+    {node id: (scope id, scope label)}.
+
+    Nearest is the fewest skos:narrower hops from the item's Scope; ties go
+    to the smaller label, then the smaller id, so an item in two Projects
+    shows the same one on every load. A Workspace counts only when the item
+    has no Project above it.
+    """
+    rows = q(
+        f"MATCH (n:`{label}`)-[:`{DCTERMS_IS_PART_OF}`]->(s) WHERE NOT s:`{MEMORY_FOCUS}` "
+        f"MATCH path = (p)-[:`{SKOS_NARROWER}`*0..{_PROJECT_HOPS}]->(s) "
+        f"WHERE p:`{MEMORY_PROJECT}` OR p:`{MEMORY_WORKSPACE}` "
+        f"RETURN n.id AS id, p.id AS pid, p.`{RDFS_LABEL}` AS plabel, "
+        f"  length(path) AS hops, "
+        f"  CASE WHEN p:`{MEMORY_PROJECT}` THEN 0 ELSE 1 END AS rank"
+    )
+    best: dict = {}
+    for r in rows:
+        nid, pid = r.get("id"), r.get("pid")
+        if not nid or not pid:
+            continue
+        key = (r.get("rank") or 0, r.get("hops") or 0, str(r.get("plabel") or ""), pid)
+        if nid not in best or key < best[nid][0]:
+            best[nid] = (key, (pid, r.get("plabel")))
+    return {nid: v for nid, (_k, v) in best.items()}
+
+
+def _with_origin(card: dict, origins: dict) -> dict:
+    pid, plabel = origins.get(card.get("id"), (None, None))
+    card["origin_project"] = plabel
+    card["origin_scope_id"] = pid.split("/")[-1] if pid else None
+    return card
 
 
 def build_incident_cards() -> list[dict]:
@@ -323,35 +381,34 @@ def build_incident_cards() -> list[dict]:
     minted the learning. We surface those facts on the card and expose the full
     trail (sibling writes in the same session, IBIS derivation) via
     /api/provenance/{id}. No timestamp-guessed "trigger episode" — that implied
-    a causal link the graph does not assert.
+    a causal link the graph does not assert. Deprecated Constraints are left
+    out.
     """
     rows = q(
-        f"MATCH (c:`{CONSTRAINT}`) "
-        f"OPTIONAL MATCH (c)-[:`{PROV}wasGeneratedBy`]->(i:`{V}Interaction`) "
+        f"MATCH (c:`{CONSTRAINT}`) WHERE {_not_status('c', STATUS_DEPRECATED)} "
+        f"OPTIONAL MATCH (c)-[:`{PROV}wasGeneratedBy`]->(i:`{MEMORY_INTERACTION}`) "
         f"OPTIONAL MATCH (i)-[:`{PROV}wasAttributedTo`]->(ag) "
-        f"OPTIONAL MATCH (i)-[:`{DC}isPartOf`]->(:`{V}Session`)"
-        f"-[:`{PROV}wasAttributedTo`]->(sp:`{PROV}Person`) "
+        f"OPTIONAL MATCH (i)-[:`{DC}isPartOf`]->(:`{MEMORY_SESSION}`)"
+        f"-[:`{PROV}wasAttributedTo`]->(sp:`{PROV_PERSON}`) "
         f"OPTIONAL MATCH (ag)-[:`{PROV}actedOnBehalfOf`]->(person) WHERE sp IS NULL "
         f"OPTIONAL MATCH (c)-[:`{PROV}wasDerivedFrom`]->(iss:`{ISSUE}`) "
-        f"OPTIONAL MATCH (c)-[:`{DC}isPartOf`]->(proj:`{V}Project`) "
-        f"OPTIONAL MATCH (c)-[:`{DC}isPartOf`]->(gen:`{V}Workspace`) "
         f"RETURN c.id AS id, c.`{DC}title` AS title, "
         f"  coalesce(c.`{DC}description`, c.`{V}text`) AS learning, "
         f"  c.`{DC}created` AS created, "
         f"  c.`{INJ_COUNT}` AS inj_count, c.`{INJ_LAST}` AS inj_last, "
         f"  i.`{V}session_id` AS session_id, i.`{V}seq` AS seq, "
-        f"  coalesce(ag.`https://schema.org/name`, ag.`{V}name`) AS author, "
-        f"  coalesce(sp.`{V}login`, sp.`https://schema.org/name`, "
-        f"  person.`{V}login`, person.`https://schema.org/name`) AS operator, "
-        f"  iss.id AS derived_from_issue, "
-        f"  coalesce(proj.id, gen.id) AS origin_scope_id, coalesce(proj.`{RDFS}label`, gen.`{RDFS}label`) AS origin_project "
+        f"  coalesce(ag.`{SCHEMA_NAME}`, ag.`{V}name`) AS author, "
+        f"  coalesce(sp.`{MEMORY_LOGIN}`, sp.`{SCHEMA_NAME}`, "
+        f"  person.`{MEMORY_LOGIN}`, person.`{SCHEMA_NAME}`) AS operator, "
+        f"  iss.id AS derived_from_issue "
         f"ORDER BY created DESC"
     )
+    origins = _origin_projects(CONSTRAINT)
     cards = []
     for r in _one_row_per(rows, "id", _PROVENANCE_PREFER):
         if not r.get("learning"):
             continue
-        cards.append({
+        cards.append(_with_origin({
             "type": "incident",
             "id": r.get("id"),
             "title": r.get("title") or _fallback_title(r["learning"]),
@@ -366,33 +423,27 @@ def build_incident_cards() -> list[dict]:
             "has_provenance": bool(r.get("session_id")),
             "injection_count": r.get("inj_count") or 0,
             "last_injected": _date(r.get("inj_last")),
-            "origin_project": r.get("origin_project"),
-            "origin_scope_id": (r.get("origin_scope_id") or "").split("/")[-1] or None,
-        })
+        }, origins))
     return cards
 
 
 def build_deliberation_cards() -> list[dict]:
-    # Single query with COLLECT to avoid N+2 roundtrips per issue.
+    # Single query with COLLECT to avoid N+2 roundtrips per issue. Every
+    # optional value is aggregated, so there is one row per Issue.
     rows = q(
         f"MATCH (i:`{ISSUE}`) "
         f"OPTIONAL MATCH (p:`{POSITION}`)-[:`{IBIS}responds-to`]->(i) "
         f"OPTIONAL MATCH (p)-[:`{V}status`]->(st) "
         f"OPTIONAL MATCH (a:`{ARGUMENT}`)-[:`{IBIS}supports`]->(p) "
-        f"OPTIONAL MATCH (i)-[:`{DC}isPartOf`]->(proj:`{V}Project`) "
-        f"OPTIONAL MATCH (i)-[:`{DC}isPartOf`]->(gen:`{V}Workspace`) "
         f"RETURN i.id AS id, i.`{DC}title` AS title, "
         f"  coalesce(i.`{DC}description`, i.`{V}question`) AS question, "
         f"  i.`{DC}created` AS created, "
-        f"  coalesce(proj.id, gen.id) AS origin_scope_id, "
-        f"  coalesce(proj.`{RDFS}label`, gen.`{RDFS}label`) AS origin_project, "
         f"  collect(DISTINCT [p.`{DC}description`, st.id]) AS positions_raw, "
         f"  collect(DISTINCT [a.`{V}claim`, a.`{V}warrant`, a.`{V}qualifier`, a.`{V}rebuttal`]) AS args_raw"
     )
+    origins = _origin_projects(ISSUE)
     cards = []
-    # The origin columns are grouping keys next to the collect()s: an Issue in
-    # two Projects is two rows.
-    for r in _one_row_per(rows, "id", ("origin_project", "origin_scope_id")):
+    for r in rows:
         positions = []
         for pair in r.get("positions_raw") or []:
             if pair[0] is None:
@@ -411,7 +462,7 @@ def build_deliberation_cards() -> list[dict]:
                 "rebuttal": a[3] or "",
             })
         question = r.get("question") or "(untitled investigation)"
-        cards.append({
+        cards.append(_with_origin({
             "type": "deliberation",
             "id": r["id"],
             "title": r.get("title") or _fallback_title(question),
@@ -420,38 +471,36 @@ def build_deliberation_cards() -> list[dict]:
             "positions": positions,
             "arguments": arguments,
             "created": _date(r.get("created")),
-            "origin_project": r.get("origin_project"),
-            "origin_scope_id": (r.get("origin_scope_id") or "").split("/")[-1] or None,
-        })
+        }, origins))
     return cards
 
 
 def build_decision_cards() -> list[dict]:
+    """Decision cards. Deprecated and superseded Decisions are left out."""
     rows = q(
         f"MATCH (d:`{DECISION}`) "
-        f"WHERE d.`{V}question` IS NOT NULL OR d.`{DC}description` IS NOT NULL "
-        f"OPTIONAL MATCH (d)-[:`{PROV}wasGeneratedBy`]->(i:`{V}Interaction`) "
+        f"WHERE (d.`{V}question` IS NOT NULL OR d.`{DC}description` IS NOT NULL) "
+        f"  AND {_not_status('d', STATUS_DEPRECATED, STATUS_SUPERSEDED)} "
+        f"OPTIONAL MATCH (d)-[:`{PROV}wasGeneratedBy`]->(i:`{MEMORY_INTERACTION}`) "
         f"OPTIONAL MATCH (i)-[:`{PROV}wasAttributedTo`]->(ag) "
-        f"OPTIONAL MATCH (i)-[:`{DC}isPartOf`]->(:`{V}Session`)"
-        f"-[:`{PROV}wasAttributedTo`]->(sp:`{PROV}Person`) "
+        f"OPTIONAL MATCH (i)-[:`{DC}isPartOf`]->(:`{MEMORY_SESSION}`)"
+        f"-[:`{PROV}wasAttributedTo`]->(sp:`{PROV_PERSON}`) "
         f"OPTIONAL MATCH (ag)-[:`{PROV}actedOnBehalfOf`]->(person) WHERE sp IS NULL "
         f"OPTIONAL MATCH (d)-[:`{V}rationaleIn`]->(iss:`{ISSUE}`) "
-        f"OPTIONAL MATCH (d)-[:`{DC}isPartOf`]->(proj:`{V}Project`) "
-        f"OPTIONAL MATCH (d)-[:`{DC}isPartOf`]->(gen:`{V}Workspace`) "
         f"RETURN coalesce(d.`{V}question`, d.`{DC}description`) AS question, "
         f"  coalesce(d.`{V}answer`, d.`{V}outcome`) AS answer, d.`{DC}title` AS title, "
         f"  d.id AS id, d.`{DC}created` AS created, "
         f"  d.`{INJ_COUNT}` AS inj_count, d.`{INJ_LAST}` AS inj_last, "
         f"  i.`{V}session_id` AS session_id, i.`{V}seq` AS seq, "
-        f"  coalesce(ag.`https://schema.org/name`, ag.`{V}name`) AS author, "
-        f"  coalesce(sp.`{V}login`, sp.`https://schema.org/name`, "
-        f"  person.`{V}login`, person.`https://schema.org/name`) AS operator, "
-        f"  iss.id AS derived_from_issue, "
-        f"  coalesce(proj.id, gen.id) AS origin_scope_id, coalesce(proj.`{RDFS}label`, gen.`{RDFS}label`) AS origin_project "
+        f"  coalesce(ag.`{SCHEMA_NAME}`, ag.`{V}name`) AS author, "
+        f"  coalesce(sp.`{MEMORY_LOGIN}`, sp.`{SCHEMA_NAME}`, "
+        f"  person.`{MEMORY_LOGIN}`, person.`{SCHEMA_NAME}`) AS operator, "
+        f"  iss.id AS derived_from_issue "
         f"ORDER BY created DESC"
     )
+    origins = _origin_projects(DECISION)
     return [
-        {
+        _with_origin({
             "type": "decision",
             "id": r.get("id"),
             "title": r.get("title") or _fallback_title(r["question"]),
@@ -467,28 +516,26 @@ def build_decision_cards() -> list[dict]:
             "has_provenance": bool(r.get("session_id")),
             "injection_count": r.get("inj_count") or 0,
             "last_injected": _date(r.get("inj_last")),
-            "origin_project": r.get("origin_project"),
-            "origin_scope_id": (r.get("origin_scope_id") or "").split("/")[-1] or None,
-        }
+        }, origins)
         for r in _one_row_per(rows, "id", _PROVENANCE_PREFER)
         if r.get("question")
     ]
 
 
 def build_playbook_cards() -> list[dict]:
+    """Procedure cards, one row per Procedure (count() groups by it).
+    Deprecated Procedures are left out."""
     rows = q(
-        f"MATCH (p:`{PROCEDURE}`) "
-        f"OPTIONAL MATCH (p)-[:`http://www.iana.org/assignments/relation/version-history`]->(v) "
-        f"OPTIONAL MATCH (p)-[:`{DC}isPartOf`]->(proj:`{V}Project`) "
-        f"OPTIONAL MATCH (p)-[:`{DC}isPartOf`]->(gen:`{V}Workspace`) "
+        f"MATCH (p:`{PROCEDURE}`) WHERE {_not_status('p', STATUS_DEPRECATED)} "
+        f"OPTIONAL MATCH (v)-[:`{IANA_VER_HISTORY}`]->(p) "
         f"RETURN p.id AS id, p.`{DC}title` AS title, "
         f"  p.`{DC}created` AS created, count(v) AS versions, "
-        f"  p.`{INJ_COUNT}` AS inj_count, p.`{INJ_LAST}` AS inj_last, "
-        f"  coalesce(proj.id, gen.id) AS origin_scope_id, coalesce(proj.`{RDFS}label`, gen.`{RDFS}label`) AS origin_project "
+        f"  p.`{INJ_COUNT}` AS inj_count, p.`{INJ_LAST}` AS inj_last "
         f"ORDER BY created DESC"
     )
+    origins = _origin_projects(PROCEDURE)
     return [
-        {
+        _with_origin({
             "type": "playbook",
             "id": r.get("id"),
             "title": r.get("title") or "(untitled procedure)",
@@ -496,10 +543,8 @@ def build_playbook_cards() -> list[dict]:
             "created": _date(r.get("created")),
             "injection_count": r.get("inj_count") or 0,
             "last_injected": _date(r.get("inj_last")),
-            "origin_project": r.get("origin_project"),
-            "origin_scope_id": (r.get("origin_scope_id") or "").split("/")[-1] or None,
-        }
-        for r in _one_row_per(rows, "id", ("origin_project", "origin_scope_id"))
+        }, origins)
+        for r in rows
         if r.get("title")
     ]
 
@@ -610,19 +655,20 @@ def provenance(kind: str, local: str):
          correlated context (the graph does not assert they caused the write).
     """
     suffix = f"{kind}/{local}"
+    iri = _resolve_id(suffix)  # this graph's IRI; a malformed ref is a 400
     gen = q(
-        f"MATCH (n) WHERE n.id ENDS WITH $suffix "
-        f"OPTIONAL MATCH (n)-[:`{PROV}wasGeneratedBy`]->(i:`{V}Interaction`) "
+        f"MATCH (n {{id: $iri}}) "
+        f"OPTIONAL MATCH (n)-[:`{PROV}wasGeneratedBy`]->(i:`{MEMORY_INTERACTION}`) "
         f"OPTIONAL MATCH (i)-[:`{PROV}wasAttributedTo`]->(ag) "
-        f"OPTIONAL MATCH (i)-[:`{DC}isPartOf`]->(:`{V}Session`)"
-        f"-[:`{PROV}wasAttributedTo`]->(sp:`{PROV}Person`) "
+        f"OPTIONAL MATCH (i)-[:`{DC}isPartOf`]->(:`{MEMORY_SESSION}`)"
+        f"-[:`{PROV}wasAttributedTo`]->(sp:`{PROV_PERSON}`) "
         f"OPTIONAL MATCH (ag)-[:`{PROV}actedOnBehalfOf`]->(person) WHERE sp IS NULL "
         f"RETURN i.`{V}session_id` AS session_id, i.`{V}seq` AS seq, "
         f"  i.`{DC}created` AS created, "
-        f"  coalesce(ag.`https://schema.org/name`, ag.`{V}name`) AS author, "
-        f"  coalesce(sp.`{V}login`, sp.`https://schema.org/name`, "
-        f"  person.`{V}login`, person.`https://schema.org/name`) AS operator LIMIT 1",
-        {"suffix": suffix},
+        f"  coalesce(ag.`{SCHEMA_NAME}`, ag.`{V}name`) AS author, "
+        f"  coalesce(sp.`{MEMORY_LOGIN}`, sp.`{SCHEMA_NAME}`, "
+        f"  person.`{MEMORY_LOGIN}`, person.`{SCHEMA_NAME}`) AS operator LIMIT 1",
+        {"iri": iri},
     )
     if not gen or not gen[0].get("session_id"):
         return {"has_provenance": False, "trail": [], "episodes": []}
@@ -633,7 +679,7 @@ def provenance(kind: str, local: str):
     # Each interaction links back to the node it created (wasGeneratedBy), so a
     # trail step can be clicked to open that node's full detail.
     trail = q(
-        f"MATCH (i:`{V}Interaction`)-[:`{DC}isPartOf`]->(s) WHERE s.id = $sid "
+        f"MATCH (i:`{MEMORY_INTERACTION}`)-[:`{DC}isPartOf`]->(s) WHERE s.id = $sid "
         f"OPTIONAL MATCH (created)-[:`{PROV}wasGeneratedBy`]->(i) "
         f"RETURN i.`{V}seq` AS seq, i.`{DC}description` AS what, "
         f"  i.`{DC}created` AS created, "
@@ -710,8 +756,8 @@ _REL_LABELS = {
 _TYPE_NAMES = {
     EPISODE: "Episode", CONSTRAINT: "Constraint", DECISION: "Decision",
     PROCEDURE: "Procedure", ISSUE: "Issue", POSITION: "Position",
-    ARGUMENT: "Argument", f"{V}Evidence": "Evidence", f"{V}Resource": "Resource",
-    f"{V}Task": "Task", f"{V}Project": "Project",
+    ARGUMENT: "Argument", MEMORY_EVIDENCE: "Evidence", MEMORY_RESOURCE: "Resource",
+    MEMORY_TASK: "Task", MEMORY_PROJECT: "Project",
 }
 
 
@@ -727,10 +773,11 @@ def node_detail(kind: str, local: str):
     outgoing relations as navigable refs — a mini graph explorer.
     """
     suffix = f"{kind}/{local}"
+    iri = _resolve_id(suffix)  # this graph's IRI; a malformed ref is a 400
     rows = q(
-        f"MATCH (n) WHERE n.id ENDS WITH $suffix "
-        f"RETURN labels(n) AS labels, properties(n) AS props LIMIT 1",
-        {"suffix": suffix},
+        "MATCH (n {id: $iri}) "
+        "RETURN labels(n) AS labels, properties(n) AS props LIMIT 1",
+        {"iri": iri},
     )
     if not rows:
         return JSONResponse({"error": "node not found"}, status_code=404)
@@ -754,10 +801,10 @@ def node_detail(kind: str, local: str):
 
     # Outgoing relations worth navigating.
     rels = q(
-        f"MATCH (n)-[r]->(t) WHERE n.id ENDS WITH $suffix AND t.id IS NOT NULL "
-        f"RETURN type(r) AS edge, t.id AS target, labels(t) AS tl "
-        f"LIMIT 30",
-        {"suffix": suffix},
+        "MATCH (n {id: $iri})-[r]->(t) WHERE t.id IS NOT NULL "
+        "RETURN type(r) AS edge, t.id AS target, labels(t) AS tl "
+        "LIMIT 30",
+        {"iri": iri},
     )
     relations = []
     for r in rels:
@@ -800,18 +847,16 @@ _SHAPE_RELS = {
     f"{V}overrides": "overrides",
     f"{V}implements": "implements",
     f"{DC}isPartOf": "part of",
-    f"{V}retrievedInto": "retrieved into",
     f"{DC}subject": "tagged",
     f"{V}status": "status",
 }
-_SKOS = "http://www.w3.org/2004/02/skos/core#"
 _SHAPE_TYPE_EXTRA = {
-    f"{V}Interaction": "Interaction", f"{PROV}Person": "Person",
-    f"{PROV}SoftwareAgent": "Agent", f"{V}Scope": "Scope",
-    f"{V}Session": "Session", f"{V}ProcedureVersion": "Version",
+    MEMORY_INTERACTION: "Interaction", PROV_PERSON: "Person",
+    PROV_SOFTWARE_AGENT: "Agent", MEMORY_SCOPE_TYPE: "Scope",
+    MEMORY_SESSION: "Session", MEMORY_PROC_VER: "Version",
     # skos:Concept is how NeptuneMemory stores tags (TagCreate) and status
     # values — "Tag" is the informative name for what these nodes DO here.
-    f"{_SKOS}Concept": "Tag",
+    SKOS_CONCEPT: "Tag",
 }
 
 
@@ -825,8 +870,8 @@ def _shape_type(labels: list) -> str:
 
 
 def _shape_name(props: dict) -> str:
-    for iri in (f"{DC}title", f"{_SKOS}prefLabel", f"{RDFS}label",
-                "https://schema.org/name", f"{V}name", f"{V}login",
+    for iri in (f"{DC}title", SKOS_PREF_LABEL, f"{RDFS}label",
+                SCHEMA_NAME, f"{V}name", MEMORY_LOGIN,
                 f"{V}question", f"{V}claim",
                 f"{DC}description", f"{V}text", f"{DC}abstract"):
         v = (props or {}).get(iri)
@@ -849,13 +894,14 @@ def inspect(kind: str, local: str, depth: int = 2):
     """
     depth = max(1, min(int(depth or 2), 3))  # clamp: 1..3 hops
     suffix = f"{kind}/{local}"
+    iri = _resolve_id(suffix)  # this graph's IRI; a malformed ref is a 400
     log_token = _cy_log.set([])
     try:
         _cy_stage.set("resolve")
         root = q(
-            f"MATCH (n) WHERE n.id ENDS WITH $suffix "
-            f"RETURN n.id AS id, labels(n) AS labels, properties(n) AS props LIMIT 1",
-            {"suffix": suffix})
+            "MATCH (n {id: $iri}) "
+            "RETURN n.id AS id, labels(n) AS labels, properties(n) AS props LIMIT 1",
+            {"iri": iri})
         if not root:
             return JSONResponse({"error": "node not found"}, status_code=404)
         root_id = root[0]["id"]
@@ -914,15 +960,8 @@ def inspect(kind: str, local: str, depth: int = 2):
 
 # ── Value loop 1: annotations — "was it USEFUL?", not just "was it used?" ────
 # Retrieval telemetry proves memory was pulled into context; ratings close the
-# loop on whether it helped. Reads aggregate real oa:Annotation nodes; writes
-# go through the production AnnotationCreate tool (same code path agents use),
-# attributed to showcase-wiki on behalf of the human operator.
-_OA = "http://www.w3.org/ns/oa#"
-_SCHEMA = "https://schema.org/"
-OA_ANNOTATION = f"{_OA}Annotation"
-OA_HAS_TARGET = f"{_OA}hasTarget"
-OA_BODY_VALUE = f"{_OA}bodyValue"
-SCHEMA_RATING = f"{_SCHEMA}ratingValue"
+# loop on whether it helped. The showcase only reads them: it aggregates the
+# oa:Annotation nodes agents write with AnnotationCreate.
 
 
 def _ratings_by_target() -> dict:
@@ -955,54 +994,17 @@ def _ratings_by_target() -> dict:
     return out
 
 
-from pydantic import BaseModel  # noqa: E402
-
-
-class RatePayload(BaseModel):
-    rating: int
-    comment: str | None = None
-
-
-@app.post("/api/rate/{kind}/{local}")
-def rate(kind: str, local: str, payload: RatePayload):
-    """Rate a memory 1–5 ('did this actually help?') via the production
-    AnnotationCreate tool — full provenance (Interaction, agent, on behalf of
-    the human), and the rating feeds GraphSearch ranking. Append-only."""
-    if not (1 <= payload.rating <= 5):
-        return JSONResponse({"error": "rating must be 1–5"}, status_code=400)
-    try:
-        import json as _json
-        from neptune_memory import server as _srv
-        from neptune_memory.graph import _current_login
-        comment = (payload.comment or "").strip()[:500] or None
-        res = _json.loads(_srv.AnnotationCreate(
-            target_id=f"{kind}/{local}", rating=payload.rating,
-            comment=comment, context="showcase-ui rating", echo=False))
-        if res.get("error"):
-            return JSONResponse({"error": res["error"]}, status_code=400)
-        _cards_cache["data"] = None  # ratings show on cards — bust the cache
-        return {"ok": True, "id": res.get("id"),
-                "new_avg_rating": res.get("new_avg_rating"),
-                "operator": _current_login()}
-    except GraphError:
-        raise  # the app-level handler logs it and answers 400
-    except Exception:  # noqa: BLE001
-        # The rating (an AnnotationCreate write) was lost: log it.
-        _log.exception("Unhandled error in /api/rate/%s/%s", kind, local)
-        return JSONResponse({"error": "Internal server error."}, status_code=500)
-
-
 @app.get("/api/annotations/{kind}/{local}")
 def annotations(kind: str, local: str):
     """The individual ratings behind a card's average — who, when, why."""
     suffix = f"{kind}/{local}"
+    iri = _resolve_id(suffix)  # this graph's IRI; a malformed ref is a 400
     rows = q(
-        f"MATCH (a:`{OA_ANNOTATION}`)-[:`{OA_HAS_TARGET}`]->(t) "
-        f"WHERE t.id ENDS WITH $suffix "
+        f"MATCH (a:`{OA_ANNOTATION}`)-[:`{OA_HAS_TARGET}`]->(t {{id: $iri}}) "
         f"RETURN a.`{SCHEMA_RATING}` AS rating, a.`{OA_BODY_VALUE}` AS comment, "
         f"  a.`{DC}creator` AS by, a.`{DC}created` AS created "
         f"ORDER BY created DESC LIMIT 50",
-        {"suffix": suffix})
+        {"iri": iri})
     return {"ref": suffix, "ratings": [
         {"rating": r.get("rating"), "comment": r.get("comment"),
          "by": r.get("by"), "created": _date(r.get("created"))} for r in rows]}
@@ -1014,8 +1016,9 @@ def annotations(kind: str, local: str):
 def moments():
     """Retrievals worth telling as stories: each memory that has actually been
     pulled into an agent's context, paired with where it CAME FROM (origin
-    project, derived-from deliberation, minting session/date) and where it
-    WENT (retrievedInto scopes). Honesty rule, same as the audit trail: the
+    project, derived-from deliberation, minting session/date). Where it went
+    is not shown: the core records no edge for it. Honesty rule, same as the
+    audit trail: the
     graph records that memory was injected/retrieved — it does not assert what
     the agent did next because of it. We show the recorded journey and let the
     reader connect it; we never claim an unrecorded outcome.
@@ -1023,48 +1026,40 @@ def moments():
     out = []
     for label, kind in ((CONSTRAINT, "Constraint"), (PROCEDURE, "Procedure"),
                         (DECISION, "Decision")):
+        origins = _origin_projects(label)
         rows = q(
             f"MATCH (n:`{label}`) WHERE n.`{INJ_COUNT}` IS NOT NULL "
-            f"OPTIONAL MATCH (n)-[:`{PROV}wasGeneratedBy`]->(i:`{V}Interaction`) "
+            f"OPTIONAL MATCH (n)-[:`{PROV}wasGeneratedBy`]->(i:`{MEMORY_INTERACTION}`) "
             f"OPTIONAL MATCH (i)-[:`{PROV}wasAttributedTo`]->(ag) "
             f"OPTIONAL MATCH (n)-[:`{PROV}wasDerivedFrom`]->(iss:`{ISSUE}`) "
-            f"OPTIONAL MATCH (n)-[:`{DC}isPartOf`]->(proj:`{V}Project`) "
-            f"OPTIONAL MATCH (n)-[r:`{V}retrievedInto`]->(sc) "
             f"RETURN n.id AS id, n.`{DC}title` AS title, "
             f"  coalesce(n.`{DC}description`, n.`{V}text`, n.`{V}question`) AS body, "
             f"  n.`{INJ_COUNT}` AS uses, n.`{INJ_LAST}` AS last_used, "
-            f"  n.`{V}lastRetrievalSource` AS source, n.`{DC}created` AS born, "
+            f"  n.`{DC}created` AS born, "
             # Every optional value is aggregated, so the rows group by the
             # node alone: one row per memory, and LIMIT 15 counts memories.
-            f"  collect(DISTINCT coalesce(ag.`https://schema.org/name`, ag.`{V}name`)) AS authors, "
-            f"  collect(DISTINCT [iss.id, iss.`{DC}title`, coalesce(iss.`{DC}description`, '')]) AS issues, "
-            f"  collect(DISTINCT proj.`{RDFS}label`) AS origins, "
-            f"  collect(DISTINCT sc.`{RDFS}label`) AS into_scopes "
+            f"  collect(DISTINCT coalesce(ag.`{SCHEMA_NAME}`, ag.`{V}name`)) AS authors, "
+            f"  collect(DISTINCT [iss.id, iss.`{DC}title`, coalesce(iss.`{DC}description`, '')]) AS issues "
             f"ORDER BY uses DESC, id LIMIT 15"
         )
         for r in rows:
-            into = [s for s in (r.get("into_scopes") or []) if s]
             # collect() has no order: take the smallest of each, so a memory
-            # with two authors, Issues or Projects reads the same every time.
+            # with two authors or Issues reads the same every time.
             author = min((a for a in r.get("authors") or [] if a), default=None)
             issue = min((i for i in r.get("issues") or [] if i and i[0]), default=None)
-            origin = min((o for o in r.get("origins") or [] if o), default=None)
+            origin = origins.get(r.get("id"), (None, None))[1]
             out.append({
                 "kind": kind,
                 "ref": "/".join((r.get("id") or "").split("/")[-2:]),
                 "title": r.get("title") or _fallback_title(r.get("body") or ""),
                 "uses": r.get("uses") or 0,
                 "last_used": _date(r.get("last_used")),
-                "source": r.get("source"),
                 "born": _date(r.get("born")),
                 "author": author,
                 "origin_project": origin,
                 "derived_from": ({"ref": "/".join(issue[0].split("/")[-2:]),
                                   "title": issue[1] or _fallback_title(issue[2] or "")}
                                  if issue else None),
-                "into_scopes": into,
-                "cross_pollinated": bool(into and origin and
-                                         any(s != origin for s in into)),
             })
     out.sort(key=lambda m: m["uses"], reverse=True)
     return {"moments": out, "count": len(out)}
@@ -1082,17 +1077,16 @@ def effort():
     is a recorded fetch, not a guaranteed execution.
     """
     rows = q(
-        f"MATCH (p:`{PROCEDURE}`)-[:`{PROV}wasGeneratedBy`]->(i:`{V}Interaction`)"
+        f"MATCH (p:`{PROCEDURE}`)-[:`{PROV}wasGeneratedBy`]->(i:`{MEMORY_INTERACTION}`)"
         f"-[:`{DC}isPartOf`]->(s) "
-        f"MATCH (i2:`{V}Interaction`)-[:`{DC}isPartOf`]->(s) "
-        f"OPTIONAL MATCH (p)-[:`{DC}isPartOf`]->(proj:`{V}Project`) "
+        f"MATCH (i2:`{MEMORY_INTERACTION}`)-[:`{DC}isPartOf`]->(s) "
         f"RETURN p.id AS id, p.`{DC}title` AS title, p.`{DC}created` AS born, "
         f"  p.`{INJ_COUNT}` AS uses, p.`{INJ_LAST}` AS last_used, "
-        f"  collect(DISTINCT proj.`{RDFS}label`)[0] AS origin_project, "
         f"  count(DISTINCT i2) AS mint_steps, "
         f"  min(i2.`{DC}created`) AS t0, max(i2.`{DC}created`) AS t1 "
         f"ORDER BY coalesce(p.`{INJ_COUNT}`, 0) DESC, mint_steps DESC LIMIT 30"
     )
+    origins = _origin_projects(PROCEDURE)
     items, total_steps_reused = [], 0
     for r in rows:
         if not r.get("title"):
@@ -1113,7 +1107,7 @@ def effort():
             "ref": "/".join((r.get("id") or "").split("/")[-2:]),
             "title": r.get("title"),
             "born": _date(r.get("born")),
-            "origin_project": r.get("origin_project"),
+            "origin_project": origins.get(r.get("id"), (None, None))[1],
             "mint_steps": steps,
             "mint_span_hours": span_h,
             "uses": uses,
@@ -1192,7 +1186,7 @@ def task_types_api(scope_id: str = ""):
         f"OPTIONAL MATCH (t)-[:`{DCTERMS_SUBJECT}`]->(c)-[:`{SKOS_IN_SCHEME}`]->"
         f"(f {{id: $facet}}) "
         f"OPTIONAL MATCH (t)-[:`{DCTERMS_IS_PART_OF}`]->(sc) "
-        f"WHERE sc.id CONTAINS '/scope/' "
+        f"WHERE {_scope_runs.scope_predicate('sc')} "
         f"RETURN t.id AS task, collect(DISTINCT c.`{SKOS_PREF_LABEL}`) AS types, "
         f"  collect(DISTINCT coalesce(sc.`{RDFS}label`, sc.`{DC}title`)) AS scopes",
         params)
@@ -1228,72 +1222,23 @@ def cost(window: str = "all", scope_id: str = ""):
     return _cost.report(window=window, scope_id=scope_id or None)
 
 
-# Friendly type label per tracked node label IRI, for the cross-pollination view.
-_XPOLL_KIND = {CONSTRAINT: "Constraint", PROCEDURE: "Procedure", DECISION: "Decision"}
-
-
-@app.get("/api/crosspollination")
-def crosspollination():
-    """Where has each learning travelled? Lists retrievedInto edges, comparing a
-    node's ORIGIN project against the scope it was pulled INTO. When they differ,
-    that's cross-pollination — memory reused beyond its birth project. Covers all
-    tracked types (Constraints, Procedures, Decisions). Counts start when
-    telemetry began; empty until retrievals happen.
-    """
-    rows = q(
-        f"MATCH (c)-[r:`{V}retrievedInto`]->(into) "
-        f"WHERE '{CONSTRAINT}' IN labels(c) OR '{PROCEDURE}' IN labels(c) "
-        f"   OR '{DECISION}' IN labels(c) "
-        f"OPTIONAL MATCH (c)-[:`{DC}isPartOf`]->(origin:`{V}Project`) "
-        f"RETURN c.id AS cid, labels(c) AS labels, c.`{DC}title` AS title, "
-        f"  origin.`{RDFS}label` AS origin, into.`{RDFS}label` AS into_name, "
-        f"  into.id AS into_id, r.`{V}count` AS count, r.`{V}lastAt` AS last_at, "
-        f"  r.`{V}lastRetrievalSource` AS source "
-        f"ORDER BY r.`{V}count` DESC"
-    )
-    edges = []
-    rows = _one_row_per(rows, lambda r: (r.get("cid"), r.get("into_id")), ("origin",))
-    for r in rows:
-        origin, into = r.get("origin"), r.get("into_name")
-        kind = next((_XPOLL_KIND[l] for l in (r.get("labels") or [])
-                     if l in _XPOLL_KIND), "Memory")
-        edges.append({
-            "node_id": (r.get("cid") or "").split("/")[-1],
-            "constraint_id": (r.get("cid") or "").split("/")[-1],  # back-compat
-            "kind": kind,
-            "title": r.get("title"),
-            "origin_project": origin,
-            "into_project": into,
-            "count": r.get("count") or 0,
-            "last_at": _date(r.get("last_at")),
-            "source": r.get("source"),
-            # An unknown origin is not evidence of travel (same rule as moments()).
-            "is_cross_pollination": bool(into) and bool(origin) and origin != into,
-        })
-    return {
-        "edges": edges,
-        "cross_count": sum(1 for e in edges if e["is_cross_pollination"]),
-        "tracking": bool(edges),
-    }
-
-
 @app.get("/api/scopes")
 def scopes():
-    """Project/component scopes for the graph picker (Focus working-sets excluded)."""
+    """Scopes for the graph picker, found by their kind labels (Focus working
+    sets excluded). Each id is the scope's full IRI, which /api/graph takes."""
+    kinds = {iri: k.capitalize() for k, iri in SCOPE_KIND_LABELS.items()}
+    kind_case = ("CASE " + " ".join(f"WHEN n:`{iri}` THEN '{name}'"
+                                    for iri, name in sorted(kinds.items()))
+                 + " ELSE 'Scope' END")
     rows = q(
-        f"MATCH (n) WHERE n.id CONTAINS '/scope/' AND NOT n:`{V}Focus` "
+        f"MATCH (n) WHERE {_scope_runs.scope_predicate('n', exclude=[MEMORY_FOCUS])} "
         f"RETURN n.id AS id, coalesce(n.`{RDFS}label`, n.`{DC}title`) AS name, "
-        f"labels(n)[0] AS lab"
+        f"  {kind_case} AS kind"
     )
-    out = []
-    for r in rows:
-        nid = r.get("id") or ""
-        sid = nid.split("/")[-1]
-        if not sid.startswith("S-"):
-            continue
-        out.append({"id": sid, "name": r.get("name") or sid,
-                    "kind": _short_label(r.get("lab") or "")})
-    out.sort(key=lambda s: s["name"].lower())
+    out = [{"id": r["id"], "name": r.get("name") or _short_label(r["id"]),
+            "kind": r.get("kind") or "Scope"}
+           for r in rows if r.get("id")]
+    out.sort(key=lambda s: (s["name"].lower(), s["id"]))
     return {"scopes": out}
 
 
@@ -1321,13 +1266,13 @@ def _scope_graph(scope: str, limit: int, episodes: bool) -> dict:
     query) goes to the app-level handler: a 400."""
     sid = _resolve_id(scope)
     types = [DECISION, CONSTRAINT, PROCEDURE, ISSUE, POSITION, ARGUMENT,
-             f"{V}Evidence", f"{V}Resource", f"{V}Task"]
+             MEMORY_EVIDENCE, MEMORY_RESOURCE, MEMORY_TASK]
     if episodes:
         types = types + [EPISODE]
     _NAMES = {DECISION: "Decision", CONSTRAINT: "Constraint", PROCEDURE: "Procedure",
               ISSUE: "Issue", POSITION: "Position", ARGUMENT: "Argument",
-              f"{V}Evidence": "Evidence", f"{V}Resource": "Resource",
-              f"{V}Task": "Task", EPISODE: "Episode"}
+              MEMORY_EVIDENCE: "Evidence", MEMORY_RESOURCE: "Resource",
+              MEMORY_TASK: "Task", EPISODE: "Episode"}
     # Neptune openCypher has no `any()` predicate — filter by OR of label
     # predicates, and derive the kind with a CASE rather than labels().
     seed_pred = " OR ".join(f"seed:`{t}`" for t in types)
@@ -1395,18 +1340,13 @@ def _scope_graph(scope: str, limit: int, episodes: bool) -> dict:
 
 @app.get("/")
 def index():
-    # The separate v1 page was retired once its remaining exclusive — the
-    # openCypher provenance viewer — was ported into the instrument. "/" and
-    # "/v2" serve the same page; "/v2" is kept because existing links and
-    # docs point at it.
-    return FileResponse(_STATIC_DIR / "index-v2.html")
+    return FileResponse(_STATIC_DIR / "index.html")
 
 
 @app.get("/v2")
 def index_v2():
-    """Editorial-instrument redesign — kept beside / for A/B comparison until
-    the launch team signs off (or reverts). No content changes; presentation only."""
-    return FileResponse(_STATIC_DIR / "index-v2.html")
+    """The page used to be served here too; old links go to /."""
+    return RedirectResponse("/", status_code=308)
 
 
 @app.get("/graph")
@@ -1424,7 +1364,7 @@ def healthz():
 
 # ── Wiki skin ─────────────────────────────────────────────────────────────────
 # A parallel projection of the SAME graph at /wiki (every node a page, edges as
-# wikilinks, append-only human edits). Registered last so it can reuse this
+# wikilinks; read-only). Registered last so it can reuse this
 # module's query helpers and vocabulary. See showcase/wiki.py.
 from .wiki import register_wiki  # noqa: E402
 register_wiki(app)

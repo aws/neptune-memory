@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>NeptuneMemory — Graph</title>
-<script src="https://d3js.org/d3.v7.min.js"></script>
+<script src="/static/vendor/d3/d3-7.9.2.min.js"></script>
 <style>
   :root{ --bg:#0e1116; --panel:#161b22; --ink:#e6edf3; --dim:#8b949e; --line:#30363d; --accent:#58a6ff; }
   *{box-sizing:border-box}
@@ -215,7 +215,7 @@ function showPanel(d){
       const dir = l.source.ref===d.ref? "→":"←";
       return `<div class="rel">${dir} <i>${esc(l.rel)}</i> · ${esc(other.kind)}: ${esc((other.label||other.ref).slice(0,30))}</div>`;
     }).join("")+
-    `<div class="rel"><a href="/v2" target="_blank">open v2 ↗</a></div>`;
+    `<div class="rel"><a href="/" target="_blank">open the showcase ↗</a></div>`;
 }
 
 // ── time scrubber: reveal nodes/edges with created <= cutoff (null = always) ──

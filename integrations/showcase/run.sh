@@ -7,10 +7,10 @@
 #
 # Graph target: NEPTUNE_GRAPH_ID env, or the gitignored integrations/showcase/.graph file
 # (line 1: graph id, line 2: region). Coordinates are never in the repo.
-# Requires valid AWS credentials for the target graph (read-only is enough to
-# view; rating and wiki edits write to the graph).
+# Requires valid AWS credentials for the target graph; read-only access is
+# enough (the showcase never writes).
 #
-# The server has no authentication and can write to the graph, so it only
+# The server has no authentication and serves the whole graph, so it only
 # binds to loopback. To reach it from another machine, use an SSH tunnel:
 #   ssh -L 8900:127.0.0.1:8900 <this host>
 set -eu

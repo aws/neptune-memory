@@ -10,3 +10,10 @@ certifi, MPL-2.0 (Mozilla Public License 2.0)
   https://github.com/certifi/python-certifi
   NeptuneMemory uses certifi unmodified as an installed dependency. Its
   source code is available at the URL above.
+
+d3 7.9.2, ISC License
+  Copyright 2010-2026 Mike Bostock
+  https://github.com/d3/d3
+  A copy of d3's minified build ships unmodified in
+  integrations/showcase/static/vendor/d3/, with its license text in
+  integrations/showcase/static/vendor/d3/LICENSE.

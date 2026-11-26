@@ -11,39 +11,28 @@ a Karpathy-style wiki where every node is a page and typed edges become
 Design stance (see the wiki-vs-cards IBIS issue):
   - The graph stays the system of record. The wiki is a *rendering*, never a store.
   - Reads project the graph down to a spanning tree of pages + links.
-  - Writes are APPEND-ONLY and route through the production typed tools so every
-    invariant (provenance, versioning, validation, embeddings) is preserved:
-      * Procedure edit  -> ProcedureUpdate(body=...) mints a NEW version,
-        chaining the predecessor. The old version is kept.
-      * Constraint "enhance" -> a NEW superseding Constraint linked to the old
-        via memory:overrides + memory:precededBy. The original is never mutated.
-  - Edits are attributed to a `showcase-wiki` SoftwareAgent acting on behalf of
-    the human operator ($USER / NEPTUNE_MEMORY_USER). The operator is read from
-    the writing Session's wasAttributedTo -> Person edge (legacy data falls back
-    to the old agent actedOnBehalfOf edge). So a human edit is as traceable as an
-    agent write.
+  - The wiki is read-only. Agents change Procedures and Constraints through
+    the MCP tools (ProcedureUpdate, ConstraintUpdate), which keep the history.
 """
 import logging
 import os
 
-from fastapi import Request
 from fastapi.responses import FileResponse, JSONResponse
 
-# The wiki server writes on behalf of the human, through a dedicated agent
-# identity so provenance reads cleanly ("showcase-wiki on behalf of vjservin").
-# setdefault so an explicit env still wins; must run before the first write.
-os.environ.setdefault("NEPTUNE_MEMORY_AGENT_NAME", "showcase-wiki")
-
-# Reuse the cards app's vocabulary + query helper (single source of truth).
+# Reuse the cards app's query helper and short vocabulary names.
 from .app import (  # noqa: E402
     q, _date, _fallback_title, _STATIC_DIR,
     V, DC, IBIS, RDFS, PROV,
-    EPISODE, CONSTRAINT, DECISION, PROCEDURE, ISSUE, POSITION, ARGUMENT,
+    CONSTRAINT, DECISION, PROCEDURE, ISSUE,
 )
+from neptune_memory.vocab import (  # noqa: E402
+    MEMORY_INTERACTION, MEMORY_LOGIN, MEMORY_SESSION, PROV_PERSON, SCHEMA_NAME)
 
-# Production typed write tools — same code path the MCP agents use.
+# ProcedureGet reads a Procedure's latest body (S3-tiered bodies included).
 from neptune_memory import server as _srv  # noqa: E402
-from neptune_memory.graph import GraphError, _current_login  # noqa: E402
+from neptune_memory.graph import GraphError, _resolve_id  # noqa: E402
+
+from .scope_runs import scope_predicate  # noqa: E402
 
 import json as _json  # noqa: E402
 
@@ -61,7 +50,6 @@ KINDS = [
     ("issue",      ISSUE,      "Deliberations", "🕵️"),
 ]
 _LABEL_BY_KIND = {k: lbl for k, lbl, _, _ in KINDS}
-_EDITABLE = {"procedure", "constraint"}
 
 # Edges surfaced as navigable wikilinks, with friendly relation labels.
 _REL_LABELS = {
@@ -124,21 +112,20 @@ def wiki_index() -> dict:
                 "ref": _ref(r["id"]),
                 "title": r.get("title") or _fallback_title(r.get("body") or ""),
                 "created": _date(r.get("created")),
-                "editable": kind in _EDITABLE,
             })
         sections.append({"kind": kind, "section": section, "icon": icon,
                          "count": len(pages), "pages": pages})
-    return {"sections": sections, "graph": os.environ["NEPTUNE_GRAPH_ID"],
-            "operator": _current_login(), "can_edit": True}
+    return {"sections": sections, "graph": os.environ["NEPTUNE_GRAPH_ID"]}
 
 
 def _resolve(kind: str, local: str):
-    """Find a node by 'kind/local' suffix; return (node_id, labels, props)."""
-    suffix = f"{kind}/{local}"
+    """Find a node by its 'kind/local' ref in this graph; return
+    (node_id, labels, props)."""
+    iri = _resolve_id(f"{kind}/{local}")  # a malformed ref is a 400
     rows = q(
-        f"MATCH (n) WHERE n.id ENDS WITH $suffix "
-        f"RETURN n.id AS id, labels(n) AS labels, properties(n) AS props LIMIT 1",
-        {"suffix": suffix},
+        "MATCH (n {id: $iri}) "
+        "RETURN n.id AS id, labels(n) AS labels, properties(n) AS props LIMIT 1",
+        {"iri": iri},
     )
     if not rows:
         return None, None, None
@@ -181,9 +168,9 @@ def wiki_page(kind: str, local: str) -> dict:
 
     # Outgoing wikilinks (typed edges -> other pages).
     out = q(
-        f"MATCH (n)-[r]->(t) WHERE n.id ENDS WITH $suffix AND t.id IS NOT NULL "
-        f"RETURN type(r) AS edge, t.id AS target, labels(t) AS tl LIMIT 40",
-        {"suffix": f"{kind}/{local}"},
+        "MATCH (n {id: $id})-[r]->(t) WHERE t.id IS NOT NULL "
+        "RETURN type(r) AS edge, t.id AS target, labels(t) AS tl LIMIT 40",
+        {"id": node_id},
     )
     links = []
     for r in out:
@@ -199,11 +186,11 @@ def wiki_page(kind: str, local: str) -> dict:
 
     # Backlinks (pages that point here) — the wiki's signature feature.
     back = q(
-        f"MATCH (s)-[r]->(n) WHERE n.id ENDS WITH $suffix AND s.id IS NOT NULL "
+        f"MATCH (s)-[r]->(n {{id: $id}}) WHERE s.id IS NOT NULL "
         f"RETURN type(r) AS edge, s.id AS src, labels(s) AS sl, "
         f"  coalesce(s.`{DC}title`, s.`{V}question`, s.`{DC}description`) AS stitle "
         f"LIMIT 40",
-        {"suffix": f"{kind}/{local}"},
+        {"id": node_id},
     )
     backlinks = []
     for r in back:
@@ -219,16 +206,16 @@ def wiki_page(kind: str, local: str) -> dict:
 
     # Provenance one-liner (who/which agent on behalf of whom).
     prov = q(
-        f"MATCH (n) WHERE n.id ENDS WITH $suffix "
-        f"OPTIONAL MATCH (n)-[:`{PROV}wasGeneratedBy`]->(i:`{V}Interaction`) "
+        f"MATCH (n {{id: $id}}) "
+        f"OPTIONAL MATCH (n)-[:`{PROV}wasGeneratedBy`]->(i:`{MEMORY_INTERACTION}`) "
         f"OPTIONAL MATCH (i)-[:`{PROV}wasAttributedTo`]->(ag) "
-        f"OPTIONAL MATCH (i)-[:`{DC}isPartOf`]->(:`{V}Session`)"
-        f"-[:`{PROV}wasAttributedTo`]->(sp:`{PROV}Person`) "
+        f"OPTIONAL MATCH (i)-[:`{DC}isPartOf`]->(:`{MEMORY_SESSION}`)"
+        f"-[:`{PROV}wasAttributedTo`]->(sp:`{PROV_PERSON}`) "
         f"OPTIONAL MATCH (ag)-[:`{PROV}actedOnBehalfOf`]->(p) WHERE sp IS NULL "
-        f"RETURN coalesce(ag.`https://schema.org/name`, ag.`{V}name`) AS author, "
-        f"  coalesce(sp.`{V}login`, sp.`https://schema.org/name`, "
-        f"  p.`{V}login`, p.`https://schema.org/name`) AS operator LIMIT 1",
-        {"suffix": f"{kind}/{local}"},
+        f"RETURN coalesce(ag.`{SCHEMA_NAME}`, ag.`{V}name`) AS author, "
+        f"  coalesce(sp.`{MEMORY_LOGIN}`, sp.`{SCHEMA_NAME}`, "
+        f"  p.`{MEMORY_LOGIN}`, p.`{SCHEMA_NAME}`) AS operator LIMIT 1",
+        {"id": node_id},
     )
     pr = prov[0] if prov else {}
 
@@ -237,7 +224,7 @@ def wiki_page(kind: str, local: str) -> dict:
     st = q(
         f"MATCH (n {{id: $id}}) "
         f"OPTIONAL MATCH (n)-[:`{V}status`]->(s) "
-        f"OPTIONAL MATCH (n)-[:`{DC}isPartOf`]->(sc) WHERE sc.id CONTAINS '/scope/' "
+        f"OPTIONAL MATCH (n)-[:`{DC}isPartOf`]->(sc) WHERE {scope_predicate('sc')} "
         f"RETURN collect(DISTINCT s.id) AS statuses, "
         f"  collect(DISTINCT coalesce(sc.`{RDFS}label`, sc.`{DC}title`)) AS scopes",
         {"id": node_id},
@@ -260,51 +247,7 @@ def wiki_page(kind: str, local: str) -> dict:
         "operator": pr.get("operator"),
         "links": links,
         "backlinks": backlinks,
-        "editable": kind in _EDITABLE,
-        # The editor sends this back as expected_version (no blind writes).
-        "version": _current_version(node_id) if kind in _EDITABLE else None,
     }
-
-
-# ── Write: append-only edits through production tools ──────────────────────────
-
-def edit_procedure(local: str, body: str, expected_version: int) -> dict:
-    """Enhance a Procedure: mint a NEW version (old kept). Human-attributed.
-    ``expected_version`` is the version the editor loaded; a stale one fails
-    with version_conflict and writes nothing."""
-    node_id, labels, _ = _resolve("procedure", local)
-    if not node_id or PROCEDURE not in labels:
-        return {"error": "procedure not found"}
-    res = _json.loads(_srv.ProcedureUpdate(node_id, expected_version, body=body,
-                                           echo=False))
-    if "error" in res:
-        return {"error": res["error"], "current_version": res.get("current_version")}
-    return {"ok": True, "ref": f"procedure/{local}",
-            "operator": _current_login(),
-            "message": "New version created. Previous version retained."}
-
-
-def enhance_constraint(local: str, text: str, expected_version: int) -> dict:
-    """Enhance a Constraint: ConstraintUpdate mints a NEW version of the same
-    constraint and keeps the previous one in its version history. A stale
-    ``expected_version`` fails with version_conflict and writes nothing."""
-    node_id, labels, _ = _resolve("constraint", local)
-    if not node_id or CONSTRAINT not in labels:
-        return {"error": "constraint not found"}
-    res = _json.loads(_srv.ConstraintUpdate(node_id, expected_version, text=text,
-                                            echo=False))
-    if "error" in res:
-        return {"error": res["error"], "current_version": res.get("current_version")}
-    return {"ok": True, "ref": f"constraint/{local}",
-            "operator": _current_login(),
-            "message": "New version created. Previous version retained."}
-
-
-def _current_version(node_id: str) -> int:
-    """The version an edit must name as expected_version (0 = unversioned)."""
-    rows = [{"id": node_id}]
-    _srv._annotate_current_version(rows)
-    return int(rows[0].get("current_version") or 0)
 
 
 # ── Route registration ─────────────────────────────────────────────────────────
@@ -337,44 +280,4 @@ def register_wiki(app):
             raise  # the app-level handler answers 400, like every other route
         except Exception:  # noqa: BLE001
             logger.exception("Unhandled error in /api/wiki/page/%s/%s", kind, local)
-            return JSONResponse({"error": "Internal server error"}, status_code=500)
-
-    @app.post("/api/wiki/page/{kind}/{local}/edit")
-    async def api_wiki_edit(kind: str, local: str, request: Request):
-        if kind not in _EDITABLE:
-            return JSONResponse({"error": f"{kind} pages are not editable"}, status_code=400)
-        # request.json() ignores Content-Type. Requiring application/json means
-        # a browser can send this only after a CORS preflight, which the app
-        # never answers, so a form or text/plain POST from another site fails
-        # even where the browser sends no Origin header.
-        ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
-        if ctype != "application/json":
-            return JSONResponse({"error": "the request body must be application/json"},
-                                status_code=415)
-        try:
-            payload = await request.json()
-        except ValueError:  # json.JSONDecodeError, and a body that is not UTF-8
-            payload = None
-        if not isinstance(payload, dict):
-            return JSONResponse({"error": "the request body must be a JSON object"},
-                                status_code=400)
-        body = payload.get("body")
-        if not isinstance(body, str) or not body.strip():
-            return JSONResponse({"error": "body is required"}, status_code=400)
-        text = body.strip()
-        expected = payload.get("expected_version")
-        if isinstance(expected, bool) or not isinstance(expected, int) or expected < 0:
-            return JSONResponse({"error": "expected_version is required: reload the "
-                                          "page and edit again"}, status_code=400)
-        try:
-            if kind == "procedure":
-                result = edit_procedure(local, text, expected)
-            else:  # constraint
-                result = enhance_constraint(local, text, expected)
-            status = 200 if result.get("ok") else 400
-            return JSONResponse(result, status_code=status)
-        except GraphError:
-            raise  # the app-level handler answers 400, like every other route
-        except Exception:  # noqa: BLE001
-            logger.exception("Unhandled error in /api/wiki/page/%s/%s/edit", kind, local)
             return JSONResponse({"error": "Internal server error"}, status_code=500)
