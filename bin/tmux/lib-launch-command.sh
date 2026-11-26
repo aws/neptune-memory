@@ -82,6 +82,107 @@ valid_agent_name() {
   [[ "$1" =~ ^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*$ ]] && [[ "$1" != *..* ]]
 }
 
+# --- is_agent_template TEMPLATE ---
+# True when a .commands template launches a kiro-cli agent ("kiro-cli chat"
+# as a command word). Such a template gets the shared builder, the run-dir
+# session/agent-iri files and the trust handling; any other (emacs, shell,
+# conductor) is not an agent launch.
+is_agent_template() {
+  local re='(^|[[:space:];&|(])kiro-cli[[:space:]]+chat([[:space:];&|)]|$)'
+  [[ "$1" =~ $re ]]
+}
+
+# --- _stat_uid_mode_id PATH ---  "uid mode dev:ino" (GNU stat, else BSD stat)
+_stat_uid_mode_id() {
+  stat -L -c '%u %a %d:%i' "$1" 2>/dev/null || stat -L -f '%u %Lp %d:%i' "$1" 2>/dev/null
+}
+
+# --- read_trusted_workspace WORKSPACE ---
+# The .commands templates are shell commands pasted into a pane, so their
+# only gate is who can write workspace.json. Prints
+# the file's content, read from ONE open file descriptor that is also the one
+# checked (on Linux; see the fdpath note below): a regular file owned by us, not group- or other-writable, the same
+# file (dev:ino) the path names and the path not a symlink (so a swap between
+# the check and the open is refused), in a directory owned by us and not
+# group- or other-writable. Refuses with rc 1 and the reason on stderr.
+# Template CONTENT is still trusted: this checks who could have written it.
+read_trusted_workspace() {
+  local ws="$1" me dir fd st uid mode id pid
+  me=$(id -u)
+  [ -L "$ws" ] && { echo "Error: workspace.json '$ws' is a symlink; not launching" >&2; return 1; }
+  dir=$(dirname "$ws")
+  st=$(_stat_uid_mode_id "$dir") || { echo "Error: cannot stat '$dir'; not launching" >&2; return 1; }
+  read -r uid mode id <<<"$st"
+  [ "$uid" = "$me" ] || { echo "Error: '$dir' is not owned by uid $me; not launching its commands" >&2; return 1; }
+  (( (8#$mode & 8#022) == 0 )) \
+    || { echo "Error: '$dir' is group- or other-writable (mode $mode); not launching its commands" >&2; return 1; }
+  # Not a regular file (a FIFO would block the open below forever):
+  # refuse before opening. The post-open check below still catches a
+  # swap between this test and the open.
+  [ -f "$ws" ] || { echo "Error: workspace.json '$ws' is not a regular file; not launching its commands" >&2; return 1; }
+  # Braces: a bare `exec ... 2>/dev/null` would silence this shell's stderr for good.
+  { exec {fd}<"$ws"; } 2>/dev/null || { echo "Error: cannot open workspace.json '$ws'; not launching" >&2; return 1; }
+  # Linux: /proc/self/fd/N follows to the OPEN file, so the check is on the
+  # descriptor itself. Elsewhere (macOS/BSD: /dev/fd/N is a device node, so
+  # stat on it describes the node, not the file) the path is checked right
+  # after the open; the open-vs-check swap window is not closed there.
+  local fdpath="/proc/self/fd/$fd"
+  [ -e "$fdpath" ] || fdpath="$ws"
+  st=$(_stat_uid_mode_id "$fdpath") || { exec {fd}<&-; echo "Error: cannot stat '$ws'; not launching" >&2; return 1; }
+  read -r uid mode id <<<"$st"
+  pid=$(stat -c '%d:%i' "$ws" 2>/dev/null || stat -f '%d:%i' "$ws" 2>/dev/null)
+  local why=""
+  [ -f "$fdpath" ] || why="is not a regular file"
+  [ -z "$why" ] && [ ! -L "$ws" ] && [ "$pid" = "$id" ] || why=${why:-"changed while it was opened"}
+  [ -z "$why" ] && [ "$uid" != "$me" ] && why="is not owned by uid $me"
+  [ -z "$why" ] && (( (8#$mode & 8#022) != 0 )) && why="is group- or other-writable (mode $mode)"
+  if [ -n "$why" ]; then exec {fd}<&-; echo "Error: workspace.json '$ws' $why; not launching its commands" >&2; return 1; fi
+  cat <&"$fd"; local rc=$?
+  exec {fd}<&-
+  return $rc
+}
+
+# --- workspace_file_trusted WORKSPACE ---  (the check alone; rc only)
+workspace_file_trusted() { read_trusted_workspace "$1" >/dev/null; }
+
+# --- entry_launch_template WORKSPACE LABEL ---
+# The agent launch template for LABEL: .commands[<the entry's .command>],
+# "kiro" when the entry or its .command is absent (a new entry, or one
+# written before entries carried .command). Every agent launch and deploy
+# path uses this, so an entry can name its own launch command (for example
+# one whose bin/setup step deploys from another checkout) and start,
+# restart, resume, parked create and reboot all deploy the same code.
+# Output: the template, or nothing when .commands has no such key (the
+# caller reports that as before). Refuses (rc 1, message on stderr) when
+# the key is not a plain name, or names a template other than "kiro" that
+# does not launch kiro-cli (emacs, shell: not an agent entry).
+entry_launch_template() {
+  local content
+  # One read: the key and the template come from the content that was checked.
+  content=$(read_trusted_workspace "$1") || return 1
+  entry_launch_template_from "$content" "$2" "$1"
+}
+
+# --- entry_launch_template_from CONTENT LABEL [NAME] ---
+# entry_launch_template on content a caller already read with
+# read_trusted_workspace, so the caller's other entry fields come from the
+# same checked read. NAME labels error messages.
+entry_launch_template_from() {
+  local content="$1" label="$2" ws="${3:-workspace.json}" key tmpl
+  key=$(jq -r --arg l "$label" \
+    '[.windows[]? | select(.label == $l)][0].command // "kiro"' <<<"$content" 2>/dev/null) \
+    || { echo "Error: cannot read workspace.json ($ws)" >&2; return 1; }
+  [ -z "$key" ] && key=kiro
+  [[ "$key" =~ ^[A-Za-z0-9_-]+$ ]] \
+    || { echo "Error: entry '$label' has an invalid .command '$key'" >&2; return 1; }
+  tmpl=$(jq -r --arg k "$key" '.commands[$k] // empty' <<<"$content" 2>/dev/null)
+  if [ -n "$tmpl" ] && [ "$key" != "kiro" ] && ! is_agent_template "$tmpl"; then
+    echo "Error: .commands.$key does not launch kiro-cli; '$label' is not an agent entry" >&2
+    return 1
+  fi
+  printf '%s' "$tmpl"
+}
+
 build_launch_command() {
   local template="$1"
   local agent="$2"

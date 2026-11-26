@@ -409,20 +409,37 @@ def _():
     r = json.loads(IBISCreateIssue(text="child issue", parent_issue="I-nonexistent"))
     assert "error" in r, f"Should reject nonexistent parent: {r}"
 
+def _mid_write_failure(echo):
+    """A write that fails after earlier operations committed: the Argument and
+    its supports edge are stored, then the grounds edge to a missing Evidence
+    fails. (IBISCreateIssue with a missing parent_issue used to be the vehicle;
+    it is now rejected with not_found before any write.)"""
+    issue = json.loads(IBISCreateIssue(text="error echo test"))
+    pos = json.loads(IBISAddPosition(text="error echo position", addresses=issue["id"]))
+    return json.loads(IBISAddArgument(claim="error echo claim", supports=pos["id"],
+                                      grounds=["EV-nonexistent"], echo=echo))
+
 @test("Error: echo=True includes committed_ops and failed_op")
 def _():
-    r = json.loads(IBISCreateIssue(text="error echo test", parent_issue="I-nonexistent", echo=True))
+    r = _mid_write_failure(echo=True)
     assert "error" in r
     assert "committed_ops" in r, f"Error with echo=True should include committed_ops: {r.keys()}"
     assert "failed_op" in r, f"Error with echo=True should include failed_op: {r.keys()}"
     assert len(r["committed_ops"]) > 0, "Should have committed ops (node creation succeeded)"
 
-@test("Error: echo=False omits ops from error response", preamble=False)
+@test("Error: echo=False omits ops from error response")
 def _():
-    r = json.loads(IBISCreateIssue(text="error no echo", parent_issue="I-nonexistent", echo=False))
+    r = _mid_write_failure(echo=False)
     assert "error" in r
     assert "committed_ops" not in r
     assert "failed_op" not in r
+
+@test("Existence: IBISCreateIssue with a missing parent_issue writes nothing", preamble=False)
+def _():
+    r = json.loads(IBISCreateIssue(text="error missing parent", parent_issue="I-nonexistent",
+                                   echo=True))
+    assert r.get("error") == "not_found", r
+    assert "committed_ops" not in r, r
 
 @test("Existence: IBISAddPosition rejects nonexistent issue", preamble=False)
 def _():

@@ -107,7 +107,6 @@ import json
 import os
 import re
 import shlex
-import hashlib
 import shutil
 import subprocess
 import sys
@@ -1376,58 +1375,6 @@ ALLOWED_SHELLS = frozenset({"bash"})
 # Local actions (./path), docker actions (docker://...) and reusable
 # workflows a hosted job may use, each with the reason it was allowed.
 ALLOWED_LOCAL_USES = {}
-# The M2 merge-queue trigger (T145; design 5.6 "M2 trust conditions", 8.2).
-# Its two jobs are hosted, but neither installs a package nor runs
-# repository code: the caller is one reusable-workflow call, and the
-# queue job checks out nothing and runs one step (curl for the OIDC token,
-# then the AWS CLI for sts and lambda). The allowlist does not model that
-# step (an id-token grant, an environment, a secret, bash tests, curl, aws),
-# and widening its program rules would widen them for every hosted job. So
-# each job is exempt only as reviewed: the caller matched verbatim, the
-# queue job pinned by the sha256 of its whole mapping (_job_digest). Any
-# edit fails test_the_repository_workflows_pass_the_allowlist until it is
-# reviewed and re-pinned here. test/ci/test_workflow_policy.py holds the
-# job's own rules (the T145 tests).
-ALLOWED_QUEUE_CALLER = {
-    "file": "merge-queue-dispatch.yml",
-    "events": frozenset({"merge_group"}),
-    "job": {"permissions": {"id-token": "write"},
-            "uses": "aws/neptune-memory/.github/workflows/trusted-dispatch.yml@main"},
-    "reason": "the M2 caller: one uses: call of main's trusted-dispatch.yml, no steps (T145)",
-}
-ALLOWED_QUEUE_JOB = {
-    "file": "trusted-dispatch.yml",
-    "events": frozenset({"workflow_call"}),
-    "job_id": "dispatch",
-    # Re-pinned 2026-11-05: the step also masks the access key id.
-    "sha256": "c5ef13292f51cdcc17a9fe582f8d0ee77ea7bb4e6d4aa6a80abcb559639c96d4",
-    "reason": "the M2 queue step: OIDC token, sts assume-role 900 s, broker queue invoke; "
-              "no checkout, no install, no repository code (T145)",
-}
-
-
-def _job_digest(job):
-    """sha256 of a job mapping, key order and YAML layout removed."""
-    return hashlib.sha256(json.dumps(job, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-def _event_set(on):
-    if isinstance(on, str):
-        return frozenset({on})
-    return frozenset(e for e in on if isinstance(e, str)) if isinstance(on, (list, dict)) else frozenset()
-
-
-def _queue_exempt(root, path, on, jid, job):
-    """True when *job* is one of the two reviewed M2 queue jobs, exactly."""
-    path = Path(path).resolve()
-    if path.parent != Path(root).resolve() / ".github" / "workflows":
-        return False
-    events = _event_set(on)
-    c, q = ALLOWED_QUEUE_CALLER, ALLOWED_QUEUE_JOB
-    if path.name == c["file"] and events == c["events"] and job == c["job"]:
-        return True
-    return (path.name == q["file"] and events == q["events"] and jid == q["job_id"]
-            and isinstance(job, dict) and _job_digest(job) == q["sha256"])
 # Remote actions and the inputs each may take; a value must pass its check.
 ALLOWED_ACTION_INPUTS = {
     "actions/checkout": {
@@ -2172,8 +2119,6 @@ class _Policy:
             if not isinstance(job, dict):
                 self.add(jwhere, "keys", "the job is not a mapping")
                 continue
-            if _queue_exempt(self.root, path, doc.get(True, doc.get("on")), jid, job):
-                continue  # ALLOWED_QUEUE_CALLER / ALLOWED_QUEUE_JOB, as reviewed
             if not wf_perms and job.get("permissions") is None:
                 self.add(jwhere, "permissions", "no permissions: on the job or the workflow, so the "
                                                 "token gets the repository default")
@@ -3704,25 +3649,9 @@ def _corpus(workflows=WORKFLOWS):
     return bodies
 
 
-def _queue_exempt_steps(workflows=WORKFLOWS):
-    """The corpus labels of the run steps of the reviewed M2 queue jobs
-    (ALLOWED_QUEUE_JOB): the allowlist does not read them (T145)."""
-    out = set()
-    for path in _workflow_files(workflows):
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-        on = doc.get(True, doc.get("on")) if isinstance(doc, dict) else None
-        for jid, job in ((doc or {}).get("jobs") or {}).items():
-            if _queue_exempt(workflows.parents[1], path, on, jid, job):
-                out |= {_corpus_label(path, jid, i) for i, s in enumerate(job.get("steps") or [])
-                        if isinstance(s, dict) and isinstance(s.get("run"), str)}
-    return out
-
-
 def _committed_run_steps(workflows=WORKFLOWS):
-    """The labels of every run: step of the repository's own workflows,
-    except the reviewed M2 queue job's (_queue_exempt_steps)."""
-    return {k for k in _corpus(workflows)
-            if k.startswith(f"{workflows.name}/")} - _queue_exempt_steps(workflows)
+    """The labels of every run: step of the repository's own workflows."""
+    return {k for k in _corpus(workflows) if k.startswith(f"{workflows.name}/")}
 
 
 def _disagreements(bash, tmp_path, disabled=frozenset(), workflows=WORKFLOWS):
@@ -3925,100 +3854,15 @@ def test_a_planted_pip_package_runs_unless_p_or_i_and_the_policy_refuses_it(tmp_
     assert _rules(_policy(root, disabled={"sys-path"})) == ["order"]
 
 
-_QUEUE_FILES = (WORKFLOWS / ALLOWED_QUEUE_CALLER["file"], WORKFLOWS / ALLOWED_QUEUE_JOB["file"])
-
-
-def test_the_queue_job_pin_is_the_committed_job():
-    # T145: re-pin ALLOWED_QUEUE_JOB["sha256"] only after reviewing the job.
-    doc = yaml.safe_load(_QUEUE_FILES[1].read_text(encoding="utf-8"))
-    assert _job_digest(doc["jobs"][ALLOWED_QUEUE_JOB["job_id"]]) == ALLOWED_QUEUE_JOB["sha256"]
-    caller = yaml.safe_load(_QUEUE_FILES[0].read_text(encoding="utf-8"))
-    assert list(caller["jobs"].values()) == [ALLOWED_QUEUE_CALLER["job"]]
-    assert all(r for r in (ALLOWED_QUEUE_CALLER["reason"], ALLOWED_QUEUE_JOB["reason"]))
-
-
-def test_the_queue_jobs_pass_the_allowlist_as_committed(tmp_path):
-    root = _allow_repo(tmp_path, *_QUEUE_FILES)
-    assert _policy(root) == [], "\n".join(map(str, _policy(root)))
-
-
-@pytest.mark.parametrize("name, old, new", (
-    # Any edit of the queue job: its digest no longer matches the pin.
-    ("trusted-dispatch.yml", "--duration-seconds 900 --query", "--duration-seconds 3600 --query"),
-    ("trusted-dispatch.yml", "nm-ci-broker:queue", "nm-ci-broker:poll"),
-    ("trusted-dispatch.yml", "    environment: nm-queue\n", "    environment: prod\n"),
-    ("trusted-dispatch.yml", "          umask 022\n", "          umask 022\n          pip install x\n"),
-    # Same job, another trigger set or job id.
-    ("trusted-dispatch.yml", "  workflow_call:\n", "  workflow_call:\n  push:\n"),
-    ("trusted-dispatch.yml", "\n  dispatch:\n", "\n  dispatch2:\n"),
-    # The caller: any key added, another target or trigger.
-    ("merge-queue-dispatch.yml", "    uses: aws/", "    secrets: inherit\n    uses: aws/"),
-    ("merge-queue-dispatch.yml", "trusted-dispatch.yml@main", "trusted-dispatch.yml@v1"),
-    ("merge-queue-dispatch.yml", "  merge_group:\n", "  merge_group:\n  pull_request:\n"),
-))
-def test_the_queue_exemption_holds_only_for_the_reviewed_jobs(tmp_path, name, old, new):
-    root = _allow_repo(tmp_path, *_QUEUE_FILES)
-    path = root / ".github" / "workflows" / name
-    text = path.read_text(encoding="utf-8")
-    assert old in text, (name, old)
-    path.write_text(text.replace(old, new, 1), encoding="utf-8")
-    assert _policy(root), (name, old, new)
-
-
-def _queue_runtime_spellings():
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from test_workflow_policy import QUEUE_RUNTIME_SPELLINGS
-    return QUEUE_RUNTIME_SPELLINGS
-
-
-@pytest.mark.parametrize("line", _queue_runtime_spellings())
-def test_the_queue_job_pin_catches_each_run_time_aws_spelling(tmp_path, line):
-    # the queue rule's shell checks are a lint; the
-    # control is this pin. A line added to the queue step in any spelling,
-    # caught by the lint or not, changes the job's digest, so the job is
-    # held to the full allowlist again.
-    root = _allow_repo(tmp_path, *_QUEUE_FILES)
-    path = root / ".github" / "workflows" / ALLOWED_QUEUE_JOB["file"]
-    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-    steps = doc["jobs"][ALLOWED_QUEUE_JOB["job_id"]]["steps"]
-    run = next(s for s in steps if isinstance(s.get("run"), str))
-    run["run"] = run["run"] + line + "\n"
-    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
-    assert _job_digest(doc["jobs"][ALLOWED_QUEUE_JOB["job_id"]]) != ALLOWED_QUEUE_JOB["sha256"]
-    assert _policy(root), line
-
-
-@pytest.mark.parametrize("rename", ("other.yml", "trusted-dispatch.yaml"))
-def test_the_queue_job_under_another_file_name_is_not_exempt(tmp_path, rename):
-    root = _allow_repo(tmp_path, *_QUEUE_FILES)
-    wf = root / ".github" / "workflows"
-    (wf / "trusted-dispatch.yml").rename(wf / rename)
-    assert "permissions" in _rules(_policy(root)), rename
-
-
-def test_the_queue_job_outside_the_workflows_directory_is_not_exempt(tmp_path, monkeypatch):
-    # A reusable workflow allowlisted elsewhere in the tree is read in full.
-    monkeypatch.setitem(ALLOWED_LOCAL_USES, "./wf/trusted-dispatch.yml", "test: a moved copy")
-    root = _allow_repo(tmp_path, files={"wf/trusted-dispatch.yml":
-                                        _QUEUE_FILES[1].read_text(encoding="utf-8")})
-    (root / ".github" / "workflows" / "c.yml").write_text(yaml.safe_dump(
-        {"on": "push", "permissions": {}, "jobs": {"j": {"uses": "./wf/trusted-dispatch.yml"}}}),
-        encoding="utf-8")
-    assert "permissions" in _rules(_policy(root))
-
-
 def test_the_committed_workflows_run_every_python_module_under_p():
-    # The two M2 queue files (ALLOWED_QUEUE_CALLER, ALLOWED_QUEUE_JOB; T145)
-    # install nothing and run no Python, so they carry no pip line; every
-    # other workflow must. A queue file that ever names python is held to
-    # the pip line too. The fork-workflow guard (T171) runs only git and
-    # echo on the PR's merge commit, so it carries no pip line either,
-    # under the same condition.
-    queue = {ALLOWED_QUEUE_CALLER["file"], ALLOWED_QUEUE_JOB["file"], "fork-workflow-guard.yml"}
+    # Every workflow carries the pip line, except the fork-workflow guard
+    # (T171): it runs only git and echo on the PR's merge commit. If it
+    # ever names python, it is held to the pip line too.
+    exempt = {"fork-workflow-guard.yml"}
     for path in sorted(WORKFLOWS.glob("*.yml")) + sorted(WORKFLOWS.glob("*.yaml")):
         text = path.read_text(encoding="utf-8")
         assert not re.search(r"\bpython[\d.]* (?:-[uBEs] )*-m", text), path.name
-        if path.name in queue and "python" not in text:
+        if path.name in exempt and "python" not in text:
             continue
         assert "python -P -m pip" in text, path.name
 

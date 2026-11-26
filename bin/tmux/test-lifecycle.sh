@@ -112,14 +112,178 @@ check "window still exists after stop" "$((win_exists == 1))"
 # ---------------------------------------------------------------------------
 # Test 2: tmux-agent-start — start agent with resume-id
 # ---------------------------------------------------------------------------
+# Test 2b: tmux-agent-start launches the entry's OWN .command template
+# (own window and entry, written directly: no graph registration needed)
+# ---------------------------------------------------------------------------
 echo ""
-echo "=== Test 2: Start agent ==="
+echo "=== Test 2b: Start uses the entry's .command template ==="
+_ws_edit() { local t; t=$(mktemp "$TMPDIR_TEST/ws.XXXX"); jq "$@" "$WORKSPACE" > "$t" && mv "$t" "$WORKSPACE"; }
+# _pane_has WINDOW TEXT: wait up to 15 s for TEXT in the window's scrollback.
+_pane_has() { local i; for i in $(seq 1 30); do
+  tmux capture-pane -p -t "work:=$1" -S -50 2>/dev/null | grep -qF "$2" && return 0; sleep 0.5; done; return 1; }
+ALT_DIR="$TMPDIR_TEST/alt-project"; mkdir -p "$ALT_DIR"
+# A fake kiro-cli first on the template's PATH: never a real kiro in a test.
+FAKE_BIN="$TMPDIR_TEST/fake-bin"; mkdir -p "$FAKE_BIN"
+printf '#!/bin/bash\necho "FAKE-KIRO-CLI $*"\n' > "$FAKE_BIN/kiro-cli"; chmod +x "$FAKE_BIN/kiro-cli"
+_ws_edit --arg d "$ALT_DIR" --arg fb "$FAKE_BIN" '.commands["kiro-alt"] = "(echo ALT-LAUNCH-MARKER-${AGENT} && PATH=\($fb):$PATH kiro-cli chat --agent ${AGENT})"
+          | .commands["emacs"] = "echo EMACS-MARKER"
+          | .windows += [{"id": "W2b", "label": "AltTest", "directory": $d, "command": "kiro-alt",
+                          "group": "cold", "session_id": "session/s-0123456789ab"}]'
+tmux new-window -d -t work -n AltTest -c "$ALT_DIR" "env PS1='$ ' bash --norc --noprofile -i"  # a "$ " prompt (CI runs as root: "#")
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  tmux capture-pane -p -t "work:=AltTest" | grep -qE '❯|\$\s*$|%\s*$' && break; sleep 0.5
+done
+alt_output=$("$SCRIPT_DIR/tmux-agent-start" AltTest --timeout 3 2>&1) || true
+sleep 1
+alt_pane=$(tmux capture-pane -p -t "work:=AltTest" -S -50 2>/dev/null)
+alt_ok=$(_pane_has AltTest 'FAKE-KIRO-CLI chat --agent NeptuneMemory' && _pane_has AltTest 'ALT-LAUNCH-MARKER-NeptuneMemory' && echo 1 || echo 0)
+alt_pane=$(tmux capture-pane -p -t "work:=AltTest" -S -50 2>/dev/null)
+check "start ran the entry's kiro-alt template" "$alt_ok"
+[ "$alt_ok" = 1 ] || { echo "    start output: $alt_output"; echo "    pane:"; printf '%s\n' "$alt_pane" | tail -8; }
+# A non-agent template is refused, and nothing is pasted.
+tmux kill-window -t "work:=AltTest"
+tmux new-window -d -t work -n AltTest -c "$ALT_DIR" "env PS1='$ ' bash --norc --noprofile -i"  # a "$ " prompt (CI runs as root: "#")
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  tmux capture-pane -p -t "work:=AltTest" | grep -qE '❯|\$\s*$|%\s*$' && break; sleep 0.5
+done
+_ws_edit '(.windows[] | select(.label == "AltTest") | .command) = "emacs"'
+emacs_output=$("$SCRIPT_DIR/tmux-agent-start" AltTest --timeout 3 2>&1) && emacs_rc=0 || emacs_rc=$?
+sleep 1
+check "start refuses a non-agent .command" "$([ "$emacs_rc" != "0" ] && echo 1 || echo 0)"
+check "refusal names the entry" "$(echo "$emacs_output" | grep -q 'not an agent entry' && echo 1 || echo 0)"
+echo "$emacs_output" | grep -q 'not an agent entry' || echo "    start output: $emacs_output"
+check "nothing pasted for a non-agent .command" \
+  "$(tmux capture-pane -p -t "work:=AltTest" -S -50 | grep -q 'EMACS-MARKER' && echo 0 || echo 1)"
+tmux kill-window -t "work:=AltTest"
+_ws_edit 'del(.windows[] | select(.label == "AltTest"))'
 
-# Agent start needs a shell prompt — fake-kiro already exited from /quit
-start_output=$("$SCRIPT_DIR/tmux-agent-start" StopTest --timeout 5 2>&1) || true
-# start sends a kiro command and waits for TUI — our env won't have real kiro
-# so it will likely timeout. Check that it at least attempted to send.
-check "start attempted to send command" "$(echo "$start_output" | grep -qiE 'start|timeout|waiting|kiro' && echo 1 || echo 0)"
+# Resume (tmux-window-create --start on a parked entry) uses it too.
+_ws_edit --arg d "$ALT_DIR" '.windows += [{"id": "W2c", "label": "AltResume", "directory": $d,
+          "command": "kiro-alt", "group": "cold", "parked": true,
+          "agent_iri": "actor/AG-0000beef", "session_id": "session/s-0123456789ac"}]'
+res_output=$("$SCRIPT_DIR/tmux-window-resume" AltResume 2>&1) || true
+sleep 2
+res_pane=$(tmux capture-pane -p -t "work:=AltResume" -S -50 2>/dev/null)
+res_ok=$(_pane_has AltResume 'FAKE-KIRO-CLI chat --agent NeptuneMemory' && echo 1 || echo 0)
+res_pane=$(tmux capture-pane -p -t "work:=AltResume" -S -50 2>/dev/null)
+check "resume ran the entry's kiro-alt template" "$res_ok"
+[ "$res_ok" = 1 ] || { echo "    resume output: $res_output"; printf '%s\n' "$res_pane" | tail -8; }
+tmux kill-window -t "work:=AltResume" 2>/dev/null
+_ws_edit 'del(.windows[] | select(.label == "AltResume"))'
+
+# Resume of a parked entry whose .command is not an agent launch fails (rc != 0).
+_ws_edit --arg d "$ALT_DIR" '.windows += [{"id": "W2d", "label": "EmacsResume", "directory": $d,
+          "command": "emacs", "group": "cold", "parked": true,
+          "agent_iri": "actor/AG-0000bee2", "session_id": "session/s-0123456789ad"}]'
+er_output=$("$SCRIPT_DIR/tmux-window-resume" EmacsResume 2>&1) && er_rc=0 || er_rc=$?
+check "resume fails for a non-agent .command" "$([ "$er_rc" != "0" ] && echo 1 || echo 0)"
+[ "$er_rc" != "0" ] || echo "    resume output: $er_output"
+check "resume refusal names the entry" "$(echo "$er_output" | grep -q 'not an agent entry' && echo 1 || echo 0)"
+tmux kill-window -t "work:=EmacsResume" 2>/dev/null
+_ws_edit 'del(.windows[] | select(.label == "EmacsResume"))'
+
+# Lock holder for the template-race tests.
+# The holder takes the workspace.json flock and writes RACE_HELD; the test
+# waits for that file before it starts the create. The holder swaps the
+# template only once the create is blocked on the lock, seen as a `flock`
+# process whose fd 9 is the lock file (/proc/<pid>/fd: Linux only; /proc/locks
+# showed no lock inside a container). Each wait
+# is bounded at 30 s; without /proc/self/fd both fall back to fixed sleeps.
+RACE_HELD="$TMPDIR_TEST/race-held"
+_create_blocked_on_lock() {
+  local lf p; lf=$(readlink -f "${WORKSPACE}.lock")
+  for p in /proc/[0-9]*; do
+    [ "$(cat "$p/comm" 2>/dev/null)" = flock ] || continue
+    [ "$(readlink "$p/fd/9" 2>/dev/null)" = "$lf" ] && return 0
+  done
+  return 1
+}
+_wait_holder_locked() {  # until the holder owns the lock (bounded: 30 s)
+  local n=0
+  until [ -e "$RACE_HELD" ]; do
+    n=$((n + 1)); [ "$n" -gt 300 ] && { echo "    holder never took the lock"; return 0; }; sleep 0.1
+  done
+}
+_race_holder() {
+  exec 9>"${WORKSPACE}.lock"; flock 9
+  touch "$RACE_HELD"
+  if [ -e /proc/self/fd/9 ]; then
+    local n=0
+    until _create_blocked_on_lock; do
+      n=$((n + 1)); [ "$n" -gt 300 ] && { echo "    create never blocked on the lock"; break; }; sleep 0.1
+    done
+  else
+    sleep 3
+  fi
+  _ws_edit '.commands["kiro-race"] = "(echo SWAPPED && kiro-cli chat --agent ${AGENT})"'; chmod 600 "$WORKSPACE"
+}
+
+# ---------------------------------------------------------------------------
+# Test 2c: the template changes between the parked
+# create's pre-flight read and its flock -> refused, rolled back, nothing
+# deployed. A holder takes the workspace.json lock first and edits .commands
+# while the create waits for it.
+# ---------------------------------------------------------------------------
+echo ""
+echo "=== Test 2c: template changed during a parked create ==="
+RACE_DIR="$TMPDIR_TEST/race-project"; mkdir -p "$RACE_DIR"
+RACE_SETUP="$TMPDIR_TEST/race-src/bin/setup"; mkdir -p "$(dirname "$RACE_SETUP")"
+printf '#!/bin/bash\ntouch "%s/DEPLOYED-MARK"\n' "$RACE_DIR" > "$RACE_SETUP"; chmod +x "$RACE_SETUP"
+_ws_edit --arg d "$RACE_DIR" --arg s "$RACE_SETUP" --arg fb "$FAKE_BIN" \
+  '.commands["kiro-race"] = "(\($s) && PATH=\($fb):$PATH kiro-cli chat --agent ${AGENT})"
+   | .windows += [{"id": "W2e", "label": "RaceTest", "directory": $d, "command": "kiro-race",
+                   "group": "cold", "parked": true,
+                   "agent_iri": "actor/AG-0000bee3"}]'
+chmod 600 "$WORKSPACE"
+race_before=$(jq -c '.windows[] | select(.label == "RaceTest")' "$WORKSPACE")
+rm -f "$RACE_HELD"
+( _race_holder ) &
+RACE_HOLDER=$!
+_wait_holder_locked
+race_out=$("$SCRIPT_DIR/tmux-window-create" --label RaceTest --dir "$RACE_DIR" --group cold --parked 2>&1) && race_rc=0 || race_rc=$?
+wait "$RACE_HOLDER" 2>/dev/null
+check "parked create refused when the template changed under it" "$([ "$race_rc" != "0" ] && echo 1 || echo 0)"
+check "refusal says the template changed" "$(echo "$race_out" | grep -q 'launch template changed' && echo 1 || echo 0)"
+check "nothing deployed (old template's setup never ran)" "$([ ! -e "$RACE_DIR/DEPLOYED-MARK" ] && echo 1 || echo 0)"
+# The entry starts with no session_id; the create mints one under the flock,
+# so only rollback_create restores the entry byte for byte.
+check "entry rolled back to its parked state (minted session_id removed)" \
+  "$([ "$(jq -c '.windows[] | select(.label == "RaceTest")' "$WORKSPACE")" = "$race_before" ] && echo 1 || echo 0)"
+check "create reports the rollback" "$(echo "$race_out" | grep -q 'workspace.json rolled back' && echo 1 || echo 0)"
+echo "$race_out" | grep -q 'workspace.json rolled back' || echo "    create output: $race_out"
+[ "$race_rc" != "0" ] && [ ! -e "$RACE_DIR/DEPLOYED-MARK" ] || echo "    create output: $race_out"
+_ws_edit 'del(.windows[] | select(.label == "RaceTest")) | del(.commands["kiro-race"])'
+
+# Same race on an unparked create without --start: no
+# window may be left behind either.
+echo "=== Test 2d: template changed during an unparked create ==="
+rm -f "$RACE_DIR/DEPLOYED-MARK"
+_ws_edit --arg d "$RACE_DIR" --arg s "$RACE_SETUP" --arg fb "$FAKE_BIN" \
+  '.commands["kiro-race"] = "(\($s) && PATH=\($fb):$PATH kiro-cli chat --agent ${AGENT})"
+   | .windows += [{"id": "W2f", "label": "RaceWin", "directory": $d, "command": "kiro-race",
+                   "group": "cold", "parked": true,
+                   "agent_iri": "actor/AG-0000bee4"}]'
+chmod 600 "$WORKSPACE"
+race_before=$(jq -c '.windows[] | select(.label == "RaceWin")' "$WORKSPACE")
+rm -f "$RACE_HELD"
+( _race_holder ) &
+RACE_HOLDER=$!
+_wait_holder_locked
+race_out=$("$SCRIPT_DIR/tmux-window-create" --label RaceWin --dir "$RACE_DIR" --group cold 2>&1) && race_rc=0 || race_rc=$?
+wait "$RACE_HOLDER" 2>/dev/null
+check "unparked create refused when the template changed under it" "$([ "$race_rc" != "0" ] && echo 1 || echo 0)"
+# The refusal exits before the window step, so this guards ordering, not rollback.
+check "no window created (refusal precedes the window step)" "$(tmux list-windows -t work -F '#{window_name}' | grep -qx RaceWin && echo 0 || echo 1)"
+check "nothing deployed" "$([ ! -e "$RACE_DIR/DEPLOYED-MARK" ] && echo 1 || echo 0)"
+# The entry starts with no session_id; the create mints one under the flock,
+# so only rollback_create restores the entry byte for byte.
+check "entry rolled back to its parked state (minted session_id removed)" \
+  "$([ "$(jq -c '.windows[] | select(.label == "RaceWin")' "$WORKSPACE")" = "$race_before" ] && echo 1 || echo 0)"
+check "create reports the rollback" "$(echo "$race_out" | grep -q 'workspace.json rolled back' && echo 1 || echo 0)"
+echo "$race_out" | grep -q 'workspace.json rolled back' || echo "    create output: $race_out"
+[ "$race_rc" != "0" ] || echo "    create output: $race_out"
+tmux kill-window -t "work:=RaceWin" 2>/dev/null
+_ws_edit 'del(.windows[] | select(.label == "RaceWin")) | del(.commands["kiro-race"])'
 
 # ---------------------------------------------------------------------------
 # Test 3: Stop busy agent → should fail

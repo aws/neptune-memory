@@ -1,16 +1,13 @@
 # Test Setup
 
-> **⚠️ Tests MUST run against a local Neptune Analytics container.**
+> **⚠️ Graph tests MUST run against a local Neptune Analytics test engine.**
 > Tests clear the entire graph on startup. There is NO override flag to
-> run against production or hosted graphs. See "Local Container" below.
+> run against production or hosted graphs.
 
-> **Where these tests run.** The graph tests need the Neptune Analytics test
-> container image, which is not publicly available, so they run only in the
-> project's CI. The container tooling (`bin/test-container`), the image build
-> (`docker/`), the Fargate CI configuration (`ci/`) and its runner
-> (`tests/nm-test-runner`) that the sections below describe are not in this
-> repository either. Outside contributors run the hosted lane, which needs no
-> graph or credentials:
+> **Where these tests run.** The graph tests need a Neptune Analytics test
+> engine that is not publicly available, so they run only in the project's
+> CI. Outside contributors run the hosted lane, which needs no graph or
+> credentials:
 >
 > ```bash
 > pip install --require-hashes --no-deps --only-binary :all: -r tests/hosted-dev.lock
@@ -19,13 +16,14 @@
 > ```
 >
 > `CONTRIBUTING.md` explains how to get a graph-test result for a pull
-> request.
+> request. The rest of this file describes how the graph suites behave, for
+> reading their results.
 
 ## Quick Start
 
+In the project's CI, with the test engine listening on port 9876:
+
 ```bash
-# 1. Start local container (see "Local Container" below)
-# 2. Run all tests:
 NEPTUNE_GRAPH_ID=local \
 NEPTUNE_ANALYTICS_ENDPOINT_URL=http://localhost:9876 \
 NEPTUNE_MEMORY_S3_BUCKET=neptune-memory-local \
@@ -139,11 +137,8 @@ first suite. It checks the graph backend is reachable before doing anything.
     100  test_100_s3.py              — uses moto (no real AWS needed)
     110  test_110_integration_kiro_cli.py — requires kiro-cli (hard-fail if missing)
     112  test_112_integration_claude_code.py — requires the claude CLI (fails if missing,
-                                          unless NM_SKIP_CLAUDE_CODE=1); in its Fargate shard,
-                                          nm-shard-10c, bundle mode (the pipeline gate) installs
-                                          the Claude Code release the orchestrator picks, and image mode copies the
-                                          local one; calls Amazon Bedrock with the shell's AWS
-                                          credentials (in Fargate, the shard's own task role)
+                                          unless NM_SKIP_CLAUDE_CODE=1); calls Amazon Bedrock
+                                          with the AWS credentials it runs with
     120  test_120_web.py             — requires pip install .[web]
     130  test_130_episodes.py        — local episode search
     140  test_140_episode_index.py   — tantivy daemon (requires pip install .[dev])
@@ -172,7 +167,8 @@ It must run on a freshly deployed graph before any other suite touches it.
 ## Prerequisites
 
 - Python 3.10+
-- A local Neptune Analytics container for testing (see "Local Container" below)
+- A local Neptune Analytics test engine (available only in the project's CI;
+  see "Test Engine" below)
 - AWS credentials with access to Bedrock (for Titan V2 embeddings)
 - `mcp[cli]` Python package (for test_060_scenario.py MCP client)
 - S3 access (for test_100_s3.py only)
@@ -180,56 +176,17 @@ It must run on a freshly deployed graph before any other suite touches it.
 - The Claude Code CLI (`claude`) installed (required — `test_all.py` hard-fails
   without it; set `NM_SKIP_CLAUDE_CODE=1` to skip the Claude Code test instead)
 
-## Local Container
+## Test Engine
 
-The local Neptune Analytics container must have vector search enabled
-and query plan cache disabled.
+The graph suites run against a local Neptune Analytics test engine, never a
+hosted graph. The engine is configured with vector search enabled (dimension
+1024, for Titan V2 embeddings) and the query plan cache disabled. The query
+plan cache is off because it caused term-lookup failures under the suites'
+repeated delete-all and recreate cycles; `test/repro_dictgc_qpc.py`
+reproduces it.
 
-### Container image and memory
-
-Use `bin/test-container` (via `make container`) which handles config
-overrides automatically. Required environment variables, where
-`<image-registry>` is the container registry that hosts the Neptune Analytics
-test image:
-
-    NEPTUNE_TEST_IMAGE=<image-registry>/neptune-request-node:<image-tag>
-    NEPTUNE_TEST_MEMORY=48g
-
-The default memory (24g) is insufficient for the full suite with
-embeddings. Use 48g. Some image builds crash with SIGILL on hosts without
-AVX-512; pin an `<image-tag>` known to run on your hosts.
-
-### Create the config
-
-```bash
-docker run --rm \
-  <image-registry>/neptune-request-node:<image-tag> \
-  cat /opt/amazon/resources/p8-config.json \
-  | python3 -c "import json,sys; c=json.load(sys.stdin); c['catalog']['numVssIndices']='1'; c['query']['planCache']['mode']='disabled'; json.dump(c,sys.stdout)" \
-  > /tmp/p8-config-vector.json
-```
-
-QPC must be disabled. QPC + DictGC interact to cause
-DictionaryTermNotFoundException under repeated delete-all + recreate
-cycles. See `test/repro_dictgc_qpc.py` for the standalone reproducer.
-
-### Start the container
-
-```bash
-docker run -d --name neptune-memory-local \
-  -p 9876:8192 \
-  -e SERVER_SSL_ENABLED=false \
-  -v /tmp/p8-config-vector.json:/opt/amazon/resources/p8-config.json:ro \
-  <image-registry>/neptune-request-node:<image-tag> \
-  /opt/amazon/bin/p8-launcher.sh -c /opt/amazon/resources/p8-config.json -m SERVER
-```
-
-### Verify
-
-```bash
-curl -s http://localhost:9876/status
-# Should include: "features":{"vectorsearch":{"dimension":"1024"}}
-```
+The engine image is not publicly available, so the project's CI provides
+the engine.
 
 ## Running Individual Suites
 
@@ -275,92 +232,13 @@ Do NOT use another team member's graph. Each developer creates their
 own. `bin/setup` creates the S3 bucket (`neptune-memory-{graph-id}`)
 automatically.
 
-## Fargate CI
+## CI
 
-Parallel sharded test execution on ECS Fargate. Each shard runs in its
-own ECS task with a Neptune Analytics server container and a test
-container sharing an ephemeral volume.
+The project's CI runs the graph suites in parallel shards, each against its
+own test engine. How to get a result for a pull request is in
+`CONTRIBUTING.md`.
 
-### Configuration
-
-All Fargate CI config lives in `ci/fargate/nm-suite.json`:
-
-| Key | Description |
-|-----|-------------|
-| `log_s3_bucket` | S3 bucket for test output and server logs |
-| `cluster` | ECS cluster ARN |
-| `subnets` | VPC subnets for Fargate tasks |
-| `task_role_arn` | IAM role for containers (Neptune, S3, Bedrock, Secrets Manager) |
-| `neptune_image` | Neptune Analytics container image URI |
-
-### Log Bucket
-
-Each Fargate run produces two logs per shard, uploaded to S3:
-
-    s3://{log_s3_bucket}/{run_id}/{shard_id}.log          — test output
-    s3://{log_s3_bucket}/{run_id}/{shard_id}-server.log   — Neptune Analytics server log
-
-Test output is uploaded incrementally after each test file (crash
-resilience) and finally at exit. Server logs are read from a shared
-ECS ephemeral volume (`/server-logs`) and uploaded at exit.
-
-For failed shards, `nm-test-runner` fetches the test output from S3
-and prints it inline. Notable server log lines (ForwardMap, dict_gc,
-OC RequestFailed, errors) are also printed for failed shards.
-
-### Log Bucket Lifecycle Policy (required)
-
-**New deployments MUST configure a 30-day expiration** on the log
-bucket. CI logs accumulate 20 objects per run (10 test + 10 server,
-~5-10 MB total). Without a lifecycle policy they grow indefinitely.
-
-```bash
-aws s3api put-bucket-lifecycle-configuration \
-  --bucket $LOG_BUCKET \
-  --lifecycle-configuration '{
-    "Rules": [{
-      "ID": "expire-ci-logs-30d",
-      "Status": "Enabled",
-      "Expiration": {"Days": 30},
-      "Filter": {"Prefix": "nm-"}
-    }]
-  }'
-```
-
-Scope the expiration to the `nm-` prefix to avoid affecting other
-objects in the bucket (coredumps, auth tokens, etc.).
-
-### Current Deployment
-
-The current Fargate CI runs in a single AWS account with a
-single log bucket. This is a personal deployment — there is no team
-service principal for CI yet. Other developers running `nm-test-runner`
-with the `neptune-fargate-team` profile will share this bucket and
-account.
-
-When a team CI service is established, each deployment should:
-1. Create its own log bucket (e.g., `neptune-test-logs-{account_id}`)
-2. Apply the 30-day lifecycle policy
-3. Update `nm-suite.json` with its own bucket, cluster, and role ARNs
-
-### Manually Fetching Logs
-
-Failed-shard logs are printed inline by `nm-test-runner`. For passing
-shards or deeper investigation, see "Fetch Logs from S3" in the
-**fargate-ci-setup** skill. Key detail: the bucket is in **us-west-2**
-(not us-east-1), profile `neptune-fargate-team`.
-
-### Docker Image
-
-The test Docker image is built by `docker/build-nm-test-image.sh`.
-The script generates `docker/Dockerfile.nm-test` from an inline
-heredoc — **do not edit the Dockerfile directly** (edits are
-overwritten on every build). To add system packages, modify the
-`apt-get` line in the heredoc inside `build-nm-test-image.sh`.
-
-Current system packages: `curl`, `jq`, `tmux`.
-
-### Tmux Shell Tests
+## Tmux Shell Tests
 
 The tmux bell system, window management, and park/resume scripts have
 their own shell test suite at `bin/tmux/test-*.sh`, run by the
@@ -368,8 +246,8 @@ their own shell test suite at `bin/tmux/test-*.sh`, run by the
 isolated tmux server (private socket, PATH shim, TMUX env unset) so no real sessions
 are touched.
 
-These tests run on Fargate via `test/test_tmux_shell.py` — a Python
-wrapper that calls `run-tests-safe.sh all`. No graph connection needed.
+In CI these tests run through `test/test_tmux_shell.py`, a Python wrapper
+that calls `run-tests-safe.sh all`. No graph connection needed.
 The wrapper skips gracefully if tmux is not installed.
 
 To run locally:
@@ -378,23 +256,6 @@ To run locally:
 python3 test/test_tmux_shell.py                  # all suites
 bash bin/tmux/run-tests-safe.sh park             # single suite
 bash bin/tmux/run-tests-safe.sh all              # all suites (direct)
-```
-
-### Setup (first time)
-
-Fargate CI runs remotely on ECS and requires build artifacts and
-credentials not checked into git. See the **fargate-ci-setup** skill
-for the complete setup guide:
-
-    .kiro/steering/neptune-memory/skills/fargate-ci-setup/SKILL.md
-
-Covers: required build artifacts, cross-workspace usage, AWS
-credentials, Docker image build, S3 log fetching, and common failures.
-
-### Running
-
-```bash
-make ci-fargate          # all shards in parallel, ~10 min wall-clock
 ```
 
 ## Reproducer Files
@@ -407,10 +268,8 @@ make ci-fargate          # all shards in parallel, ~10 min wall-clock
 
 ## Tear Down
 
-```bash
-# Local container:
-docker stop neptune-memory-local
+To delete a hosted development graph you no longer need:
 
-# Hosted graph:
+```bash
 aws neptune-graph delete-graph --graph-identifier <graph-id> --region us-east-1
 ```

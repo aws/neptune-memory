@@ -55,7 +55,6 @@ from test_workflow_policy import repo_actions  # noqa: E402  (read-only use of i
 #: Secrets a workflow may name, each with why it is not a key.
 ALLOWED_SECRETS = {
     "GITHUB_TOKEN": "the job's own token, scoped by each job's permissions block",
-    "NM_GH_QUEUE_ROLE_ARN": "a role ARN, not a credential; the token comes from OIDC (T145)",
 }
 #: Variables a workflow may name, each with why it is not a key. Variables are
 #: plaintext, so a key-shaped name is refused even here.
@@ -330,11 +329,11 @@ ESCAPED_WORKFLOW = ('on: push\njobs:\n  a:\n    runs-on: x\n    env:\n'
     ("      ALL: ${{ toJSON(secrets.*) }}\n", "secrets-expression"),
     ("      K: ${{ (secrets)[format('{0}_{1}', 'KIRO_API', 'KEY')] }}\n", "secrets-expression"),
     ("      K: ${{ secrets[matrix.key] }}\n", "secrets-expression"),
-    ("      K: ${{ secrets['NM_GH_QUEUE_ROLE_ARN'] }}\n", "secrets-expression"),
+    ("      K: ${{ secrets['GITHUB_TOKEN'] }}\n", "secrets-expression"),
     ("      K: ${{ secrets }}\n", "secrets-expression"),
     ("      K: ${{ format('{0}', secrets) }}\n", "secrets-expression"),
-    ("      K: ${{ secrets . NM_GH_QUEUE_ROLE_ARN }}\n", "secrets-expression"),
-    ("      K: ${{ secrets.NM_GH_QUEUE_ROLE_ARN.x }}\n", "secrets-expression"),
+    ("      K: ${{ secrets . GITHUB_TOKEN }}\n", "secrets-expression"),
+    ("      K: ${{ secrets.GITHUB_TOKEN.x }}\n", "secrets-expression"),
     ("      K: ${{ format('}}', toJSON(secrets)) }}\n", "secrets-expression"),
     ("      K: \"${{\n        toJSON(secrets) }}\"\n", "secrets-expression"),
     # A '#' line inside a block scalar is string content GitHub evaluates.
@@ -367,7 +366,6 @@ def test_checker_finds_a_planted_violation(text, rule):
 
 
 @pytest.mark.parametrize("text", [
-    "      NM_GH_QUEUE_ROLE_ARN: ${{ secrets.NM_GH_QUEUE_ROLE_ARN }}\n",
     "      GITHUB_TOKEN: ${{ github.token }}\n",
     "      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n",
     "      GH_TOKEN: ${{ SECRETS.github_token }}\n",
@@ -378,7 +376,7 @@ def test_checker_finds_a_planted_violation(text, rule):
     "      run: echo \"::add-mask::$session_token\"\n",
     "      run: 'echo \"secrets: inherit is refused\"'\n",
     "    permissions: {}\n",
-    "    secrets:\n      NM_GH_QUEUE_ROLE_ARN: ${{ secrets.NM_GH_QUEUE_ROLE_ARN }}\n",
+    "    secrets:\n      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n",
 ])
 def test_checker_passes_allowed_text(text):
     assert workflow_problems(text, allowed_vars={"AWS_REGION": "a region, not a key"}) == [], text

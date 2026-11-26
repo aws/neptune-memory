@@ -94,7 +94,7 @@ def _():
     issue_id = issue['id'].split('/')[-1]
     pos = json.loads(IBISAddPosition(text="Add constraint", addresses=issue_id))
     pos_id = pos['id'].split('/')[-1]
-    ev = json.loads(IBISAddEvidence(summary="Test evidence for constraint"))
+    ev = json.loads(IBISAddEvidence(summary="Test evidence for constraint", scope_id=parent_scope))
     ev_id = ev['id'].split('/')[-1]
     json.loads(IBISAddArgument(
         claim="Constraint needed", supports=pos_id,

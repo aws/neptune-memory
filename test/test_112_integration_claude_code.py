@@ -47,6 +47,8 @@ AGENT_IDENTITY = "claude-code"  # bin/setup CLAUDE_AGENT_IDENTITY
 MEMORY = "http://aws.amazon.com/neptune/memory/vocab#"
 DCTERMS = "http://purl.org/dc/terms/"
 
+from _live_scope import ensure_live_scope  # noqa: E402  (IBIS nodes need a scope)
+
 def _query(cypher, params=None):
     import boto3; from botocore.config import Config
     ckw = {}
@@ -292,7 +294,8 @@ def _audit_entries(op, marker):
 @test("claude: MCP starts, IBISCreateIssue writes to graph as claude-code")
 def _():
     code, out, err = _run_claude(
-        f"Call the IBISCreateIssue tool with text '{MARKER}'. Return the JSON result.",
+        f"Call the IBISCreateIssue tool with text '{MARKER}' and scope_id "
+        f"'{ensure_live_scope(_query)}'. Return the JSON result.",
         allowed_tools="mcp__neptune-memory__IBISCreateIssue")
     rows, actions = [], []
     try:

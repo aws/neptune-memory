@@ -16,8 +16,8 @@ CI, sync and trusted code.
 Deliberately absent:
 
 - The numeric repository id (and owner id). They are unknown until a GitHub
-  read is authorised, and the OIDC trust policy keys on them, so a guessed
-  default would be a silent mis-trust. Callers that need them take them as
+  read is authorised, and a check that pins the repository by id keys on
+  them, so a guessed default would be a silent mis-trust. Callers that need them take them as
   required parameters.
 - License and visibility. The license is Apache-2.0 (LICENSE, NOTICE);
   the IP review still has to record it in ``.license-hashes`` and

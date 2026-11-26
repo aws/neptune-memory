@@ -65,7 +65,7 @@ def _():
     issue_id = issue['id'].split('/')[-1]
     pos = json.loads(IBISAddPosition(text="PR18 pos", addresses=issue_id))
     pos_id = pos['id'].split('/')[-1]
-    ev = json.loads(IBISAddEvidence(summary="PR18 evidence"))
+    ev = json.loads(IBISAddEvidence(summary="PR18 evidence", scope_id=project_id))
     ev_id = ev['id'].split('/')[-1]
     json.loads(IBISAddArgument(claim="PR18 claim", supports=pos_id,
                                grounds=[ev_id], warrant="PR18 warrant"))

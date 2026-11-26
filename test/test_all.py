@@ -190,6 +190,7 @@ SUITES = [
     ("test_095_atomic_batch.py",          "Atomic batch (deferred)",    None),
     ("test_091_audit.py",                "Audit log + replay",         None),
     ("test_096_decision_provenance.py",  "Decision provenance",        None),
+    ("test_ibis_scope_placement_integ.py", "IBIS scope placement (graph)", None),
     ("test_097_conflict_retry.py",       "ConflictException retry",    None),
     ("_batch1_tests.py",                 "Audit: unit gaps (P1-5)",    None),
     ("_batch2_tests.py",                 "Audit: decorator gaps (P6)", None),
@@ -205,6 +206,7 @@ SUITES = [
     ("test_endpoint_cache.py",          "Endpoint cache",              None),
     ("test_graphsearch_max_text_length.py", "GraphSearch max_text_length", None),
     ("test_graphsearch_empty_query.py", "GraphSearch empty query", "PYTEST"),
+    ("test_ibis_scope_placement.py",    "IBIS scope placement (graph-free)", "PYTEST"),
     ("test_110_integration_kiro_cli.py", "Integration (kiro-cli)",     "KIRO_CLI"),
     ("test_111_tooltrap_integration.py", "Integration (tooltrap)",     "KIRO_CLI"),
     ("test_slack_bridge_kiro_integration.py", "Integration (Slack bridge, kiro V2+V3)", "KIRO_CLI"),
@@ -298,6 +300,7 @@ SUITES = [
     ("test_steering_hook_subprocess.py",   "Steering hook subprocess",  None),
     ("test_steering_feedback.py",          "Steering feedback",         None),
     ("test_meaculpa.py",                  "MeaCulpa tool",              None),
+    ("test_consult_expert.py",            "ConsultExpert submits a consult", None),
     ("test_meaculpa_bootstrap.py",        "MeaCulpa bootstrap",         None),
     ("test_meaculpa_setup_integ.py",      "MeaCulpa MI-05 real bin/setup bootstrap", None),
     ("test_scope_list_system.py",         "ScopeList system scopes",    None),
@@ -315,6 +318,7 @@ SUITES = [
     ("test_game_day_live_dispatch.py",    "Game day live dispatch (E2E)", None),
     ("test_kiro_live_dispatch.py",       "Kiro-CLI live dispatch (real agent)", None),
     ("test_meaculpa_rca_live.py",        "MeaCulpa MI-03/04 real RCA (supervisor + worker + kiro-cli)", "KIRO_CLI"),
+    ("test_consult_expert_live.py",      "ConsultExpert CE-L1 real consult (supervisor + worker + kiro-cli)", "KIRO_CLI"),
     ("test_session_continuity.py",        "Session continuity (parked agent)", None),
     # USI integration gates (kiro-cli V2; cases in _sess_integration.py)
     ("test_sess_11.py",                   "USI T-SESS-11 interactive convergence", None),
@@ -368,7 +372,7 @@ results = []
 
 # ── Safety guard: ONLY local containers allowed ───────────────────────
 # Tests clear the graph on startup. Running against a production graph
-# will destroy all data. There is NO override — use a local container.
+# will destroy all data. There is NO override — use the local test engine.
 ep = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
 gid = os.environ.get("NEPTUNE_GRAPH_ID", "")
 sys.path.insert(0, os.path.dirname(_dir))
@@ -376,9 +380,9 @@ from neptune_memory.graph import _is_local_endpoint
 if not ep or not _is_local_endpoint():
     print(f"FATAL: Tests MUST run against a local Neptune Analytics container.")
     print(f"  Tests CLEAR THE ENTIRE GRAPH on startup. All data will be destroyed.")
-    print(f"  Start a local container and run with:")
+    print(f"  Start the test engine and run with:")
     print(f"    NEPTUNE_ANALYTICS_ENDPOINT_URL=http://localhost:9876 NEPTUNE_GRAPH_ID=local python3 test/test_all.py")
-    print(f"  See test/README.md for local container setup instructions.")
+    print(f"  See test/README.md: the test engine runs only in the project's CI.")
     sys.exit(1)
 
 # Pre-condition: graph backend is reachable

@@ -925,6 +925,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
+floor_reason = "OIDC merge-queue trigger removed (the trusted lane is started by a scheduled poll): its exemption cases and fixtures are gone"
 baseline = "new"
 
 [[file]]
@@ -1602,6 +1603,36 @@ needs_neptune = true
 baseline = "fargate"
 
 [[file]]
+path = "test/test_consult_expert.py"
+lane = "T"
+shard = "nm-shard-4"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 9
+baseline = "new"
+
+[[file]]
+path = "test/test_consult_expert_live.py"
+lane = "T"
+shard = "nm-shard-10b"
+harness = "kiro-cli"
+kiro_auth = true
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 1
+baseline = "new"
+
+[[file]]
 path = "test/test_context_cli.py"
 lane = "H"
 shard = "nm-shard-8b"
@@ -2098,6 +2129,34 @@ needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
 baseline = "fargate"
+
+[[file]]
+path = "test/test_ibis_scope_placement.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 40
+baseline = "new"
+
+[[file]]
+path = "test/test_ibis_scope_placement_integ.py"
+lane = "T"
+shard = "nm-shard-4"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 12
+baseline = "new"
 
 [[file]]
 path = "test/test_jsonld_uri_property_validation.py"
@@ -3882,6 +3941,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
+floor_reason = "OIDC merge-queue trigger removed (the trusted lane is started by a scheduled poll): its exemption cases and fixtures are gone"
 baseline = "new"
 
 [[file]]
@@ -4062,6 +4122,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
+floor_reason = "OIDC merge-queue trigger removed (the trusted lane is started by a scheduled poll): its exemption cases and fixtures are gone"
 baseline = "new"
 
 [[file]]
@@ -4074,6 +4135,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
+floor_reason = "OIDC merge-queue trigger removed (the trusted lane is started by a scheduled poll): its exemption cases and fixtures are gone"
 baseline = "new"
 
 [[file]]

@@ -529,14 +529,14 @@ Decision Support builds the deliberation graph; Critical Thinking
 audits it. Run `MCACritique` periodically or before major decisions to
 catch gaps.
 
-**Expert consultation.** `ConsultExpert` is a prompt tool for
-high-stakes design decisions. Given a problem description, it returns a
-structured analysis framework: literature review prompts, relevant
-design patterns, failure mode analysis, and critical review questions.
-It doesn't query the graph — it improves the quality of reasoning
-before the agent commits to a position. Use it at design decision
-points when uncertainty is high and the cost of a wrong choice is
-significant.
+**Expert consultation.** `ConsultExpert` runs an independent expert
+consult as its own task: it creates an anonymous task in your scope and
+queues it with `Submit()`, then returns the task id. The expert answers
+from parametric knowledge (principles, precedent, standard practice) and
+gathers no evidence; it may read only the artifacts you list. Frame the
+problem and options neutrally. Wait with `TaskAwait`; the answer is the
+task outcome. For a panel, call once per expert. Research (reading code,
+docs or logs) is a separate task, not a consult.
 
 ### Team Collaboration
 

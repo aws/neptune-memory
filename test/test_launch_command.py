@@ -65,6 +65,7 @@ def _make_workspace(tmp_path, entries, commands=None):
     }
     ws_path = tmp_path / "workspace.json"
     ws_path.write_text(json.dumps(ws, indent=2) + "\n")
+    os.chmod(ws_path, 0o600)   # launchers refuse a group/other-writable file (umask-independent)
     lock_path = tmp_path / "workspace.json.lock"
     return str(ws_path), str(lock_path)
 
@@ -776,3 +777,204 @@ class TestDeployCommandFromTemplate:
         assert d.startswith("(~/bin/creds update")
         assert d.endswith("python3 ~/src/NeptuneMemory-review/bin/setup)")
         assert "kiro-cli chat" not in d and "--effort" not in d
+
+
+# ── Per-entry launch command (entry .command names its .commands template) ──
+
+_MAIN_TPL = "(true && python3 /main/bin/setup && kiro-cli chat --agent ${AGENT})"
+_ALT_TPL = "(true && python3 /alt/bin/setup && kiro-cli chat --agent ${AGENT} --trust-all-tools)"
+
+
+class TestEntryLaunchTemplate:
+    """entry_launch_template WORKSPACE LABEL returns .commands[<entry .command>]
+    (default kiro), so start, restart, resume and parked create deploy the code
+    the entry names, and refuses an entry whose template is not an agent launch."""
+
+    @staticmethod
+    def _tpl(tmp_path, entries, label, commands=None):
+        ws, _ = _make_workspace(tmp_path, entries, commands or {
+            "kiro": _MAIN_TPL, "kiro-alt": _ALT_TPL, "emacs": "emacs -nw"})
+        return _run_bash(f'source "{LIB_LAUNCH_COMMAND}"; entry_launch_template "{ws}" "$L"',
+                         env={"L": label})
+
+    def test_named_command_selects_its_template(self, tmp_path):
+        out, err, rc = self._tpl(tmp_path, [{"label": "A", "command": "kiro-alt"}], "A")
+        assert rc == 0, err
+        assert out == _ALT_TPL
+
+    def test_kiro_command_is_the_default_template(self, tmp_path):
+        out, _, rc = self._tpl(tmp_path, [{"label": "A", "command": "kiro"}], "A")
+        assert rc == 0 and out == _MAIN_TPL
+
+    def test_entry_without_command_defaults_to_kiro(self, tmp_path):
+        out, _, rc = self._tpl(tmp_path, [{"label": "A"}], "A")
+        assert rc == 0 and out == _MAIN_TPL
+
+    def test_absent_entry_defaults_to_kiro(self, tmp_path):
+        """A create's pre-flight runs before the new entry is written."""
+        out, _, rc = self._tpl(tmp_path, [], "New")
+        assert rc == 0 and out == _MAIN_TPL
+
+    def test_other_entries_do_not_leak(self, tmp_path):
+        out, _, rc = self._tpl(tmp_path, [{"label": "A", "command": "kiro-alt"},
+                                          {"label": "B", "command": "kiro"}], "B")
+        assert rc == 0 and out == _MAIN_TPL
+
+    def test_missing_template_is_empty_not_kiro(self, tmp_path):
+        """A named key with no template must not silently fall back to kiro."""
+        out, _, rc = self._tpl(tmp_path, [{"label": "A", "command": "kiro-gone"}], "A")
+        assert rc == 0 and out == ""
+
+    def test_non_agent_template_refused(self, tmp_path):
+        out, err, rc = self._tpl(tmp_path, [{"label": "E", "command": "emacs"}], "E")
+        assert rc != 0 and out == ""
+        assert "not an agent entry" in err
+
+    def test_kiro_key_keeps_any_template(self, tmp_path):
+        """Back-compat: the default key is never checked (tests use 'echo kiro')."""
+        out, _, rc = self._tpl(tmp_path, [{"label": "A"}], "A", {"kiro": "echo kiro"})
+        assert rc == 0 and out == "echo kiro"
+
+    @pytest.mark.parametrize("key", ["../x", "a b", "$(id)", "k;rm"])
+    def test_invalid_key_refused(self, tmp_path, key):
+        out, err, rc = self._tpl(tmp_path, [{"label": "A", "command": key}], "A")
+        assert rc != 0 and out == "" and "invalid .command" in err
+
+
+class TestIsAgentTemplate:
+    @pytest.mark.parametrize("t", [_MAIN_TPL, _ALT_TPL, "kiro-cli chat",
+                                   "exec env -u K kiro-cli chat --v3",
+                                   "(a && kiro-cli chat)",
+                                   # a separator right after chat
+                                   "kiro-cli chat&", "kiro-cli chat|tee log",
+                                   "kiro-cli chat;echo done"])
+    def test_agent(self, t):
+        _, _, rc = _run_bash(f'source "{LIB_LAUNCH_COMMAND}"; is_agent_template "$T"', env={"T": t})
+        assert rc == 0, t
+
+    @pytest.mark.parametrize("t", ["emacs -nw", "echo kiro", "my-kiro-cli chat",
+                                   "kiro-cli-chat", "~/tmux/bin/tmux-conductor", ""])
+    def test_not_agent(self, t):
+        _, _, rc = _run_bash(f'source "{LIB_LAUNCH_COMMAND}"; is_agent_template "$T"', env={"T": t})
+        assert rc != 0, t
+
+
+@pytest.mark.parametrize("name", ["tmux-agent-start", "tmux-window-create"])
+def test_launchers_read_the_entry_template(name):
+    """Static guard: no agent launch path reads .commands.kiro directly."""
+    code = [ln for ln in (BIN_TMUX / name).read_text().splitlines()
+            if not ln.lstrip().startswith("#")]
+    assert not any(".commands.kiro" in ln for ln in code), name
+    assert sum("entry_launch_template" in ln for ln in code) >= 1, name
+
+
+class TestWorkspaceFileTrusted:
+    """Templates are pasted into a pane, so a
+    workspace.json (or its directory) that others can write is refused before
+    any template is returned."""
+
+    def _ws(self, tmp_path):
+        d = tmp_path / "nm"
+        d.mkdir(mode=0o700)
+        ws, _ = _make_workspace(d, [{"label": "A", "command": "kiro-alt"}],
+                                {"kiro": _MAIN_TPL, "kiro-alt": _ALT_TPL})
+        os.chmod(ws, 0o600)
+        return Path(ws)
+
+    def _tpl(self, ws):
+        return _run_bash(f'source "{LIB_LAUNCH_COMMAND}"; entry_launch_template "$W" A',
+                         env={"W": str(ws)})
+
+    def test_owner_only_file_is_used(self, tmp_path):
+        out, err, rc = self._tpl(self._ws(tmp_path))
+        assert rc == 0 and out == _ALT_TPL, err
+
+    @pytest.mark.parametrize("mode", [0o620, 0o602, 0o666])
+    def test_writable_file_refused(self, tmp_path, mode):
+        ws = self._ws(tmp_path)
+        os.chmod(ws, mode)
+        out, err, rc = self._tpl(ws)
+        assert rc != 0 and out == "" and "writable" in err
+
+    @pytest.mark.parametrize("mode", [0o770, 0o707, 0o1777])
+    def test_writable_directory_refused(self, tmp_path, mode):
+        ws = self._ws(tmp_path)
+        os.chmod(ws.parent, mode)
+        try:
+            out, err, rc = self._tpl(ws)
+        finally:
+            os.chmod(ws.parent, 0o700)
+        assert rc != 0 and out == "" and "writable" in err
+
+    def test_symlink_refused(self, tmp_path):
+        ws = self._ws(tmp_path)
+        link = ws.parent / "link.json"
+        link.symlink_to(ws)
+        out, err, rc = self._tpl(link)
+        assert rc != 0 and out == "" and "symlink" in err
+
+    def test_missing_file_refused(self, tmp_path):
+        out, err, rc = self._tpl(tmp_path / "nope.json")
+        assert rc != 0 and out == ""
+
+
+class TestReadTrustedWorkspace:
+    """The content used is read from the descriptor that passed
+    the check, so the key and template come from one checked read."""
+
+    def _read(self, ws):
+        return _run_bash(f'source "{LIB_LAUNCH_COMMAND}"; read_trusted_workspace "$W"',
+                         env={"W": str(ws)})
+
+    def test_returns_the_checked_content(self, tmp_path):
+        ws = TestWorkspaceFileTrusted()._ws(tmp_path)
+        out, err, rc = self._read(ws)
+        assert rc == 0, err
+        assert json.loads(out) == json.loads(ws.read_text())
+
+    def test_directory_in_place_of_file_refused(self, tmp_path):
+        d = tmp_path / "nm"; d.mkdir(mode=0o700)
+        (d / "workspace.json").mkdir(mode=0o700)
+        out, err, rc = self._read(d / "workspace.json")
+        assert rc != 0 and out == ""
+
+    def test_fifo_refused_without_blocking(self, tmp_path):
+        d = tmp_path / "nm"; d.mkdir(mode=0o700)
+        f = d / "workspace.json"
+        os.mkfifo(f, 0o600)
+        # No writer: the FIFO is refused before the open, so the
+        # read returns at once instead of blocking. A hang fails the timeout.
+        t0 = time.monotonic()
+        out, err, rc = self._read(f)
+        assert time.monotonic() - t0 < 5
+        assert rc != 0 and out == "" and "regular file" in err
+
+
+def test_setup_v3_reads_only_the_checked_content():
+    """Static guard: tmux-setup-v3.sh reads workspace.json once,
+    through read_trusted_workspace, before any value is used; no jq call
+    opens the file by path again."""
+    src = (BIN_TMUX / "tmux-setup-v3.sh").read_text()
+    code = [ln for ln in src.splitlines() if not ln.lstrip().startswith("#")]
+    assert not any(re.search(r'jq\b.*"\$WORKSPACE_JSON"', ln) for ln in code)
+    first_read = next(i for i, ln in enumerate(code) if "read_trusted_workspace" in ln)
+    first_use = next(i for i, ln in enumerate(code) if "WS_CONTENT\"" in ln and "<<<" in ln)
+    assert first_read < first_use
+
+
+def test_lib_entry_template_reads_content_once():
+    """Static guard: the key and template come from one checked read."""
+    body = LIB_LAUNCH_COMMAND.read_text().split("entry_launch_template() {", 1)[1].split("\n}", 1)[0]
+    assert "read_trusted_workspace" in body
+    assert not re.search(r'jq\b[^\n]*"\$ws"', body)
+
+
+def test_agent_start_reads_entry_from_the_checked_content():
+    """Static guard: tmux-agent-start takes the
+    entry (dir, agent, model, resume id) and the template from one
+    read_trusted_workspace read; no jq opens workspace.json by path."""
+    src = (BIN_TMUX / "tmux-agent-start").read_text()
+    code = [ln for ln in src.splitlines() if not ln.lstrip().startswith("#")]
+    assert not any(re.search(r'jq\b[^\n]*"\$WORKSPACE"', ln) for ln in code)
+    assert any("read_trusted_workspace" in ln for ln in code)
+    assert any("entry_launch_template_from" in ln for ln in code)

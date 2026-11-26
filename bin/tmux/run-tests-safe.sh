@@ -16,6 +16,9 @@
 #   the hosted suites its registry group lists (tests/hosted_lanes.py); the
 #   trusted lane and make run all. Exit status: the number of failed suites.
 set -eu
+# Launchers refuse a group/other-writable workspace.json (workspace_file_trusted):
+# keep test fixtures independent of the caller's umask (e.g. 002).
+umask 022
 
 # Refuse an unknown suite before any server starts.
 for suite in "${@:-all}"; do

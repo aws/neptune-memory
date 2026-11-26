@@ -39,7 +39,6 @@ host api.github.com  # GitHub REST API used by CI tooling
 host docs.github.com  # GitHub documentation
 host raw.githubusercontent.com  # raw files of public repositories
 host objects.githubusercontent.com  # release assets
-host token.actions.githubusercontent.com  # GitHub Actions OIDC issuer
 host gist.github.com  # public gists
 host users.noreply.github.com  # the noreply address domain below
 host noreply.github.com  # the notification address domain below
@@ -153,6 +152,23 @@ value new.url  # placeholder host in tests
 value db.host  # placeholder host in tests
 email evil.com  # attacker address in redaction tests
 host integrations.showcase.app  # Python module path of the showcase server (uvicorn target), not a host
-host d3js.org  # public CDN for the D3 library loaded by the showcase pages
-host fonts.googleapis.com  # public web-font CSS loaded by the showcase page
-host fonts.gstatic.com  # public web-font files loaded by the showcase page
+host d3js.org  # d3's home page, in the header comment of the vendored d3 build
+
+# --- synthetic ids in the IBIS scope placement tests --------------------------
+value EV-11111111  # synthetic entity id in the IBIS scope placement test fixtures
+value EV-22222222  # synthetic entity id in the IBIS scope placement test fixtures
+value I-0badf00d  # synthetic entity id in the IBIS scope placement test fixtures
+value I-11111111  # synthetic entity id in the IBIS scope placement test fixtures
+value I-22222222  # synthetic entity id in the IBIS scope placement test fixtures
+value I-99999999  # synthetic entity id in the IBIS scope placement test fixtures
+value S-7e57ac7e0000  # synthetic entity id in the IBIS scope placement test fixtures
+value S-7e57ac7e0001  # synthetic entity id in the IBIS scope placement test fixtures
+value S-aaaaaaaa  # synthetic entity id in the IBIS scope placement test fixtures
+value S-bbbbbbbb  # synthetic entity id in the IBIS scope placement test fixtures
+value S-cccccccc  # synthetic entity id in the IBIS scope placement test fixtures
+value S-dddddddd  # synthetic entity id in the IBIS scope placement test fixtures
+value S-deadbeef  # synthetic entity id in the IBIS scope placement test fixtures
+value S-e0000000  # synthetic entity id in the IBIS scope placement test fixtures
+value S-e1111111  # synthetic entity id in the IBIS scope placement test fixtures
+value S-e2222222  # synthetic entity id in the IBIS scope placement test fixtures
+value S-e3333333  # synthetic entity id in the IBIS scope placement test fixtures

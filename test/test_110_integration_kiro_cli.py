@@ -39,6 +39,8 @@ def _query(cypher, params=None):
     if params: kw["parameters"] = params
     return json.loads(c.execute_query(**kw)["payload"].read()).get("results", [])
 
+from _live_scope import ensure_live_scope  # noqa: E402  (IBIS nodes need a scope)
+
 def _kill_tree(pid):
     try: os.killpg(os.getpgid(pid), signal.SIGKILL)
     except (ProcessLookupError, PermissionError): pass
@@ -125,7 +127,8 @@ def _():
     proc = subprocess.Popen(
         ["kiro-cli", "chat", "--agent", "NeptuneMemory", "--no-interactive",
          "--trust-tools=IBISCreateIssue,GraphSearch,GraphQuery", "--require-mcp-startup",
-         f"Call IBISCreateIssue with text '{MARKER}'. Return the JSON result."],
+         f"Call IBISCreateIssue with text '{MARKER}' and scope_id '{ensure_live_scope(_query)}'. "
+         "Return the JSON result."],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         cwd=SANDBOX, preexec_fn=os.setsid)
     print(f"    PID={proc.pid}")

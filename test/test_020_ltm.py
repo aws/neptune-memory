@@ -1070,10 +1070,19 @@ def _():
     r = json.loads(MCACritique())
     assert "summary" in r
 
-@test("ConsultExpert returns advice")
+@test("ConsultExpert without a caller scope queues nothing")
 def _():
-    r = ConsultExpert("Should we use microservices or monolith?")
-    assert "problem" in r.lower() or "microservices" in r.lower()
+    import tempfile
+    old = os.environ.pop("NEPTUNE_MEMORY_SCOPE_ID", None)
+    cwd = os.getcwd()
+    os.chdir(tempfile.mkdtemp())   # no neptune-memory-state/scope-id fallback
+    try:
+        r = json.loads(ConsultExpert("Should we use microservices or monolith?"))
+    finally:
+        os.chdir(cwd)
+        if old is not None:
+            os.environ["NEPTUNE_MEMORY_SCOPE_ID"] = old
+    assert r.get("error") == "no_scope" and "task_id" not in r, r
 
 # ── JSON-LD Core ───────────────────────────────────────────────────────
 
