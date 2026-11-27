@@ -406,16 +406,24 @@ def test_tokenless_skip_beside_a_result_line_passes(run_fixture, tmp_path, monke
     assert run_fixture("sub_test.py", tmp_path) is True
 
 
-def test_context_scope_skip_names_the_endpoint_its_lane_provides(monkeypatch):
-    # The real instance of F3: on its needs_neptune shard the skip must fail.
-    # The text it prints (each string constant holding "SKIP:"), not the
-    # source line: a SKIP: counts only at the start of an output line.
+def test_context_scope_cannot_skip_on_its_lane(monkeypatch):
+    # The real instance of F3: on its needs_neptune shard a skip must fail.
+    # The script printed "SKIP: ... NEPTUNE_ANALYTICS_ENDPOINT_URL" and the
+    # trusted lane had to catch it (exec_proof._skip_on_provided). The pytest
+    # conversion fails instead of skipping when the endpoint is missing or
+    # not local, so there is no skip left to catch: no printed SKIP: and no
+    # pytest.skip, and its guard is a pytest.fail naming the endpoint.
     src = (ROOT / "test" / "test_context_scope.py").read_text()
-    skips = [n.value for n in ast.walk(ast.parse(src))
+    tree = ast.parse(src)
+    skips = [n.value for n in ast.walk(tree)
              if isinstance(n, ast.Constant) and isinstance(n.value, str) and "SKIP:" in n.value]
-    assert skips
-    for ln in skips:
-        assert exec_proof._skip_on_provided(ln, "NEPTUNE_ANALYTICS_ENDPOINT_URL"), ln
+    assert skips == [], skips
+    calls = [ast.unparse(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    assert "pytest.skip" not in calls
+    fails = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+             and ast.unparse(n.func) == "pytest.fail"]
+    assert any("endpoint" in ast.unparse(n.args[0]).lower() for n in fails if n.args), \
+        "test_context_scope.py must fail (not skip) without a local endpoint"
 
 
 
