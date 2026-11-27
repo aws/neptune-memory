@@ -21,19 +21,86 @@ sys.path.insert(0, _project)
 # ── Helpers ───────────────────────────────────────────────────────────────
 
 
-# Each @test case is registered here and runs as one pytest case
-# (test_case at the end of the file), in definition order. A script run goes
-# through pytest.main, so every lane runs and counts the same cases.
-_CASES = []
+# Each @test case of the former script is one pytest case, in the script's
+# order, with the script's case name as its docstring. Phases 1-5 need no
+# graph and run anywhere; phases 6-12 (the script ran them only with a
+# localhost endpoint) take the graph_env fixture, which fails them (never
+# skips) when the target is not a local test graph.
+
+_LOCAL_HOSTS = ("://localhost", "://127.0.0.1", "://[::1]")
+_GRAPH_CACHES = ("_client", "_graph_id", "_endpoint", "_gv_cache", "_gv_cache_ts",
+                 "_session_id_cached", "_session_pinned", "_agent_node_id_cached",
+                 "_person_node_id_cached", "_interaction_seq")
+_AUDIT_STATE = ("_audit_file", "_audit_path_active", "_audit_seq")
+
+# Bound by graph_env (the script imported them at module level when it had a
+# local graph): the harness helpers, the server and graph modules, and
+# bin/replay-audit.py.
+_preamble = _clear = _server = _graph = _replay_mod = None
 
 
-def test(name):
-    def decorator(fn):
-        _CASES.append((name, fn))
-    return decorator
+@pytest.fixture(scope="module", autouse=True)
+def _restore_shared_state():
+    """Restore os.environ, sys.path, graph.py's module caches and audit.py's
+    writer state at module teardown: another file may share the pytest
+    process. (harness's patch of server._current_scope_iri is left alone.)"""
+    saved_env = os.environ.copy()
+    saved_path = list(sys.path)
+    import neptune_memory.graph as g
+    import neptune_memory.audit as aud
+    saved_caches = {k: getattr(g, k) for k in _GRAPH_CACHES if hasattr(g, k)}
+    saved_audit = {k: getattr(aud, k) for k in _AUDIT_STATE}
+    try:
+        yield
+    finally:
+        with aud._audit_lock:
+            if aud._audit_file is not None and aud._audit_file is not saved_audit["_audit_file"]:
+                try:
+                    aud._audit_file.close()
+                except Exception:
+                    pass
+            for k, v in saved_audit.items():
+                setattr(aud, k, v)
+        for k, v in saved_caches.items():
+            setattr(g, k, v)
+        os.environ.clear()
+        os.environ.update(saved_env)
+        sys.path[:] = saved_path
 
 
-test.__test__ = False  # the registering decorator, not a case
+@pytest.fixture(scope="module")
+def graph_env():
+    """Check the target is a local test graph, then bind the names the
+    graph cases use, as the script's gated imports did."""
+    global _preamble, _clear, _server, _graph, _replay_mod
+    ep = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
+    if not ep or not any(h in ep for h in _LOCAL_HOSTS):
+        pytest.fail(f"test_091_audit.py phases 6-12 require a local endpoint; got {ep!r}",
+                    pytrace=False)
+    gid = os.environ.get("NEPTUNE_GRAPH_ID", "")
+    if not gid or gid.startswith("g-"):
+        pytest.fail("NEPTUNE_GRAPH_ID must name a local test graph", pytrace=False)
+    if _dir not in sys.path:
+        sys.path.insert(0, _dir)
+    import harness
+    import neptune_memory.server as server
+    import neptune_memory.graph as graph
+    sys.path.insert(0, os.path.join(_project, "bin"))
+    # Import prepare/replay from the script
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "replay_audit", os.path.join(_project, "bin", "replay-audit.py"))
+    replay_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(replay_mod)
+    _preamble, _clear = harness._preamble, harness._clear
+    _server, _graph, _replay_mod = server, graph, replay_mod
+    try:
+        yield
+    finally:
+        _preamble = _clear = _server = _graph = _replay_mod = None
+
+
+_needs_graph = pytest.mark.usefixtures("graph_env")
 
 
 def _fresh_audit_env(tmpdir):
@@ -140,11 +207,10 @@ aud.gzip = types.SimpleNamespace(open=lambda *a, **k: _Writer(_real_open(*a, **k
 # ══════════════════════════════════════════════════════════════════════════
 # PHASE 1: Audit Writer — Unit Tests
 # ══════════════════════════════════════════════════════════════════════════
-print("\n── Phase 1: Audit Writer ──")
 
 
-@test("1.1 Single call produces JSONL with all fields")
-def _():
+def test_1_1_single_call_produces_jsonl_with_all_fields():
+    '1.1 Single call produces JSONL with all fields'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -161,8 +227,8 @@ def _():
             assert entry["$v"] == 1
 
 
-@test("1.2 Entry is valid JSON")
-def _():
+def test_1_2_entry_is_valid_json():
+    '1.2 Entry is valid JSON'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -173,8 +239,8 @@ def _():
             json.loads(lines[0])  # should not raise
 
 
-@test("1.3 NEPTUNE_MEMORY_AUDIT=0 disables writes")
-def _():
+def test_1_3_neptune_memory_audit_0_disables_writes():
+    '1.3 NEPTUNE_MEMORY_AUDIT=0 disables writes'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         env["NEPTUNE_MEMORY_AUDIT"] = "0"
@@ -186,8 +252,8 @@ def _():
             assert not d.exists() or not list(d.rglob("*.jsonl"))
 
 
-@test("1.4 Sequential calls increment seq")
-def _():
+def test_1_4_sequential_calls_increment_seq():
+    '1.4 Sequential calls increment seq'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -200,8 +266,8 @@ def _():
             assert seqs == [1, 2, 3]
 
 
-@test("1.5 Error entry has err field, no res")
-def _():
+def test_1_5_error_entry_has_err_field_no_res():
+    '1.5 Error entry has err field, no res'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -214,8 +280,8 @@ def _():
             assert "res" not in entry
 
 
-@test("1.6 Redaction of secrets in req")
-def _():
+def test_1_6_redaction_of_secrets_in_req():
+    '1.6 Redaction of secrets in req'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -228,8 +294,8 @@ def _():
             assert "AKIAIOSFODNN7EXAMPLE" not in entry["req"].get("body", "")
 
 
-@test("1.9 graph field from NEPTUNE_GRAPH_ID")
-def _():
+def test_1_9_graph_field_from_neptune_graph_id():
+    '1.9 graph field from NEPTUNE_GRAPH_ID'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         env["NEPTUNE_GRAPH_ID"] = "g-custom123"
@@ -242,8 +308,8 @@ def _():
             assert entry["graph"] == "g-custom123"
 
 
-@test("1.11 cwd field matches os.getcwd()")
-def _():
+def test_1_11_cwd_field_matches_os_getcwd():
+    '1.11 cwd field matches os.getcwd()'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -258,11 +324,10 @@ def _():
 # ══════════════════════════════════════════════════════════════════════════
 # PHASE 2: File Permissions and Security
 # ══════════════════════════════════════════════════════════════════════════
-print("\n── Phase 2: Permissions ──")
 
 
-@test("2.1 Directory created with mode 0o700")
-def _():
+def test_2_1_directory_created_with_mode_0o700():
+    '2.1 Directory created with mode 0o700'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -275,8 +340,8 @@ def _():
             assert mode == 0o700, f"Expected 0o700, got {oct(mode)}"
 
 
-@test("2.2 File created with mode 0o600")
-def _():
+def test_2_2_file_created_with_mode_0o600():
+    '2.2 File created with mode 0o600'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -290,8 +355,8 @@ def _():
             assert mode == 0o600, f"Expected 0o600, got {oct(mode)}"
 
 
-@test("2.3 Symlink at expected path is rejected")
-def _():
+def test_2_3_symlink_at_expected_path_is_rejected():
+    '2.3 Symlink at expected path is rejected'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -312,11 +377,10 @@ def _():
 # ══════════════════════════════════════════════════════════════════════════
 # PHASE 3: Rotation and Compression
 # ══════════════════════════════════════════════════════════════════════════
-print("\n── Phase 3: Rotation ──")
 
 
-@test("3.1 Rotation creates .gz and removes .jsonl")
-def _():
+def test_3_1_rotation_creates_gz_and_removes_jsonl():
+    '3.1 Rotation creates .gz and removes .jsonl'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -329,8 +393,8 @@ def _():
             assert not list(d.rglob("*.jsonl"))
 
 
-@test("3.2 Compressed file is valid gzip with correct content")
-def _():
+def test_3_2_compressed_file_is_valid_gzip_with_correct_content():
+    '3.2 Compressed file is valid gzip with correct content'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -351,8 +415,8 @@ def _age(path, seconds):
     os.utime(path, (t, t))
 
 
-@test("3.4 _recover_partial cleans up old .gz.tmp files, not a running compression's")
-def _():
+def test_3_4_recover_partial_cleans_up_old_gz_tmp_files_not_a_running_compression_s():
+    "3.4 _recover_partial cleans up old .gz.tmp files, not a running compression's"
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -371,8 +435,8 @@ def _():
             assert running.exists()
 
 
-@test("3.5 _recover_partial compresses orphaned .jsonl")
-def _():
+def test_3_5_recover_partial_compresses_orphaned_jsonl():
+    '3.5 _recover_partial compresses orphaned .jsonl'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -389,8 +453,8 @@ def _():
             assert not orphan.exists()
 
 
-@test("3.5b _recover_partial leaves a .jsonl written in the last day alone")
-def _():
+def test_3_5b_recover_partial_leaves_a_jsonl_written_in_the_last_day_alone():
+    '3.5b _recover_partial leaves a .jsonl written in the last day alone'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -405,8 +469,8 @@ def _():
             assert live.exists() and not list(d.rglob("*.jsonl.gz"))
 
 
-@test("3.5c _recover_partial leaves a .jsonl a live writer holds")
-def _():
+def test_3_5c_recover_partial_leaves_a_jsonl_a_live_writer_holds():
+    '3.5c _recover_partial leaves a .jsonl a live writer holds'
     import fcntl
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
@@ -427,8 +491,8 @@ def _():
                 os.close(fd)
 
 
-@test("3.5d audit_write holds a lock on its file until it is closed")
-def _():
+def test_3_5d_audit_write_holds_a_lock_on_its_file_until_it_is_closed():
+    '3.5d audit_write holds a lock on its file until it is closed'
     import fcntl
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
@@ -449,8 +513,8 @@ def _():
                 os.close(fd)
 
 
-@test("3.5e Importing the module compresses no other file (hooks import it)")
-def _():
+def test_3_5e_importing_the_module_compresses_no_other_file_hooks_import_it():
+    '3.5e Importing the module compresses no other file (hooks import it)'
     with tempfile.TemporaryDirectory() as tmpdir:
         d = Path(tmpdir) / "test-graph"
         d.mkdir(parents=True)
@@ -462,8 +526,8 @@ def _():
         assert other.exists() and not list(d.rglob("*.jsonl.gz"))
 
 
-@test("3.5f A second live writer of one file name writes a file of its own, at once")
-def _():
+def test_3_5f_a_second_live_writer_of_one_file_name_writes_a_file_of_its_own_at_once():
+    '3.5f A second live writer of one file name writes a file of its own, at once'
     import fcntl
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
@@ -494,8 +558,8 @@ def _():
             _reset_audit_module()
 
 
-@test("3.5h A writer that finds both its file names locked writes nothing, at once")
-def _():
+def test_3_5h_a_writer_that_finds_both_its_file_names_locked_writes_nothing_at_once():
+    '3.5h A writer that finds both its file names locked writes nothing, at once'
     import fcntl
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
@@ -535,8 +599,8 @@ def _fcntl_without_locks():
                                  LOCK_NB=fcntl.LOCK_NB, LOCK_UN=fcntl.LOCK_UN, flock=flock)
 
 
-@test("3.5i audit_write writes where there is no flock")
-def _():
+def test_3_5i_audit_write_writes_where_there_is_no_flock():
+    '3.5i audit_write writes where there is no flock'
     for no_locks in (None, _fcntl_without_locks()):  # Windows; a network file system
         with tempfile.TemporaryDirectory() as tmpdir:
             env = _fresh_audit_env(tmpdir)
@@ -550,8 +614,8 @@ def _():
                 _reset_audit_module()
 
 
-@test("3.5g audit_write starts a new file when its file is deleted under it")
-def _():
+def test_3_5g_audit_write_starts_a_new_file_when_its_file_is_deleted_under_it():
+    '3.5g audit_write starts a new file when its file is deleted under it'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -573,8 +637,8 @@ def _():
             _reset_audit_module()
 
 
-@test("3.5j _recover_partial leaves a legacy room file plain, so the room migration still reads it")
-def _():
+def test_3_5j_recover_partial_leaves_a_legacy_room_file_plain_so_the_room_migration_still_reads_it():
+    '3.5j _recover_partial leaves a legacy room file plain, so the room migration still reads it'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -596,8 +660,8 @@ def _():
             assert [p["@id"] for p in posts] == ["episode/E-00000001"], posts
 
 
-@test("3.6 _recover_partial leaves this server's live audit file: its writer holds the lock")
-def _():
+def test_3_6_recover_partial_leaves_this_server_s_live_audit_file_its_writer_holds_the_lock():
+    "3.6 _recover_partial leaves this server's live audit file: its writer holds the lock"
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -611,8 +675,8 @@ def _():
             _reset_audit_module()
 
 
-@test("3.6b _recover_partial asks the graph for nothing")
-def _():
+def test_3_6b_recover_partial_asks_the_graph_for_nothing():
+    '3.6b _recover_partial asks the graph for nothing'
     """Naming this server's own audit file asks the graph for the session,
     which can fail or wait at start (no credentials yet): the clean-up goes by
     the files' locks and ages alone, and still sweeps the episode folder."""
@@ -645,8 +709,8 @@ def _():
             assert not old_episode.exists() and list(ep.glob("*.jsonl.gz"))
 
 
-@test("3.7 Rotation triggers at >10MB")
-def _():
+def test_3_7_rotation_triggers_at_10mb():
+    '3.7 Rotation triggers at >10MB'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -665,8 +729,8 @@ def _():
                 aud._ROTATION_THRESHOLD = old_thresh
 
 
-@test("3.8 A project folder name with a dot keeps the session in the archive name")
-def _():
+def test_3_8_a_project_folder_name_with_a_dot_keeps_the_session_in_the_archive_name():
+    '3.8 A project folder name with a dot keeps the session in the archive name'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = {**_fresh_audit_env(tmpdir), "NEPTUNE_MEMORY_PROJECT_DIR": "/srv/foo.github.io"}
         with patch.dict(os.environ, env, clear=False):
@@ -694,8 +758,8 @@ def _nfs_flock(fd, op):
     return fcntl.flock(fd, op)
 
 
-@test("3.9 A file put at the path after the orphan check is neither archived nor deleted")
-def _():
+def test_3_9_a_file_put_at_the_path_after_the_orphan_check_is_neither_archived_nor_deleted():
+    '3.9 A file put at the path after the orphan check is neither archived nor deleted'
     import fcntl
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
@@ -723,8 +787,8 @@ def _():
             assert orphan.is_symlink() and secret.read_text() == "not for the archive\n"
 
 
-@test("3.9b _compress reads the file it has open, even when the path changes after its check")
-def _():
+def test_3_9b_compress_reads_the_file_it_has_open_even_when_the_path_changes_after_its_check():
+    '3.9b _compress reads the file it has open, even when the path changes after its check'
     import fcntl
     with tempfile.TemporaryDirectory() as tmpdir:
         import neptune_memory.audit as aud
@@ -756,8 +820,8 @@ def _():
         assert secret.read_text() == "not for the archive\n"
 
 
-@test("3.10 A .gz.tmp planted at the old fixed name is not written through")
-def _():
+def test_3_10_a_gz_tmp_planted_at_the_old_fixed_name_is_not_written_through():
+    '3.10 A .gz.tmp planted at the old fixed name is not written through'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -778,8 +842,8 @@ def _():
                 assert json.loads(f.read())["op"] == "Op"
 
 
-@test("3.11 Two compressions that pick one archive name keep both archives")
-def _():
+def test_3_11_two_compressions_that_pick_one_archive_name_keep_both_archives():
+    '3.11 Two compressions that pick one archive name keep both archives'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -811,8 +875,8 @@ def _():
             assert ops == ["Op", "Other"], f"an archive was replaced: {ops}"
 
 
-@test("3.12 _recover_partial also compresses an old episode file, not a young or a held one")
-def _():
+def test_3_12_recover_partial_also_compresses_an_old_episode_file_not_a_young_or_a_held_one():
+    '3.12 _recover_partial also compresses an old episode file, not a young or a held one'
     import fcntl
     with tempfile.TemporaryDirectory() as tmpdir:
         # The audit folder beside the episode folder, not above it.
@@ -839,8 +903,8 @@ def _():
             assert errors == [], errors
 
 
-@test("3.13 _recover_partial takes its lock on NFS, and leaves a file whose lock cannot be had")
-def _():
+def test_3_13_recover_partial_takes_its_lock_on_nfs_and_leaves_a_file_whose_lock_cannot_be_had():
+    '3.13 _recover_partial takes its lock on NFS, and leaves a file whose lock cannot be had'
     """Where the file system takes no locks, nothing would keep another
     server's clean-up from compressing the file at the same time (two
     archives, every line twice), so it is left as it is."""
@@ -866,8 +930,8 @@ def _():
                 assert errors == [], errors
 
 
-@test("3.13b A lock that an NFS server refuses with EACCES is a live writer's")
-def _():
+def test_3_13b_a_lock_that_an_nfs_server_refuses_with_eacces_is_a_live_writer_s():
+    "3.13b A lock that an NFS server refuses with EACCES is a live writer's"
     import errno, fcntl
     held = set()
 
@@ -906,8 +970,8 @@ def _():
             _reset_audit_module()
 
 
-@test("3.14 bin/mcp-server cleans up on a thread, and the errors are printed")
-def _():
+def test_3_14_bin_mcp_server_cleans_up_on_a_thread_and_the_errors_are_printed():
+    '3.14 bin/mcp-server cleans up on a thread, and the errors are printed'
     import io
     from contextlib import redirect_stderr
     src = Path(_project, "bin", "mcp-server").read_text()
@@ -948,8 +1012,8 @@ def _():
             assert target.read_text() == "keep"
 
 
-@test("3.15 A clean-up the exit stops leaves its file whole; the exit waits for its last step")
-def _():
+def test_3_15_a_clean_up_the_exit_stops_leaves_its_file_whole_the_exit_waits_for_its_last_step():
+    '3.15 A clean-up the exit stops leaves its file whole; the exit waits for its last step'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -994,11 +1058,10 @@ def _():
 # ══════════════════════════════════════════════════════════════════════════
 # PHASE 4: Session Lifecycle
 # ══════════════════════════════════════════════════════════════════════════
-print("\n── Phase 4: Session Lifecycle ──")
 
 
-@test("4.2 audit_close called twice is safe")
-def _():
+def test_4_2_audit_close_called_twice_is_safe():
+    '4.2 audit_close called twice is safe'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -1009,8 +1072,8 @@ def _():
             audit_close()  # should not raise
 
 
-@test("4.2b audit_close from a signal handler while the lock is held returns")
-def _():
+def test_4_2b_audit_close_from_a_signal_handler_while_the_lock_is_held_returns():
+    '4.2b audit_close from a signal handler while the lock is held returns'
     with tempfile.TemporaryDirectory() as tmpdir:
         # SIGTERM's handler runs audit_close() on the thread that may be inside
         # audit_write() holding the lock. Run in a child: if this hangs, the
@@ -1049,8 +1112,8 @@ os.link = _link
 '''
 
 
-@test("4.2c The audit_close a SIGTERM runs during audit_close's compression leaves one whole archive")
-def _():
+def test_4_2c_the_audit_close_a_sigterm_runs_during_audit_close_s_compression_leaves_one_whole_archive():
+    "4.2c The audit_close a SIGTERM runs during audit_close's compression leaves one whole archive"
     for shim in (_WRITER_SHIM, _AFTER_ARCHIVE_SHIM):  # while it writes; after the archive
         with tempfile.TemporaryDirectory() as tmpdir:
             r = _run_child(tmpdir, shim.replace("CALL_INSIDE()", "aud.audit_close()") + '''
@@ -1068,8 +1131,8 @@ print(len(_called))
                 assert len(gz.read().splitlines()) == 50
 
 
-@test("4.2d A SIGTERM during a rotation stops the server and keeps the entries")
-def _():
+def test_4_2d_a_sigterm_during_a_rotation_stops_the_server_and_keeps_the_entries():
+    '4.2d A SIGTERM during a rotation stops the server and keeps the entries'
     with tempfile.TemporaryDirectory() as tmpdir:
         r = _run_child(tmpdir, _WRITER_SHIM.replace("CALL_INSIDE()", "aud._sigterm_handler()") + '''
 import os
@@ -1088,8 +1151,8 @@ os._exit(0)
         assert len(kept) == 2, list(d.rglob("*"))
 
 
-@test("4.2e A SIGTERM during episode_close's compression does not compress twice")
-def _():
+def test_4_2e_a_sigterm_during_episode_close_s_compression_does_not_compress_twice():
+    "4.2e A SIGTERM during episode_close's compression does not compress twice"
     with tempfile.TemporaryDirectory() as tmpdir:
         r = _run_child(tmpdir, '''
 import neptune_memory.audit as aud
@@ -1114,8 +1177,8 @@ print(len(calls))
             assert [json.loads(line)["id"] for line in gz] == ["e1"]
 
 
-@test("4.2e2 ... and where flock does not work the close compresses nothing, so none twice")
-def _():
+def test_4_2e2_and_where_flock_does_not_work_the_close_compresses_nothing_so_none_twice():
+    '4.2e2 ... and where flock does not work the close compresses nothing, so none twice'
     # Without a lock nothing keeps another session's append out of a file
     # that is being compressed and deleted: the startup recovery compresses
     # it once it is a day old (4.2i).
@@ -1153,8 +1216,8 @@ def _episode_ids(ep_dir):
     return sorted(ids)
 
 
-@test("4.2f An episode written during another session's compression goes to a new file")
-def _():
+def test_4_2f_an_episode_written_during_another_session_s_compression_goes_to_a_new_file():
+    "4.2f An episode written during another session's compression goes to a new file"
     with tempfile.TemporaryDirectory() as tmpdir:
         r = _run_child(tmpdir, _WRITER_SHIM.replace("CALL_INSIDE()", "start_writer()") + '''
 import fcntl, os, threading
@@ -1182,8 +1245,8 @@ writer.join(10)
         assert ids == ["e1", "e2"], f"episodes kept: {ids}"
 
 
-@test("4.2f2 A real SIGTERM between the archive's rename and the .jsonl's delete leaves one archive")
-def _():
+def test_4_2f2_a_real_sigterm_between_the_archive_s_rename_and_the_jsonl_s_delete_leaves_one_archive():
+    "4.2f2 A real SIGTERM between the archive's rename and the .jsonl's delete leaves one archive"
     with tempfile.TemporaryDirectory() as tmpdir:
         r = _run_child(tmpdir, "import os, signal\n" + _AFTER_ARCHIVE_SHIM.replace(
             "CALL_INSIDE()", "os.kill(os.getpid(), signal.SIGTERM)") + '''
@@ -1200,8 +1263,8 @@ print("not ended by the SIGTERM")
         assert _episode_ids(ep) == ["e1"]
 
 
-@test("4.2f3 An append after one that stopped part-way starts on a new line")
-def _():
+def test_4_2f3_an_append_after_one_that_stopped_part_way_starts_on_a_new_line():
+    '4.2f3 An append after one that stopped part-way starts on a new line'
     with tempfile.TemporaryDirectory() as tmpdir:
         r = _run_child(tmpdir, '''
 from neptune_memory import episodes
@@ -1223,8 +1286,8 @@ episodes.episode_write({"id": "e3"})
         assert ids == ["e1", "e3"], lines
 
 
-@test("4.2f4 A line cut inside a character costs only that line, in every reader")
-def _():
+def test_4_2f4_a_line_cut_inside_a_character_costs_only_that_line_in_every_reader():
+    '4.2f4 A line cut inside a character costs only that line, in every reader'
     with tempfile.TemporaryDirectory() as tmpdir:
         r = _run_child(tmpdir, '''
 from neptune_memory import episodes
@@ -1246,8 +1309,8 @@ episodes.episode_write({"id": "e3"})
             assert [d["id"] for d in daemon._read_jsonl(str(p))] == ["e1", "e3"], p.name
 
 
-@test("4.2g episode_close leaves an empty episode file alone")
-def _():
+def test_4_2g_episode_close_leaves_an_empty_episode_file_alone():
+    '4.2g episode_close leaves an empty episode file alone'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -1261,8 +1324,8 @@ def _():
             assert path.exists() and not list((Path(tmpdir) / "ep").rglob("*.gz"))
 
 
-@test("4.2h An episode append whose file is compressed while it waits writes a file of its own")
-def _():
+def test_4_2h_an_episode_append_whose_file_is_compressed_while_it_waits_writes_a_file_of_its_own():
+    '4.2h An episode append whose file is compressed while it waits writes a file of its own'
     """In a burst of Stops of one folder, each new shared file can be
     compressed again before this append gets its lock: waiting in line again
     on every new file can last until the append gives up, and the turn is
@@ -1293,8 +1356,8 @@ def _():
             episodes._written[:] = []
 
 
-@test("4.2i Where there is no flock, episodes are written and kept; without fcntl the clean-up compresses them a day later")
-def _():
+def test_4_2i_where_there_is_no_flock_episodes_are_written_and_kept_without_fcntl_the_clean_up_compresses_them_a_day_later():
+    '4.2i Where there is no flock, episodes are written and kept; without fcntl the clean-up compresses them a day later'
     no_locks = _fcntl_without_locks()
     for stand_in in (None, no_locks):  # Windows; a network file system
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1322,8 +1385,8 @@ def _():
                 episodes._written[:] = []
 
 
-@test("4.2j episode_close does not wait long for an append in progress")
-def _():
+def test_4_2j_episode_close_does_not_wait_long_for_an_append_in_progress():
+    '4.2j episode_close does not wait long for an append in progress'
     import fcntl
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
@@ -1348,8 +1411,8 @@ def _():
                 th.join(10)
 
 
-@test("4.2j2 episode_close takes an NFS server's EACCES for a held lock")
-def _():
+def test_4_2j2_episode_close_takes_an_nfs_server_s_eacces_for_a_held_lock():
+    "4.2j2 episode_close takes an NFS server's EACCES for a held lock"
     import errno
 
     def refused(fd, op):  # some NFS servers give EACCES for a conflicting lock
@@ -1371,8 +1434,8 @@ def _():
             episodes._written[:] = []
 
 
-@test("4.2j3 An append that cannot get the episode file's lock in time writes a file of its own")
-def _():
+def test_4_2j3_an_append_that_cannot_get_the_episode_file_s_lock_in_time_writes_a_file_of_its_own():
+    "4.2j3 An append that cannot get the episode file's lock in time writes a file of its own"
     import errno, fcntl
     for holder in ("a lock", "EACCES"):  # a close that hangs; an NFS server's refusal
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1412,16 +1475,16 @@ def _():
                 episodes._written[:] = []
 
 
-@test("4.2j4 Episodes have one writer and one close, and both take the file's lock")
-def _():
+def test_4_2j4_episodes_have_one_writer_and_one_close_and_both_take_the_file_s_lock():
+    "4.2j4 Episodes have one writer and one close, and both take the file's lock"
     import neptune_memory.audit as aud
     from neptune_memory import episodes
     assert not hasattr(aud, "episode_write"), "audit.episode_write appends with no lock"
     assert not hasattr(episodes, "episode_close"), "episodes.episode_close compresses with no lock"
 
 
-@test("4.2k A SIGTERM during an episode append ends the process")
-def _():
+def test_4_2k_a_sigterm_during_an_episode_append_ends_the_process():
+    '4.2k A SIGTERM during an episode append ends the process'
     with tempfile.TemporaryDirectory() as tmpdir:
         # The handler runs episode_close on the thread whose append holds the
         # lock. In a child: if that hangs, the child is killed, not this file.
@@ -1443,8 +1506,8 @@ os._exit(3)  # not reached: the handler exits
         assert _episode_ids(Path(tmpdir) / "ep") == ["e1"]
 
 
-@test("4.2l episode_close gets its lock on NFS")
-def _():
+def test_4_2l_episode_close_gets_its_lock_on_nfs():
+    '4.2l episode_close gets its lock on NFS'
     import errno, fcntl, types
     refused = []
 
@@ -1472,8 +1535,8 @@ def _():
             assert _episode_ids(Path(tmpdir) / "ep") == ["e1"]
 
 
-@test("4.2m episode_close compresses the file the process wrote, with no graph id or graph client")
-def _():
+def test_4_2m_episode_close_compresses_the_file_the_process_wrote_with_no_graph_id_or_graph_client():
+    '4.2m episode_close compresses the file the process wrote, with no graph id or graph client'
     # A local-only Stop: the hook pins the folder's session and has no graph
     # id. episode_close must not ask the graph for the file name.
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -1496,8 +1559,8 @@ def _():
             assert graph._client is None, "episode_close built a graph client to name a local file"
 
 
-@test("4.3 audit_close with no active file is safe")
-def _():
+def test_4_3_audit_close_with_no_active_file_is_safe():
+    '4.3 audit_close with no active file is safe'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -1509,11 +1572,10 @@ def _():
 # ══════════════════════════════════════════════════════════════════════════
 # PHASE 5: Thread Safety
 # ══════════════════════════════════════════════════════════════════════════
-print("\n── Phase 5: Thread Safety ──")
 
 
-@test("5.1 Concurrent writes produce valid JSON lines")
-def _():
+def test_5_1_concurrent_writes_produce_valid_json_lines():
+    '5.1 Concurrent writes produce valid JSON lines'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -1536,8 +1598,8 @@ def _():
                 json.loads(line)  # all must be valid JSON
 
 
-@test("5.2 Concurrent writes produce unique monotonic seq")
-def _():
+def test_5_2_concurrent_writes_produce_unique_monotonic_seq():
+    '5.2 Concurrent writes produce unique monotonic seq'
     with tempfile.TemporaryDirectory() as tmpdir:
         env = _fresh_audit_env(tmpdir)
         with patch.dict(os.environ, env, clear=False):
@@ -1563,386 +1625,371 @@ def _():
 # PHASE 6: Decorator Integration (requires graph)
 # ══════════════════════════════════════════════════════════════════════════
 
-_has_graph = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "").startswith("http://localhost")
 
-if _has_graph:
-    print("\n── Phase 6: Decorator Integration ──")
 
-    from test.harness import _preamble, _clear
-    import neptune_memory.server as _server
 
-    @test("6.1 TaskCreate produces audit entry")
-    def _():
-        with tempfile.TemporaryDirectory() as tmpdir:
-            env = _fresh_audit_env(tmpdir)
-            env["NEPTUNE_GRAPH_ID"] = os.environ["NEPTUNE_GRAPH_ID"]
-            with patch.dict(os.environ, env, clear=False):
-                _reset_audit_module()
-                _preamble()
-                _aud_scope = json.loads(_server.ScopeCreate(
-                    name="test-scope-091-audit", kind="project", echo=False, validate=True))
-                _aud_scope_id = _aud_scope["id"]
-                result = _server.TaskCreate(title="audit test task", priority="low", echo=False, validate=True,
-                                            scope_id=_aud_scope_id)
-                lines = _read_audit_lines(Path(tmpdir) / os.environ["NEPTUNE_GRAPH_ID"])
-                assert len(lines) >= 1
-                # Filter to the TaskCreate entry (ScopeCreate also produces one)
-                tc_entries = [json.loads(l) for l in lines if '"TaskCreate"' in l]
-                assert tc_entries, f"No TaskCreate audit entry found in {len(lines)} lines"
-                entry = tc_entries[0]
-                assert entry["op"] == "TaskCreate"
-                assert entry["req"]["title"] == "audit test task"
-                assert "id" in entry.get("res", {})
+@_needs_graph
+def test_6_1_taskcreate_produces_audit_entry():
+    '6.1 TaskCreate produces audit entry'
+    with tempfile.TemporaryDirectory() as tmpdir:
+        env = _fresh_audit_env(tmpdir)
+        env["NEPTUNE_GRAPH_ID"] = os.environ["NEPTUNE_GRAPH_ID"]
+        with patch.dict(os.environ, env, clear=False):
+            _reset_audit_module()
+            _preamble()
+            _aud_scope = json.loads(_server.ScopeCreate(
+                name="test-scope-091-audit", kind="project", echo=False, validate=True))
+            _aud_scope_id = _aud_scope["id"]
+            result = _server.TaskCreate(title="audit test task", priority="low", echo=False, validate=True,
+                                        scope_id=_aud_scope_id)
+            lines = _read_audit_lines(Path(tmpdir) / os.environ["NEPTUNE_GRAPH_ID"])
+            assert len(lines) >= 1
+            # Filter to the TaskCreate entry (ScopeCreate also produces one)
+            tc_entries = [json.loads(l) for l in lines if '"TaskCreate"' in l]
+            assert tc_entries, f"No TaskCreate audit entry found in {len(lines)} lines"
+            entry = tc_entries[0]
+            assert entry["op"] == "TaskCreate"
+            assert entry["req"]["title"] == "audit test task"
+            assert "id" in entry.get("res", {})
 
-    @test("6.2 IBISCreateIssue produces audit entry")
-    def _():
-        with tempfile.TemporaryDirectory() as tmpdir:
-            env = _fresh_audit_env(tmpdir)
-            env["NEPTUNE_GRAPH_ID"] = os.environ["NEPTUNE_GRAPH_ID"]
-            with patch.dict(os.environ, env, clear=False):
-                _reset_audit_module()
-                _preamble()
-                _server.IBISCreateIssue(text="test issue?", echo=False, validate=True)
-                lines = _read_audit_lines(Path(tmpdir) / os.environ["NEPTUNE_GRAPH_ID"])
-                entry = json.loads(lines[0])
-                assert entry["op"] == "IBISCreateIssue"
-                assert "id" in entry.get("res", {})
+@_needs_graph
+def test_6_2_ibiscreateissue_produces_audit_entry():
+    '6.2 IBISCreateIssue produces audit entry'
+    with tempfile.TemporaryDirectory() as tmpdir:
+        env = _fresh_audit_env(tmpdir)
+        env["NEPTUNE_GRAPH_ID"] = os.environ["NEPTUNE_GRAPH_ID"]
+        with patch.dict(os.environ, env, clear=False):
+            _reset_audit_module()
+            _preamble()
+            _server.IBISCreateIssue(text="test issue?", echo=False, validate=True)
+            lines = _read_audit_lines(Path(tmpdir) / os.environ["NEPTUNE_GRAPH_ID"])
+            entry = json.loads(lines[0])
+            assert entry["op"] == "IBISCreateIssue"
+            assert "id" in entry.get("res", {})
 
-    @test("6.3 ScopeCreate produces audit entry")
-    def _():
-        with tempfile.TemporaryDirectory() as tmpdir:
-            env = _fresh_audit_env(tmpdir)
-            env["NEPTUNE_GRAPH_ID"] = os.environ["NEPTUNE_GRAPH_ID"]
-            with patch.dict(os.environ, env, clear=False):
-                _reset_audit_module()
-                _preamble()
-                _server.ScopeCreate(name="test-scope", kind="project", echo=False, validate=True)
-                lines = _read_audit_lines(Path(tmpdir) / os.environ["NEPTUNE_GRAPH_ID"])
-                entry = json.loads(lines[0])
-                assert entry["op"] == "ScopeCreate"
+@_needs_graph
+def test_6_3_scopecreate_produces_audit_entry():
+    '6.3 ScopeCreate produces audit entry'
+    with tempfile.TemporaryDirectory() as tmpdir:
+        env = _fresh_audit_env(tmpdir)
+        env["NEPTUNE_GRAPH_ID"] = os.environ["NEPTUNE_GRAPH_ID"]
+        with patch.dict(os.environ, env, clear=False):
+            _reset_audit_module()
+            _preamble()
+            _server.ScopeCreate(name="test-scope", kind="project", echo=False, validate=True)
+            lines = _read_audit_lines(Path(tmpdir) / os.environ["NEPTUNE_GRAPH_ID"])
+            entry = json.loads(lines[0])
+            assert entry["op"] == "ScopeCreate"
 
-    @test("6.4 echo/validate stripped from req")
-    def _():
-        with tempfile.TemporaryDirectory() as tmpdir:
-            env = _fresh_audit_env(tmpdir)
-            env["NEPTUNE_GRAPH_ID"] = os.environ["NEPTUNE_GRAPH_ID"]
-            with patch.dict(os.environ, env, clear=False):
-                _reset_audit_module()
-                _preamble()
-                _aud_scope2 = json.loads(_server.ScopeCreate(
-                    name="test-scope-091-strip", kind="project", echo=False, validate=True))
-                _server.TaskCreate(title="strip test", echo=True, validate=True,
-                                   scope_id=_aud_scope2["id"])
-                lines = _read_audit_lines(Path(tmpdir) / os.environ["NEPTUNE_GRAPH_ID"])
-                # Filter to the TaskCreate entry (ScopeCreate also produces one)
-                tc_entries = [json.loads(l) for l in lines if '"TaskCreate"' in l]
-                assert tc_entries, f"No TaskCreate audit entry found"
-                entry = tc_entries[0]
-                assert "echo" not in entry["req"]
-                assert "validate" not in entry["req"]
+@_needs_graph
+def test_6_4_echo_validate_stripped_from_req():
+    '6.4 echo/validate stripped from req'
+    with tempfile.TemporaryDirectory() as tmpdir:
+        env = _fresh_audit_env(tmpdir)
+        env["NEPTUNE_GRAPH_ID"] = os.environ["NEPTUNE_GRAPH_ID"]
+        with patch.dict(os.environ, env, clear=False):
+            _reset_audit_module()
+            _preamble()
+            _aud_scope2 = json.loads(_server.ScopeCreate(
+                name="test-scope-091-strip", kind="project", echo=False, validate=True))
+            _server.TaskCreate(title="strip test", echo=True, validate=True,
+                               scope_id=_aud_scope2["id"])
+            lines = _read_audit_lines(Path(tmpdir) / os.environ["NEPTUNE_GRAPH_ID"])
+            # Filter to the TaskCreate entry (ScopeCreate also produces one)
+            tc_entries = [json.loads(l) for l in lines if '"TaskCreate"' in l]
+            assert tc_entries, f"No TaskCreate audit entry found"
+            entry = tc_entries[0]
+            assert "echo" not in entry["req"]
+            assert "validate" not in entry["req"]
 
-    @test("6.5 EpisodeCreate NOT audited")
-    def _():
-        with tempfile.TemporaryDirectory() as tmpdir:
-            env = _fresh_audit_env(tmpdir)
-            env["NEPTUNE_GRAPH_ID"] = os.environ["NEPTUNE_GRAPH_ID"]
-            with patch.dict(os.environ, env, clear=False):
-                _reset_audit_module()
-                _preamble()
-                _server.EpisodeCreate(
-                    human_input="test input", agent_response="test response",
-                    echo=False, validate=True)
-                d = Path(tmpdir) / os.environ["NEPTUNE_GRAPH_ID"]
-                lines = _read_audit_lines(d) if d.exists() else []
-                ops = [json.loads(l)["op"] for l in lines]
-                assert "EpisodeCreate" not in ops
+@_needs_graph
+def test_6_5_episodecreate_not_audited():
+    '6.5 EpisodeCreate NOT audited'
+    with tempfile.TemporaryDirectory() as tmpdir:
+        env = _fresh_audit_env(tmpdir)
+        env["NEPTUNE_GRAPH_ID"] = os.environ["NEPTUNE_GRAPH_ID"]
+        with patch.dict(os.environ, env, clear=False):
+            _reset_audit_module()
+            _preamble()
+            _server.EpisodeCreate(
+                human_input="test input", agent_response="test response",
+                echo=False, validate=True)
+            d = Path(tmpdir) / os.environ["NEPTUNE_GRAPH_ID"]
+            lines = _read_audit_lines(d) if d.exists() else []
+            ops = [json.loads(l)["op"] for l in lines]
+            assert "EpisodeCreate" not in ops
 
-else:
-    print("\n── Phase 6: SKIPPED (no local graph) ──")
 
 
 # ══════════════════════════════════════════════════════════════════════════
 # PHASE 7-12: Replay Integration (requires graph)
 # ══════════════════════════════════════════════════════════════════════════
 
-if _has_graph:
-    print("\n── Phase 7: Prepare ──")
-
-    sys.path.insert(0, os.path.join(_project, "bin"))
-    # Import prepare/replay from the script
-    import importlib.util
-    _replay_spec = importlib.util.spec_from_file_location(
-        "replay_audit", os.path.join(_project, "bin", "replay-audit.py"))
-    _replay_mod = importlib.util.module_from_spec(_replay_spec)
-    _replay_spec.loader.exec_module(_replay_mod)
-
-    @test("7.1 Prepare merges two .gz files in timestamp order")
-    def _():
-        with tempfile.TemporaryDirectory() as tmpdir:
-            d = Path(tmpdir) / "input"
-            d.mkdir()
-            # File 1: ts=2026-05-01
-            e1 = {"$v": 1, "ts": "2026-05-01T10:00:00Z", "seq": 1, "op": "TaskCreate",
-                   "graph": "g-test", "req": {"title": "first"}, "res": {"id": "task/T-1"}}
-            with gzip.open(d / "a.jsonl.gz", "wt") as f:
-                f.write(json.dumps(e1) + "\n")
-            # File 2: ts=2026-04-30 (earlier)
-            e2 = {"$v": 1, "ts": "2026-04-30T10:00:00Z", "seq": 1, "op": "ScopeCreate",
-                   "graph": "g-test", "req": {"name": "s1", "kind": "project"}, "res": {"id": "scope/S-1"}}
-            with gzip.open(d / "b.jsonl.gz", "wt") as f:
-                f.write(json.dumps(e2) + "\n")
-
-            out = Path(tmpdir) / "merged.jsonl"
-            _replay_mod.prepare(str(d), str(out))
-            lines = out.read_text().strip().splitlines()
-            assert len(lines) == 2
-            # Earlier timestamp should come first
-            assert json.loads(lines[0])["op"] == "ScopeCreate"
-            assert json.loads(lines[1])["op"] == "TaskCreate"
-
-    @test("7.3 Prepare skips corrupt JSON lines")
-    def _():
-        with tempfile.TemporaryDirectory() as tmpdir:
-            d = Path(tmpdir) / "input"
-            d.mkdir()
-            e1 = {"$v": 1, "ts": "2026-05-01T10:00:00Z", "seq": 1, "op": "TaskCreate",
-                   "graph": "g-test", "req": {"title": "ok"}, "res": {"id": "task/T-1"}}
-            with open(d / "a.jsonl", "w") as f:
-                f.write(json.dumps(e1) + "\n")
-                f.write("NOT VALID JSON\n")
-            out = Path(tmpdir) / "merged.jsonl"
-            _replay_mod.prepare(str(d), str(out))
-            lines = out.read_text().strip().splitlines()
-            assert len(lines) == 1
-
-    @test("7.4 Prepare topologically sorts position after issue")
-    def _():
-        with tempfile.TemporaryDirectory() as tmpdir:
-            d = Path(tmpdir) / "input"
-            d.mkdir()
-            # Position references issue (but has earlier timestamp due to clock skew)
-            pos = {"$v": 1, "ts": "2026-05-01T09:00:00Z", "seq": 1, "op": "IBISAddPosition",
-                    "graph": "g-test", "req": {"text": "pos", "addresses": "issue/I-1"},
-                    "res": {"id": "position/P-1"}}
-            issue = {"$v": 1, "ts": "2026-05-01T10:00:00Z", "seq": 2, "op": "IBISCreateIssue",
-                      "graph": "g-test", "req": {"text": "q?"},
-                      "res": {"id": "issue/I-1"}}
-            with open(d / "a.jsonl", "w") as f:
-                f.write(json.dumps(pos) + "\n")
-                f.write(json.dumps(issue) + "\n")
-            out = Path(tmpdir) / "merged.jsonl"
-            _replay_mod.prepare(str(d), str(out))
-            lines = out.read_text().strip().splitlines()
-            ops = [json.loads(l)["op"] for l in lines]
-            assert ops.index("IBISCreateIssue") < ops.index("IBISAddPosition")
-
-    print("\n── Phase 8: Replay Filtering ──")
-
-    @test("8.1 --after skips entries at or before timestamp")
-    def _():
-        with tempfile.TemporaryDirectory() as tmpdir:
-            f = Path(tmpdir) / "test.jsonl"
-            e1 = {"$v": 1, "ts": "2026-04-30T10:00:00+00:00", "seq": 1, "op": "TaskCreate",
-                   "graph": "g-test", "req": {"title": "old"}, "res": {"id": "task/T-old"}}
-            e2 = {"$v": 1, "ts": "2026-05-05T10:00:00+00:00", "seq": 2, "op": "TaskCreate",
-                   "graph": "g-test", "req": {"title": "new"}, "res": {"id": "task/T-new"}}
-            f.write_text(json.dumps(e1) + "\n" + json.dumps(e2) + "\n")
-            _replay_mod.replay(str(f), dry_run=True, after="2026-04-30T10:00:00+00:00")
-            # Just verify it doesn't crash — dry-run prints to stdout
-
-    @test("8.4 --graph filters to matching graph ID only")
-    def _():
-        with tempfile.TemporaryDirectory() as tmpdir:
-            f = Path(tmpdir) / "test.jsonl"
-            e1 = {"$v": 1, "ts": "2026-05-01T10:00:00+00:00", "seq": 1, "op": "TaskCreate",
-                   "graph": "g-abc", "req": {"title": "yes"}, "res": {"id": "task/T-1"}}
-            e2 = {"$v": 1, "ts": "2026-05-01T11:00:00+00:00", "seq": 2, "op": "TaskCreate",
-                   "graph": "g-xyz", "req": {"title": "no"}, "res": {"id": "task/T-2"}}
-            f.write_text(json.dumps(e1) + "\n" + json.dumps(e2) + "\n")
-            # Dry-run with graph filter — should only show g-abc entry
-            import io
-            from contextlib import redirect_stdout
-            buf = io.StringIO()
-            with redirect_stdout(buf):
-                _replay_mod.replay(str(f), dry_run=True, graph="g-abc")
-            output = buf.getvalue()
-            assert "T-1" in output
-            assert "T-2" not in output
-
-    @test("8.6 --dry-run prints operations without writing")
-    def _():
-        with tempfile.TemporaryDirectory() as tmpdir:
-            f = Path(tmpdir) / "test.jsonl"
-            e1 = {"$v": 1, "ts": "2026-05-01T10:00:00+00:00", "seq": 1, "op": "ScopeCreate",
-                   "graph": "local", "req": {"name": "s", "kind": "project"}, "res": {"id": "scope/S-1"}}
-            f.write_text(json.dumps(e1) + "\n")
-            import io
-            from contextlib import redirect_stdout
-            buf = io.StringIO()
-            with redirect_stdout(buf):
-                _replay_mod.replay(str(f), dry_run=True)
-            assert "DRY-RUN" in buf.getvalue()
-
-    print("\n── Phase 12: Round-Trip Integration ──")
-
-    from test.harness import _preamble, _clear
-    import neptune_memory.server as _server
-    import neptune_memory.graph as _graph
-
-    @test("12.1-12.11 Full round-trip: create → audit → prepare → replay → verify")
-    def _():
-        with tempfile.TemporaryDirectory() as tmpdir:
-            env = _fresh_audit_env(tmpdir)
-            env["NEPTUNE_GRAPH_ID"] = os.environ["NEPTUNE_GRAPH_ID"]
-            env["NEPTUNE_ANALYTICS_ENDPOINT_URL"] = os.environ["NEPTUNE_ANALYTICS_ENDPOINT_URL"]
-            with patch.dict(os.environ, env, clear=False):
-                _reset_audit_module()
-                _preamble()
-
-                # 12.1: Create entities
-                scope_r = json.loads(_server.ScopeCreate(name="rt-scope", kind="project", echo=False, validate=True))
-                scope_id = scope_r["id"]
-
-                task_r = json.loads(_server.TaskCreate(title="rt-task", priority="high",
-                                                       scope_id=scope_id, echo=False, validate=True))
-                task_id = task_r["id"]
-
-                issue_r = json.loads(_server.IBISCreateIssue(text="rt-question?",
-                                                             scope_id=scope_id, echo=False, validate=True))
-                issue_id = issue_r["id"]
-
-                pos_r = json.loads(_server.IBISAddPosition(text="rt-answer",
-                                                           addresses=issue_id, echo=False, validate=True))
-                pos_id = pos_r["id"]
-
-                arg_r = json.loads(_server.IBISAddArgument(claim="rt-claim",
-                                                           supports=pos_id, echo=False, validate=True))
-                arg_id = arg_r["id"]
-
-                dec_r = json.loads(_server.DecisionRecord(question="rt-q?", answer="rt-a",
-                                                          human_statement="Round-trip test decision for audit replay verification",
-                                                          scope_id=scope_id, echo=False, validate=True))
-                dec_id = dec_r["id"]
-
-                tag_r = json.loads(_server.TagCreate(label="rt-tag", facet="domain", echo=False, validate=True))
-                tag_id = tag_r["id"]
-
-                # Resource + update (metadata-only)
-                res_r = json.loads(_server.ResourceCreate(
-                    source="https://example.com/doc", title="rt-resource",
-                    summary="round-trip resource", echo=False, validate=True))
-                res_id = res_r["id"]
-                _server.ResourceUpdate(resource_id=res_id, expected_version=0, title="rt-resource-updated",  # just created: unversioned
-                                       echo=False, validate=True)
-
-                # 12.2: Collect audit file
-                from neptune_memory.audit import audit_close
-                audit_close()
-
-                audit_dir = Path(tmpdir) / os.environ["NEPTUNE_GRAPH_ID"]
-                gz_files = list(audit_dir.rglob("*.jsonl.gz"))
-                assert gz_files, "No audit .gz file produced"
-
-                # 12.3: Prepare
-                merged = Path(tmpdir) / "merged.jsonl"
-                _replay_mod.prepare(str(audit_dir), str(merged))
-                merged_lines = merged.read_text().strip().splitlines()
-                assert len(merged_lines) >= 7  # at least 7 create ops
-
-                # 12.11: Verify no EpisodeCreate in audit
-                ops_in_log = [json.loads(l)["op"] for l in merged_lines]
-                assert "EpisodeCreate" not in ops_in_log
-
-                # 12.4: Clear graph (simulates fresh target)
-                _clear()
-                import neptune_memory.bootstrap as _bs
-                _bs.bootstrap(_server._raw_query)
-                # Reset caches
-                _graph._session_id_cached = _graph._SESSION_UNRESOLVED
-                _graph._agent_node_id_cached = None
-
-                # 12.5: Replay
-                _replay_mod.replay(str(merged), dry_run=False)
-
-                # 12.6: Verify nodes exist
-                # Check task
-                rows = _graph._raw_query("MATCH (t {id: $id}) RETURN t.id AS id",
-                                         {"id": task_id})
-                assert rows, f"Task {task_id} not found after replay"
-
-                # Check scope
-                rows = _graph._raw_query("MATCH (s {id: $id}) RETURN s.id AS id",
-                                         {"id": scope_id})
-                assert rows, f"Scope {scope_id} not found after replay"
-
-                # Check issue
-                rows = _graph._raw_query("MATCH (i {id: $id}) RETURN i.id AS id",
-                                         {"id": issue_id})
-                assert rows, f"Issue {issue_id} not found after replay"
-
-                # 12.8: Spot-check content
-                from neptune_memory.vocab import DCTERMS_TITLE
-                rows = _graph._raw_query(
-                    f"MATCH (t {{id: $id}}) RETURN t.`{DCTERMS_TITLE}` AS title",
-                    {"id": task_id})
-                assert rows[0]["title"] == "rt-task"
-
-                # 12.9: Check IBIS structure (position responds-to issue)
-                from neptune_memory.vocab import IBIS_RESPONDS_TO
-                rows = _graph._raw_query(
-                    f"MATCH (p {{id: $pid}})-[:`{IBIS_RESPONDS_TO}`]->(i {{id: $iid}}) RETURN p.id AS pid",
-                    {"pid": pos_id, "iid": issue_id})
-                assert rows, "Position→Issue edge missing after replay"
-
-                # Check argument supports position
-                from neptune_memory.vocab import IBIS_SUPPORTS
-                rows = _graph._raw_query(
-                    f"MATCH (a {{id: $aid}})-[:`{IBIS_SUPPORTS}`]->(p {{id: $pid}}) RETURN a.id AS aid",
-                    {"aid": arg_id, "pid": pos_id})
-                assert rows, "Argument→Position edge missing after replay"
-
-                # 12.10: Verify DecisionRecord scaffold survived replay
-                rows = _graph._raw_query("MATCH (d {id: $id}) RETURN d.id AS id",
-                                         {"id": dec_id})
-                assert rows, f"Decision {dec_id} not found after replay"
-
-                # Scaffold entities (from original response)
-                for key in ["scaffold_issue", "scaffold_position",
-                            "scaffold_argument", "scaffold_evidence"]:
-                    sid = dec_r[key]
-                    rows = _graph._raw_query("MATCH (n {id: $id}) RETURN n.id AS id",
-                                             {"id": sid})
-                    assert rows, f"Scaffold {key}={sid} not found after replay"
-
-                # Scaffold edges
-                from neptune_memory.vocab import MEMORY_RATIONALE_IN, MEMORY_GROUNDS
-                rows = _graph._raw_query(
-                    f"MATCH (d {{id: $did}})-[:`{MEMORY_RATIONALE_IN}`]->(i {{id: $iid}}) RETURN i.id AS iid",
-                    {"did": dec_id, "iid": dec_r["scaffold_issue"]})
-                assert rows, "Decision→Issue rationaleIn edge missing after replay"
-
-                rows = _graph._raw_query(
-                    f"MATCH (ev {{id: $evid}})-[:`{MEMORY_GROUNDS}`]->(a {{id: $aid}}) RETURN a.id AS aid",
-                    {"evid": dec_r["scaffold_evidence"], "aid": dec_r["scaffold_argument"]})
-                assert rows, "Evidence→Argument grounds edge missing after replay"
-
-                # 12.11: Verify ResourceUpdate metadata survived replay
-                from neptune_memory.vocab import DCTERMS_TITLE
-                rows = _graph._raw_query(
-                    f"MATCH (r {{id: $id}}) RETURN r.`{DCTERMS_TITLE}` AS title",
-                    {"id": res_id})
-                assert rows, f"Resource {res_id} not found after replay"
-                assert rows[0]["title"] == "rt-resource-updated", \
-                    f"Resource title not updated after replay: {rows[0]['title']}"
-
-else:
-    print("\n── Phases 7-12: SKIPPED (no local graph) ──")
 
 
-@pytest.mark.parametrize("fn", [fn for _, fn in _CASES], ids=[name for name, _ in _CASES])
-def test_case(fn):
-    fn()
+@_needs_graph
+def test_7_1_prepare_merges_two_gz_files_in_timestamp_order():
+    '7.1 Prepare merges two .gz files in timestamp order'
+    with tempfile.TemporaryDirectory() as tmpdir:
+        d = Path(tmpdir) / "input"
+        d.mkdir()
+        # File 1: ts=2026-05-01
+        e1 = {"$v": 1, "ts": "2026-05-01T10:00:00Z", "seq": 1, "op": "TaskCreate",
+               "graph": "g-test", "req": {"title": "first"}, "res": {"id": "task/T-1"}}
+        with gzip.open(d / "a.jsonl.gz", "wt") as f:
+            f.write(json.dumps(e1) + "\n")
+        # File 2: ts=2026-04-30 (earlier)
+        e2 = {"$v": 1, "ts": "2026-04-30T10:00:00Z", "seq": 1, "op": "ScopeCreate",
+               "graph": "g-test", "req": {"name": "s1", "kind": "project"}, "res": {"id": "scope/S-1"}}
+        with gzip.open(d / "b.jsonl.gz", "wt") as f:
+            f.write(json.dumps(e2) + "\n")
+
+        out = Path(tmpdir) / "merged.jsonl"
+        _replay_mod.prepare(str(d), str(out))
+        lines = out.read_text().strip().splitlines()
+        assert len(lines) == 2
+        # Earlier timestamp should come first
+        assert json.loads(lines[0])["op"] == "ScopeCreate"
+        assert json.loads(lines[1])["op"] == "TaskCreate"
+
+@_needs_graph
+def test_7_3_prepare_skips_corrupt_json_lines():
+    '7.3 Prepare skips corrupt JSON lines'
+    with tempfile.TemporaryDirectory() as tmpdir:
+        d = Path(tmpdir) / "input"
+        d.mkdir()
+        e1 = {"$v": 1, "ts": "2026-05-01T10:00:00Z", "seq": 1, "op": "TaskCreate",
+               "graph": "g-test", "req": {"title": "ok"}, "res": {"id": "task/T-1"}}
+        with open(d / "a.jsonl", "w") as f:
+            f.write(json.dumps(e1) + "\n")
+            f.write("NOT VALID JSON\n")
+        out = Path(tmpdir) / "merged.jsonl"
+        _replay_mod.prepare(str(d), str(out))
+        lines = out.read_text().strip().splitlines()
+        assert len(lines) == 1
+
+@_needs_graph
+def test_7_4_prepare_topologically_sorts_position_after_issue():
+    '7.4 Prepare topologically sorts position after issue'
+    with tempfile.TemporaryDirectory() as tmpdir:
+        d = Path(tmpdir) / "input"
+        d.mkdir()
+        # Position references issue (but has earlier timestamp due to clock skew)
+        pos = {"$v": 1, "ts": "2026-05-01T09:00:00Z", "seq": 1, "op": "IBISAddPosition",
+                "graph": "g-test", "req": {"text": "pos", "addresses": "issue/I-1"},
+                "res": {"id": "position/P-1"}}
+        issue = {"$v": 1, "ts": "2026-05-01T10:00:00Z", "seq": 2, "op": "IBISCreateIssue",
+                  "graph": "g-test", "req": {"text": "q?"},
+                  "res": {"id": "issue/I-1"}}
+        with open(d / "a.jsonl", "w") as f:
+            f.write(json.dumps(pos) + "\n")
+            f.write(json.dumps(issue) + "\n")
+        out = Path(tmpdir) / "merged.jsonl"
+        _replay_mod.prepare(str(d), str(out))
+        lines = out.read_text().strip().splitlines()
+        ops = [json.loads(l)["op"] for l in lines]
+        assert ops.index("IBISCreateIssue") < ops.index("IBISAddPosition")
+
+
+@_needs_graph
+def test_8_1_after_skips_entries_at_or_before_timestamp():
+    '8.1 --after skips entries at or before timestamp'
+    with tempfile.TemporaryDirectory() as tmpdir:
+        f = Path(tmpdir) / "test.jsonl"
+        e1 = {"$v": 1, "ts": "2026-04-30T10:00:00+00:00", "seq": 1, "op": "TaskCreate",
+               "graph": "g-test", "req": {"title": "old"}, "res": {"id": "task/T-old"}}
+        e2 = {"$v": 1, "ts": "2026-05-05T10:00:00+00:00", "seq": 2, "op": "TaskCreate",
+               "graph": "g-test", "req": {"title": "new"}, "res": {"id": "task/T-new"}}
+        f.write_text(json.dumps(e1) + "\n" + json.dumps(e2) + "\n")
+        _replay_mod.replay(str(f), dry_run=True, after="2026-04-30T10:00:00+00:00")
+        # Just verify it doesn't crash — dry-run prints to stdout
+
+@_needs_graph
+def test_8_4_graph_filters_to_matching_graph_id_only():
+    '8.4 --graph filters to matching graph ID only'
+    with tempfile.TemporaryDirectory() as tmpdir:
+        f = Path(tmpdir) / "test.jsonl"
+        e1 = {"$v": 1, "ts": "2026-05-01T10:00:00+00:00", "seq": 1, "op": "TaskCreate",
+               "graph": "g-abc", "req": {"title": "yes"}, "res": {"id": "task/T-1"}}
+        e2 = {"$v": 1, "ts": "2026-05-01T11:00:00+00:00", "seq": 2, "op": "TaskCreate",
+               "graph": "g-xyz", "req": {"title": "no"}, "res": {"id": "task/T-2"}}
+        f.write_text(json.dumps(e1) + "\n" + json.dumps(e2) + "\n")
+        # Dry-run with graph filter — should only show g-abc entry
+        import io
+        from contextlib import redirect_stdout
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            _replay_mod.replay(str(f), dry_run=True, graph="g-abc")
+        output = buf.getvalue()
+        assert "T-1" in output
+        assert "T-2" not in output
+
+@_needs_graph
+def test_8_6_dry_run_prints_operations_without_writing():
+    '8.6 --dry-run prints operations without writing'
+    with tempfile.TemporaryDirectory() as tmpdir:
+        f = Path(tmpdir) / "test.jsonl"
+        e1 = {"$v": 1, "ts": "2026-05-01T10:00:00+00:00", "seq": 1, "op": "ScopeCreate",
+               "graph": "local", "req": {"name": "s", "kind": "project"}, "res": {"id": "scope/S-1"}}
+        f.write_text(json.dumps(e1) + "\n")
+        import io
+        from contextlib import redirect_stdout
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            _replay_mod.replay(str(f), dry_run=True)
+        assert "DRY-RUN" in buf.getvalue()
+
+
+
+@_needs_graph
+def test_12_1_12_11_full_round_trip_create_audit_prepare_replay_verify():
+    '12.1-12.11 Full round-trip: create → audit → prepare → replay → verify'
+    with tempfile.TemporaryDirectory() as tmpdir:
+        env = _fresh_audit_env(tmpdir)
+        env["NEPTUNE_GRAPH_ID"] = os.environ["NEPTUNE_GRAPH_ID"]
+        env["NEPTUNE_ANALYTICS_ENDPOINT_URL"] = os.environ["NEPTUNE_ANALYTICS_ENDPOINT_URL"]
+        with patch.dict(os.environ, env, clear=False):
+            _reset_audit_module()
+            _preamble()
+
+            # 12.1: Create entities
+            scope_r = json.loads(_server.ScopeCreate(name="rt-scope", kind="project", echo=False, validate=True))
+            scope_id = scope_r["id"]
+
+            task_r = json.loads(_server.TaskCreate(title="rt-task", priority="high",
+                                                   scope_id=scope_id, echo=False, validate=True))
+            task_id = task_r["id"]
+
+            issue_r = json.loads(_server.IBISCreateIssue(text="rt-question?",
+                                                         scope_id=scope_id, echo=False, validate=True))
+            issue_id = issue_r["id"]
+
+            pos_r = json.loads(_server.IBISAddPosition(text="rt-answer",
+                                                       addresses=issue_id, echo=False, validate=True))
+            pos_id = pos_r["id"]
+
+            arg_r = json.loads(_server.IBISAddArgument(claim="rt-claim",
+                                                       supports=pos_id, echo=False, validate=True))
+            arg_id = arg_r["id"]
+
+            dec_r = json.loads(_server.DecisionRecord(question="rt-q?", answer="rt-a",
+                                                      human_statement="Round-trip test decision for audit replay verification",
+                                                      scope_id=scope_id, echo=False, validate=True))
+            dec_id = dec_r["id"]
+
+            tag_r = json.loads(_server.TagCreate(label="rt-tag", facet="domain", echo=False, validate=True))
+            tag_id = tag_r["id"]
+
+            # Resource + update (metadata-only)
+            res_r = json.loads(_server.ResourceCreate(
+                source="https://example.com/doc", title="rt-resource",
+                summary="round-trip resource", echo=False, validate=True))
+            res_id = res_r["id"]
+            _server.ResourceUpdate(resource_id=res_id, expected_version=0, title="rt-resource-updated",  # just created: unversioned
+                                   echo=False, validate=True)
+
+            # 12.2: Collect audit file
+            from neptune_memory.audit import audit_close
+            audit_close()
+
+            audit_dir = Path(tmpdir) / os.environ["NEPTUNE_GRAPH_ID"]
+            gz_files = list(audit_dir.rglob("*.jsonl.gz"))
+            assert gz_files, "No audit .gz file produced"
+
+            # 12.3: Prepare
+            merged = Path(tmpdir) / "merged.jsonl"
+            _replay_mod.prepare(str(audit_dir), str(merged))
+            merged_lines = merged.read_text().strip().splitlines()
+            assert len(merged_lines) >= 7  # at least 7 create ops
+
+            # 12.11: Verify no EpisodeCreate in audit
+            ops_in_log = [json.loads(l)["op"] for l in merged_lines]
+            assert "EpisodeCreate" not in ops_in_log
+
+            # 12.4: Clear graph (simulates fresh target)
+            _clear()
+            import neptune_memory.bootstrap as _bs
+            _bs.bootstrap(_server._raw_query)
+            # Reset caches
+            _graph._session_id_cached = _graph._SESSION_UNRESOLVED
+            _graph._agent_node_id_cached = None
+
+            # 12.5: Replay
+            _replay_mod.replay(str(merged), dry_run=False)
+
+            # 12.6: Verify nodes exist
+            # Check task
+            rows = _graph._raw_query("MATCH (t {id: $id}) RETURN t.id AS id",
+                                     {"id": task_id})
+            assert rows, f"Task {task_id} not found after replay"
+
+            # Check scope
+            rows = _graph._raw_query("MATCH (s {id: $id}) RETURN s.id AS id",
+                                     {"id": scope_id})
+            assert rows, f"Scope {scope_id} not found after replay"
+
+            # Check issue
+            rows = _graph._raw_query("MATCH (i {id: $id}) RETURN i.id AS id",
+                                     {"id": issue_id})
+            assert rows, f"Issue {issue_id} not found after replay"
+
+            # 12.8: Spot-check content
+            from neptune_memory.vocab import DCTERMS_TITLE
+            rows = _graph._raw_query(
+                f"MATCH (t {{id: $id}}) RETURN t.`{DCTERMS_TITLE}` AS title",
+                {"id": task_id})
+            assert rows[0]["title"] == "rt-task"
+
+            # 12.9: Check IBIS structure (position responds-to issue)
+            from neptune_memory.vocab import IBIS_RESPONDS_TO
+            rows = _graph._raw_query(
+                f"MATCH (p {{id: $pid}})-[:`{IBIS_RESPONDS_TO}`]->(i {{id: $iid}}) RETURN p.id AS pid",
+                {"pid": pos_id, "iid": issue_id})
+            assert rows, "Position→Issue edge missing after replay"
+
+            # Check argument supports position
+            from neptune_memory.vocab import IBIS_SUPPORTS
+            rows = _graph._raw_query(
+                f"MATCH (a {{id: $aid}})-[:`{IBIS_SUPPORTS}`]->(p {{id: $pid}}) RETURN a.id AS aid",
+                {"aid": arg_id, "pid": pos_id})
+            assert rows, "Argument→Position edge missing after replay"
+
+            # 12.10: Verify DecisionRecord scaffold survived replay
+            rows = _graph._raw_query("MATCH (d {id: $id}) RETURN d.id AS id",
+                                     {"id": dec_id})
+            assert rows, f"Decision {dec_id} not found after replay"
+
+            # Scaffold entities (from original response)
+            for key in ["scaffold_issue", "scaffold_position",
+                        "scaffold_argument", "scaffold_evidence"]:
+                sid = dec_r[key]
+                rows = _graph._raw_query("MATCH (n {id: $id}) RETURN n.id AS id",
+                                         {"id": sid})
+                assert rows, f"Scaffold {key}={sid} not found after replay"
+
+            # Scaffold edges
+            from neptune_memory.vocab import MEMORY_RATIONALE_IN, MEMORY_GROUNDS
+            rows = _graph._raw_query(
+                f"MATCH (d {{id: $did}})-[:`{MEMORY_RATIONALE_IN}`]->(i {{id: $iid}}) RETURN i.id AS iid",
+                {"did": dec_id, "iid": dec_r["scaffold_issue"]})
+            assert rows, "Decision→Issue rationaleIn edge missing after replay"
+
+            rows = _graph._raw_query(
+                f"MATCH (ev {{id: $evid}})-[:`{MEMORY_GROUNDS}`]->(a {{id: $aid}}) RETURN a.id AS aid",
+                {"evid": dec_r["scaffold_evidence"], "aid": dec_r["scaffold_argument"]})
+            assert rows, "Evidence→Argument grounds edge missing after replay"
+
+            # 12.11: Verify ResourceUpdate metadata survived replay
+            from neptune_memory.vocab import DCTERMS_TITLE
+            rows = _graph._raw_query(
+                f"MATCH (r {{id: $id}}) RETURN r.`{DCTERMS_TITLE}` AS title",
+                {"id": res_id})
+            assert rows, f"Resource {res_id} not found after replay"
+            assert rows[0]["title"] == "rt-resource-updated", \
+                f"Resource title not updated after replay: {rows[0]['title']}"
 
 
 if __name__ == "__main__":
+    # A script run goes through pytest, so every lane runs and counts
+    # the same cases (T190).
     sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))
