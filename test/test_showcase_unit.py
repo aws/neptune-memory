@@ -634,8 +634,10 @@ def test_usage_totals_turns_tokens_credits_and_server_calls(client, showcase_app
         return []
 
     monkeypatch.setattr(showcase_app, "read_query", fake)
-    d = client.get("/api/cost?window=today").json()
-    assert d["available"] is True and d["window"] == "today"
+    # 7d, not today: records a few seconds old could fall on the previous
+    # UTC day just after midnight. The windows have their own test.
+    d = client.get("/api/cost?window=7d").json()
+    assert d["available"] is True and d["window"] == "7d"
     rows = _rows(d)
     a = rows[("alpha", "claude-code", "model-a")]
     assert (a["turns"], a["minutes"]) == (2, 3.0)
@@ -690,17 +692,20 @@ def test_usage_credits_count_in_their_turns_window(telemetry):
     # A kiro turn's credits come with the next turn, possibly the next day:
     # the credits count where the turn is, and the day before the window is
     # read to find it.
+    # One fixed "now" for the window start and both reports, so the test
+    # cannot straddle UTC midnight.
     from integrations.showcase import usage
-    now = _now_ms()
-    turn_ts = usage.since_ms("today") - 60000  # yesterday, a minute before midnight
+    midnight = usage.since_ms("today")
+    now_s = midnight / 1000 + 3600  # one hour into today
+    turn_ts = midnight - 60000      # yesterday, a minute before midnight
     _write(telemetry, turn_ts, "t.jsonl", [
         _rec("TurnUsage", turn_ts, scope_id=_SCOPE, engine="kiro-v3", model="m",
              kiro_turn_id="turn-0003")])
-    _write(telemetry, now, "c.jsonl", [
-        _rec("TurnCredits", now - 1000, kiro_turn_id="turn-0003", credits=2,
+    _write(telemetry, midnight + 60000, "c.jsonl", [
+        _rec("TurnCredits", midnight + 60000, kiro_turn_id="turn-0003", credits=2,
              scope_id=_SCOPE, engine="kiro-v3")])
-    assert usage.report("today")["rows"] == []
-    (row,) = usage.report("7d")["rows"]
+    assert usage.report("today", now=now_s)["rows"] == []
+    (row,) = usage.report("7d", now=now_s)["rows"]
     assert row["metrics"]["credits"] == 2 and row["dimensions"]["model"] == "m"
 
 
