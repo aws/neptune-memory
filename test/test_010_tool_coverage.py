@@ -4,6 +4,8 @@
 """Verify every public tool in server.py is registered in bin/setup TOOLS list."""
 import ast, os, sys
 
+import pytest
+
 PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def _server_tools():
@@ -25,7 +27,7 @@ def _setup_tools():
                             if isinstance(elt, ast.Constant)}
     raise RuntimeError("TOOLS list not found in bin/setup")
 
-def test():
+def test_tool_coverage():
     server = _server_tools()
     setup = _setup_tools()
     missing = server - setup
@@ -39,10 +41,10 @@ def test():
         ok = False
     if ok:
         print(f"PASS: {len(server)} tools in server.py, all registered in bin/setup")
-    return ok
+    assert not missing, f"tools in server.py but not in bin/setup TOOLS: {sorted(missing)}"
+    assert not extra, f"tools in bin/setup TOOLS but not in server.py: {sorted(extra)}"
 
 if __name__ == "__main__":
-    ok = test()
-    # One check; R12 needs a counted result line, not a "PASS:" line (T137).
-    print(f"Results: {int(ok)} passed, {int(not ok)} failed")
-    sys.exit(0 if ok else 1)
+    # A script run goes through pytest, so every lane runs and counts
+    # the same cases (T190).
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))
