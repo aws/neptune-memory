@@ -58,13 +58,15 @@ MAX_TURN_MS = 24 * 3600 * 1000
 #: How far back from the end of a transcript or session log a reader looks.
 LOG_MAX_BYTES = kiro_v3_turn.TURN_MAX_BYTES
 
-# The harness values written to the ``engine`` property. They follow the
-# values the agent identity design proposes for its engine term; here they
-# are plain telemetry strings.
+# The harness values written to the ``engine`` property. They are plain
+# telemetry strings defined here; no graph term stands behind them.
+# ENGINE_UNKNOWN is a harness this module does not recognise: its turn is
+# recorded with no usage rather than read as another harness's.
 ENGINE_CLAUDE_CODE = "claude-code"
 ENGINE_KIRO_V3 = "kiro-v3"
 ENGINE_KIRO_V2 = "kiro-v2"
 ENGINE_STRANDS = "strands"
+ENGINE_UNKNOWN = "unknown"
 
 SOURCE_CLAUDE_TRANSCRIPT = "claude-code-transcript"
 SOURCE_KIRO_SESSION_LOG = "kiro-session-log"
@@ -403,15 +405,24 @@ def _session_model(cwd: str, sid: str) -> Optional[str]:
 # ── the records the stop hook emits ──────────────────────────────────────
 
 def engine_of(hook_input: dict, *, claude_code: bool) -> str:
-    """The harness engine that ran this turn. Claude Code and the Strands
-    worker are told by NEPTUNE_MEMORY_CLIENT (bin/setup's hook commands,
-    bin/strands-worker's hook env). kiro-cli V3 is recognised, as in
-    hooks/stop, by the Stop payload having no response key."""
+    """The harness engine that ran this turn, or ENGINE_UNKNOWN.
+
+    Claude Code and the Strands worker are told by NEPTUNE_MEMORY_CLIENT
+    (bin/setup's hook commands, bin/strands-worker's hook env). With no
+    client set, kiro-cli V2 is recognised by its assistant_response key and
+    kiro-cli V3, as in hooks/stop, by the Stop payload having no response
+    key. Anything else (another client, or last_assistant_message without
+    the Claude Code client) is unknown, never guessed."""
     if claude_code:
         return ENGINE_CLAUDE_CODE
-    if os.environ.get("NEPTUNE_MEMORY_CLIENT") == ENGINE_STRANDS:
+    client = os.environ.get("NEPTUNE_MEMORY_CLIENT")
+    if client == ENGINE_STRANDS:
         return ENGINE_STRANDS
-    if "assistant_response" in hook_input or "last_assistant_message" in hook_input:
+    if client:
+        return ENGINE_UNKNOWN
+    if "last_assistant_message" in hook_input:
+        return ENGINE_UNKNOWN
+    if "assistant_response" in hook_input:
         return ENGINE_KIRO_V2
     return ENGINE_KIRO_V3
 

@@ -272,12 +272,31 @@ def test_kiro_no_log_or_bad_session_id(home, tmp_path):
 @pytest.mark.parametrize("payload,claude,engine", [
     ({}, True, "claude-code"),
     ({"assistant_response": "x"}, False, "kiro-v2"),
-    ({"last_assistant_message": "x"}, False, "kiro-v2"),
+    ({"last_assistant_message": "x"}, False, "unknown"),  # not Claude Code by env: not guessed
+    ({"assistant_response": "x", "last_assistant_message": "x"}, False, "unknown"),
     ({}, False, "kiro-v3"),
 ])
 def test_engine_of(payload, claude, engine, monkeypatch):
     monkeypatch.delenv("NEPTUNE_MEMORY_CLIENT", raising=False)
     assert turn_usage.engine_of(payload, claude_code=claude) == engine
+
+
+@pytest.mark.parametrize("payload", [{}, {"assistant_response": "x"}])
+def test_engine_of_unrecognised_client_is_unknown(payload, monkeypatch):
+    monkeypatch.setenv("NEPTUNE_MEMORY_CLIENT", "kirocrew")
+    assert turn_usage.engine_of(payload, claude_code=False) == "unknown"
+
+
+def test_unknown_engine_reads_no_usage(home, tmp_path, monkeypatch):
+    """An unknown harness's turn is recorded with its engine only: no Kiro
+    session log or transcript is read for it."""
+    monkeypatch.delenv("NEPTUNE_TASK_ID", raising=False)
+    monkeypatch.setenv("NEPTUNE_MEMORY_CLIENT", "kirocrew")
+    monkeypatch.setattr(turn_usage, "kiro_v3_turn_usage",
+                        lambda *a, **k: pytest.fail("read a Kiro log for an unknown engine"))
+    props, credits = turn_usage.turn_usage({"cwd": str(tmp_path), "session_id": SID},
+                                           claude_code=False, started_at=None)
+    assert props == {"engine": "unknown"} and credits == []
 
 
 def test_engine_of_strands_worker(monkeypatch):
