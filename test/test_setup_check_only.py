@@ -270,3 +270,35 @@ def test_check_only_writes_no_file(run_setup):
     assert none.returncode == 1
     assert "NEPTUNE_GRAPH_ID" in none.stdout + none.stderr
     assert _entries(run_setup.home, run_setup.target) == []
+
+
+def test_agent_config_only_writes_only_the_target(run_setup):
+    """--agent-config-only (CI shards): the agent config, its deployed MCP
+    server and the session file in the target; no file in HOME, and no graph
+    request after the reachability check (no bootstrap)."""
+    ok = {GOOD_ID: (200, None, {"results": [{"x": 1}]})}
+    with _Stub(ok) as stub:
+        r = run_setup(["--agent-config-only", "--graph-id", GOOD_ID], endpoint=stub.url)
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out[-3000:]
+    assert "--agent-config-only" in out, out[-2000:]
+    assert _files(run_setup.home) == [], _files(run_setup.home)
+    assert len(stub.requests) == 1, stub.requests          # the check, no bootstrap
+    cfg_path = run_setup.target / ".kiro" / "agents" / "NeptuneMemory.json"
+    cfg = json.loads(cfg_path.read_text())
+    server = cfg["mcpServers"]["neptune-memory"]["args"][0]
+    assert os.path.isfile(server), server
+    assert server.startswith(str(run_setup.target)), server
+    assert (run_setup.target / "neptune-memory-state" / "session-id").is_file()
+
+
+@pytest.mark.parametrize("extra", [["--global-agents"], ["--target-type", "claude"],
+                                   ["--check-only"], ["--slack-bridge"]])
+def test_agent_config_only_refuses_options_that_write_elsewhere(run_setup, extra):
+    with _Stub({GOOD_ID: (200, None, {"results": [{"x": 1}]})}) as stub:
+        r = run_setup(["--agent-config-only", "--graph-id", GOOD_ID, *extra],
+                      endpoint=stub.url)
+    out = r.stdout + r.stderr
+    assert r.returncode == 2, out[-2000:]
+    assert stub.requests == []
+    assert _files(run_setup.home, run_setup.target) == []

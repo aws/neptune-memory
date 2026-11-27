@@ -2500,12 +2500,19 @@ def _read_json_or_none(path):
 
 
 def install(target_dir, graph_id=None, region="us-east-1", slack_bridge=False, no_supervisor=False, global_steering=False,
-            print_launch=True, graph_checked=False):
+            print_launch=True, graph_checked=False, agent_config_only=False):
     """Deploy NeptuneMemory and create agent configs.
 
     Copies the NeptuneMemory package into <target_dir>/neptune-memory/
     and points ALL NeptuneMemory*.json agent configs at the deployed copy.
     This isolates running agents from in-flight development.
+
+    ``agent_config_only`` (``--agent-config-only``): the deploy, the agent
+    configs, the session file and the project skills and steering, all inside
+    ``target_dir``, and nothing outside it: no global gitignore, no
+    workspace.json, no edition host setup, no graph or S3 bootstrap, no
+    CloudWatch, local directories, daemon, config.yaml or supervisor. For CI
+    shards, which bootstrap the graph themselves and must not write the host.
     """
     target_dir = os.path.abspath(target_dir)  # absolute paths in configs
     agent_dir = os.path.join(target_dir, '.kiro', 'agents')
@@ -2527,14 +2534,16 @@ def install(target_dir, graph_id=None, region="us-east-1", slack_bridge=False, n
     _deploy_package(PROJECT_DIR, deploy_dir)
     _warn_companion_with_oss(deploy_dir)
     _drop_moved_agent_state(target_dir)
-    _ensure_state_gitignore()
-    _warn_stale_host_scope()
+    if not agent_config_only:
+        _ensure_state_gitignore()
+        _warn_stale_host_scope()
     deployed_server = os.path.join(deploy_dir, "bin", "mcp-server")
     deployed_hooks = os.path.join(deploy_dir, "hooks")
     info(f"NeptuneMemory deployed to {deploy_dir}")
 
     # 1b. Ensure neptune-memory-state/ is in the global gitignore (USI Layout).
-    _ensure_gitignore(target_dir)
+    if not agent_config_only:
+        _ensure_gitignore(target_dir)
 
     # kiro-cli >=2.26 no longer inherits shell env to MCP server subprocesses —
     # only the agent config mcpServers.env block is passed. All env vars the
@@ -2749,7 +2758,8 @@ def install(target_dir, graph_id=None, region="us-east-1", slack_bridge=False, n
     # that lack one (USI Layer 2a, "Migration (workspace.json)").
     # Runs under flock with atomic write. The presence of
     # session_id is the only idempotency marker; no schema_version field.
-    _fill_workspace_session_ids()
+    if not agent_config_only:
+        _fill_workspace_session_ids()
 
     # Session identity: ensure the session file, the ONE copy (USI Layer
     # 1/2d). Runs AFTER the fill-in (a fleet entry then has its id), AFTER
@@ -2934,6 +2944,11 @@ def install(target_dir, graph_id=None, region="us-east-1", slack_bridge=False, n
                       "Slack bridge prefix protocol: ⚡/🧵/📎 for inbound/outbound "
                       "message routing. Load when messages arrive with thread prefixes "
                       "or when posting to Slack."))
+
+    if agent_config_only:
+        info("Agent config only: no host, graph or S3 setup (--agent-config-only)")
+        written["skills"] = [name for name in written["skills"] if name]
+        return written
 
     # 2b. The edition's own host setup, from the tree's deploy overlay (an
     # internal tree's; the public export has none): see _edition_host_setup.
@@ -4952,6 +4967,12 @@ if __name__ == "__main__":
                         "Claude Code's rules/neptune-memory and the skills to its "
                         "skills folder (in $CLAUDE_CONFIG_DIR, else ~/.claude), which "
                         "every Claude Code session loads")
+    p.add_argument("--agent-config-only", action="store_true",
+                   help="Write only what an agent run needs inside --target (the deploy, "
+                        "the agent configs, the session file, project skills and "
+                        "steering) and nothing outside it: no graph or S3 bootstrap, "
+                        "no host files, no supervisor. For CI shards. Not with "
+                        "--global-agents or --target-type claude")
     p.add_argument("--no-supervisor", action="store_true",
                    help="Skip starting the worker supervisor (for CI shards that manage tasks directly)")
     p.add_argument("--target-type", action="append", choices=TARGET_TYPES,
@@ -4999,6 +5020,12 @@ if __name__ == "__main__":
 
     graph_id = args.graph_id or os.environ.get("NEPTUNE_GRAPH_ID")
     targets = frozenset(args.target_type or ("kiro",))
+    if args.agent_config_only and (args.global_agents or targets != {"kiro"} or args.check
+                                   or args.check_only or args.slack_bridge):
+        fail("--agent-config-only writes the kiro agent config inside --target only: "
+             "not with --global-agents, --target-type claude, --check, --check-only "
+             "or --slack-bridge")
+        sys.exit(2)
 
     if args.check:
         sys.exit(0 if check(args.target, targets, region=args.region) else 1)
@@ -5040,6 +5067,11 @@ if __name__ == "__main__":
         # An internal checkout deploys its own edition unless the variable
         # names one (edition/deploy_overlay.py; the public export has none).
         _default_build_edition(PROJECT_DIR)
+        if args.agent_config_only:
+            install(args.target, graph_id=graph_id, region=args.region,
+                    graph_checked=True, slack_bridge=False, no_supervisor=True,
+                    print_launch=False, agent_config_only=True)
+            sys.exit(0)
         kiro_written = install(args.target, graph_id=graph_id, region=args.region,
                                graph_checked=True,
                                slack_bridge=slack_bridge,
