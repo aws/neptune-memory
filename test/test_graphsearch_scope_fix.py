@@ -12,21 +12,57 @@ graph contents.
 """
 import json, os, sys
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-assert os.environ.get("NEPTUNE_GRAPH_ID"), "Set NEPTUNE_GRAPH_ID"
-_ep = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
-assert _ep and any(h in _ep for h in ("localhost", "127.0.0.1", "[::1]")), \
-    f"NEPTUNE_ANALYTICS_ENDPOINT_URL must be a local endpoint, got: {_ep!r}"
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
+_GRAPH_CACHES = ("_client", "_graph_id", "_endpoint", "_gv_cache", "_gv_cache_ts",
+                 "_session_id_cached", "_session_pinned", "_agent_node_id_cached",
+                 "_person_node_id_cached", "_interaction_seq")
 
-from neptune_memory.server import (
-    GraphSearch, ScopeCreate, ActorCreate, ScopeAddMember
-)
-from neptune_memory.graph import _query_write, _resolve_id
-from neptune_memory.vocab import (
-    DCTERMS_IS_PART_OF, DCTERMS_CREATED, PROV_SOFTWARE_AGENT, SCHEMA_NAME,
-)
+# Bound by graph_env (collecting this file needs no graph).
+GraphSearch = ScopeCreate = ActorCreate = ScopeAddMember = None
+_query_write = _resolve_id = None
+DCTERMS_IS_PART_OF = DCTERMS_CREATED = PROV_SOFTWARE_AGENT = SCHEMA_NAME = None
 
+
+@pytest.fixture(scope="module", autouse=True)
+def graph_env():
+    """Check the target is a local test graph, then bind the server tools.
+
+    os.environ, sys.path and graph.py's module caches are restored
+    afterwards: another file may share the pytest process.
+    """
+    global GraphSearch, ScopeCreate, ActorCreate, ScopeAddMember
+    global _query_write, _resolve_id
+    global DCTERMS_IS_PART_OF, DCTERMS_CREATED, PROV_SOFTWARE_AGENT, SCHEMA_NAME
+    gid = os.environ.get("NEPTUNE_GRAPH_ID", "")
+    if not gid or gid.startswith("g-"):
+        pytest.fail("NEPTUNE_GRAPH_ID must name a local test graph", pytrace=False)
+    ep = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
+    if not ep or not any(h in ep for h in _LOCAL_HOSTS):
+        pytest.fail(f"NEPTUNE_ANALYTICS_ENDPOINT_URL must be a local endpoint, got: {ep!r}",
+                    pytrace=False)
+    saved_env = os.environ.copy()
+    saved_path = list(sys.path)
+    import neptune_memory.graph as _g
+    saved_caches = {k: getattr(_g, k) for k in _GRAPH_CACHES if hasattr(_g, k)}
+    from neptune_memory.server import (
+        GraphSearch, ScopeCreate, ActorCreate, ScopeAddMember
+    )
+    from neptune_memory.graph import _query_write, _resolve_id
+    from neptune_memory.vocab import (
+        DCTERMS_IS_PART_OF, DCTERMS_CREATED, PROV_SOFTWARE_AGENT, SCHEMA_NAME,
+    )
+    try:
+        yield
+    finally:
+        os.environ.clear()
+        os.environ.update(saved_env)
+        sys.path[:] = saved_path
+        for k, v in saved_caches.items():
+            setattr(_g, k, v)
 
 def test_scope_pushdown_vector_path():
     """Vector path + scope filter returns only in-scope results."""
@@ -251,29 +287,8 @@ def test_multi_type_has_more_and_dedup():
     print(f"  ✓ Multi-type list: dedup correct, has_more=False ({len(results)} results)")
 
 
+
 if __name__ == "__main__":
-    print("\n=== GraphSearch scope_id fix tests ===\n")
-
-    print("Test 1: Vector path + scope filter")
-    test_scope_pushdown_vector_path()
-
-    print("\nTest 2: List path scope push-down (non-embedded agent)")
-    test_list_path_scope_pushdown()
-
-    print("\nTest 3: Keyword search finds agents")
-    test_keyword_search_finds_agents()
-
-    print("\nTest 4: Keyword + scope push-down")
-    test_keyword_scope_pushdown()
-
-    print("\nTest 5: Label validation (injection prevention)")
-    test_label_validation()
-
-    print("\nTest 6: Scope exclusion (negative test)")
-    test_scope_exclusion()
-
-    print("\nTest 7: Multi-type has_more + dedup")
-    test_multi_type_has_more_and_dedup()
-
-    # Seven cases above; R12 needs the count, not "All tests passed" (T137).
-    print("\n=== All 7 tests passed ===\n")
+    # A script run goes through pytest, so every lane runs and counts
+    # the same cases (T190).
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))
