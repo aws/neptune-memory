@@ -13,6 +13,14 @@ directory's neptune-memory-state/ and the agent's own hook telemetry, never
 the model's reply text. A missing precondition FAILS (no skip).
 
 Shard: nm-shard-12b (needs_neptune, kiro_auth).
+
+A pytest file: collecting it needs no graph, tmux, kiro-cli or jq. Each
+check() of the former script is one pytest case, in the script's order: the
+local-storage pair (K1-K7, K6), the graph-storage pair (K1-K3, K8), then the
+RoomPost error check. The cases share the agents and posts in module globals.
+The module fixture fails every case (never skips) when the target is not the
+local graph or tmux, kiro-cli or jq is missing, then builds the private HOME,
+tmux server and episode-index daemon the script built.
 """
 import glob
 import json
@@ -26,95 +34,158 @@ import tempfile
 import time
 import uuid
 
+import pytest
+
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, PROJECT_DIR)
 
-if os.environ.get("NEPTUNE_GRAPH_ID") != "local":
-    print("FATAL: NEPTUNE_GRAPH_ID must be 'local'"); sys.exit(1)
-ENDPOINT = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
-if not ENDPOINT.startswith(("http://localhost", "http://127.0.0.1")):
-    print(f"FATAL: local endpoint required, got {ENDPOINT!r}"); sys.exit(1)
-for exe in ("tmux", "kiro-cli", "jq"):
-    if not shutil.which(exe):
-        print(f"FAIL: {exe} not installed"); sys.exit(1)
-
-# Submit() writes the dispatch queue under HOME: the supervisor below runs with
-# the private HOME, so this process must too (set before the import).
-_HOME0 = tempfile.mkdtemp(prefix="rooms-live-")
-os.environ["HOME"] = os.path.join(_HOME0, "home")
-os.makedirs(os.environ["HOME"])
-import neptune_memory.server as S  # noqa: E402
-from neptune_memory import session_identity  # noqa: E402
-from neptune_memory.vocab import (  # noqa: E402
-    MEMORY_CHAIN_HEAD, PROV, MEMORY_EPISODE, MEMORY_ROOM, AS_AUDIENCE)
+_GRAPH_CACHES = ("_client", "_graph_id", "_endpoint", "_gv_cache", "_gv_cache_ts",
+                 "_session_id_cached", "_session_pinned", "_agent_node_id_cached",
+                 "_person_node_id_cached", "_interaction_seq")
 
 TMUXBIN = os.path.join(PROJECT_DIR, "bin", "tmux")
 SESSION = "rooms-live"
 TURN_TIMEOUT = 300
 READY_TIMEOUT = 180
 RUN = uuid.uuid4().hex[:6]
-ROOT = _HOME0
-HOME = os.environ["HOME"]
-WS = os.path.join(HOME, ".neptune-memory", "workspace.json")
-os.makedirs(os.path.dirname(WS))
-os.makedirs(os.path.join(ROOT, "tmux"), mode=0o700)
-
-# tmux-window-create runs graph calls under $NEPTUNE_MEMORY_HOME/.venv
-# (CI has no .venv): same shim as bin/tmux/run-tests-safe.sh.
-NMHOME = os.path.join(ROOT, "nm-home")
-os.makedirs(os.path.join(NMHOME, ".venv", "bin"))
-for d in ("neptune_memory", "bin", "hooks", "resources"):
-    os.symlink(os.path.join(PROJECT_DIR, d), os.path.join(NMHOME, d))
-_py = os.path.join(NMHOME, ".venv", "bin", "python3")
-with open(_py, "w") as f:
-    f.write(f"#!/bin/sh\nexec {shutil.which('python3')} \"$@\"\n")
-os.chmod(_py, 0o755)
-
-ENV = {**os.environ, "HOME": HOME, "TMUX_TMPDIR": os.path.join(ROOT, "tmux"),
-       "TMUX_BELL_SESSION": SESSION, "NEPTUNE_TMUX_SESSION": SESSION,
-       "NEPTUNE_MEMORY_WORKSPACE": WS, "NEPTUNE_MEMORY_HOME": NMHOME,
-       "PYTHONPATH": PROJECT_DIR}
-ENV.pop("TMUX", None)
-ENV.pop("NEPTUNE_MEMORY_SESSION_ID", None)
-ENV.pop("NEPTUNE_MEMORY_EPISODE_STORAGE", None)
-# One episode-index daemon for every process here (agents, the supervisor's
-# named worker, this harness), as on a fleet host: conversation episodes in
-# episode storage local are indexed by it. bin/setup cannot start one in the
-# image (no <checkout>/.venv). Pin the socket so no child resolves another
-# path. Room posts are graph-only and never use it.
-ENV.pop("XDG_RUNTIME_DIR", None)
-DAEMON_SOCK = os.path.join(HOME, ".local", "share", "neptune-memory", "episode-index.sock")
-ENV["NEPTUNE_MEMORY_EPISODE_INDEX_SOCK"] = DAEMON_SOCK
-os.environ["NEPTUNE_MEMORY_EPISODE_INDEX_SOCK"] = DAEMON_SOCK
-
 # Pinned so each post does not depend on which model "auto" picks; the
 # cheapest GA model keeps the ~20 turns per gate run small in credits.
 KIRO_MODEL = "claude-haiku-4.5"
 
-# Fleet template shape (workspace.json commands.kiro) without a credential step. The
-# episode storage mode comes from the run dir's .mode (harness input, per
-# agent); room posts ignore it.
-KIRO_CMD = (
-    "(export NEPTUNE_GRAPH_ID=local NEPTUNE_ANALYTICS_ENDPOINT_URL=" + ENDPOINT +
-    " NEPTUNE_MEMORY_EPISODE_STORAGE=$(cat .mode) NEPTUNE_MEMORY_TELEMETRY_DIR=$PWD/tel"
-    " && python3 " + os.path.join(PROJECT_DIR, "bin", "setup") +
-    " --graph-id local --no-slack-bridge --no-supervisor >setup.log 2>&1"
-    " && kiro-cli chat --agent ${AGENT} --require-mcp-startup --trust-all-tools"
-    " --model " + KIRO_MODEL + ")")
-with open(WS, "w") as f:
-    json.dump({"$schema": "neptune-memory-workspace-v2", "session": SESSION,
-               "commands": {"kiro": KIRO_CMD}, "windows": []}, f)
+# Bound by rooms_env (the script set them at import): the endpoint, the
+# server/session_identity modules and vocabulary names, the private HOME
+# tree, the child env and the episode-index daemon socket.
+ENDPOINT = S = session_identity = None
+MEMORY_CHAIN_HEAD = PROV = MEMORY_EPISODE = MEMORY_ROOM = AS_AUDIENCE = None
+ROOT = HOME = WS = NMHOME = ENV = DAEMON_SOCK = KIRO_CMD = None
 
-PASS = FAIL = 0
+#: Failed checks; any failure makes teardown print the setup, supervisor
+#: and daemon logs, as the script did.
+FAIL = 0
 
 
-def check(name, cond, detail=""):
-    global PASS, FAIL
-    if cond:
-        PASS += 1; print(f"  ✓ {name}")
-    else:
-        FAIL += 1; print(f"  ✗ {name}: {detail}")
-    return cond
+@pytest.fixture(scope="module", autouse=True)
+def rooms_env():
+    """The script's import-time checks and setup, then main()'s: the
+    episode-index daemon and the private tmux server. Teardown is main()'s
+    finally (kill the tmux server, the daemon and any supervisor, print the
+    logs when a check failed, remove the tree), then os.environ, sys.path
+    and graph.py's module caches are restored: another file may share the
+    pytest process."""
+    global ENDPOINT, S, session_identity, MEMORY_CHAIN_HEAD, PROV, MEMORY_EPISODE
+    global MEMORY_ROOM, AS_AUDIENCE, ROOT, HOME, WS, NMHOME, ENV, DAEMON_SOCK, KIRO_CMD
+    if os.environ.get("NEPTUNE_GRAPH_ID") != "local":
+        pytest.fail("FATAL: NEPTUNE_GRAPH_ID must be 'local'", pytrace=False)
+    ENDPOINT = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
+    if not ENDPOINT.startswith(("http://localhost", "http://127.0.0.1")):
+        pytest.fail(f"FATAL: local endpoint required, got {ENDPOINT!r}", pytrace=False)
+    for exe in ("tmux", "kiro-cli", "jq"):
+        if not shutil.which(exe):
+            pytest.fail(f"FAIL: {exe} not installed", pytrace=False)
+
+    saved_env = os.environ.copy()
+    saved_path = list(sys.path)
+    saved_caches = None
+    daemon = None
+    try:
+        sys.path.insert(0, PROJECT_DIR)
+        # Submit() writes the dispatch queue under HOME: the supervisor below
+        # runs with the private HOME, so this process must too (set before the
+        # import).
+        ROOT = tempfile.mkdtemp(prefix="rooms-live-")
+        os.environ["HOME"] = os.path.join(ROOT, "home")
+        os.makedirs(os.environ["HOME"])
+        import neptune_memory.graph as _g
+        # Saved before the server import, so what that import sets is undone too.
+        saved_caches = {k: getattr(_g, k) for k in _GRAPH_CACHES if hasattr(_g, k)}
+        import neptune_memory.server as _S
+        from neptune_memory import session_identity as _si
+        from neptune_memory import vocab as _v
+        S, session_identity = _S, _si
+        MEMORY_CHAIN_HEAD, PROV, MEMORY_EPISODE, MEMORY_ROOM, AS_AUDIENCE = (
+            _v.MEMORY_CHAIN_HEAD, _v.PROV, _v.MEMORY_EPISODE, _v.MEMORY_ROOM, _v.AS_AUDIENCE)
+
+        HOME = os.environ["HOME"]
+        WS = os.path.join(HOME, ".neptune-memory", "workspace.json")
+        os.makedirs(os.path.dirname(WS))
+        os.makedirs(os.path.join(ROOT, "tmux"), mode=0o700)
+
+        # tmux-window-create runs graph calls under $NEPTUNE_MEMORY_HOME/.venv
+        # (CI has no .venv): same shim as bin/tmux/run-tests-safe.sh.
+        NMHOME = os.path.join(ROOT, "nm-home")
+        os.makedirs(os.path.join(NMHOME, ".venv", "bin"))
+        for d in ("neptune_memory", "bin", "hooks", "resources"):
+            os.symlink(os.path.join(PROJECT_DIR, d), os.path.join(NMHOME, d))
+        _py = os.path.join(NMHOME, ".venv", "bin", "python3")
+        with open(_py, "w") as f:
+            f.write(f"#!/bin/sh\nexec {shutil.which('python3')} \"$@\"\n")
+        os.chmod(_py, 0o755)
+
+        ENV = {**os.environ, "HOME": HOME, "TMUX_TMPDIR": os.path.join(ROOT, "tmux"),
+               "TMUX_BELL_SESSION": SESSION, "NEPTUNE_TMUX_SESSION": SESSION,
+               "NEPTUNE_MEMORY_WORKSPACE": WS, "NEPTUNE_MEMORY_HOME": NMHOME,
+               "PYTHONPATH": PROJECT_DIR}
+        ENV.pop("TMUX", None)
+        ENV.pop("NEPTUNE_MEMORY_SESSION_ID", None)
+        ENV.pop("NEPTUNE_MEMORY_EPISODE_STORAGE", None)
+        # One episode-index daemon for every process here (agents, the
+        # supervisor's named worker, this harness), as on a fleet host:
+        # conversation episodes in episode storage local are indexed by it.
+        # bin/setup cannot start one in the image (no <checkout>/.venv). Pin
+        # the socket so no child resolves another path. Room posts are
+        # graph-only and never use it.
+        ENV.pop("XDG_RUNTIME_DIR", None)
+        DAEMON_SOCK = os.path.join(HOME, ".local", "share", "neptune-memory", "episode-index.sock")
+        ENV["NEPTUNE_MEMORY_EPISODE_INDEX_SOCK"] = DAEMON_SOCK
+        os.environ["NEPTUNE_MEMORY_EPISODE_INDEX_SOCK"] = DAEMON_SOCK
+
+        # Fleet template shape (workspace.json commands.kiro) without a
+        # credential step. The episode storage mode comes from the run dir's
+        # .mode (harness input, per agent); room posts ignore it.
+        KIRO_CMD = (
+            "(export NEPTUNE_GRAPH_ID=local NEPTUNE_ANALYTICS_ENDPOINT_URL=" + ENDPOINT +
+            " NEPTUNE_MEMORY_EPISODE_STORAGE=$(cat .mode) NEPTUNE_MEMORY_TELEMETRY_DIR=$PWD/tel"
+            " && python3 " + os.path.join(PROJECT_DIR, "bin", "setup") +
+            " --graph-id local --no-slack-bridge --no-supervisor >setup.log 2>&1"
+            " && kiro-cli chat --agent ${AGENT} --require-mcp-startup --trust-all-tools"
+            " --model " + KIRO_MODEL + ")")
+        with open(WS, "w") as f:
+            json.dump({"$schema": "neptune-memory-workspace-v2", "session": SESSION,
+                       "commands": {"kiro": KIRO_CMD}, "windows": []}, f)
+
+        # main(): a daemon failure was the script's "harness" check, so no
+        # case ran.
+        try:
+            daemon = start_daemon()
+        except Exception as e:  # noqa: BLE001
+            pytest.fail(f"harness: {type(e).__name__}: {e}", pytrace=False)
+        # Plain shells with a "$ " prompt: tmux-agent-start only launches into
+        # a pane at a shell prompt it recognizes (the image's root "#" is not).
+        tmux("new-session", "-d", "-s", SESSION, "-x", "200", "-y", "50")
+        tmux("set-option", "-g", "default-command", "env PS1='$ ' bash --norc --noprofile")
+        yield
+    finally:
+        if ENV is not None:
+            tmux("kill-server")
+        _stop_supervisor()
+        if daemon is not None:
+            try:
+                os.killpg(os.getpgid(daemon.pid), signal.SIGTERM)
+            except OSError:
+                pass
+        if FAIL and HOME and ROOT:
+            for p in (glob.glob(os.path.join(HOME, "*", "setup.log"))
+                      + [os.path.join(ROOT, "supervisor.log"), os.path.join(ROOT, "daemon.log")]):
+                if os.path.exists(p):
+                    print(f"--- {p}\n" + open(p, errors="replace").read()[-1500:])
+        if ROOT:
+            shutil.rmtree(ROOT, ignore_errors=True)
+        os.environ.clear()
+        os.environ.update(saved_env)
+        sys.path[:] = saved_path
+        if saved_caches is not None:
+            import neptune_memory.graph as _g
+            for k, v in saved_caches.items():
+                setattr(_g, k, v)
 
 
 def sh(*args, timeout=180):
@@ -380,132 +451,6 @@ def same(a, b):
     return bool(a) and bool(b) and short(a) == short(b)
 
 
-def run_pair(la, lb, mode, room_name, full):
-    print(f"\n── mode={mode} ({la.label}, {lb.label}) ──")
-    # K1
-    for a in (la, lb):
-        if not check(f"K1 {a.label} launched by tmux-window-create --start", a.create()):
-            return
-        p = os.path.join(a.dir, "neptune-memory-state", "agent-iri")
-        try:
-            fst, dst = os.stat(p), os.stat(os.path.dirname(p))
-            with open(p) as f:
-                content = f.read()
-        except OSError as e:
-            check(f"K1 {a.label} agent-iri written by the launcher", False, str(e)); return
-        check(f"K1 {a.label} agent-iri = entry agent_iri, 0600 in 0700",
-              content == f"{a.iri}\n" and stat.S_IMODE(fst.st_mode) == 0o600
-              and stat.S_IMODE(dst.st_mode) == 0o700,
-              f"{content!r} vs {a.iri!r} {oct(fst.st_mode)} {oct(dst.st_mode)}")
-    room = make_room(room_name, [la.iri, lb.iri])
-    room_c = "actor/" + short(room)
-
-    def one(token):
-        return find_post(mode, room, token)
-
-    # K2
-    rec = la.turn("Reply with the single word READY.")
-    st = la.state() or {}
-    check("K2 first turn: ok, first_turn, 0 posts", rec_ok(rec, True, 0), desc(rec))
-    want = head_in(mode, room)  # the opening post (genesis head), every mode
-    # USI v10.1: tmux-window-create --start writes the run dir's session-id
-    # before kiro-cli starts (nm-run-state), so turn 1 already saves it.
-    la_sid = session_identity.read_session_id(la.dir)
-    check("K2 state: session = launcher's session-id, cursor = room head",
-          la_sid is not None and st.get("session_id") == la_sid
-          and (same(cursor(la, room), want) if want else not cursor(la, room)), st)
-    lb.turn("Reply with the single word READY.")  # LB's own first turn
-
-    # K3
-    t1 = f"K3-{RUN}-{mode}-P1"
-    lb.post(room_c, t1)
-    p1 = one(t1)
-    check("K3 P1 attributed to LB, room head = P1",
-          len(p1) == 1 and same(p1[0]["author"], lb.iri) and same(head_in(mode, room), p1[0]["id"]), p1)
-    check(f"K8 episode storage {mode}: P1 is on the graph and no room file exists",
-          len(p1) == 1 and not room_records(room), room_records(room))
-    rec = la.turn("Reply with the single word READY.")
-    check("K3 LA turn 2: not first turn, 1 post", rec_ok(rec, False, 1), desc(rec))
-    check("K3 LA cursor = P1", p1 and same(cursor(la, room), p1[0]["id"]), la.state())
-    if not full:
-        return
-
-    # K4
-    rec = la.turn("Reply with the single word READY.")
-    st = la.state() or {}
-    check("K4 LA turn 3: 0 posts", rec_ok(rec, False, 0), desc(rec))
-    check("K4 saved session id is the launcher's (non-null, unchanged)",
-          bool(st.get("session_id")) and st.get("session_id") == session_identity.read_session_id(la.dir),
-          st)
-
-    # K5
-    check("K5 stop LA", la.stop())
-    t2 = f"K5-{RUN}-P2"
-    lb.post(room_c, t2)
-    p2 = one(t2)
-    check("K5 start LA", la.start())
-    rec = la.turn("Reply with the single word READY.")
-    check("K5 LA turn 4 after restart: 1 post", rec_ok(rec, False, 1), desc(rec))
-    check("K5 LA cursor = P2", p2 and same(cursor(la, room), p2[0]["id"]), la.state())
-    rec = la.turn("Reply with the single word READY.")
-    check("K5 LA turn 5: 0 posts (no repeat)", rec_ok(rec, False, 0), desc(rec))
-
-    # K7 (own post) before K6, so LB is still live for nothing else
-    t4 = f"K7-{RUN}-P4"
-    la.post(room_c, t4)
-    p4 = one(t4)
-    check("K7 P4 attributed to LA", p4 and same(p4[0]["author"], la.iri), p4)
-    rec = la.turn("Reply with the single word READY.")
-    check("K7 own post not shown", rec_ok(rec, False, 0), desc(rec))
-    check("K7 cursor = P4", p4 and same(cursor(la, room), p4[0]["id"]), la.state())
-
-    # K6: named dispatch to parked LB
-    if not check("K6 park LB", lb.park()):
-        return
-    t3 = f"K6-{RUN}-P3"
-    scope = _j(S.ScopeCreate(name=f"rooms-live-{RUN}", kind="feature"))["id"]
-    task = _j(S.TaskCreate(
-        title=f"Post {t3} to the room",
-        description=(f"Call the RoomPost tool exactly once with room=\"{room_c}\" and "
-                     f"text=\"{t3}\". Then mark this task done."),
-        assigned_to=lb.iri, scope_id=short(scope), priority="low"))
-    tid = short(task["id"])
-    sup = subprocess.Popen(
-        [sys.executable, os.path.join(PROJECT_DIR, "bin", "worker-supervisor"),
-         "--max-workers", "2", "--worker-agent", "NeptuneMemory",
-         f"--worker-options=--trust-all-tools --model {KIRO_MODEL}", "--allow-local"],
-        # No NEPTUNE_MEMORY_EPISODE_STORAGE: fleet workers set none (local).
-        env={**ENV, "PATH": TMUXBIN + ":" + ENV["PATH"],
-             "NEPTUNE_MEMORY_TELEMETRY_DIR": os.path.join(lb.dir, "tel")},
-        stdout=open(os.path.join(ROOT, "supervisor.log"), "w"), stderr=subprocess.STDOUT,
-        preexec_fn=os.setsid)
-    try:
-        sub = _j(S.Submit(task_id=tid))
-        check("K6 Submit accepted", "error" not in sub, sub)
-        status = ""
-        for _ in range(60):
-            time.sleep(5)
-            status = (_j(S.TaskGet(task_id=tid, mode="status")).get("task") or {}).get("status", "")
-            if status in ("done", "failed", "blocked"):
-                break
-        if not check("K6 named task done", status == "done", status):
-            print(_j(S.TaskGet(task_id=tid, mode="brief")))
-    finally:
-        try:
-            os.killpg(os.getpgid(sup.pid), signal.SIGTERM)
-        except OSError:
-            pass
-        sup.wait(timeout=20)
-    p3 = one(t3)
-    # The headless named worker's post is on the graph and is
-    # the room's chain head.
-    check("K6 P3 on the graph, attributed to LB, room head = P3",
-          len(p3) == 1 and same(p3[0]["author"], lb.iri)
-          and same(head_of(room), p3[0]["id"]), p3)
-    rec = la.turn("Reply with the single word READY.")
-    check("K6 LA sees the named worker's post", rec_ok(rec, False, 1), desc(rec))
-    check("K6 cursor = P3", p3 and same(cursor(la, room), p3[0]["id"]), la.state())
-
 
 def start_daemon():
     """Start the shared episode-index daemon; return the Popen once healthy."""
@@ -537,41 +482,472 @@ def room_post_errors():
     return out
 
 
-def main():
-    daemon = None
+
+
+# ── Cases ─────────────────────────────────────────────────────────────
+#
+# One case per check() of the script, in its order. A case whose check
+# failed fails in its body. Where the script returned from run_pair after a
+# failed check (K1 launch, K1 agent-iri file, K6 park), the rest of that
+# pair's cases fail as not run; where an exception ended the script's
+# main() (its "harness" check), every later case fails as not run.
+
+#: Per-pair state shared across cases, as run_pair's locals were.
+PAIRS = {
+    "local": {"labels": ("LA", "LB"), "room_name": f"KRoom-{RUN}", "full": True},
+    "graph": {"labels": ("LC", "LD"), "room_name": f"KRoomG-{RUN}", "full": False},
+}
+#: The exception that ended the script's run ("harness"), if any.
+_ABORTED = None
+#: The K6 worker supervisor, while it runs.
+_SUP = None
+_CHECKS = []
+
+
+def check(name, cond, detail=""):
+    """The script's check(): record the result; the case asserts it at its end."""
+    global FAIL
+    if cond:
+        print(f"  ✓ {name}")
+    else:
+        FAIL += 1
+        print(f"  ✗ {name}: {detail}")
+        _CHECKS.append(f"{name}: {detail}")
+    return cond
+
+
+def _stop_supervisor():
+    global _SUP
+    sup, _SUP = _SUP, None
+    if sup is None:
+        return
     try:
-        daemon = start_daemon()
-        # Plain shells with a "$ " prompt: tmux-agent-start only launches into
-        # a pane at a shell prompt it recognizes (the image's root "#" is not).
-        tmux("new-session", "-d", "-s", SESSION, "-x", "200", "-y", "50")
-        tmux("set-option", "-g", "default-command", "env PS1='$ ' bash --norc --noprofile")
-        # Full sequence with episode storage local, the fleet default (no
-        # NEPTUNE_MEMORY_EPISODE_STORAGE: the parked dispatch below inherits
-        # none either); K8 repeats K1-K3 with episode storage graph. Posts go
-        # to the graph in both.
-        run_pair(Agent("LA", "local"), Agent("LB", "local"), "local", f"KRoom-{RUN}", True)
-        run_pair(Agent("LC", "graph"), Agent("LD", "graph"), "graph", f"KRoomG-{RUN}", False)
-        # Every post must succeed outright.
+        os.killpg(os.getpgid(sup.pid), signal.SIGTERM)
+    except OSError:
+        pass
+    sup.wait(timeout=20)
+
+
+def _case(mode, fn):
+    """Run one case's steps, then fail it if its check failed."""
+    global _ABORTED, FAIL
+    if _ABORTED is not None:
+        FAIL += 1
+        pytest.fail(f"not run: the run stopped at harness: {_ABORTED}", pytrace=False)
+    p = PAIRS.get(mode)
+    if p is not None and p.get("stopped"):
+        FAIL += 1
+        pytest.fail(f"not run: mode={mode} pair stopped after {p['stopped']!r} failed",
+                    pytrace=False)
+    _CHECKS.clear()
+    try:
+        fn(p)
+    except Exception as e:  # noqa: BLE001  (the script's "harness" check)
+        _ABORTED = f"{type(e).__name__}: {e}"
+        check("harness", False, _ABORTED)
+    failed = list(_CHECKS)
+    _CHECKS.clear()
+    if failed:
+        pytest.fail("; ".join(failed), pytrace=False)
+
+
+def _agents(p):
+    """The pair's two agents, made on first use (main() made them as it
+    called run_pair)."""
+    if "la" not in p:
+        la_label, lb_label = p["labels"]
+        p["la"] = Agent(la_label, _mode(p))
+        p["lb"] = Agent(lb_label, _mode(p))
+        print(f"\n── mode={_mode(p)} ({p['la'].label}, {p['lb'].label}) ──")
+    return p["la"], p["lb"]
+
+
+def _mode(p):
+    return "local" if p is PAIRS["local"] else "graph"
+
+
+def _one(p, token):
+    return find_post(_mode(p), p["room"], token)
+
+
+# K1
+def _k1_launched(p, which):
+    a = _agents(p)[which]
+    if not check(f"K1 {a.label} launched by tmux-window-create --start", a.create()):
+        p["stopped"] = f"K1 {a.label} launched"
+
+
+def _k1_iri(p, which):
+    a = _agents(p)[which]
+    path = os.path.join(a.dir, "neptune-memory-state", "agent-iri")
+    try:
+        fst, dst = os.stat(path), os.stat(os.path.dirname(path))
+        with open(path) as f:
+            content = f.read()
+    except OSError as e:
+        check(f"K1 {a.label} agent-iri written by the launcher", False, str(e))
+        p["stopped"] = f"K1 {a.label} agent-iri written by the launcher"
+        return
+    check(f"K1 {a.label} agent-iri = entry agent_iri, 0600 in 0700",
+          content == f"{a.iri}\n" and stat.S_IMODE(fst.st_mode) == 0o600
+          and stat.S_IMODE(dst.st_mode) == 0o700,
+          f"{content!r} vs {a.iri!r} {oct(fst.st_mode)} {oct(dst.st_mode)}")
+
+
+# K2
+def _k2_first_turn(p):
+    la, lb = _agents(p)
+    p["room"] = make_room(p["room_name"], [la.iri, lb.iri])
+    p["room_c"] = "actor/" + short(p["room"])
+    rec = la.turn("Reply with the single word READY.")
+    p["st"] = la.state() or {}
+    check("K2 first turn: ok, first_turn, 0 posts", rec_ok(rec, True, 0), desc(rec))
+
+
+def _k2_state(p):
+    la, lb = _agents(p)
+    room, st = p["room"], p["st"]
+    want = head_in(_mode(p), room)  # the opening post (genesis head), every mode
+    # USI v10.1: tmux-window-create --start writes the run dir's session-id
+    # before kiro-cli starts (nm-run-state), so turn 1 already saves it.
+    la_sid = session_identity.read_session_id(la.dir)
+    check("K2 state: session = launcher's session-id, cursor = room head",
+          la_sid is not None and st.get("session_id") == la_sid
+          and (same(cursor(la, room), want) if want else not cursor(la, room)), st)
+    lb.turn("Reply with the single word READY.")  # LB's own first turn
+
+
+# K3 / K8
+def _k3_p1(p):
+    la, lb = _agents(p)
+    t1 = f"K3-{RUN}-{_mode(p)}-P1"
+    lb.post(p["room_c"], t1)
+    p1 = p["p1"] = _one(p, t1)
+    check("K3 P1 attributed to LB, room head = P1",
+          len(p1) == 1 and same(p1[0]["author"], lb.iri)
+          and same(head_in(_mode(p), p["room"]), p1[0]["id"]), p1)
+
+
+def _k8_p1_graph(p):
+    room, p1 = p["room"], p["p1"]
+    check(f"K8 episode storage {_mode(p)}: P1 is on the graph and no room file exists",
+          len(p1) == 1 and not room_records(room), room_records(room))
+
+
+def _k3_la_turn2(p):
+    la, _ = _agents(p)
+    rec = la.turn("Reply with the single word READY.")
+    check("K3 LA turn 2: not first turn, 1 post", rec_ok(rec, False, 1), desc(rec))
+
+
+def _k3_la_cursor(p):
+    la, _ = _agents(p)
+    p1 = p["p1"]
+    check("K3 LA cursor = P1", p1 and same(cursor(la, p["room"]), p1[0]["id"]), la.state())
+
+
+# K4
+def _k4_turn3(p):
+    la, _ = _agents(p)
+    rec = la.turn("Reply with the single word READY.")
+    p["st"] = la.state() or {}
+    check("K4 LA turn 3: 0 posts", rec_ok(rec, False, 0), desc(rec))
+
+
+def _k4_session(p):
+    la, _ = _agents(p)
+    st = p["st"]
+    check("K4 saved session id is the launcher's (non-null, unchanged)",
+          bool(st.get("session_id")) and st.get("session_id") == session_identity.read_session_id(la.dir),
+          st)
+
+
+# K5
+def _k5_stop(p):
+    la, _ = _agents(p)
+    check("K5 stop LA", la.stop())
+
+
+def _k5_start(p):
+    la, lb = _agents(p)
+    t2 = f"K5-{RUN}-P2"
+    lb.post(p["room_c"], t2)
+    p["p2"] = _one(p, t2)
+    check("K5 start LA", la.start())
+
+
+def _k5_turn4(p):
+    la, _ = _agents(p)
+    rec = la.turn("Reply with the single word READY.")
+    check("K5 LA turn 4 after restart: 1 post", rec_ok(rec, False, 1), desc(rec))
+
+
+def _k5_cursor(p):
+    la, _ = _agents(p)
+    p2 = p["p2"]
+    check("K5 LA cursor = P2", p2 and same(cursor(la, p["room"]), p2[0]["id"]), la.state())
+
+
+def _k5_turn5(p):
+    la, _ = _agents(p)
+    rec = la.turn("Reply with the single word READY.")
+    check("K5 LA turn 5: 0 posts (no repeat)", rec_ok(rec, False, 0), desc(rec))
+
+
+# K7 (own post) before K6, so LB is still live for nothing else
+def _k7_p4(p):
+    la, _ = _agents(p)
+    t4 = f"K7-{RUN}-P4"
+    la.post(p["room_c"], t4)
+    p4 = p["p4"] = _one(p, t4)
+    check("K7 P4 attributed to LA", p4 and same(p4[0]["author"], la.iri), p4)
+
+
+def _k7_own(p):
+    la, _ = _agents(p)
+    rec = la.turn("Reply with the single word READY.")
+    check("K7 own post not shown", rec_ok(rec, False, 0), desc(rec))
+
+
+def _k7_cursor(p):
+    la, _ = _agents(p)
+    p4 = p["p4"]
+    check("K7 cursor = P4", p4 and same(cursor(la, p["room"]), p4[0]["id"]), la.state())
+
+
+# K6: named dispatch to parked LB
+def _k6_park(p):
+    _, lb = _agents(p)
+    if not check("K6 park LB", lb.park()):
+        p["stopped"] = "K6 park LB"
+
+
+def _k6_submit(p):
+    global _SUP
+    _, lb = _agents(p)
+    room_c = p["room_c"]
+    t3 = p["t3"] = f"K6-{RUN}-P3"
+    scope = _j(S.ScopeCreate(name=f"rooms-live-{RUN}", kind="feature"))["id"]
+    task = _j(S.TaskCreate(
+        title=f"Post {t3} to the room",
+        description=(f"Call the RoomPost tool exactly once with room=\"{room_c}\" and "
+                     f"text=\"{t3}\". Then mark this task done."),
+        assigned_to=lb.iri, scope_id=short(scope), priority="low"))
+    tid = p["tid"] = short(task["id"])
+    _SUP = subprocess.Popen(
+        [sys.executable, os.path.join(PROJECT_DIR, "bin", "worker-supervisor"),
+         "--max-workers", "2", "--worker-agent", "NeptuneMemory",
+         f"--worker-options=--trust-all-tools --model {KIRO_MODEL}", "--allow-local"],
+        # No NEPTUNE_MEMORY_EPISODE_STORAGE: fleet workers set none (local).
+        env={**ENV, "PATH": TMUXBIN + ":" + ENV["PATH"],
+             "NEPTUNE_MEMORY_TELEMETRY_DIR": os.path.join(lb.dir, "tel")},
+        stdout=open(os.path.join(ROOT, "supervisor.log"), "w"), stderr=subprocess.STDOUT,
+        preexec_fn=os.setsid)
+    try:
+        sub = _j(S.Submit(task_id=tid))
+    except BaseException:
+        _stop_supervisor()   # the script's finally around the K6 wait
+        raise
+    check("K6 Submit accepted", "error" not in sub, sub)
+
+
+def _k6_done(p):
+    tid = p["tid"]
+    try:
+        status = ""
+        for _ in range(60):
+            time.sleep(5)
+            status = (_j(S.TaskGet(task_id=tid, mode="status")).get("task") or {}).get("status", "")
+            if status in ("done", "failed", "blocked"):
+                break
+        if not check("K6 named task done", status == "done", status):
+            print(_j(S.TaskGet(task_id=tid, mode="brief")))
+    finally:
+        _stop_supervisor()
+
+
+def _k6_p3(p):
+    _, lb = _agents(p)
+    p3 = p["p3"] = _one(p, p["t3"])
+    # The headless named worker's post is on the graph and is
+    # the room's chain head.
+    check("K6 P3 on the graph, attributed to LB, room head = P3",
+          len(p3) == 1 and same(p3[0]["author"], lb.iri)
+          and same(head_of(p["room"]), p3[0]["id"]), p3)
+
+
+def _k6_la_sees(p):
+    la, _ = _agents(p)
+    rec = la.turn("Reply with the single word READY.")
+    check("K6 LA sees the named worker's post", rec_ok(rec, False, 1), desc(rec))
+
+
+def _k6_cursor(p):
+    la, _ = _agents(p)
+    p3 = p["p3"]
+    check("K6 cursor = P3", p3 and same(cursor(la, p["room"]), p3[0]["id"]), la.state())
+
+
+# ── mode=local (LA, LB): the full sequence with episode storage local, the
+# fleet default (no NEPTUNE_MEMORY_EPISODE_STORAGE: the parked dispatch
+# inherits none either).
+
+def test_01_local_K1_LA_launched_by_tmux_window_create_start():
+    _case("local", lambda p: _k1_launched(p, 0))
+
+
+def test_02_local_K1_LA_agent_iri_entry_agent_iri_0600_in_0700():
+    _case("local", lambda p: _k1_iri(p, 0))
+
+
+def test_03_local_K1_LB_launched_by_tmux_window_create_start():
+    _case("local", lambda p: _k1_launched(p, 1))
+
+
+def test_04_local_K1_LB_agent_iri_entry_agent_iri_0600_in_0700():
+    _case("local", lambda p: _k1_iri(p, 1))
+
+
+def test_05_local_K2_first_turn_ok_first_turn_0_posts():
+    _case("local", _k2_first_turn)
+
+
+def test_06_local_K2_state_session_launchers_session_id_cursor_room_head():
+    _case("local", _k2_state)
+
+
+def test_07_local_K3_P1_attributed_to_LB_room_head_P1():
+    _case("local", _k3_p1)
+
+
+def test_08_local_K8_episode_storage_local_P1_on_graph_no_room_file():
+    _case("local", _k8_p1_graph)
+
+
+def test_09_local_K3_LA_turn_2_not_first_turn_1_post():
+    _case("local", _k3_la_turn2)
+
+
+def test_10_local_K3_LA_cursor_P1():
+    _case("local", _k3_la_cursor)
+
+
+def test_11_local_K4_LA_turn_3_0_posts():
+    _case("local", _k4_turn3)
+
+
+def test_12_local_K4_saved_session_id_is_the_launchers():
+    _case("local", _k4_session)
+
+
+def test_13_local_K5_stop_LA():
+    _case("local", _k5_stop)
+
+
+def test_14_local_K5_start_LA():
+    _case("local", _k5_start)
+
+
+def test_15_local_K5_LA_turn_4_after_restart_1_post():
+    _case("local", _k5_turn4)
+
+
+def test_16_local_K5_LA_cursor_P2():
+    _case("local", _k5_cursor)
+
+
+def test_17_local_K5_LA_turn_5_0_posts_no_repeat():
+    _case("local", _k5_turn5)
+
+
+def test_18_local_K7_P4_attributed_to_LA():
+    _case("local", _k7_p4)
+
+
+def test_19_local_K7_own_post_not_shown():
+    _case("local", _k7_own)
+
+
+def test_20_local_K7_cursor_P4():
+    _case("local", _k7_cursor)
+
+
+def test_21_local_K6_park_LB():
+    _case("local", _k6_park)
+
+
+def test_22_local_K6_Submit_accepted():
+    _case("local", _k6_submit)
+
+
+def test_23_local_K6_named_task_done():
+    _case("local", _k6_done)
+
+
+def test_24_local_K6_P3_on_the_graph_attributed_to_LB_room_head_P3():
+    _case("local", _k6_p3)
+
+
+def test_25_local_K6_LA_sees_the_named_workers_post():
+    _case("local", _k6_la_sees)
+
+
+def test_26_local_K6_cursor_P3():
+    _case("local", _k6_cursor)
+
+
+# ── mode=graph (LC, LD): K8 repeats K1-K3 with episode storage graph. Posts
+# go to the graph in both.
+
+def test_27_graph_K1_LC_launched_by_tmux_window_create_start():
+    _case("graph", lambda p: _k1_launched(p, 0))
+
+
+def test_28_graph_K1_LC_agent_iri_entry_agent_iri_0600_in_0700():
+    _case("graph", lambda p: _k1_iri(p, 0))
+
+
+def test_29_graph_K1_LD_launched_by_tmux_window_create_start():
+    _case("graph", lambda p: _k1_launched(p, 1))
+
+
+def test_30_graph_K1_LD_agent_iri_entry_agent_iri_0600_in_0700():
+    _case("graph", lambda p: _k1_iri(p, 1))
+
+
+def test_31_graph_K2_first_turn_ok_first_turn_0_posts():
+    _case("graph", _k2_first_turn)
+
+
+def test_32_graph_K2_state_session_launchers_session_id_cursor_room_head():
+    _case("graph", _k2_state)
+
+
+def test_33_graph_K3_P1_attributed_to_LB_room_head_P1():
+    _case("graph", _k3_p1)
+
+
+def test_34_graph_K8_episode_storage_graph_P1_on_graph_no_room_file():
+    _case("graph", _k8_p1_graph)
+
+
+def test_35_graph_K3_LA_turn_2_not_first_turn_1_post():
+    _case("graph", _k3_la_turn2)
+
+
+def test_36_graph_K3_LA_cursor_P1():
+    _case("graph", _k3_la_cursor)
+
+
+# Every post must succeed outright.
+def test_37_all_RoomPost_calls_succeeded():
+    def body(_p):
         errs = room_post_errors()
         check("all RoomPost calls succeeded", not errs, errs)
-    except Exception as e:  # noqa: BLE001
-        check("harness", False, f"{type(e).__name__}: {e}")
-    finally:
-        tmux("kill-server")
-        if daemon is not None:
-            try:
-                os.killpg(os.getpgid(daemon.pid), signal.SIGTERM)
-            except OSError:
-                pass
-        if FAIL:
-            for p in (glob.glob(os.path.join(HOME, "*", "setup.log"))
-                      + [os.path.join(ROOT, "supervisor.log"), os.path.join(ROOT, "daemon.log")]):
-                if os.path.exists(p):
-                    print(f"--- {p}\n" + open(p, errors="replace").read()[-1500:])
-        shutil.rmtree(ROOT, ignore_errors=True)
-    print(f"\n  Results: {PASS} passed, {FAIL} failed")
-    os._exit(1 if FAIL or not PASS else 0)
+    _case(None, body)
 
 
 if __name__ == "__main__":
-    main()
+    # A script run goes through pytest, so every lane runs and counts
+    # the same cases (T190).
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))

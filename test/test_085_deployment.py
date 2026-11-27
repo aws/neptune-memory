@@ -13,36 +13,76 @@ Verifies that bin/setup --target produces a correct, complete deployment:
 - _deploy_package copies correct files
 - Steering and skills deployed
 - publish-starter-kit dry-run produces correct order
+
+A pytest file: collecting it needs no graph. Each @test case of the former
+script is one pytest case, in the script's order. The module fixture fails
+every case (never skips) when the endpoint or graph id is not a local test
+graph, then runs bin/setup into the sandbox the cases read.
 """
 import json, os, subprocess, sys, tempfile
 
+import pytest
+
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-GRAPH_ID = os.environ.get("NEPTUNE_GRAPH_ID", "local")
 
-PASS = FAIL = 0
-def test(name):
-    def decorator(fn):
-        global PASS, FAIL
-        try:
-            fn(); print(f"  ✓ {name}"); PASS += 1
-        except Exception as e:
-            print(f"  ✗ {name}: {e}"); FAIL += 1
-    return decorator
+_LOCAL_HOSTS = ("://localhost", "://127.0.0.1", "://[::1]")
+_GRAPH_CACHES = ("_client", "_graph_id", "_endpoint", "_gv_cache", "_gv_cache_ts",
+                 "_session_id_cached", "_session_pinned", "_agent_node_id_cached",
+                 "_person_node_id_cached", "_interaction_seq")
 
-# ── Deploy to sandbox ──────────────────────────────────────────────────
+# Bound by deploy_env (the script set these at import): the graph id, the
+# sandbox bin/setup deployed to and that run's CompletedProcess.
+GRAPH_ID = SANDBOX = AGENT_DIR = DEPLOY_DIR = r = None
+DEPLOYED_EDITION = None
+EXPECTED_EDITION_DOCS = []
 
-SANDBOX = tempfile.mkdtemp(prefix="nm-deploy-test-")
-r = subprocess.run(
-    ["python3", os.path.join(PROJECT_DIR, "bin", "setup"), "--target", SANDBOX, "--graph-id", GRAPH_ID,
-     "--no-supervisor"],  # never install cron / start a supervisor
-    capture_output=True, text=True,
-    env={**os.environ, "NEPTUNE_GRAPH_ID": GRAPH_ID})
-if r.returncode != 0:
-    print(f"Setup failed:\n{r.stdout}\n{r.stderr}")
-    sys.exit(1)
 
-AGENT_DIR = os.path.join(SANDBOX, ".kiro", "agents")
-DEPLOY_DIR = os.path.join(SANDBOX, "neptune-memory")
+@pytest.fixture(scope="module", autouse=True)
+def deploy_env():
+    """Check the target is a local test graph, then run the script's setup:
+    bin/setup --target into a sandbox (it bootstraps the graph). Every case
+    fails (never skips) when the guard or the deploy fails.
+
+    The sandbox is removed, and os.environ, sys.path and graph.py's module
+    caches are restored afterwards: another file may share the pytest process.
+    """
+    global GRAPH_ID, SANDBOX, AGENT_DIR, DEPLOY_DIR, r, DEPLOYED_EDITION, EXPECTED_EDITION_DOCS
+    ep = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
+    if not ep or not any(h in ep for h in _LOCAL_HOSTS):
+        pytest.fail(f"test_085_deployment.py requires a local endpoint; got {ep!r}",
+                    pytrace=False)
+    gid = os.environ.get("NEPTUNE_GRAPH_ID", "")
+    if not gid or gid.startswith("g-"):
+        pytest.fail("NEPTUNE_GRAPH_ID must name a local test graph", pytrace=False)
+    saved_env = os.environ.copy()
+    saved_path = list(sys.path)
+    import neptune_memory.graph as _g
+    saved_caches = {k: getattr(_g, k) for k in _GRAPH_CACHES if hasattr(_g, k)}
+    GRAPH_ID = os.environ.get("NEPTUNE_GRAPH_ID", "local")
+    SANDBOX = tempfile.mkdtemp(prefix="nm-deploy-test-")
+    try:
+        r = subprocess.run(
+            ["python3", os.path.join(PROJECT_DIR, "bin", "setup"), "--target", SANDBOX, "--graph-id", GRAPH_ID,
+             "--no-supervisor"],  # never install cron / start a supervisor
+            capture_output=True, text=True,
+            env={**os.environ, "NEPTUNE_GRAPH_ID": GRAPH_ID})
+        if r.returncode != 0:
+            pytest.fail(f"Setup failed:\n{r.stdout}\n{r.stderr}", pytrace=False)
+        AGENT_DIR = os.path.join(SANDBOX, ".kiro", "agents")
+        DEPLOY_DIR = os.path.join(SANDBOX, "neptune-memory")
+        DEPLOYED_EDITION = _deployed_edition()
+        #: The edition's own docs are in the deploy only when it deployed that
+        #: edition (the overlay stages them for amazon only, T149).
+        EXPECTED_EDITION_DOCS = EDITION_DOCS if DEPLOYED_EDITION == "amazon" else []
+        yield
+    finally:
+        import shutil
+        shutil.rmtree(SANDBOX, ignore_errors=True)
+        os.environ.clear()
+        os.environ.update(saved_env)
+        sys.path[:] = saved_path
+        for k, v in saved_caches.items():
+            setattr(_g, k, v)
 
 
 def _edition_deploy_names():
@@ -77,32 +117,28 @@ def _deployed_edition():
     return mod._deployed_edition_of(DEPLOY_DIR)
 
 
-DEPLOYED_EDITION = _deployed_edition()
-#: The edition's own docs are in the deploy only when it deployed that
-#: edition (the overlay stages them for amazon only, T149).
-EXPECTED_EDITION_DOCS = EDITION_DOCS if DEPLOYED_EDITION == "amazon" else []
 
 # ── Package deployment ─────────────────────────────────────────────────
 
-@test("_deploy_package: neptune-memory/ directory exists")
-def _():
+def test_01_deploy_package_neptune_memory_directory_exists():
+    # Old case: '_deploy_package: neptune-memory/ directory exists'
     assert os.path.isdir(DEPLOY_DIR), f"Missing {DEPLOY_DIR}"
 
-@test("_deploy_package: contains bin/, neptune_memory/, hooks/, resources/")
-def _():
+def test_02_deploy_package_contains_bin_neptune_memory_hooks_resources():
+    # Old case: '_deploy_package: contains bin/, neptune_memory/, hooks/, resources/'
     for d in ["bin", "neptune_memory", "hooks", "resources"]:
         path = os.path.join(DEPLOY_DIR, d)
         assert os.path.isdir(path), f"Missing deployed dir: {d}"
 
-@test("_deploy_package: contains skill sources and pyproject.toml")
-def _():
+def test_03_deploy_package_contains_skill_sources_and_pyproject_toml():
+    # Old case: '_deploy_package: contains skill sources and pyproject.toml'
     for f in ["ARCHITECTURE.md", "OPERATIONS.md",
               "CRITICAL-THINKING.md", "pyproject.toml"] + EXPECTED_EDITION_DOCS:
         path = os.path.join(DEPLOY_DIR, f)
         assert os.path.isfile(path), f"Missing deployed file: {f}"
 
-@test("_deploy_package: the edition's docs are deployed for that edition only")
-def _():
+def test_04_deploy_package_the_edition_s_docs_are_deployed_for_that_edition_only():
+    # Old case: "_deploy_package: the edition's docs are deployed for that edition only"
     """T149: an edition's own docs (the internal tree's credential guidance
     among them) come from its deploy overlay, staged for that edition only.
     A public deploy (no overlay, or the oss edition) has none of them, and
@@ -114,8 +150,8 @@ def _():
     assert deployed == expected, \
         f"edition {DEPLOYED_EDITION}: deployed docs {sorted(deployed)}, expected {sorted(expected)}"
 
-@test("edition host setup: only a tree with a deploy overlay sets one up")
-def _():
+def test_05_edition_host_setup_only_a_tree_with_a_deploy_overlay_sets_one_up():
+    # Old case: 'edition host setup: only a tree with a deploy overlay sets one up'
     """T151: bin/setup runs the tree's deploy overlay host setup
     (install_host) for the edition it deployed. A public tree has no
     overlay, so its run leaves HOME as it found it; an internal tree's
@@ -140,25 +176,25 @@ def _():
     with open(steer, "rb") as a, open(os.path.join(PROJECT_DIR, ov.HOST_STEERING), "rb") as b:
         assert a.read() == b.read(), steer
 
-@test("_deploy_package: no __pycache__ or .pyc files")
-def _():
+def test_06_deploy_package_no_pycache_or_pyc_files():
+    # Old case: '_deploy_package: no __pycache__ or .pyc files'
     for root, dirs, files in os.walk(DEPLOY_DIR):
         assert "__pycache__" not in dirs, f"__pycache__ found in {root}"
         for f in files:
             assert not f.endswith(".pyc"), f".pyc found: {os.path.join(root, f)}"
 
-@test("_deploy_package: no test/ directory deployed")
-def _():
+def test_07_deploy_package_no_test_directory_deployed():
+    # Old case: '_deploy_package: no test/ directory deployed'
     assert not os.path.exists(os.path.join(DEPLOY_DIR, "test")), "test/ should not be deployed"
 
-@test("_deploy_package: no .git directory deployed")
-def _():
+def test_08_deploy_package_no_git_directory_deployed():
+    # Old case: '_deploy_package: no .git directory deployed'
     assert not os.path.exists(os.path.join(DEPLOY_DIR, ".git")), ".git should not be deployed"
 
 # ── Skills ─────────────────────────────────────────────────────────────
 
-@test("skills: architecture, operations and the edition's deployed with valid frontmatter")
-def _():
+def test_09_skills_architecture_operations_and_the_edition_s_deployed_with_valid_frontmatter():
+    # Old case: "skills: architecture, operations and the edition's deployed with valid frontmatter"
     import re
     skills_dir = os.path.join(SANDBOX, ".kiro", "steering", "neptune-memory", "skills")
     for name in ["neptune-memory-architecture"] + EDITION_SKILLS + [
@@ -201,22 +237,22 @@ EXPECTED_AGENTS = [
 
 AGENTS_WITH_HOOKS = {"NeptuneMemory", "NeptuneMemoryOrchestrator"}
 
-@test("All 9 agent configs exist")
-def _():
+def test_10_all_9_agent_configs_exist():
+    # Old case: 'All 9 agent configs exist'
     for name in EXPECTED_AGENTS:
         path = os.path.join(AGENT_DIR, f"{name}.json")
         assert os.path.isfile(path), f"Missing agent config: {name}.json"
 
-@test("Primary agent (NeptuneMemory.json) has hooks")
-def _():
+def test_11_primary_agent_neptunememory_json_has_hooks():
+    # Old case: 'Primary agent (NeptuneMemory.json) has hooks'
     with open(os.path.join(AGENT_DIR, "NeptuneMemory.json")) as f:
         agent = json.load(f)
     hooks = agent.get("hooks", {})
     assert "userPromptSubmit" in hooks, "Missing userPromptSubmit hook"
     assert "stop" in hooks, "Missing stop hook"
 
-@test("Subagent configs have NO hooks (except Orchestrator)")
-def _():
+def test_12_subagent_configs_have_no_hooks_except_orchestrator():
+    # Old case: 'Subagent configs have NO hooks (except Orchestrator)'
     for name in EXPECTED_AGENTS:
         if name in AGENTS_WITH_HOOKS:
             continue
@@ -224,8 +260,8 @@ def _():
             agent = json.load(f)
         assert "hooks" not in agent, f"{name} should not have hooks, got: {list(agent.get('hooks', {}).keys())}"
 
-@test("Hook paths point at deployed copy (not source)")
-def _():
+def test_13_hook_paths_point_at_deployed_copy_not_source():
+    # Old case: 'Hook paths point at deployed copy (not source)'
     with open(os.path.join(AGENT_DIR, "NeptuneMemory.json")) as f:
         agent = json.load(f)
     for event in ["userPromptSubmit", "stop"]:
@@ -235,8 +271,8 @@ def _():
         assert PROJECT_DIR not in cmd or DEPLOY_DIR in cmd, \
             f"{event} hook references source dir: {cmd}"
 
-@test("MCP server args point at deployed bin/mcp-server")
-def _():
+def test_14_mcp_server_args_point_at_deployed_bin_mcp_server():
+    # Old case: 'MCP server args point at deployed bin/mcp-server'
     with open(os.path.join(AGENT_DIR, "NeptuneMemory.json")) as f:
         agent = json.load(f)
     srv = agent["mcpServers"]["neptune-memory"]
@@ -249,8 +285,8 @@ def _():
 # ── Graph identity IN per-agent config, NOT in global ────
 #: kiro-cli >=2.26 requires env block propagation.
 
-@test("NEPTUNE_GRAPH_ID in per-agent config env (kiro-cli >=2.26)")
-def _():
+def test_15_neptune_graph_id_in_per_agent_config_env_kiro_cli_2_26():
+    # Old case: 'NEPTUNE_GRAPH_ID in per-agent config env (kiro-cli >=2.26)'
     """Per-agent configs MUST have NEPTUNE_GRAPH_ID when graph_id was provided to install()."""
     for name in EXPECTED_AGENTS:
         with open(os.path.join(AGENT_DIR, f"{name}.json")) as f:
@@ -261,8 +297,8 @@ def _():
         assert "AWS_DEFAULT_REGION" not in env, f"{name} has AWS_DEFAULT_REGION in env"
 
 
-@test("Global config has env vars (no stripping)")
-def _():
+def test_16_global_config_has_env_vars_no_stripping():
+    # Old case: 'Global config has env vars (no stripping)'
     """Global config (~/.kiro/agents/) keeps all env vars from per-agent config.
 
     Stripping was removed: workspace-local configs take precedence (kiro-cli
@@ -280,8 +316,8 @@ def _():
 
 # ── MCP server startup guard ──────────────────────────────────────────
 
-@test("_startup_credential_check hard-fails without NEPTUNE_GRAPH_ID")
-def _():
+def test_17_startup_credential_check_hard_fails_without_neptune_graph_id():
+    # Old case: '_startup_credential_check hard-fails without NEPTUNE_GRAPH_ID'
     """MCP server MUST refuse to start if NEPTUNE_GRAPH_ID is missing."""
     saved = os.environ.pop("NEPTUNE_GRAPH_ID", None)
     try:
@@ -296,8 +332,8 @@ def _():
             os.environ["NEPTUNE_GRAPH_ID"] = saved
 
 
-@test("_startup_credential_check passes with NEPTUNE_GRAPH_ID=local")
-def _():
+def test_18_startup_credential_check_passes_with_neptune_graph_id_local():
+    # Old case: '_startup_credential_check passes with NEPTUNE_GRAPH_ID=local'
     """NEPTUNE_GRAPH_ID=local should pass without calling _validate_credentials."""
     saved = os.environ.get("NEPTUNE_GRAPH_ID")
     os.environ["NEPTUNE_GRAPH_ID"] = "local"
@@ -311,8 +347,8 @@ def _():
             os.environ.pop("NEPTUNE_GRAPH_ID", None)
 
 
-@test("_startup_credential_check rejects whitespace-only NEPTUNE_GRAPH_ID")
-def _():
+def test_19_startup_credential_check_rejects_whitespace_only_neptune_graph_id():
+    # Old case: '_startup_credential_check rejects whitespace-only NEPTUNE_GRAPH_ID'
     """Whitespace-only NEPTUNE_GRAPH_ID must be treated as missing (.strip())."""
     saved = os.environ.get("NEPTUNE_GRAPH_ID")
     os.environ["NEPTUNE_GRAPH_ID"] = "   "
@@ -335,8 +371,8 @@ def _():
 # global config must carry enough env to start the
 # MCP server. _install_global_agents must NOT strip NEPTUNE_GRAPH_ID.
 
-@test("global config: _install_global_agents preserves env block")
-def _():
+def test_20_global_config_install_global_agents_preserves_env_block():
+    # Old case: 'global config: _install_global_agents preserves env block'
     """_install_global_agents must NOT strip NEPTUNE_GRAPH_ID or endpoint URL.
 
     Stripping was removed: workspace-local configs take precedence
@@ -425,8 +461,8 @@ def _():
 # ── Dispatch env-write ─────────────────────────────────────────────────
 # tmux-dispatch-task writes env vars into agent config.
 
-@test("dispatch env-write: injects NEPTUNE_GRAPH_ID into agent config")
-def _():
+def test_21_dispatch_env_write_injects_neptune_graph_id_into_agent_config():
+    # Old case: 'dispatch env-write: injects NEPTUNE_GRAPH_ID into agent config'
     """The inline Python in tmux-dispatch-task must write NEPTUNE_GRAPH_ID
     into the agent config's mcpServers.neptune-memory.env block.
 
@@ -512,8 +548,8 @@ def _():
             f"Stale endpoint URL should be cleaned when env var is unset: {env}"
 
 
-@test("dispatch env-write: GRAPH_ID guard rejects unset NEPTUNE_GRAPH_ID")
-def _():
+def test_22_dispatch_env_write_graph_id_guard_rejects_unset_neptune_graph_id():
+    # Old case: 'dispatch env-write: GRAPH_ID guard rejects unset NEPTUNE_GRAPH_ID'
     """tmux-dispatch-task must exit 1 when NEPTUNE_GRAPH_ID is unset.
 
     The guard prevents dispatching to a parked agent whose MCP server
@@ -541,8 +577,8 @@ def _():
 # ── Worker supervisor: NM_WORKER_COMMAND propagation ───────────────────
 # _launch_worker must pass NM_WORKER_COMMAND to child env.
 
-@test("_launch_worker propagates NM_WORKER_COMMAND=strands to worker env")
-def _():
+def test_23_launch_worker_propagates_nm_worker_command_strands_to_worker_env():
+    # Old case: '_launch_worker propagates NM_WORKER_COMMAND=strands to worker env'
     """_launch_worker must set NM_WORKER_COMMAND in the subprocess env
     so worker-loop selects the correct execution mode (kiro vs strands).
     """
@@ -593,8 +629,8 @@ def _():
         f"Expected NM_WORKER_COMMAND=strands, got: {captured_env.get('NM_WORKER_COMMAND')!r}"
 
 
-@test("_launch_worker propagates NM_WORKER_COMMAND=kiro by default")
-def _():
+def test_24_launch_worker_propagates_nm_worker_command_kiro_by_default():
+    # Old case: '_launch_worker propagates NM_WORKER_COMMAND=kiro by default'
     """Default worker_mode='kiro' must also be propagated."""
     from unittest.mock import patch, MagicMock
     import importlib.machinery
@@ -646,8 +682,8 @@ def _():
 # ── Resume-id format validation ────────────────────────────────────────
 # resume-id regex in tmux-agent-stop/start must accept new formats.
 
-@test("resume-id regex: captures cli_ prefixed format")
-def _():
+def test_25_resume_id_regex_captures_cli_prefixed_format():
+    # Old case: 'resume-id regex: captures cli_ prefixed format'
     """The resume-id capture regex must match cli_XXXXXXXX-..._main format.
 
     tmux-agent-stop uses: grep -oP '(?<=--resume-id )[a-zA-Z0-9_.][a-zA-Z0-9_.-]*'
@@ -667,8 +703,8 @@ def _():
     assert VALID_RE.match(cli_id), f"Validation regex rejected cli_ format"
 
 
-@test("resume-id regex: captures sess_ prefixed format")
-def _():
+def test_26_resume_id_regex_captures_sess_prefixed_format():
+    # Old case: 'resume-id regex: captures sess_ prefixed format'
     """The resume-id capture regex must match sess_XXXXXXXX-... format."""
     import re
     CAPTURE_RE = re.compile(r'(?<=--resume-id )[a-zA-Z0-9_.][a-zA-Z0-9_.-]*')
@@ -681,8 +717,8 @@ def _():
     assert VALID_RE.match(sess_id), f"Validation regex rejected sess_ format"
 
 
-@test("resume-id regex: captures bare UUID format (legacy)")
-def _():
+def test_27_resume_id_regex_captures_bare_uuid_format_legacy():
+    # Old case: 'resume-id regex: captures bare UUID format (legacy)'
     """Legacy bare UUID format must still match."""
     import re
     CAPTURE_RE = re.compile(r'(?<=--resume-id )[a-zA-Z0-9_.][a-zA-Z0-9_.-]*')
@@ -695,8 +731,8 @@ def _():
     assert VALID_RE.match(bare_uuid)
 
 
-@test("resume-id regex: rejects shell metacharacters")
-def _():
+def test_28_resume_id_regex_rejects_shell_metacharacters():
+    # Old case: 'resume-id regex: rejects shell metacharacters'
     """Resume-id containing shell metacharacters must be rejected by validation.
 
     The safety concern is argument injection: a resume-id
@@ -751,8 +787,8 @@ def _with_session_edition(fn):
         return fn()
 
 
-@test("session file: _credential_session_in_use detects the edition's session file")
-def _():
+def test_29_session_file_credential_session_in_use_detects_the_edition_s_session_file():
+    # Old case: "session file: _credential_session_in_use detects the edition's session file"
     """Detection keys on AWS_SHARED_CREDENTIALS_FILE having the edition's
     path_part as a directory component; the public build has none."""
     from neptune_memory.graph import _credential_session_in_use
@@ -767,8 +803,8 @@ def _():
             os.environ.pop("AWS_SHARED_CREDENTIALS_FILE", None)
 
 
-@test("session file: _validate_credentials does not hard-fail on an empty session file")
-def _():
+def test_30_session_file_validate_credentials_does_not_hard_fail_on_an_empty_session_file():
+    # Old case: 'session file: _validate_credentials does not hard-fail on an empty session file'
     """With the edition's session file in use, missing/expired credentials at
     startup are normal (the file is filled mid-session).
 
@@ -808,8 +844,8 @@ def _():
         shutil.rmtree(base_dir, ignore_errors=True)
 
 
-@test("session file: _get_profile returns None while the session file is in use")
-def _():
+def test_31_session_file_get_profile_returns_none_while_the_session_file_is_in_use():
+    # Old case: 'session file: _get_profile returns None while the session file is in use'
     """The session file's credentials are in [default]: NEPTUNE_MEMORY_AWS_PROFILE
     is ignored then, and honoured in the public build."""
     from neptune_memory.graph import _get_profile
@@ -833,8 +869,8 @@ def _():
 
 # ── Role-based tool scoping ────────────────────────────────────────────
 
-@test("NeptuneMemoryReviewer has IBIS tools but NOT TaskCreate")
-def _():
+def test_32_neptunememoryreviewer_has_ibis_tools_but_not_taskcreate():
+    # Old case: 'NeptuneMemoryReviewer has IBIS tools but NOT TaskCreate'
     with open(os.path.join(AGENT_DIR, "NeptuneMemoryReviewer.json")) as f:
         agent = json.load(f)
     tools = agent.get("tools", [])
@@ -843,8 +879,8 @@ def _():
     assert "IBISAddPosition" in tool_names, f"Reviewer missing IBISAddPosition"
     assert "TaskCreate" not in tool_names, f"Reviewer should NOT have TaskCreate"
 
-@test("NeptuneMemoryImplementer has TaskCreate but NOT IBISCreateIssue")
-def _():
+def test_33_neptunememoryimplementer_has_taskcreate_but_not_ibiscreateissue():
+    # Old case: 'NeptuneMemoryImplementer has TaskCreate but NOT IBISCreateIssue'
     with open(os.path.join(AGENT_DIR, "NeptuneMemoryImplementer.json")) as f:
         agent = json.load(f)
     tools = agent.get("tools", [])
@@ -852,16 +888,16 @@ def _():
     assert "TaskCreate" in tool_names, f"Implementer missing TaskCreate"
     assert "IBISCreateIssue" not in tool_names, f"Implementer should NOT have IBISCreateIssue"
 
-@test("NeptuneMemoryBuilder has NO neptune-memory tools (general-purpose)")
-def _():
+def test_34_neptunememorybuilder_has_no_neptune_memory_tools_general_purpose():
+    # Old case: 'NeptuneMemoryBuilder has NO neptune-memory tools (general-purpose)'
     with open(os.path.join(AGENT_DIR, "NeptuneMemoryBuilder.json")) as f:
         agent = json.load(f)
     tools = agent.get("tools", [])
     nm_tools = [t for t in tools if "@neptune-memory/" in t]
     assert len(nm_tools) == 0, f"Builder should have no NM tools, got: {nm_tools}"
 
-@test("All subagents have a description field")
-def _():
+def test_35_all_subagents_have_a_description_field():
+    # Old case: 'All subagents have a description field'
     for name in EXPECTED_AGENTS[1:]:
         with open(os.path.join(AGENT_DIR, f"{name}.json")) as f:
             agent = json.load(f)
@@ -869,8 +905,8 @@ def _():
 
 # ── publish-starter-kit dry-run ────────────────────────────────────────
 
-@test("publish-starter-kit --dry-run succeeds and produces correct order")
-def _():
+def test_36_publish_starter_kit_dry_run_succeeds_and_produces_correct_order():
+    # Old case: 'publish-starter-kit --dry-run succeeds and produces correct order'
     r = subprocess.run(
         ["python3", os.path.join(PROJECT_DIR, "bin", "publish-starter-kit"), "--dry-run", "--scope-id", "S-test"],
         capture_output=True, text=True, cwd=PROJECT_DIR,
@@ -891,8 +927,8 @@ def _():
     assert idx_330 < idx_510, f"TP-0330 must come before TP-0510: {filenames}"
     assert filenames[-1] == "TP-0100-ard-workflow.md", f"Last should be TP-0100-ard-workflow.md, got {filenames[-1]}"
 
-@test("publish-starter-kit --dry-run publishes 15 files (no README)")
-def _():
+def test_37_publish_starter_kit_dry_run_publishes_15_files_no_readme():
+    # Old case: 'publish-starter-kit --dry-run publishes 15 files (no README)'
     r = subprocess.run(
         ["python3", os.path.join(PROJECT_DIR, "bin", "publish-starter-kit"), "--dry-run", "--scope-id", "S-test"],
         capture_output=True, text=True, cwd=PROJECT_DIR,
@@ -903,8 +939,8 @@ def _():
     count = int(m.group(1))
     assert count == 15, f"Expected 15 procedure files, got {count}"
 
-@test("publish-starter-kit --dry-run is idempotent (second run same output)")
-def _():
+def test_38_publish_starter_kit_dry_run_is_idempotent_second_run_same_output():
+    # Old case: 'publish-starter-kit --dry-run is idempotent (second run same output)'
     cmd = ["python3", os.path.join(PROJECT_DIR, "bin", "publish-starter-kit"), "--dry-run", "--scope-id", "S-test"]
     env = {**os.environ, "PYTHONPATH": PROJECT_DIR}
     r1 = subprocess.run(cmd, capture_output=True, text=True, cwd=PROJECT_DIR, env=env)
@@ -913,8 +949,8 @@ def _():
     assert r2.returncode == 0, f"Second run failed: {r2.stderr}"
     assert r1.stdout == r2.stdout, "Dry-run output differs between runs (not idempotent)"
 
-@test("publish-starter-kit --constraints-only --dry-run is idempotent (no duplicates)")
-def _():
+def test_39_publish_starter_kit_constraints_only_dry_run_is_idempotent_no_duplicates():
+    # Old case: 'publish-starter-kit --constraints-only --dry-run is idempotent (no duplicates)'
     cmd = ["python3", os.path.join(PROJECT_DIR, "bin", "publish-starter-kit"), "--dry-run", "--scope-id", "S-test", "--constraints-only"]
     env = {**os.environ, "PYTHONPATH": PROJECT_DIR}
     r1 = subprocess.run(cmd, capture_output=True, text=True, cwd=PROJECT_DIR, env=env)
@@ -923,8 +959,8 @@ def _():
     assert r2.returncode == 0, f"Second run failed: {r2.stderr}"
     assert r1.stdout == r2.stdout, "Constraint dry-run output differs between runs (not idempotent)"
 
-@test("starter-kit constraints use TC-NNNN prefix")
-def _():
+def test_40_starter_kit_constraints_use_tc_nnnn_prefix():
+    # Old case: 'starter-kit constraints use TC-NNNN prefix'
     constraints_dir = os.path.join(PROJECT_DIR, "features", "starter-kits", "trident-ard", "constraints")
     import re
     files = [f for f in sorted(os.listdir(constraints_dir)) if f.endswith(".md")]
@@ -932,8 +968,8 @@ def _():
     for f in files:
         assert re.match(r"TC-\d{4}-", f), f"Constraint file {f} doesn't match TC-NNNN- pattern"
 
-@test("starter-kit procedures use TP-NNNN prefix")
-def _():
+def test_41_starter_kit_procedures_use_tp_nnnn_prefix():
+    # Old case: 'starter-kit procedures use TP-NNNN prefix'
     procedures_dir = os.path.join(PROJECT_DIR, "features", "starter-kits", "trident-ard", "procedures")
     import re
     files = [f for f in sorted(os.listdir(procedures_dir)) if f.endswith(".md") and f != "README.md"]
@@ -941,16 +977,16 @@ def _():
     for f in files:
         assert re.match(r"TP-\d{4}-", f), f"Procedure file {f} doesn't match TP-NNNN- pattern"
 
-@test("No old-style numeric filenames remain in procedures/")
-def _():
+def test_42_no_old_style_numeric_filenames_remain_in_procedures():
+    # Old case: 'No old-style numeric filenames remain in procedures/'
     procedures_dir = os.path.join(PROJECT_DIR, "features", "starter-kits", "trident-ard", "procedures")
     import re
     files = [f for f in os.listdir(procedures_dir) if f.endswith(".md") and f != "README.md"]
     old_style = [f for f in files if re.match(r"^\d+-", f)]
     assert not old_style, f"Old-style filenames still present: {old_style}"
 
-@test("No stale {{PROC:./NN-...}} references in procedure files")
-def _():
+def test_43_no_stale_proc_nn_references_in_procedure_files():
+    # Old case: 'No stale {{PROC:./NN-...}} references in procedure files'
     import re
     procedures_dir = os.path.join(PROJECT_DIR, "features", "starter-kits", "trident-ard", "procedures")
     for f in os.listdir(procedures_dir):
@@ -960,8 +996,8 @@ def _():
         old_refs = re.findall(r"\{\{PROC:\./\d+-", content)
         assert not old_refs, f"{f} has stale old-style PROC refs: {old_refs}"
 
-@test("No self-referencing {{PROC:./self.md}} — must use {{SELF}} instead")
-def _():
+def test_44_no_self_referencing_proc_self_md_must_use_self_instead():
+    # Old case: 'No self-referencing {{PROC:./self.md}} — must use {{SELF}} instead'
     import re
     procedures_dir = os.path.join(PROJECT_DIR, "features", "starter-kits", "trident-ard", "procedures")
     for f in os.listdir(procedures_dir):
@@ -971,8 +1007,8 @@ def _():
         self_refs = re.findall(r"\{\{PROC:\./(" + re.escape(f) + r")\}\}", content)
         assert not self_refs, f"{f} has self-referencing PROC (use {{{{SELF}}}} instead): {self_refs}"
 
-@test("setup: an invalid config.yaml fails setup and is left untouched")
-def _():
+def test_45_setup_an_invalid_config_yaml_fails_setup_and_is_left_untouched():
+    # Old case: 'setup: an invalid config.yaml fails setup and is left untouched'
     """Config policy: present-but-invalid is an error. setup used to load {}
     for a malformed file and rewrite it with defaults (user's file lost)."""
     import shutil
@@ -995,14 +1031,7 @@ def _():
         shutil.rmtree(nm_home, ignore_errors=True)
         shutil.rmtree(target, ignore_errors=True)
 
-# ── Cleanup & Summary ──────────────────────────────────────────────────
-
-import shutil
-shutil.rmtree(SANDBOX, ignore_errors=True)
-
-print()
-print("┌──────────────────────────────────────────┐")
-print(f"│ Deployment tests: {PASS} passed, {FAIL} failed        │")
-print("└──────────────────────────────────────────┘")
-if FAIL:
-    sys.exit(1)
+if __name__ == "__main__":
+    # A script run goes through pytest, so every lane runs and counts
+    # the same cases (T190).
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))

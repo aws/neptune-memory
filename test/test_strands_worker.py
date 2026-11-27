@@ -9,6 +9,10 @@ pattern and MCP-server env builder with real inputs (os.environ dicts set via
 patch.dict are inputs, not mocks). Everything that needs a process — exit
 codes, cleanup, SIGTERM, capture, Bedrock and MCP failures — is covered for
 real in test_strands_worker_integ.py and test_worker_contract_strands.py.
+
+A pytest file: its unittest cases are collected by pytest as they are, one
+case per test method. bin/strands-worker is loaded by a module fixture, not
+at import, and its import side effects are undone afterwards.
 """
 import importlib.machinery
 import importlib.util
@@ -19,6 +23,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch  # patch.dict(os.environ, ...) only — env as input
+
+import pytest
 
 _BIN = Path(__file__).resolve().parent.parent / "bin"
 _STRANDS_WORKER = str(_BIN / "strands-worker")
@@ -34,7 +40,45 @@ def _load_strands_worker():
     return mod
 
 
-_sw = _load_strands_worker()
+_GRAPH_CACHES = ("_client", "_graph_id", "_endpoint", "_gv_cache", "_gv_cache_ts",
+                 "_session_id_cached", "_session_pinned", "_agent_node_id_cached",
+                 "_person_node_id_cached", "_interaction_seq")
+
+#: The loaded bin/strands-worker; bound by worker_module (the script loaded it
+#: at import).
+_sw = None
+
+
+@pytest.fixture(scope="module", autouse=True)
+def worker_module():
+    """Load bin/strands-worker for the cases. Loading it sets
+    AWS_EC2_METADATA_DISABLED, installs a SIGTERM handler and configures
+    logging, so os.environ, sys.path, the SIGTERM handler, the root logger's
+    handlers and graph.py's module caches are restored afterwards: another
+    file may share the pytest process. No case needs a graph."""
+    global _sw
+    import logging
+    import signal
+    saved_env = os.environ.copy()
+    saved_path = list(sys.path)
+    saved_sigterm = signal.getsignal(signal.SIGTERM)
+    root = logging.getLogger()
+    saved_handlers, saved_level = list(root.handlers), root.level
+    import neptune_memory.graph as _g
+    saved_caches = {k: getattr(_g, k) for k in _GRAPH_CACHES if hasattr(_g, k)}
+    try:
+        _sw = _load_strands_worker()
+        yield
+    finally:
+        _sw = None
+        signal.signal(signal.SIGTERM, saved_sigterm)
+        root.handlers[:] = saved_handlers
+        root.setLevel(saved_level)
+        os.environ.clear()
+        os.environ.update(saved_env)
+        sys.path[:] = saved_path
+        for k, v in saved_caches.items():
+            setattr(_g, k, v)
 
 
 # ── Tests ────────────────────────────────────────────────────────
@@ -734,4 +778,6 @@ class TestSourcePinning(unittest.TestCase):
         self.assertEqual(hooks["PYTHONPATH"], str(Path(_STRANDS_WORKER).resolve().parent.parent))
 
 if __name__ == "__main__":
-    unittest.main()
+    # A script run goes through pytest, so every lane runs and counts
+    # the same cases (T190).
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))
