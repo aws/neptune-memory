@@ -12,7 +12,8 @@ Usage:
   python3 -m pytest test/test_stitch_episode_chain.py -k local -v
 
   # Integration tests (requires local Neptune container; TestStitchGraph
-  # fails, never skips, without one):
+  # skips when NEPTUNE_GRAPH_ID is unset, and fails on a g- id or a
+  # non-local endpoint):
   NEPTUNE_GRAPH_ID=local NEPTUNE_ANALYTICS_ENDPOINT_URL=http://localhost:PORT \
     python3 test/test_stitch_episode_chain.py
 """
@@ -309,15 +310,12 @@ def graph_env():
     saved_env = os.environ.copy()
     saved_path = list(sys.path)
     import neptune_memory.graph as _g
-    import neptune_memory.server as _s
     saved_caches = {k: getattr(_g, k) for k in _GRAPH_CACHES if hasattr(_g, k)}
-    saved_scope = _s._current_scope_iri
     sys.path.insert(0, os.path.join(PROJECT, "test"))
     import harness
     try:
         yield harness
     finally:
-        _s._current_scope_iri = saved_scope
         for k, v in saved_caches.items():
             setattr(_g, k, v)
         sys.path[:] = saved_path

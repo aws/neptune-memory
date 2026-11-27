@@ -69,9 +69,7 @@ def graph_env():
     saved_env = os.environ.copy()
     saved_path = list(sys.path)
     import neptune_memory.graph as _g
-    import neptune_memory.server as _s
     saved_caches = {k: getattr(_g, k) for k in _GRAPH_CACHES if hasattr(_g, k)}
-    saved_scope_resolver = _s._current_scope_iri
     import harness
     try:
         for n in _HARNESS_NAMES:
@@ -80,7 +78,6 @@ def graph_env():
         _scope_id = _scope['id']
         yield
     finally:
-        _s._current_scope_iri = saved_scope_resolver
         for k, v in saved_caches.items():
             setattr(_g, k, v)
         sys.path[:] = saved_path
