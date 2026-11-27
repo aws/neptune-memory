@@ -1854,6 +1854,55 @@ def _resolve_id(id_str):
         f"path form (e.g. task/T-xxx), full IRI, or prefix:name. "
         f"Valid prefixes: {', '.join(sorted(_LOCAL_PREFIX_MAP.keys()))}")
 
+
+# ---------------------------------------------------------------------------
+# Public read API — for integrations (e.g. a UI) that read the graph directly
+# ---------------------------------------------------------------------------
+
+# Clauses that change the graph. CALL is refused too: some Neptune Analytics
+# procedures write (the .mutate algorithm variants, neptune.algo.vectors.upsert,
+# neptune.load). A word is a clause only when it is not part of a name, a
+# property (n.created) or a parameter ($set).
+_RE_WRITE_CLAUSE = _re.compile(
+    r'(?<![\w.$])(CREATE|MERGE|SET|DELETE|REMOVE|CALL)(?!\w)', _re.IGNORECASE)
+
+
+def read_query(cypher: str, params: Optional[dict] = None) -> list[dict]:
+    """Run one read-only openCypher query and return its rows as plain dicts.
+
+    It refuses mutating clauses (CREATE, MERGE, SET, DELETE, REMOVE) and
+    procedure calls (CALL), raising GraphError before anything is sent, so it
+    is safe to use from integrations. Text inside string literals, comments
+    and backtick-quoted names is not checked. Like the core's own reads, it
+    requires the graph's schema version and retries a ConflictException.
+
+    What it does not do:
+    - It is a low-level read path, not a framed JSON-LD API response: rows
+      come back as Neptune returns them (full IRIs as keys and values), with
+      no @context, compaction or echo.
+    - Reads do not appear in per-tool telemetry (only MCP tool calls do).
+    - The information architecture's reader rules stay with the caller: a
+      missing status edge means active, and scope queries follow
+      skos:narrower.
+    """
+    code = _RE_BACKTICK_CONTENT.sub("``", _strip_non_code(cypher))
+    found = _RE_WRITE_CLAUSE.search(code)
+    if found:
+        raise GraphError(f"read_query refuses {found.group(1).upper()}: "
+                         "it runs read-only queries")
+    return _query_read(cypher, params)
+
+
+def resolve_id(ref: str) -> str:
+    """Turn an entity reference into this graph's full IRI.
+
+    Accepts the path form (kind/local, e.g. task/T-00008011), a bare id
+    (T-00008011) or a prefix:name vocabulary term; a full IRI is returned
+    unchanged. Raises GraphError for a reference it cannot resolve. The
+    public form of _resolve_id.
+    """
+    return _resolve_id(ref)
+
 # Entity ID generators — return full IRIs (subjects), not bare local names
 def _issue_id():      return _iri("issue",      _id("I-"))
 def _position_id():   return _iri("position",   _id("P-"))

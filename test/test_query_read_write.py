@@ -343,6 +343,70 @@ class TestCypherBatchBuild(unittest.TestCase):
         self.assertNotIn("_batch_ok", cypher)
 
 
+_TEST_ENDPOINT = "https://g-test.example"
+
+
+class TestPublicReadAPI(unittest.TestCase):
+    """read_query runs read-only queries; resolve_id is the public _resolve_id."""
+
+    WRITES = [
+        "CREATE (n {id: $id})",
+        "MATCH (n {id: $id}) SET n.x = 1",
+        "MERGE (n {id: $id}) RETURN n",
+        "MATCH (n {id: $id}) DETACH DELETE n",
+        "MATCH (n {id: $id}) REMOVE n.x",
+        "match (n {id: $id}) set n.x = 1",
+        "MATCH (n) WITH n LIMIT 1 SET n.x = 1 RETURN n",
+        "CALL neptune.algo.vectors.upsert('x', [0.1])",
+        "MATCH (n) RETURN n UNION MATCH (m) CREATE (k) RETURN k",
+    ]
+    READS = [
+        "MATCH (n {id: $id}) RETURN n.`http://purl.org/dc/terms/created` AS created",
+        "MATCH (n) WHERE n.title = 'CREATE SET DELETE' RETURN n",  # string literal
+        "MATCH (n) // SET n.x = 1\nRETURN n",                         # line comment
+        "MATCH (n) /* MERGE (m) */ RETURN n",                         # block comment
+        "MATCH (n:`http://example.org/vocab#Set`) RETURN n",          # backticked name
+        "MATCH (n) WHERE n.set = $create RETURN n.created AS settings",  # property / param
+        "MATCH (n) RETURN count(n) AS created",
+    ]
+
+    def test_refuses_mutating_clauses_before_sending(self):
+        from neptune_memory import graph
+        for cypher in self.WRITES:
+            with self.subTest(cypher=cypher), patch.object(graph, "_query_read") as q:
+                with self.assertRaises(graph.GraphError) as ctx:
+                    graph.read_query(cypher)
+                self.assertIn("read_query refuses", str(ctx.exception))
+                q.assert_not_called()
+
+    def test_runs_reads_and_returns_plain_rows(self):
+        from neptune_memory import graph
+        for cypher in self.READS:
+            with self.subTest(cypher=cypher), patch.object(graph, "_query_read") as q:
+                q.return_value = [{"created": 1}]
+                self.assertEqual(graph.read_query(cypher, {"id": "x"}), [{"created": 1}])
+                q.assert_called_once_with(cypher, {"id": "x"})
+
+    def test_read_query_goes_through_the_version_checked_read(self):
+        # The schema-version check and conflict retry come from _query_read.
+        from neptune_memory import graph
+        with patch.object(graph, "_query", return_value=[]) as q:
+            graph.read_query("MATCH (n) RETURN n")
+            self.assertTrue(q.call_args.kwargs.get("retry_on_conflict"))
+
+    def test_resolve_id_returns_this_graphs_iri(self):
+        from neptune_memory import graph
+        with patch.object(graph, "_graph_endpoint", return_value=_TEST_ENDPOINT):
+            self.assertEqual(graph.resolve_id("task/T-0000abcd"),
+                             f"{_TEST_ENDPOINT}/task/T-0000abcd")
+            self.assertEqual(graph.resolve_id("CN-0000abcd"),
+                             f"{_TEST_ENDPOINT}/constraint/CN-0000abcd")
+            full = f"{_TEST_ENDPOINT}/decision/D-0000abcd"
+            self.assertEqual(graph.resolve_id(full), full)
+            with self.assertRaises(graph.GraphError):
+                graph.resolve_id("nonsense/zzz")
+
+
 if __name__ == "__main__":
     # A script run goes through pytest, so every lane runs and counts
     # the same cases (T190).

@@ -68,6 +68,11 @@ anything. Agents change memories through the MCP tools (`ProcedureUpdate`,
 provenance; the showcase shows the result. Ratings on cards are the
 `oa:Annotation`s agents wrote.
 
+Every query the showcase runs goes through `neptune_memory.graph.read_query`,
+which refuses mutating clauses, and references are turned into IRIs with
+`neptune_memory.graph.resolve_id`. Procedure bodies come from `ProcedureGet`,
+which also reads S3-tiered bodies.
+
 Nodes without a `dcterms:title` (Constraints, Decisions and Issues usually
 have none: their content is a description or a question) get a headline
 derived from their text when shown (`_fallback_title()` in `app.py`).

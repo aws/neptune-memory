@@ -52,7 +52,7 @@ def client(showcase_app, monkeypatch):
         calls.append((cypher, params))
         return []
 
-    monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
+    monkeypatch.setattr(showcase_app, "read_query", fake_raw)
     # The app serves loopback only: connect as this machine, to a loopback name.
     c = TestClient(showcase_app.app, base_url="http://127.0.0.1:8900",
                    client=("127.0.0.1", 50000))
@@ -146,7 +146,7 @@ def test_graph_explorer_returns_the_scope_hub(client, showcase_app, monkeypatch)
                      "kind": "Decision", "title": "t", "created": None}]
         return []
 
-    monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
+    monkeypatch.setattr(showcase_app, "read_query", fake_raw)
     r = client.get("/api/graph?scope=S-0000abcd")
     assert r.status_code == 200, r.text
     hubs = [n for n in r.json()["nodes"] if n.get("kind") == "Scope"]
@@ -160,7 +160,7 @@ def test_graph_explorer_returns_the_scope_hub(client, showcase_app, monkeypatch)
     "/api/graph?scope=not-an-id",
 ])
 def test_a_malformed_scope_id_is_a_400(client, path):
-    # _resolve_id raises GraphError for an id it cannot resolve; the route
+    # resolve_id raises GraphError for an id it cannot resolve; the route
     # answers 400 with no graph details instead of an unhandled 500.
     r = client.get(path)
     assert r.status_code == 400, r.text
@@ -181,7 +181,7 @@ def test_a_graph_error_in_any_route_is_a_400(client, showcase_app, monkeypatch, 
     def fail(cypher, params=None):
         raise GraphError("secret detail")
 
-    monkeypatch.setattr(showcase_app, "_raw_query", fail)
+    monkeypatch.setattr(showcase_app, "read_query", fail)
     r = client.get(path)
     assert r.status_code == 400, r.text
     assert r.json() == {"error": "graph query failed"}
@@ -221,7 +221,7 @@ def test_no_route_sends_a_write_query(client, showcase_app, monkeypatch):
     node = "https://g-test.example/constraint/CN-0000abcd"
     rows = [{"id": node, "labels": [showcase_app.CONSTRAINT], "props": {},
              "session_id": "https://g-test.example/session/s-1"}]
-    monkeypatch.setattr(showcase_app, "_raw_query",
+    monkeypatch.setattr(showcase_app, "read_query",
                         lambda c, p=None: client.calls.append((c, p)) or rows)
     monkeypatch.setitem(showcase_app._cards_cache, "data", None)
     for path in _READ_ROUTES:
@@ -432,7 +432,7 @@ def _fake_graph(showcase_app, monkeypatch, client, episodes):
         if "AS name" in cypher:
             return [{"id": SC_A, "name": "alpha"}, {"id": SC_B, "name": "beta"}]
         return []
-    monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
+    monkeypatch.setattr(showcase_app, "read_query", fake_raw)
 
 
 def test_scope_runs_endpoint(client, showcase_app, monkeypatch):
@@ -481,7 +481,7 @@ def test_task_types_count_tasks_by_tag(client, showcase_app, monkeypatch):
         return [{"task": "t1", "types": ["bug-fixing"], "scopes": ["alpha"]},
                 {"task": "t2", "types": [], "scopes": ["alpha"]},
                 {"task": "t3", "types": ["bug-fixing", "review"], "scopes": []}]
-    monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
+    monkeypatch.setattr(showcase_app, "read_query", fake_raw)
     d = client.get("/api/task-types").json()
     assert (d["total_tasks"], d["classified_tasks"]) == (3, 2)
     assert d["totals"] == {"bug-fixing": 2, "(unclassified)": 1, "review": 1}
@@ -579,7 +579,7 @@ def test_an_unexpected_error_is_logged(client, showcase_app, monkeypatch, caplog
     def boom(*a, **k):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(showcase_app, "_raw_query", boom)
+    monkeypatch.setattr(showcase_app, "read_query", boom)
     monkeypatch.setitem(showcase_app._cards_cache, "data", None)
     with caplog.at_level("ERROR", logger=showcase_app.__name__):
         r = client.get(path)
@@ -619,7 +619,7 @@ def test_every_route_gives_the_same_graph_error_answer(client, showcase_app, mon
     def fail(*a, **k):
         raise GraphError("secret detail")
 
-    monkeypatch.setattr(showcase_app, "_raw_query", fail)
+    monkeypatch.setattr(showcase_app, "read_query", fail)
     monkeypatch.setitem(showcase_app._cards_cache, "data", None)
     with caplog.at_level("WARNING", logger=showcase_app.__name__):
         r = client.get(path)
@@ -706,7 +706,7 @@ def test_wiki_page_reads_status_and_scope_from_edges(client, showcase_app, monke
             return [{"statuses": [V + "status-active"], "scopes": ["beta", "alpha"]}]
         return []
 
-    monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
+    monkeypatch.setattr(showcase_app, "read_query", fake_raw)
     p = client.get("/api/wiki/page/constraint/CN-0000abcd").json()
     assert p["status"] == "active" and p["scope"] == "alpha, beta"
     assert "editable" not in p and "version" not in p
@@ -722,7 +722,7 @@ def test_wiki_page_without_status_or_scope(client, showcase_app, monkeypatch):
             return [{"statuses": [], "scopes": []}]
         return []
 
-    monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
+    monkeypatch.setattr(showcase_app, "read_query", fake_raw)
     p = client.get("/api/wiki/page/constraint/CN-0000abcd").json()
     assert p["status"] is None and p["scope"] is None
 
@@ -779,7 +779,7 @@ def test_the_nearest_project_is_chosen_the_same_way_every_time(showcase_app, mon
             _proj("x", "0000000c", "alpha", 1),
             _proj("y", "0000000d", "ws", 0, workspace=True), _proj("y", "0000000e", "p", 3),
             _proj("z", "0000000f", "only-ws", 0, workspace=True)][::order]
-    monkeypatch.setattr(showcase_app, "_raw_query", _rows_for(_PROJECTS_QUERY, rows))
+    monkeypatch.setattr(showcase_app, "read_query", _rows_for(_PROJECTS_QUERY, rows))
     got = showcase_app._origin_projects(showcase_app.CONSTRAINT)
     assert got == {"x": (_P + "0000000c", "alpha"), "y": (_P + "0000000e", "p"),
                    "z": (_P + "0000000f", "only-ws")}
@@ -787,7 +787,7 @@ def test_the_nearest_project_is_chosen_the_same_way_every_time(showcase_app, mon
 
 def test_the_project_walk_goes_up_skos_narrower(showcase_app, monkeypatch):
     seen = []
-    monkeypatch.setattr(showcase_app, "_raw_query",
+    monkeypatch.setattr(showcase_app, "read_query",
                         lambda c, p=None: seen.append(c) or [])
     showcase_app._origin_projects(showcase_app.CONSTRAINT)
     (cypher,) = seen
@@ -819,7 +819,7 @@ def test_a_card_shows_its_nearest_project(client, showcase_app, monkeypatch, mar
             return proj_rows
         return card_rows if cypher.startswith(marker) else []
 
-    monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
+    monkeypatch.setattr(showcase_app, "read_query", fake_raw)
     monkeypatch.setitem(showcase_app._cards_cache, "data", None)
     cards = [c for c in client.get("/api/cards").json()["cards"] if c["id"] == nid]
     assert len(cards) == 1
@@ -838,7 +838,7 @@ def test_procedure_cards_count_runs_from_execution_count(client, showcase_app, m
             return [{"id": nid, "title": "a playbook", "run_count": 7}]
         return []
 
-    monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
+    monkeypatch.setattr(showcase_app, "read_query", fake_raw)
     monkeypatch.setitem(showcase_app._cards_cache, "data", None)
     (card,) = [c for c in client.get("/api/cards").json()["cards"] if c["id"] == nid]
     assert card["run_count"] == 7 and card["injection_count"] == 0
@@ -929,7 +929,7 @@ def test_moments_are_one_row_per_memory(client, showcase_app, monkeypatch):
                                 ["https://g-test.example/issue/I-a", "A", ""]]}]
         return []
 
-    monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
+    monkeypatch.setattr(showcase_app, "read_query", fake_raw)
     m = client.get("/api/moments").json()["moments"]
     assert len(m) == 1
     assert m[0]["author"] == "amy" and m[0]["origin_project"] == "alpha"
@@ -948,7 +948,7 @@ def test_a_moment_without_optional_values(client, showcase_app, monkeypatch):
                      "authors": [], "issues": [[None, None, ""]]}]
         return []
 
-    monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
+    monkeypatch.setattr(showcase_app, "read_query", fake_raw)
     m = client.get("/api/moments").json()["moments"][0]
     assert m["author"] is None and m["origin_project"] is None
     assert m["derived_from"] is None
@@ -957,6 +957,25 @@ def test_a_moment_without_optional_values(client, showcase_app, monkeypatch):
 # ── scopes by label, nodes by exact id, IRIs from vocab.py ──────────────
 
 _SHOWCASE_PY = ("app.py", "wiki.py", "scope_runs.py", "cost.py")
+
+
+def test_the_showcase_uses_only_public_core_names():
+    # Graph reads go through graph.read_query and graph.resolve_id; no
+    # showcase module imports or calls a private (_-prefixed) core name.
+    import ast
+    for name in _SHOWCASE_PY:
+        tree = ast.parse((SHOWCASE / name).read_text())
+        core_aliases = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("neptune_memory"):
+                for a in node.names:
+                    assert not a.name.startswith("_"), (name, node.module, a.name)
+                    if node.module == "neptune_memory":
+                        core_aliases.add(a.asname or a.name)
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                    and node.value.id in core_aliases):
+                assert not node.attr.startswith("_"), (name, node.value.id, node.attr)
 
 
 def test_scopes_are_found_by_their_kind_labels(showcase_app):
@@ -979,7 +998,7 @@ def test_the_scope_picker_lists_scopes_by_label(client, showcase_app, monkeypatc
         return [{"id": "https://g-test.example/scope/S-0000000b", "name": "beta", "kind": "Project"},
                 {"id": "https://g-test.example/scope/S-0000000a", "name": "alpha", "kind": "Feature"}]
 
-    monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
+    monkeypatch.setattr(showcase_app, "read_query", fake_raw)
     d = client.get("/api/scopes").json()
     assert [s["name"] for s in d["scopes"]] == ["alpha", "beta"]
     assert d["scopes"][0]["id"] == "https://g-test.example/scope/S-0000000a"
@@ -1015,7 +1034,7 @@ def test_the_node_drawer_reads_relations_of_the_node_itself(client, showcase_app
                      "tl": [showcase_app.DECISION]}]
         return []
 
-    monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
+    monkeypatch.setattr(showcase_app, "read_query", fake_raw)
     d = client.get("/api/node/constraint/CN-0000abcd").json()
     assert [p for _c, p in client.calls] == [{"iri": node}, {"iri": node}]
     assert d["relations"] == [{"rel": "derived from", "ref": "decision/D-0000abcd",

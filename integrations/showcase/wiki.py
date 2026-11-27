@@ -30,7 +30,7 @@ from neptune_memory.vocab import (  # noqa: E402
 
 # ProcedureGet reads a Procedure's latest body (S3-tiered bodies included).
 from neptune_memory import server as _srv  # noqa: E402
-from neptune_memory.graph import GraphError, _resolve_id  # noqa: E402
+from neptune_memory.graph import GraphError, resolve_id  # noqa: E402
 
 from .scope_runs import scope_predicate  # noqa: E402
 
@@ -121,7 +121,7 @@ def wiki_index() -> dict:
 def _resolve(kind: str, local: str):
     """Find a node by its 'kind/local' ref in this graph; return
     (node_id, labels, props)."""
-    iri = _resolve_id(f"{kind}/{local}")  # a malformed ref is a 400
+    iri = resolve_id(f"{kind}/{local}")  # a malformed ref is a 400
     rows = q(
         "MATCH (n {id: $iri}) "
         "RETURN n.id AS id, labels(n) AS labels, properties(n) AS props LIMIT 1",

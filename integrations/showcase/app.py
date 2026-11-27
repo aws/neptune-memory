@@ -70,7 +70,8 @@ try:
 except ImportError:  # the web extra is optional; the core does not need it
     sys.exit('showcase: fastapi is not installed. Install the web extra: pip install ".[web]"')
 
-from neptune_memory.graph import _raw_query, _resolve_id, GraphError  # noqa: E402
+# The graph's public read API: read-only queries and id resolution.
+from neptune_memory.graph import GraphError, read_query, resolve_id  # noqa: E402
 # Every IRI comes from neptune_memory/vocab.py (the IA's single source).
 from neptune_memory.vocab import (  # noqa: E402
     DCTERMS, DCTERMS_IS_PART_OF, DCTERMS_SUBJECT, FACET_TASK_TYPE, IANA_VER_HISTORY,
@@ -237,7 +238,7 @@ def q(cypher: str, params: dict | None = None) -> list[dict]:
     has an active cypher log (see /api/cards and /api/inspect)."""
     t0 = _time.time()
     try:
-        rows = _raw_query(cypher, params)
+        rows = read_query(cypher, params)
     except Exception as e:
         log = _cy_log.get()
         if log is not None:
@@ -658,7 +659,7 @@ def provenance(kind: str, local: str):
          correlated context (the graph does not assert they caused the write).
     """
     suffix = f"{kind}/{local}"
-    iri = _resolve_id(suffix)  # this graph's IRI; a malformed ref is a 400
+    iri = resolve_id(suffix)  # this graph's IRI; a malformed ref is a 400
     gen = q(
         f"MATCH (n {{id: $iri}}) "
         f"OPTIONAL MATCH (n)-[:`{PROV}wasGeneratedBy`]->(i:`{MEMORY_INTERACTION}`) "
@@ -776,7 +777,7 @@ def node_detail(kind: str, local: str):
     outgoing relations as navigable refs — a mini graph explorer.
     """
     suffix = f"{kind}/{local}"
-    iri = _resolve_id(suffix)  # this graph's IRI; a malformed ref is a 400
+    iri = resolve_id(suffix)  # this graph's IRI; a malformed ref is a 400
     rows = q(
         "MATCH (n {id: $iri}) "
         "RETURN labels(n) AS labels, properties(n) AS props LIMIT 1",
@@ -897,7 +898,7 @@ def inspect(kind: str, local: str, depth: int = 2):
     """
     depth = max(1, min(int(depth or 2), 3))  # clamp: 1..3 hops
     suffix = f"{kind}/{local}"
-    iri = _resolve_id(suffix)  # this graph's IRI; a malformed ref is a 400
+    iri = resolve_id(suffix)  # this graph's IRI; a malformed ref is a 400
     log_token = _cy_log.set([])
     try:
         _cy_stage.set("resolve")
@@ -1001,7 +1002,7 @@ def _ratings_by_target() -> dict:
 def annotations(kind: str, local: str):
     """The individual ratings behind a card's average — who, when, why."""
     suffix = f"{kind}/{local}"
-    iri = _resolve_id(suffix)  # this graph's IRI; a malformed ref is a 400
+    iri = resolve_id(suffix)  # this graph's IRI; a malformed ref is a 400
     rows = q(
         f"MATCH (a:`{OA_ANNOTATION}`)-[:`{OA_HAS_TARGET}`]->(t {{id: $iri}}) "
         f"RETURN a.`{SCHEMA_RATING}` AS rating, a.`{OA_BODY_VALUE}` AS comment, "
@@ -1160,7 +1161,7 @@ def scope_runs_api(scope_id: str):
     """The scope runs in one Scope, newest first. Each run is still numbered
     within its whole Session, so a Session that moved between scopes shows
     where this Scope fell in it."""
-    canonical_id = _resolve_id(scope_id)
+    canonical_id = resolve_id(scope_id)
     runs = _scope_runs.scope_runs(q, scope_iri=canonical_id)
     return {"scope_id": canonical_id, "runs": runs, "sample_size": len(runs),
             "note": _scope_runs.REQUIREMENT_NOTE}
@@ -1180,7 +1181,7 @@ def task_types_api(scope_id: str = ""):
     head = f"MATCH (t) WHERE (t:`{MEMORY_TASK}` OR t:`{MEMORY_BUG}`) "
     canonical_id = None
     if scope_id:
-        canonical_id = _resolve_id(scope_id)
+        canonical_id = resolve_id(scope_id)
         head = (f"MATCH (t)-[:`{DCTERMS_IS_PART_OF}`]->({{id: $scope}}) "
                 f"WHERE (t:`{MEMORY_TASK}` OR t:`{MEMORY_BUG}`) ")
         params["scope"] = canonical_id
@@ -1267,7 +1268,7 @@ _GRAPH_LIMIT_MAX = 1000
 def _scope_graph(scope: str, limit: int, episodes: bool) -> dict:
     """The body of /api/graph. A GraphError (a malformed scope id, a failed
     query) goes to the app-level handler: a 400."""
-    sid = _resolve_id(scope)
+    sid = resolve_id(scope)
     types = [DECISION, CONSTRAINT, PROCEDURE, ISSUE, POSITION, ARGUMENT,
              MEMORY_EVIDENCE, MEMORY_RESOURCE, MEMORY_TASK]
     if episodes:
