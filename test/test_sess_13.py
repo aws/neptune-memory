@@ -7,21 +7,46 @@
 Entry file: the cases live in test/_sess_integration.py (USI integration
 gates T-SESS-11..14, kiro-cli V2). One file per gate so each fits a Fargate
 shard. Needs tmux only (kiro-cli stubbed); no graph.
+
+A pytest file: one case per gate case of test/_sess_integration.py with key
+"13", in its order, then the real-HOME isolation check the script ran last.
+Collecting it touches nothing; the module fixture does the isolation the
+script did at import (temp HOME, temp cwd, session env stripped) and undoes
+it afterwards, since other files may share the pytest process.
 """
 import os
 import sys
 
-os.environ["NM_SESS_ONLY"] = "13"
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import _sess_integration as S  # noqa: E402  (runs the selected cases on import)
+import _sess_integration as S  # noqa: E402  (registers the cases; runs nothing)
+
+KEY = "13"
+CASES = [(name, fn) for name, key, fn in S.CASES if key == KEY]
 
 
-def test_gates_passed():
-    """Under pytest (a file named explicitly; directory collection ignores
-    it, see conftest.py) the cases ran at import: fail on any failed case
-    rather than passing silently. The script path is still _finish()."""
-    assert S.FAIL == 0, [r for r in S.RESULTS if r[1] not in ("PASS", "SKIP")]
+@pytest.fixture(scope="module", autouse=True)
+def sess_env():
+    S._begin(only={KEY})
+    try:
+        yield
+    finally:
+        S._end()
+
+
+@pytest.mark.parametrize("fn", [fn for _, fn in CASES], ids=[name for name, _ in CASES])
+def test_gate(fn):
+    if fn() == "SKIP":
+        pytest.skip("the case's preconditions are not met here (see its output)")
+
+
+def test_real_home_isolation():
+    """G11b M2: nothing the gate cases ran wrote under the real HOME."""
+    S._real_home_guard()
 
 
 if __name__ == "__main__":
-    S._finish()
+    # A script run goes through pytest, so every lane runs and counts
+    # the same cases (T190).
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))

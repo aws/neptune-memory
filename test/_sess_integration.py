@@ -61,13 +61,11 @@ ENGINE = "v2"  # USI merge gates run on V2
 # real HOME is used only to copy the kiro auth file (read-only). The process
 # is not an agent: no session env, and a cwd with no state file (G11b m1:
 # disk checks must never see an inherited session env; T-UNIT-18).
-TEST_HOME = Path(tempfile.mkdtemp(prefix="nm-sess-integ-proc-home-"))
-os.environ["HOME"] = str(TEST_HOME)
-for _k in ("NEPTUNE_MEMORY_SESSION_ID", "NEPTUNE_MEMORY_AUDIT_DIR",
-           "NEPTUNE_MEMORY_EPISODE_DIR", "NEPTUNE_MEMORY_HOME"):
-    os.environ.pop(_k, None)
-_CWD = Path(tempfile.mkdtemp(prefix="nm-sess-integ-cwd-"))
-os.chdir(_CWD)
+#
+# All of it happens in _begin(), not at import: the test_sess_*.py pytest
+# files import this module at collection, which must touch nothing.
+TEST_HOME = None
+_CWD = None
 _REAL_NM = Path(REAL_HOME) / ".local" / "share" / "neptune-memory"
 _GUARDED = ("audit", "episodes", "telemetry")
 
@@ -107,9 +105,8 @@ def _real_home_snapshot():
     return snap
 
 
-_REAL_SNAP0 = _real_home_snapshot()
-
-from neptune_memory import session_identity as si  # noqa: E402
+_REAL_SNAP0 = None
+si = None  # neptune_memory.session_identity, imported by _begin() after HOME is set
 
 
 def _disk_sid(d):
@@ -136,30 +133,89 @@ PASS = FAIL = SKIP = 0
 RESULTS = []
 
 
+#: Every gate case in definition order: (name, key, fn). run_case registers;
+#: _run_selected() (the script) or the test_sess_*.py pytest files run them.
+CASES = []
+
+
 def run_case(name, key):
     def deco(fn):
-        global PASS, FAIL, SKIP
-        if ONLY and key not in ONLY:
-            return fn
-        print(f"\n── {name}")
-        try:
-            r = fn()
-            if r == "SKIP":
-                SKIP += 1
-                RESULTS.append((name, "SKIP"))
-                print(f"  - {name}: SKIP")
-            else:
-                PASS += 1
-                RESULTS.append((name, "PASS"))
-                print(f"  ✓ {name}")
-        except Exception as e:  # report and continue
-            import traceback
-            traceback.print_exc()
-            FAIL += 1
-            RESULTS.append((name, f"FAIL: {e}"))
-            print(f"  ✗ {name}: {e}")
+        CASES.append((name, key, fn))
         return fn
     return deco
+
+
+def _run_one(name, fn):
+    """Run one case the way the script always has: count, report, go on."""
+    global PASS, FAIL, SKIP
+    print(f"\n── {name}")
+    try:
+        r = fn()
+        if r == "SKIP":
+            SKIP += 1
+            RESULTS.append((name, "SKIP"))
+            print(f"  - {name}: SKIP")
+        else:
+            PASS += 1
+            RESULTS.append((name, "PASS"))
+            print(f"  ✓ {name}")
+    except Exception as e:  # report and continue
+        import traceback
+        traceback.print_exc()
+        FAIL += 1
+        RESULTS.append((name, f"FAIL: {e}"))
+        print(f"  ✗ {name}: {e}")
+
+
+def _run_selected():
+    """The script path: every registered case of the selected gates, in order."""
+    for name, key, fn in CASES:
+        if ONLY and key not in ONLY:
+            continue
+        _run_one(name, fn)
+
+
+_SAVED = None
+
+
+def _begin(only=None):
+    """The process isolation the script used to do at import (see the
+    comment above TEST_HOME), then the graph preconditions. ``only``: the
+    gates to run (the pytest files pass their own); default ONLY."""
+    global TEST_HOME, _CWD, _REAL_SNAP0, si, ONLY, _GRAPH_SKIP, _SAVED
+    if only is not None:
+        ONLY = set(only)
+    _SAVED = (os.environ.copy(), os.getcwd())
+    TEST_HOME = Path(tempfile.mkdtemp(prefix="nm-sess-integ-proc-home-"))
+    os.environ["HOME"] = str(TEST_HOME)
+    for _k in ("NEPTUNE_MEMORY_SESSION_ID", "NEPTUNE_MEMORY_AUDIT_DIR",
+               "NEPTUNE_MEMORY_EPISODE_DIR", "NEPTUNE_MEMORY_HOME"):
+        os.environ.pop(_k, None)
+    _CWD = Path(tempfile.mkdtemp(prefix="nm-sess-integ-cwd-"))
+    os.chdir(_CWD)
+    _REAL_SNAP0 = _real_home_snapshot()
+    from neptune_memory import session_identity as _si
+    si = _si
+    _GRAPH_SKIP = (None if (ONLY and not ({"09", "11", "12", "14"} & ONLY))
+                   else _graph_preconditions())
+
+
+def _end():
+    """Undo _begin() for a pytest process other files share: close the
+    sandboxes, remove the temp HOME, put the environment and cwd back."""
+    for sb in _SANDBOXES:
+        sb.close()
+    del _SANDBOXES[:]
+    if TEST_HOME is not None:
+        shutil.rmtree(TEST_HOME, ignore_errors=True)
+    if _SAVED is not None:
+        env, cwd = _SAVED
+        os.environ.clear()
+        os.environ.update(env)
+        try:
+            os.chdir(cwd)
+        except OSError:
+            pass
 
 
 def check(cond, msg):
@@ -503,8 +559,8 @@ def _graph_preconditions():
     return None
 
 
-_GRAPH_SKIP = None if (ONLY and not ({"09", "11", "12", "14"} & ONLY)) else _graph_preconditions()
-# (Session env stripped and cwd moved at import, above.)
+_GRAPH_SKIP = None  # set by _begin()
+# (Session env stripped and cwd moved by _begin(), above.)
 
 
 def _q(cypher, params=None):
@@ -1276,4 +1332,6 @@ def _finish():
 
 
 if __name__ == "__main__":
+    _begin()
+    _run_selected()
     _finish()
