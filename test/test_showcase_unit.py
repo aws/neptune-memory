@@ -42,7 +42,7 @@ def showcase_app():
 
 
 @pytest.fixture
-def client(showcase_app, monkeypatch):
+def client(showcase_app, monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
     from neptune_memory import graph
     monkeypatch.setattr(graph, "_endpoint", "https://g-test.example")
@@ -53,6 +53,8 @@ def client(showcase_app, monkeypatch):
         return []
 
     monkeypatch.setattr(showcase_app, "read_query", fake_raw)
+    # The Cost tab reads telemetry files: never this user's real ones.
+    monkeypatch.setenv("NEPTUNE_MEMORY_TELEMETRY_DIR", str(tmp_path / "telemetry"))
     # The app serves loopback only: connect as this machine, to a loopback name.
     c = TestClient(showcase_app.app, base_url="http://127.0.0.1:8900",
                    client=("127.0.0.1", 50000))
@@ -79,7 +81,6 @@ def test_no_old_branch_dependencies_remain():
         for mod in ("neptune_memory.scope_runs", "neptune_memory.hosts",
                     # cost and run modules that are not part of this build
                     "neptune_memory.runs", "neptune_memory.pricing",
-                    "neptune_memory.turn_usage",
                     "neptune_memory.seeding", "neptune_memory.seed_sources",
                     # absolute (old location or new) and relative (level-1) forms
                     "showcase.backfill_titles", "showcase.onboarding",
@@ -199,7 +200,7 @@ def test_the_showcase_is_read_only(showcase_app):
     writes = {(r.path, m) for r in showcase_app.app.routes if isinstance(r, APIRoute)
               for m in r.methods if m not in ("GET", "HEAD")}
     assert writes == {(path, "POST") for path in _PLACEHOLDER_POSTS}
-    for name in ("app.py", "wiki.py", "scope_runs.py", "cost.py"):
+    for name in _SHOWCASE_PY:
         src = (SHOWCASE / name).read_text()
         for call in ("AnnotationCreate(", "ProcedureUpdate(", "ConstraintUpdate(",
                      "_current_login", "_annotate_current_version",
@@ -482,17 +483,32 @@ def test_task_types_count_tasks_by_tag(client, showcase_app, monkeypatch):
     assert d["by_scope"] == {"alpha": {"bug-fixing": 1, "(unclassified)": 1}}
 
 
-# ── cost: a placeholder with an extension point ─────────────────────────
+# ── cost: the extension point ───────────────────────────────────────────
 
-def test_cost_is_not_available_without_a_source(client):
+@pytest.fixture
+def cost_source(showcase_app):
+    """cost.py's registry, restored to the app's own source afterwards."""
+    from integrations.showcase import cost
+    yield cost
+    cost.register_provider(showcase_app._usage_source)
+
+
+def test_the_app_registers_the_telemetry_usage_source(client, showcase_app):
+    from integrations.showcase import cost
+    assert cost._provider is showcase_app._usage_source
+    d = client.get("/api/cost").json()
+    assert d["available"] is True and d["source"].startswith("TurnUsage")
+
+
+def test_cost_is_not_available_without_a_source(client, cost_source):
+    cost_source.register_provider(None)
     d = client.get("/api/cost").json()
     assert d["available"] is False and "not available" in d["note"]
     assert d["rows"] == [] and d["dimensions"] == [] and d["metrics"] == []
     assert client.calls == []  # nothing is read from the graph for it
 
 
-def test_cost_shows_what_a_registered_source_returns(client):
-    from integrations.showcase import cost
+def test_cost_shows_what_a_registered_source_returns(client, cost_source):
     seen = {}
 
     def source(window, scope_id):
@@ -503,46 +519,303 @@ def test_cost_shows_what_a_registered_source_returns(client):
                           "metrics": {"usd": 1.5, "other": 2, "bad": "x"}}],
                 "unexpected": "dropped"}
 
-    cost.register_provider(source)
-    try:
-        d = client.get("/api/cost?window=7d&scope_id=S-0000abcd").json()
-    finally:
-        cost.register_provider(None)
+    cost_source.register_provider(source)
+    d = client.get("/api/cost?window=7d&scope_id=S-0000abcd").json()
     assert seen == {"window": "7d", "scope_id": "S-0000abcd"}
     assert d["available"] is True and d["source"] == "test" and "unexpected" not in d
     assert d["rows"] == [{"dimensions": {"scope": "alpha"}, "metrics": {"usd": 1.5}}]
     assert d["metrics"] == [{"key": "usd", "label": "Cost", "unit": "USD"}]
 
 
-def test_a_failing_cost_source_does_not_break_the_page(client):
-    from integrations.showcase import cost
-
+def test_a_failing_cost_source_does_not_break_the_page(client, cost_source):
     def source(window, scope_id):
         raise RuntimeError("secret detail")
 
-    cost.register_provider(source)
-    try:
-        r = client.get("/api/cost")
-    finally:
-        cost.register_provider(None)
+    cost_source.register_provider(source)
+    r = client.get("/api/cost")
     assert r.status_code == 200 and r.json()["available"] is False
     assert "secret detail" not in r.text
 
 
-def test_a_failing_cost_source_is_logged(client, caplog):
-    from integrations.showcase import cost
-
+def test_a_failing_cost_source_is_logged(client, cost_source, caplog):
     def source(window, scope_id):
         raise RuntimeError("secret detail")
 
-    cost.register_provider(source)
-    try:
-        with caplog.at_level("ERROR", logger=cost.__name__):
-            client.get("/api/cost")
-    finally:
-        cost.register_provider(None)
+    cost_source.register_provider(source)
+    with caplog.at_level("ERROR", logger=cost_source.__name__):
+        client.get("/api/cost")
     assert any(rec.exc_info and "secret detail" in str(rec.exc_info[1])
                for rec in caplog.records)
+
+
+# ── cost: agent usage from telemetry (usage.py) ─────────────────────────
+
+_GRAPH = "g-example001"
+_SCOPE = "S-0000abcd"
+_OTHER = "S-0000beef"
+
+
+def _rec(tool, ts, component="hooks", duration=0, **props):
+    return {"_aws": {"Timestamp": ts}, "Component": component, "Tool": tool,
+            "Status": "success", "Duration": duration, **props}
+
+
+def _write(root, ts, name, records):
+    import datetime
+    day = datetime.datetime.fromtimestamp(ts / 1000, datetime.timezone.utc).strftime("%Y-%m-%d")
+    d = root / _GRAPH / "someone" / "host-1" / day / "ab"
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / name
+    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+    return path
+
+
+@pytest.fixture
+def telemetry(monkeypatch, tmp_path):
+    root = tmp_path / "telemetry"
+    root.mkdir()
+    monkeypatch.setenv("NEPTUNE_MEMORY_TELEMETRY_DIR", str(root))
+    monkeypatch.setenv("NEPTUNE_GRAPH_ID", _GRAPH)
+    return root
+
+
+def _now_ms():
+    import time
+    return int(time.time() * 1000)
+
+
+def _rows(d):
+    return {(r["dimensions"]["scope"], r["dimensions"]["engine"], r["dimensions"]["model"]):
+            r["metrics"] for r in d["rows"]}
+
+
+def test_usage_totals_turns_tokens_credits_and_server_calls(client, showcase_app,
+                                                            telemetry, monkeypatch):
+    now = _now_ms()
+    _write(telemetry, now, "s1.jsonl", [
+        # A Claude Code turn with two models: tokens by slot, the turn to its main model.
+        _rec("TurnUsage", now - 5000, duration=120000, scope_id=_SCOPE, engine="claude-code",
+             model="model-a", input_tokens=110, output_tokens=22, cached_input_tokens=5,
+             cache_creation_input_tokens=1, model_count=2,
+             model_1="model-a", model_1_input_tokens=100, model_1_output_tokens=20,
+             model_1_cached_input_tokens=5, model_1_cache_creation_input_tokens=1,
+             model_2="model-b", model_2_input_tokens=10, model_2_output_tokens=2,
+             model_2_cached_input_tokens=0, model_2_cache_creation_input_tokens=0),
+        # More models than slots: the rest stays with the main model.
+        _rec("TurnUsage", now - 4000, duration=60000, scope_id=_SCOPE, engine="claude-code",
+             model="model-a", input_tokens=50, output_tokens=0, model_count=4,
+             model_slots_partial=True, model_1="model-a", model_1_input_tokens=40),
+        # A kiro turn: no tokens; its credits arrive twice, with the next Stop.
+        _rec("TurnUsage", now - 3000, duration=30000, scope_id=_OTHER, engine="kiro-v3",
+             model="model-k", kiro_turn_id="turn-0001"),
+        _rec("TurnCredits", now - 2000, kiro_turn_id="turn-0001", credits=0.25,
+             scope_id=_SCOPE, engine="kiro-v3"),
+        _rec("TurnCredits", now - 1000, kiro_turn_id="turn-0001", credits=0.5,
+             scope_id=_SCOPE, engine="kiro-v3"),
+        # Credits whose turn record is not on this machine.
+        _rec("TurnCredits", now - 1000, kiro_turn_id="turn-0002", credits=1,
+             scope_id=_SCOPE, engine="kiro-v3"),
+        # A turn with no scope and no model (kiro-v2).
+        _rec("TurnUsage", now - 900, duration=6000, scope_id="", engine="kiro-v2"),
+        # The server's own Bedrock calls.
+        _rec("GraphSearch", now - 800, component="server", bedrock_embed_model="embed-1",
+             bedrock_embed_input_tokens=7),
+        _rec("EpisodeCreate", now - 700, component="server", bedrock_embed_model="embed-1",
+             bedrock_embed_input_tokens=3, bedrock_summary_model="sum-1",
+             bedrock_summary_input_tokens=30, bedrock_summary_output_tokens=4),
+        _rec("GraphSearch", now - 600, component="server"),  # no Bedrock call
+        _rec("HookExecution", now - 500),                    # not usage
+    ])
+
+    def fake(cypher, params=None):
+        if "coalesce(n." in cypher:
+            return [{"id": i, "name": "alpha" if i.endswith(_SCOPE) else "beta"}
+                    for i in params["ids"]]
+        return []
+
+    monkeypatch.setattr(showcase_app, "read_query", fake)
+    d = client.get("/api/cost?window=today").json()
+    assert d["available"] is True and d["window"] == "today"
+    rows = _rows(d)
+    a = rows[("alpha", "claude-code", "model-a")]
+    assert (a["turns"], a["minutes"]) == (2, 3.0)
+    assert (a["input_tokens"], a["output_tokens"]) == (100 + 40 + 10, 20)
+    assert (a["cached_input_tokens"], a["cache_creation_input_tokens"]) == (5, 1)
+    b = rows[("alpha", "claude-code", "model-b")]
+    assert (b["turns"], b["input_tokens"], b["output_tokens"]) == (None, 10, 2)
+    assert a["credits"] is None  # not recorded, which is not zero
+    k = rows[("beta", "kiro-v3", "model-k")]  # credits follow the turn's scope
+    assert (k["turns"], k["credits"], k["input_tokens"]) == (1, 0.5, None)
+    assert rows[("alpha", "kiro-v3", "(not recorded)")]["credits"] == 1
+    v2 = rows[("(no scope)", "kiro-v2", "(not recorded)")]
+    assert (v2["turns"], v2["minutes"]) == (1, 0.1)
+    e = rows[("(server)", "server embed", "embed-1")]
+    assert (e["input_tokens"], e["turns"], e["credits"]) == (10, None, None)
+    assert e["cached_input_tokens"] is None
+    s = rows[("(server)", "server summary", "sum-1")]
+    assert (s["input_tokens"], s["output_tokens"]) == (30, 4)
+    assert len(rows) == 7
+    assert [m["key"] for m in d["metrics"]] == [
+        "turns", "minutes", "input_tokens", "output_tokens", "cached_input_tokens",
+        "cache_creation_input_tokens", "credits"]
+    assert "not priced" in d["note"]
+
+
+def test_usage_windows_and_the_scope_filter(client, telemetry):
+    now = _now_ms()
+    old = now - 40 * 86400 * 1000
+    _write(telemetry, old, "old.jsonl", [
+        _rec("TurnUsage", old, scope_id=_SCOPE, engine="claude-code", model="m",
+             input_tokens=1000)])
+    _write(telemetry, now, "new.jsonl", [
+        _rec("TurnUsage", now - 1000, scope_id=_SCOPE, engine="claude-code", model="m",
+             input_tokens=1),
+        _rec("TurnUsage", now - 1000, scope_id=_OTHER, engine="claude-code", model="m",
+             input_tokens=2),
+        _rec("GraphSearch", now - 1000, component="server", bedrock_embed_model="e",
+             bedrock_embed_input_tokens=3)])
+
+    def total(url):
+        return sum(r["metrics"]["input_tokens"] or 0 for r in client.get(url).json()["rows"])
+
+    assert total("/api/cost?window=all") == 1006
+    assert total("/api/cost?window=30d") == 6
+    assert total("/api/cost?window=bogus") == 1006  # an unknown window is "all"
+    # A scope filter (bare id or IRI) keeps that scope's turns, not the server's calls.
+    assert total(f"/api/cost?window=30d&scope_id={_SCOPE}") == 1
+    assert total(f"/api/cost?window=all&scope_id=https://g-test.example/scope/{_SCOPE}") == 1001
+
+
+def test_usage_credits_count_in_their_turns_window(telemetry):
+    # A kiro turn's credits come with the next turn, possibly the next day:
+    # the credits count where the turn is, and the day before the window is
+    # read to find it.
+    from integrations.showcase import usage
+    now = _now_ms()
+    turn_ts = usage.since_ms("today") - 60000  # yesterday, a minute before midnight
+    _write(telemetry, turn_ts, "t.jsonl", [
+        _rec("TurnUsage", turn_ts, scope_id=_SCOPE, engine="kiro-v3", model="m",
+             kiro_turn_id="turn-0003")])
+    _write(telemetry, now, "c.jsonl", [
+        _rec("TurnCredits", now - 1000, kiro_turn_id="turn-0003", credits=2,
+             scope_id=_SCOPE, engine="kiro-v3")])
+    assert usage.report("today")["rows"] == []
+    (row,) = usage.report("7d")["rows"]
+    assert row["metrics"]["credits"] == 2 and row["dimensions"]["model"] == "m"
+
+
+def test_usage_with_no_records_still_shows_the_tab(client, telemetry):
+    d = client.get("/api/cost").json()
+    assert d["available"] is True and d["rows"] == []
+    assert "No usage is recorded" in d["note"]
+
+
+def test_usage_reads_no_symlinked_or_foreign_files(telemetry, tmp_path):
+    from integrations.showcase import usage
+    now = _now_ms()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / "x.jsonl"
+    target.write_text(json.dumps(_rec("TurnUsage", now - 1000, scope_id=_SCOPE,
+                                      engine="claude-code", model="m",
+                                      input_tokens=9)) + "\n")
+    real = _write(telemetry, now, "real.jsonl", [
+        _rec("TurnUsage", now - 1000, scope_id=_SCOPE, engine="claude-code", model="m",
+             input_tokens=1)])
+    (real.parent / "link.jsonl").symlink_to(target)  # a symlinked file
+    (real.parent.parent / "cd").symlink_to(outside, target_is_directory=True)  # a symlinked dir
+    # Another graph's telemetry is not this graph's.
+    other = telemetry / "g-example002" / "someone" / "host-1" / "2026-01-01" / "ab"
+    other.mkdir(parents=True)
+    (other / "y.jsonl").write_text(target.read_text())
+    (row,) = usage.report("all")["rows"]
+    assert row["metrics"]["input_tokens"] == 1
+
+
+def test_usage_skips_bad_lines_and_values(telemetry):
+    from integrations.showcase import usage
+    now = _now_ms()
+    path = _write(telemetry, now, "s.jsonl", [
+        _rec("TurnUsage", now - 1000, scope_id=_SCOPE, engine="claude-code",
+             model="m\u2028\x07" + "x" * 500, input_tokens=-5, output_tokens="7",
+             cached_input_tokens=True),
+        _rec("TurnCredits", now - 1000, kiro_turn_id="turn-0004", credits="1"),
+        _rec("TurnCredits", now - 1000, credits=1),
+        {"Tool": "TurnUsage", "Component": "hooks"},  # no timestamp
+    ])
+    with path.open("a") as f:
+        f.write('{"Tool": "TurnUsage", "trunc')  # a line still being written
+    (row,) = usage.report("all")["rows"]
+    m = row["metrics"]
+    assert (m["turns"], m["input_tokens"], m["output_tokens"], m["cached_input_tokens"],
+            m["credits"]) == (1, 0, None, None, None)
+    model = row["dimensions"]["model"]
+    assert len(model) == usage.MAX_TEXT and model.isprintable() and model.isascii()
+
+
+def test_usage_needs_a_graph_id_that_is_one_path_component(monkeypatch, tmp_path):
+    from integrations.showcase import usage
+    monkeypatch.setenv("NEPTUNE_MEMORY_TELEMETRY_DIR", str(tmp_path))
+    for bad in ("", "../x", "a/b", ".."):
+        assert usage.telemetry_root(bad) is None
+    assert usage.telemetry_root("g-example001") == tmp_path / "g-example001"
+
+
+def test_usage_keeps_scope_ids_when_the_name_lookup_fails(client, showcase_app,
+                                                         telemetry, monkeypatch):
+    now = _now_ms()
+    _write(telemetry, now, "s.jsonl", [
+        _rec("TurnUsage", now - 1000, scope_id=_SCOPE, engine="claude-code", model="m")])
+
+    def fail(cypher, params=None):
+        raise showcase_app.GraphError("down")
+
+    monkeypatch.setattr(showcase_app, "read_query", fail)
+    d = client.get("/api/cost").json()
+    assert d["available"] is True
+    assert [r["dimensions"]["scope"] for r in d["rows"]] == [_SCOPE]
+
+
+def test_usage_looks_up_names_for_scope_ids_only(client, showcase_app, telemetry,
+                                                monkeypatch):
+    now = _now_ms()
+    _write(telemetry, now, "s.jsonl", [
+        _rec("TurnUsage", now - 1000, scope_id=_SCOPE, engine="claude-code", model="m"),
+        _rec("TurnUsage", now - 1000, scope_id="memory:Scope", engine="claude-code",
+             model="m")])
+    asked = []
+    monkeypatch.setattr(showcase_app, "read_query",
+                        lambda c, p=None: asked.append(p) or [])
+    d = client.get("/api/cost").json()
+    assert asked == [{"ids": [f"https://g-test.example/scope/{_SCOPE}"]}]
+    assert sorted(r["dimensions"]["scope"] for r in d["rows"]) == [_SCOPE, "memory:Scope"]
+
+
+def test_usage_rereads_a_file_only_when_it_changes(telemetry, monkeypatch):
+    from integrations.showcase import usage
+    now = _now_ms()
+    path = _write(telemetry, now, "s.jsonl", [
+        _rec("TurnUsage", now - 1000, scope_id=_SCOPE, engine="claude-code", model="m",
+             input_tokens=1)])
+    parsed = []
+    real = usage._extract
+    monkeypatch.setattr(usage, "_extract", lambda r: parsed.append(1) or real(r))
+    usage.report("all")
+    usage.report("all")
+    assert len(parsed) == 1
+    with path.open("a") as f:
+        f.write(json.dumps(_rec("TurnUsage", now - 500, scope_id=_SCOPE,
+                                engine="claude-code", model="m", input_tokens=2)) + "\n")
+    (row,) = usage.report("all")["rows"]
+    assert row["metrics"]["input_tokens"] == 3 and len(parsed) == 3
+
+
+def test_the_cost_table_has_totals_and_an_empty_message():
+    src = _page_source("index.html")
+    body = src[src.index("async function loadCost("):]
+    body = body[:body.index("\n}\n")]
+    assert "<tfoot>" in body and "Nothing recorded in this window." in body
+    assert "esc(" in body  # every value from the source is escaped
 
 
 # ── onboarding: not available in this build ─────────────────────────────
@@ -950,7 +1223,7 @@ def test_a_moment_without_optional_values(client, showcase_app, monkeypatch):
 
 # ── scopes by label, nodes by exact id, IRIs from vocab.py ──────────────
 
-_SHOWCASE_PY = ("app.py", "wiki.py", "scope_runs.py", "cost.py")
+_SHOWCASE_PY = ("app.py", "wiki.py", "scope_runs.py", "cost.py", "usage.py")
 
 
 def test_the_showcase_uses_only_public_core_names():

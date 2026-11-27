@@ -1,11 +1,12 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Cost: an extension point. This build has no cost source.
+"""Cost: the Cost tab's extension point.
 
-The Cost tab and ``/api/cost`` are kept so that cost can be shown once a
-source of cost data exists. Until one is registered, ``report`` answers
-``available: false`` with a note, and the tab says cost is not available.
+The showcase registers one source at start-up: the agent usage recorded in
+this machine's telemetry (usage.py, registered in app.py). Without a
+registered source, ``report`` answers ``available: false`` with a note, and
+the tab is hidden.
 
 A cost source is a function registered with :func:`register_provider`. It is
 called as ``provider(window=..., scope_id=...)`` and returns a table:

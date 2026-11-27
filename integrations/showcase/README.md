@@ -4,7 +4,8 @@ A local, read-only web UI over a **live** NeptuneMemory graph: learning
 cards with provenance audit trails, a wiki view of every Constraint,
 Procedure, Decision and Issue, a graph explorer, and scope runs (which
 scopes each session worked on, in order). Everything shown comes from the
-graph; nothing is generated or estimated.
+graph, except the Cost tab, which reads this machine's usage telemetry;
+nothing is generated or estimated.
 
 It reads the graph through the production client (`neptune_memory.graph`), so
 if the NeptuneMemory MCP server works in this checkout, the showcase does too:
@@ -38,6 +39,7 @@ coordinates are never committed.
 | `SHOWCASE_HOST` | `127.0.0.1` | Bind host: loopback only (`127.0.0.1`, `localhost`, `::1`); `run.sh` refuses anything else |
 | `SHOWCASE_PORT` | `8900` | Bind port |
 | `SHOWCASE_CACHE_TTL` | `30` | Seconds `/api/cards` is cached in the process |
+| `NEPTUNE_MEMORY_TELEMETRY_DIR` | `~/.local/share/neptune-memory/telemetry` | Telemetry files the Cost tab reads (the writer's own setting); the tab reads `<dir>/<graph id>/` |
 | `NEPTUNE_MEMORY_AWS_PROFILE` | _(unset)_ | Named AWS profile, if you use one |
 
 > ⚠️ **No authentication, loopback only.** The server reads the whole graph
@@ -139,13 +141,32 @@ Limits:
 Concepts in the task-type facet). Tasks with no task-type tag count as
 "(unclassified)". Interactive turns have no task, so they carry no task type.
 
-**Cost** is a placeholder. This build has no cost source, so `/api/cost`
-answers `available: false` and the Cost tab is hidden. A cost
-source is a function registered with `cost.register_provider()`; it receives
-`window` and `scope_id` and returns a table of declared dimensions and metrics
-(see the docstring in `cost.py`). The tab draws whatever dimensions and
-metrics the source declares, so the form cost data takes is left to the
-source.
+**Cost** shows the agent usage that the telemetry records
+(`usage.py`; see "Agent usage per turn" in
+`skills/neptune-memory-telemetry/SKILL.md`): turns, minutes, input, output,
+cache-read and cache-write tokens, and kiro credits, by scope, engine and
+model, for today, the last 7 or 30 days, or all time. It reads:
+- `TurnUsage`, one record per turn from the stop hook. Tokens are split by
+  model with the per-model slots (`model_1` to `model_3`); a turn's count and
+  minutes go to its main model (`model`).
+- `TurnCredits` (kiro-cli V3), kept once per `kiro_turn_id` and joined to
+  that turn's `TurnUsage` for its scope and model.
+- The server's own Bedrock calls (`bedrock_{embed,summary,pdf}_*`), shown as
+  `(server)` rows.
+
+Limits:
+- **This machine only.** The tab reads the local telemetry files of the
+  showcase's graph (`<NEPTUNE_MEMORY_TELEMETRY_DIR>/<graph id>/`). Records
+  other hosts uploaded to CloudWatch are not read.
+- **Not priced.** The telemetry records tokens and credits, not cost.
+- kiro records credits but no tokens, and a kiro turn's credits usually
+  arrive with the next turn. kiro-v2 turns have a count and minutes only.
+- Claude Code subagent tokens are not counted; the note says how many turns
+  ran one.
+
+The tab draws the table its source returns (`cost.register_provider()`, see
+the docstring in `cost.py`); without a source, `/api/cost` answers
+`available: false` and the tab is hidden.
 
 **Onboarding** (harness health checks and folder seeding) needs the host and
 seeding modules (`neptune_memory.hosts`, `neptune_memory.seeding`,
@@ -199,7 +220,8 @@ integrations/showcase/
                        (read), moments, effort, graph explorer, scope runs, task
                        types, cost.
   scope_runs.py        Scope runs computed from Episodes (no graph writes).
-  cost.py              Cost placeholder and the cost-source extension point.
+  cost.py              The Cost tab's source extension point.
+  usage.py             The Cost tab's source: agent usage from local telemetry.
   wiki.py              /wiki routes (read-only).
   run.sh               uvicorn launcher (loopback only).
   static/index.html    Main page (vanilla HTML/CSS/JS, no build step).

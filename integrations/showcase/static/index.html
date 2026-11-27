@@ -186,6 +186,11 @@
     border-top: 1px solid var(--ink);
   }
   table.ledger tbody td.num { text-align: right; padding: 14px 0 14px 16px; }
+  table.ledger tfoot td {
+    padding: 14px 12px 14px 0; vertical-align: baseline;
+    border-top: 1px solid var(--smoke); color: var(--bone); font-weight: 500;
+  }
+  table.ledger tfoot td.num { text-align: right; padding: 14px 0 14px 16px; }
   table.ledger tbody td.scope-name {
     font-family: var(--sans); font-size: 15px;
     font-weight: 500; letter-spacing: -0.005em;
@@ -1270,7 +1275,7 @@
     <button data-section="cards"><span class="n">06</span>Cards</button>
     <button data-section="wiki"><span class="n">07</span>Wiki</button>
     <button data-section="graph"><span class="n">08</span>Graph</button>
-    <!-- Placeholders in this build, so hidden: Cost until /api/cost answers
+    <!-- Hidden until available: Cost until /api/cost answers
          available: true (showOptionalSections below); Setup until the
          onboarding modules exist (its endpoints answer 501). -->
     <button data-section="cost" hidden><span class="n">09</span>Cost</button>
@@ -1388,13 +1393,14 @@
     </div>
   </section>
 
-  <!-- ── Section: Cost · shown once a cost source exists (cost.py) ────── -->
+  <!-- ── Section: Cost · agent usage from telemetry (cost.py, usage.py) ── -->
   <section id="section-cost" style="display:none">
     <div class="kicker">— 09 — Cost</div>
-    <h1 class="section-title">What the work <em>cost</em>.</h1>
-    <p class="dek">This tab draws the table a cost source returns, with the dimensions and metrics the
-      source declares (<span class="inline-code">integrations/showcase/cost.py</span>). Until a source is
-      configured, it says that cost is not available.</p>
+    <h1 class="section-title">What the work <em>used</em>.</h1>
+    <p class="dek">Turns, minutes, tokens and kiro credits, by scope, engine and model, from the
+      TurnUsage and TurnCredits records the stop hook writes and the server's own Bedrock calls
+      (<span class="inline-code">integrations/showcase/usage.py</span>). Read from this machine's
+      telemetry files; nothing is priced.</p>
 
     <div class="filter-tabs" id="costWindows" style="display:none">
       <span class="label">Window</span>
@@ -1741,9 +1747,9 @@ document.querySelectorAll(".sr-win").forEach(b => b.addEventListener("click", ()
 // ═══════════════════════════════════════════════════════════════════════
 // COST — /api/cost (integrations/showcase/cost.py)
 //
-// A placeholder until a cost source exists. When one is registered, the
-// table is drawn from the dimensions and metrics the source declares, so
-// this page does not fix what cost data looks like.
+// The table the registered cost source returns, drawn from the dimensions
+// and metrics it declares. The showcase's source is the agent usage in this
+// machine's telemetry (usage.py); this page does not fix what it looks like.
 // ═══════════════════════════════════════════════════════════════════════
 let costWin = "all";
 
@@ -1768,20 +1774,31 @@ async function loadCost() {
     body.innerHTML = `<div class="insp-empty" style="padding:40px 0">${esc(d.note || "Cost is not available in this build.")}</div>`;
     return;
   }
-  const dims = d.dimensions || [], mets = d.metrics || [];
+  const dims = d.dimensions || [], mets = d.metrics || [], rows = d.rows || [];
+  // Every metric is a count or a sum, so the footer adds each column; a
+  // column with no number in any row stays empty.
+  const total = m => {
+    const vals = rows.map(r => (r.metrics || {})[m.key]).filter(v => v != null && Number.isFinite(Number(v)));
+    return vals.length ? vals.reduce((a, v) => a + Number(v), 0) : null;
+  };
   body.innerHTML =
     `<div class="insp-meta">source: ${esc(d.source || "unnamed")}${d.as_of ? " · as of " + esc(d.as_of) : ""}</div>` +
     (d.note ? `<p class="dek">${esc(d.note)}</p>` : "") +
-    `<table class="ledger"><thead><tr>` +
+    (rows.length ? `<table class="ledger"><thead><tr>` +
       dims.map(x => `<th>${esc(x.label)}</th>`).join("") +
       mets.map(m => `<th class="num">${esc(m.label)}${m.unit ? ` <span style="color:var(--dust)">(${esc(m.unit)})</span>` : ""}</th>`).join("") +
     `</tr></thead><tbody>` +
-    (d.rows || []).map(r =>
+    rows.map(r =>
       `<tr>` +
         dims.map(x => `<td>${esc((r.dimensions || {})[x.key])}</td>`).join("") +
         mets.map(m => `<td class="num">${fmtMetric((r.metrics || {})[m.key], m.unit)}</td>`).join("") +
       `</tr>`).join("") +
-    `</tbody></table>`;
+    `</tbody>` +
+    (rows.length > 1 && dims.length ? `<tfoot><tr><td>Total</td>` +
+      dims.slice(1).map(() => `<td></td>`).join("") +
+      mets.map(m => `<td class="num">${total(m) == null ? "" : fmtMetric(Math.round(total(m) * 10000) / 10000, m.unit)}</td>`).join("") +
+    `</tr></tfoot>` : "") +
+    `</table>` : `<div class="insp-empty" style="padding:40px 0">Nothing recorded in this window.</div>`);
 }
 
 document.querySelectorAll(".cost-win").forEach(b => b.addEventListener("click", () => {
@@ -1791,9 +1808,9 @@ document.querySelectorAll(".cost-win").forEach(b => b.addEventListener("click", 
   loadCost();
 }));
 
-// Cost is a placeholder in this build: its nav button starts hidden and is
-// shown only when /api/cost answers available: true (a registered cost
-// source). Setup stays hidden: the onboarding endpoints answer 501 in this
+// The Cost nav button starts hidden and is shown only when /api/cost
+// answers available: true (a registered cost source; app.py registers the
+// telemetry usage source). Setup stays hidden: the onboarding endpoints answer 501 in this
 // build, and probing them on every page load would run their checks.
 async function showOptionalSections() {
   let d = null;

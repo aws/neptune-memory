@@ -22,6 +22,7 @@ The API contract matches the documented /api/memgraph?view=cards shape:
 import logging
 import os
 import pathlib
+import re
 import sys
 
 # ── Graph target ──────────────────────────────────────────────────────────
@@ -89,6 +90,7 @@ from neptune_memory.server import MAX_SCOPE_DEPTH  # noqa: E402
 
 from . import cost as _cost  # noqa: E402
 from . import scope_runs as _scope_runs  # noqa: E402
+from . import usage as _usage  # noqa: E402
 
 import time as _time  # noqa: E402
 
@@ -1219,10 +1221,39 @@ def task_types_api(scope_id: str = ""):
     }
 
 
+_SCOPE_ID_RE = re.compile(r"S-[0-9a-f]{8}(?:[0-9a-f]{4})?")
+
+
+def _usage_scope_names(bare_ids: list[str]) -> dict[str, str]:
+    """Scope names for the usage table, keyed by the bare ids the telemetry
+    records hold. Only scope ids are looked up; an id the graph cannot
+    resolve keeps no name."""
+    iris = {}
+    for bare in bare_ids:
+        if not _SCOPE_ID_RE.fullmatch(bare):
+            continue
+        try:
+            iris[resolve_id(bare)] = bare
+        except GraphError:
+            continue
+    names = _scope_runs.scope_names(read_query, list(iris))
+    return {iris[iri]: name for iri, name in names.items() if iri in iris}
+
+
+def _usage_source(window: str, scope_id: str | None) -> dict:
+    """The Cost tab's source: agent usage from this machine's telemetry
+    (usage.py)."""
+    return _usage.report(window=window, scope_id=scope_id,
+                         scope_names=_usage_scope_names)
+
+
+_cost.register_provider(_usage_source)
+
+
 @app.get("/api/cost")
 def cost(window: str = "all", scope_id: str = ""):
-    """Cost placeholder (cost.py). Answers available: false until a cost
-    source is registered; then the source's table, unchanged in shape."""
+    """The Cost tab (cost.py): the registered source's table, which is the
+    agent usage recorded in this machine's telemetry (usage.py)."""
     return _cost.report(window=window, scope_id=scope_id or None)
 
 
