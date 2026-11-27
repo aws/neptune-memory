@@ -3536,7 +3536,7 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-floor_reason = "hosted part only: the 17 cases that need kiro-cli, the model key and a deployed agent config run on the trusted shard, which keeps the whole-file floor"
+floor_reason = "converted to pytest: each loop over log lines (T1 data-line fields, T2 logged-line fields) is one case that checks every line, so the count no longer grows with the lines a live kiro session logs; 30 cases, 22 on the hosted part, where the 8 T2 cases that need kiro-cli, the model key and a deployed agent config skip"
 baseline = "fargate"
 
 [[file]]

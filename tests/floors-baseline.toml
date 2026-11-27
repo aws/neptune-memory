@@ -290,7 +290,7 @@ schema_version = 1
 "test/test_tmux_park_idle.py" = 4
 "test/test_tmux_shell.py" = 101
 "test/test_tmux_template_apply.py" = 13
-"test/test_token_tracking.py" = 50
+"test/test_token_tracking.py" = 30
 "test/test_tooltrap.py" = 27
 "test/test_tooltrap_stage.py" = 41
 "test/test_tooltrap_stage_integ.py" = 15
@@ -321,6 +321,6 @@ schema_version = 1
 [hosted_min_executed]
 "test/test_display_name.py" = 24
 "test/test_strands_worker.py" = 53
-"test/test_token_tracking.py" = 33
+"test/test_token_tracking.py" = 22
 "test/test_usi_unit_19_20.py" = 55
 "test/test_worker_agent_config.py" = 11
