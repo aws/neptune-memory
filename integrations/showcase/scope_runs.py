@@ -12,6 +12,7 @@ Nothing is written to the graph and no run id exists: a scope run is derived
 each time from data the core already stores.
 
 - The Episode's ``dcterms:isPartOf`` edges give its Scope and its Session.
+  A Focus scope (a person's working set) is not a turn's Scope.
 - The Episode's ``dcterms:created`` orders the turns of a Session.
 - The Session's ``prov:wasAttributedTo`` edges give the agent and the person.
 - A worker Session's ``dcterms:isPartOf`` Task gives the task and its
@@ -40,7 +41,7 @@ from typing import Callable, Iterable
 
 from neptune_memory.vocab import (
     AS_AUDIENCE, DCTERMS_CREATED, DCTERMS_IS_PART_OF, DCTERMS_SUBJECT,
-    DCTERMS_TITLE, FACET_TASK_TYPE, MEMORY_BUG, MEMORY_EPISODE,
+    DCTERMS_TITLE, FACET_TASK_TYPE, MEMORY_BUG, MEMORY_EPISODE, MEMORY_FOCUS,
     MEMORY_LOGIN, MEMORY_SESSION, MEMORY_TASK, PROV_ATTRIBUTED_TO, PROV_PERSON,
     PROV_SOFTWARE_AGENT, RDFS_LABEL, SCHEMA_NAME, SCOPE_KIND_LABELS,
     SKOS_IN_SCHEME, SKOS_PREF_LABEL,
@@ -101,7 +102,7 @@ def episode_rows(query: Query, since: str | None = None,
     cypher = (
         head + where +
         f"OPTIONAL MATCH (e)-[:`{DCTERMS_IS_PART_OF}`]->(sc) "
-        f"WHERE {scope_predicate('sc')} "
+        f"WHERE {scope_predicate('sc', exclude=[MEMORY_FOCUS])} "
         f"OPTIONAL MATCH (e)-[:`{AS_AUDIENCE}`]->(rm) "
         f"WITH s, e, sc, rm "
         f"RETURN s.id AS session, " + _episode_columns())

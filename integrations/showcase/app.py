@@ -1190,7 +1190,7 @@ def task_types_api(scope_id: str = ""):
         f"OPTIONAL MATCH (t)-[:`{DCTERMS_SUBJECT}`]->(c)-[:`{SKOS_IN_SCHEME}`]->"
         f"(f {{id: $facet}}) "
         f"OPTIONAL MATCH (t)-[:`{DCTERMS_IS_PART_OF}`]->(sc) "
-        f"WHERE {_scope_runs.scope_predicate('sc')} "
+        f"WHERE {_scope_runs.scope_predicate('sc', exclude=[MEMORY_FOCUS])} "
         f"RETURN t.id AS task, collect(DISTINCT c.`{SKOS_PREF_LABEL}`) AS types, "
         f"  collect(DISTINCT coalesce(sc.`{RDFS}label`, sc.`{DC}title`)) AS scopes",
         params)

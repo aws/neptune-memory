@@ -26,7 +26,8 @@ from .app import (  # noqa: E402
     CONSTRAINT, DECISION, PROCEDURE, ISSUE,
 )
 from neptune_memory.vocab import (  # noqa: E402
-    MEMORY_INTERACTION, MEMORY_LOGIN, MEMORY_SESSION, PROV_PERSON, SCHEMA_NAME)
+    MEMORY_FOCUS, MEMORY_INTERACTION, MEMORY_LOGIN, MEMORY_SESSION, PROV_PERSON,
+    SCHEMA_NAME)
 
 # ProcedureGet reads a Procedure's latest body (S3-tiered bodies included).
 from neptune_memory import server as _srv  # noqa: E402
@@ -224,7 +225,8 @@ def wiki_page(kind: str, local: str) -> dict:
     st = q(
         f"MATCH (n {{id: $id}}) "
         f"OPTIONAL MATCH (n)-[:`{V}status`]->(s) "
-        f"OPTIONAL MATCH (n)-[:`{DC}isPartOf`]->(sc) WHERE {scope_predicate('sc')} "
+        f"OPTIONAL MATCH (n)-[:`{DC}isPartOf`]->(sc) "
+        f"WHERE {scope_predicate('sc', exclude=[MEMORY_FOCUS])} "
         f"RETURN collect(DISTINCT s.id) AS statuses, "
         f"  collect(DISTINCT coalesce(sc.`{RDFS}label`, sc.`{DC}title`)) AS scopes",
         {"id": node_id},

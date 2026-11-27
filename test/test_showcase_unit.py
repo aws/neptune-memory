@@ -972,6 +972,21 @@ def test_the_showcase_uses_only_public_core_names():
                 assert not node.attr.startswith("_"), (name, node.value.id, node.attr)
 
 
+def test_no_scope_lookup_counts_a_focus_scope(client, showcase_app, monkeypatch):
+    # A Focus scope is a person's working set, not where an item or a turn
+    # belongs: every scope_predicate call leaves it out.
+    from neptune_memory.vocab import MEMORY_FOCUS, MEMORY_PROJECT
+    for name in _SHOWCASE_PY:
+        for call in re.findall(r"scope_predicate\(([^)]*)\)", (SHOWCASE / name).read_text()):
+            if call.strip() != "var: str, exclude: Iterable[str] = (":
+                assert "exclude=[MEMORY_FOCUS]" in call, (name, call)
+    seen = []
+    monkeypatch.setattr(showcase_app, "read_query", lambda c, p=None: seen.append(c) or [])
+    client.get("/api/scope-runs?window=all")
+    (cypher,) = [c for c in seen if "AS room_posts" in c]
+    assert f"sc:`{MEMORY_PROJECT}`" in cypher and f"sc:`{MEMORY_FOCUS}`" not in cypher
+
+
 def test_scopes_are_found_by_their_kind_labels(showcase_app):
     from integrations.showcase import scope_runs
     from neptune_memory.vocab import MEMORY_FOCUS, SCOPE_KIND_LABELS
