@@ -5,9 +5,21 @@
 
 Real graph, real bin/worker-loop, real backend and model — no mocks.
 """
+import os
+
 import pytest
 
 import worker_contract as wc
+
+
+@pytest.fixture(autouse=True)
+def _worker_model_from_claude_model(monkeypatch):
+    """The worker's Bedrock model: NM_WORKER_MODEL when set, else
+    NM_CLAUDE_MODEL, the Claude model a needs_claude CI shard is granted
+    (the trusted shard entrypoint's MODEL_ENV). Unset both and
+    bin/strands-worker keeps its own default."""
+    if not os.environ.get("NM_WORKER_MODEL") and os.environ.get("NM_CLAUDE_MODEL"):
+        monkeypatch.setenv("NM_WORKER_MODEL", os.environ["NM_CLAUDE_MODEL"])
 
 
 def test_worker_contract_strands():

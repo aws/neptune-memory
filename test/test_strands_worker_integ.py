@@ -35,6 +35,16 @@ STRANDS_WORKER = PROJECT_DIR / "bin" / "strands-worker"
 SECRET_PATTERNS = (re.compile(r"AKIA[0-9A-Z]{16}"), re.compile(r"arn:aws:iam::\d{12}"))
 
 
+@pytest.fixture(autouse=True)
+def _worker_model_from_claude_model(monkeypatch):
+    """The worker's Bedrock model: NM_WORKER_MODEL when set, else
+    NM_CLAUDE_MODEL, the Claude model a needs_claude CI shard is granted
+    (the trusted shard entrypoint's MODEL_ENV). Unset both and
+    bin/strands-worker keeps its own default."""
+    if not os.environ.get("NM_WORKER_MODEL") and os.environ.get("NM_CLAUDE_MODEL"):
+        monkeypatch.setenv("NM_WORKER_MODEL", os.environ["NM_CLAUDE_MODEL"])
+
+
 # ── helpers ──────────────────────────────────────────────────────
 
 def _procs_with_marker(marker: str, session: str | None = None,
