@@ -36,17 +36,20 @@ _failures = []
 
 @pytest.fixture(autouse=True)
 def _checks():
-    """Skip without the extra; fail the case if any of its checks failed.
+    """Skip without the extra; start each case with no failed checks.
 
-    Every check of a case still runs (as in the script), then the case
-    fails naming each failed check.
+    Every check of a case still runs (as in the script); the case ends
+    with _assert_checks(), which fails it naming each failed check.
     """
     if _IMPORT_ERROR:
         pytest.skip(f"test_episode_index_symlink: {_IMPORT_ERROR}")
     _failures.clear()
     yield
-    failed = list(_failures)
     _failures.clear()
+
+
+def _assert_checks():
+    failed = list(_failures)
     assert not failed, f"{len(failed)} FAILED: {failed}"
 
 
@@ -85,6 +88,7 @@ def test_paths_canonicalize_symlinked_home():
                 os.environ["NEPTUNE_MEMORY_EPISODE_INDEX_PATH"] = old_ip
             if old_ed is not None:
                 os.environ["NEPTUNE_MEMORY_EPISODE_DIR"] = old_ed
+    _assert_checks()
 
 
 def _schema():
@@ -103,6 +107,7 @@ def test_open_index_succeeds_on_a_canonical_path():
             check("open_index creates the index on a canonical path", os.path.isdir(idx_path))
         except Exception as e:
             check(f"open_index succeeds on a canonical path (got {type(e).__name__}: {e})", False)
+    _assert_checks()
 
 
 def test_open_index_refuses_symlinked_ancestor():
@@ -120,6 +125,7 @@ def test_open_index_refuses_symlinked_ancestor():
         except RuntimeError as e:
             refused = "symlink" in str(e).lower()
         check("open_index refuses a symlinked ancestor", refused)
+    _assert_checks()
 
 
 def test_open_index_refuses_symlink_at_leaf():
@@ -137,6 +143,7 @@ def test_open_index_refuses_symlink_at_leaf():
         except RuntimeError as e:
             refused = "symlink" in str(e).lower()
         check("open_index refuses a symlink at the leaf", refused)
+    _assert_checks()
 
 
 if __name__ == "__main__":
