@@ -11,7 +11,9 @@ Usage:
   # Unit tests only (no Neptune needed):
   python3 -m pytest test/test_stitch_episode_chain.py -k local -v
 
-  # Integration tests (requires local Neptune container):
+  # Integration tests (requires local Neptune container; TestStitchGraph
+  # skips when NEPTUNE_GRAPH_ID is unset, and fails on a g- id or a
+  # non-local endpoint):
   NEPTUNE_GRAPH_ID=local NEPTUNE_ANALYTICS_ENDPOINT_URL=http://localhost:PORT \
     python3 test/test_stitch_episode_chain.py
 """
@@ -280,6 +282,47 @@ class TestStitchLocalBasics:
 
 # ── stitch_graph integration tests ────────────────────────────────────
 
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
+_GRAPH_CACHES = ("_client", "_graph_id", "_endpoint", "_gv_cache", "_gv_cache_ts",
+                 "_session_id_cached", "_session_pinned", "_agent_node_id_cached",
+                 "_person_node_id_cached", "_interaction_seq")
+
+
+@pytest.fixture(scope="class")
+def graph_env():
+    """Check the target is a local test graph and import the harness.
+
+    Scoped to TestStitchGraph only: the stitch_local cases above need no
+    graph and must keep running without one. This file is in the graph-free
+    PYTEST set (test_all.py), so with NEPTUNE_GRAPH_ID unset the class is
+    skipped, as before. A set graph id fails the class when it is a real
+    g- id or the endpoint is not local.
+    os.environ, sys.path, graph.py's module caches and the server scope
+    resolver the harness patches are restored afterwards: another file may
+    share the pytest process.
+    """
+    gid = os.environ.get("NEPTUNE_GRAPH_ID", "")
+    if gid.startswith("g-"):
+        pytest.fail("NEPTUNE_GRAPH_ID must name a local test graph", pytrace=False)
+    ep = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
+    if not ep or not any(h in ep for h in _LOCAL_HOSTS):
+        pytest.fail(f"TestStitchGraph requires a local endpoint; got {ep!r}", pytrace=False)
+    saved_env = os.environ.copy()
+    saved_path = list(sys.path)
+    import neptune_memory.graph as _g
+    saved_caches = {k: getattr(_g, k) for k in _GRAPH_CACHES if hasattr(_g, k)}
+    sys.path.insert(0, os.path.join(PROJECT, "test"))
+    import harness
+    try:
+        yield harness
+    finally:
+        for k, v in saved_caches.items():
+            setattr(_g, k, v)
+        sys.path[:] = saved_path
+        os.environ.clear()
+        os.environ.update(saved_env)
+
+
 GRAPH_ID = os.environ.get("NEPTUNE_GRAPH_ID")
 
 
@@ -288,10 +331,9 @@ class TestStitchGraph:
     """Integration tests for stitch_graph against local Neptune container."""
 
     @pytest.fixture(autouse=True)
-    def setup_graph(self):
+    def setup_graph(self, graph_env):
         """Bootstrap the graph and clean up after each test."""
-        sys.path.insert(0, os.path.join(PROJECT, "test"))
-        from harness import _preamble
+        _preamble = graph_env._preamble
         from neptune_memory.graph import _query, CypherBatch
         from neptune_memory.vocab import (
             MEMORY_SESSION, MEMORY_EPISODE, MEMORY_PRECEDED_BY,
@@ -412,8 +454,7 @@ class TestStitchGraph:
         assert result[0]["cnt"] == 0
 
 
-# ── Run as harness test (non-pytest) ──────────────────────────────────
-
 if __name__ == "__main__":
-    # When run directly, use pytest
-    sys.exit(pytest.main([__file__, "-v", "--tb=short"]))
+    # A script run goes through pytest, so every lane runs and counts
+    # the same cases (T190).
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))

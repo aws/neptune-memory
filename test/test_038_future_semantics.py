@@ -25,18 +25,64 @@ Requires:
 import json, os, sys, subprocess, tempfile, time, shutil, signal
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from harness import *  # noqa: F403
 
 _BIN = Path(__file__).resolve().parent.parent / "bin"
-from _run_session import session_args  # noqa: E402  (USI 3a: claim's session)
+from _run_session import session_args  # noqa: E402  (USI 3a: claim's session; no graph)
 _WORKER_LOOP = str(_BIN / "worker-loop")
 _PROJECT_DIR = str(Path(__file__).resolve().parent.parent)
 
-# Module-level scope for TaskCreate calls
-_scope = json.loads(ScopeCreate('test-scope-038-future', kind='project'))
-_scope_id = _scope['id']
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
+_GRAPH_CACHES = ("_client", "_graph_id", "_endpoint", "_gv_cache", "_gv_cache_ts",
+                 "_session_id_cached", "_session_pinned", "_agent_node_id_cached",
+                 "_person_node_id_cached", "_interaction_seq")
+#: The harness names the script took with `import *`; bound by graph_env.
+_HARNESS_NAMES = ("ScopeCreate", "TaskCreate", "Submit", "Claim", "TaskAwait",
+                  "TaskCancel", "TaskUpdate", "_raw_query", "MEMORY_STATUS")
+ScopeCreate = TaskCreate = Submit = Claim = TaskAwait = None
+TaskCancel = TaskUpdate = _raw_query = MEMORY_STATUS = None
 
+# Module-level scope for TaskCreate calls (created by graph_env)
+_scope = None
+_scope_id = None
+
+
+@pytest.fixture(scope="module", autouse=True)
+def graph_env():
+    """Check the target is a local test graph, import the harness, make the
+    module scope the script made at import time.
+
+    os.environ, sys.path, graph.py's module caches and the server scope
+    resolver the harness patches are restored afterwards: another file may
+    share the pytest process.
+    """
+    global _scope, _scope_id
+    gid = os.environ.get("NEPTUNE_GRAPH_ID", "")
+    if not gid or gid.startswith("g-"):
+        pytest.fail("NEPTUNE_GRAPH_ID must name a local test graph", pytrace=False)
+    ep = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
+    if not ep or not any(h in ep for h in _LOCAL_HOSTS):
+        pytest.fail(f"test_038_future_semantics.py requires a local endpoint; got {ep!r}",
+                    pytrace=False)
+    saved_env = os.environ.copy()
+    saved_path = list(sys.path)
+    import neptune_memory.graph as _g
+    saved_caches = {k: getattr(_g, k) for k in _GRAPH_CACHES if hasattr(_g, k)}
+    import harness
+    try:
+        for n in _HARNESS_NAMES:
+            globals()[n] = getattr(harness, n)
+        _scope = json.loads(ScopeCreate('test-scope-038-future', kind='project'))
+        _scope_id = _scope['id']
+        yield
+    finally:
+        for k, v in saved_caches.items():
+            setattr(_g, k, v)
+        sys.path[:] = saved_path
+        os.environ.clear()
+        os.environ.update(saved_env)
 
 def _create_ready_task(title="Future Test", desc="future semantics test"):
     """Create a task, submit, claim — returns task_id."""
@@ -398,32 +444,7 @@ def test_FUT07_submit_always_async():
     print("  FUT07 PASS: Submit always async")
 
 
-# ---------------------------------------------------------------------------
-# Runner
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    print("=== Future Semantics Tests ===")
-    tests = [
-        test_FUT01_await_blocks_until_done,
-        test_FUT02_await_timeout,
-        test_FUT03_cancel_kills_worker,
-        test_FUT04_cancel_idempotent_on_terminal,
-        test_FUT05_supervisor_kills_externally_superseded,
-        test_FUT06_no_relaunch_after_cancel,
-        test_FUT07_submit_always_async,
-    ]
-    passed = 0
-    failed = 0
-    for t in tests:
-        try:
-            t()
-            passed += 1
-        except Exception as e:
-            import traceback
-            print(f"  {t.__name__} FAIL: {e}")
-            traceback.print_exc()
-            failed += 1
-    print(f"\n{passed}/{passed+failed} passed")
-    if failed:
-        sys.exit(1)
+    # A script run goes through pytest, so every lane runs and counts
+    # the same cases (T190).
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))
