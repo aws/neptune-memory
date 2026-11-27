@@ -7,7 +7,7 @@
 Tests run against a Neptune Analytics graph.
 Set NEPTUNE_GRAPH_ID to your test graph. See test/README.md.
 """
-import json, os, sys
+import contextlib, json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from harness import *  # noqa: F403
 
@@ -15,6 +15,23 @@ from harness import *  # noqa: F403
 def _test_scope():
     """Create a throwaway scope for tests that just need a scope_id."""
     return json.loads(ScopeCreate('test-020-scope', kind='project'))['id']
+
+@contextlib.contextmanager
+def _graph_episodes():
+    """Write episodes to the graph for a test that reads them back from it.
+
+    The default NEPTUNE_MEMORY_EPISODE_STORAGE is local (JSONL only), so a
+    test that queries the graph for an episode must not depend on the
+    caller's environment."""
+    saved = os.environ.get("NEPTUNE_MEMORY_EPISODE_STORAGE")
+    os.environ["NEPTUNE_MEMORY_EPISODE_STORAGE"] = "graph"
+    try:
+        yield
+    finally:
+        if saved is None:
+            os.environ.pop("NEPTUNE_MEMORY_EPISODE_STORAGE", None)
+        else:
+            os.environ["NEPTUNE_MEMORY_EPISODE_STORAGE"] = saved
 
 # ── Test 0: Verify bin/setup bootstrapped correctly (no preamble) ──────
 
@@ -38,7 +55,8 @@ def _():
 
 @test("EpisodeCreate basic")
 def _():
-    r = json.loads(EpisodeCreate("hello", "world"))
+    with _graph_episodes():
+        r = json.loads(EpisodeCreate("hello", "world"))
     assert r["id"].startswith(f"{IRI_BASE}/episode/E-")
     assert r["session_id"]
     assert r["created"]
@@ -46,8 +64,9 @@ def _():
 
 @test("EpisodeCreate with all params")
 def _():
-    r = json.loads(EpisodeCreate("q", "a", summary="sum", tools_used="grep,fs_read",
-                                  files_modified="a.py,b.py", related_issues=[]))
+    with _graph_episodes():
+        r = json.loads(EpisodeCreate("q", "a", summary="sum", tools_used="grep,fs_read",
+                                      files_modified="a.py,b.py", related_issues=[]))
     rows = _raw_query(f"MATCH (e {{id: $eid}}) RETURN e.`{DCTERMS}abstract` AS abs, e.`{MEMORY_VOCAB}tools_used` AS tools, e.`{MEMORY_VOCAB}files_modified` AS files",
                        {"eid": r["id"]})
     assert rows[0]["abs"] == "sum"
@@ -57,7 +76,8 @@ def _():
 
 @test("EpisodeCreate secrets redaction")
 def _():
-    r = json.loads(EpisodeCreate("key is AKIAIOSFODNN7EXAMPLE", "ok"))
+    with _graph_episodes():
+        r = json.loads(EpisodeCreate("key is AKIAIOSFODNN7EXAMPLE", "ok"))
     assert r.get("redacted"), "Should have redaction warnings"
     rows = _raw_query(f"MATCH (e {{id: $eid}}) RETURN e.`{DCTERMS}description` AS text", {"eid": r["id"]})
     assert "REDACTED" in rows[0]["text"]
@@ -66,7 +86,8 @@ def _():
 @test("EpisodeCreate scope edge")
 def _():
     scope = json.loads(ScopeCreate("ep-scope-test", kind="project"))
-    r = json.loads(EpisodeCreate("q", "a", scope_id=scope["id"]))
+    with _graph_episodes():
+        r = json.loads(EpisodeCreate("q", "a", scope_id=scope["id"]))
     edges = _raw_query(f"MATCH (e {{id: $eid}})-[:`{DCTERMS_IS_PART_OF}`]->(s) RETURN s.id AS sid", {"eid": r["id"]})
     sids = {e["sid"] for e in edges}
     assert scope["id"] in sids, f"Scope {scope['id']} not in isPartOf targets: {sids}"
@@ -134,7 +155,8 @@ def _():
 @test("EpisodeCreate provenance edge")
 def _():
     issue = json.loads(IBISCreateIssue("Episode subject test"))
-    r = json.loads(EpisodeCreate("q", "a", related_issues=[issue["id"]]))
+    with _graph_episodes():
+        r = json.loads(EpisodeCreate("q", "a", related_issues=[issue["id"]]))
     edges = _raw_query(f"MATCH (e {{id: $eid}})-[:`{PROV_GENERATED_BY}`]->(i) RETURN i.id AS iid", {"eid": r["id"]})
     assert edges, "Should have provenance edge"
     # G2: verify dcterms:subject direction is Episode→Issue
@@ -630,7 +652,8 @@ def _():
 
 @test("GraphSearch time filter")
 def _():
-    json.loads(EpisodeCreate("temporal test", "response"))
+    with _graph_episodes():
+        json.loads(EpisodeCreate("temporal test", "response"))
     r = json.loads(GraphSearch("temporal test", since="2020-01-01T00:00:00Z"))
     d = json.loads(r) if isinstance(r, str) else r
     assert d.get("results")  # should find it (created after 2020)

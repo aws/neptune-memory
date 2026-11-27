@@ -1397,6 +1397,7 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
+floor_reason = "the file has had 8 cases, none skipped, since the initial release; the floor of 11 was never reachable"
 baseline = "fargate"
 
 [[file]]
