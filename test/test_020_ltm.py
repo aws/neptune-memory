@@ -7,7 +7,7 @@
 Tests run against a Neptune Analytics graph.
 Set NEPTUNE_GRAPH_ID to your test graph. See test/README.md.
 """
-import contextlib, json, os, sys
+import json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from harness import *  # noqa: F403
 
@@ -15,23 +15,6 @@ from harness import *  # noqa: F403
 def _test_scope():
     """Create a throwaway scope for tests that just need a scope_id."""
     return json.loads(ScopeCreate('test-020-scope', kind='project'))['id']
-
-@contextlib.contextmanager
-def _graph_episodes():
-    """Write episodes to the graph for a test that reads them back from it.
-
-    The default NEPTUNE_MEMORY_EPISODE_STORAGE is local (JSONL only), so a
-    test that queries the graph for an episode must not depend on the
-    caller's environment."""
-    saved = os.environ.get("NEPTUNE_MEMORY_EPISODE_STORAGE")
-    os.environ["NEPTUNE_MEMORY_EPISODE_STORAGE"] = "graph"
-    try:
-        yield
-    finally:
-        if saved is None:
-            os.environ.pop("NEPTUNE_MEMORY_EPISODE_STORAGE", None)
-        else:
-            os.environ["NEPTUNE_MEMORY_EPISODE_STORAGE"] = saved
 
 # ── Test 0: Verify bin/setup bootstrapped correctly (no preamble) ──────
 

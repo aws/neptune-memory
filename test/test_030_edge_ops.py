@@ -39,7 +39,7 @@ from harness import (  # noqa: E402
 # These imports will fail until implementation — that's the point (CN-028).
 # When they fail, the test file exits with an import error, which is the
 # expected "red" state before implementation.
-from harness import _store_edge, _remove_edge, GraphError  # noqa: E402
+from harness import _store_edge, _remove_edge, _graph_episodes, GraphError  # noqa: E402
 
 print(f"\n  Edge Operations Tests\n  {'─'*40}")
 
@@ -461,8 +461,9 @@ def _():
 
 @test("Existence: EpisodeCreate rejects nonexistent related_issues", preamble=False)
 def _():
-    r = json.loads(EpisodeCreate(human_input="hi", agent_response="hello",
-                                  related_issues=["I-nonexistent"]))
+    with _graph_episodes():
+        r = json.loads(EpisodeCreate(human_input="hi", agent_response="hello",
+                                      related_issues=["I-nonexistent"]))
     assert "error" in r, f"Should reject nonexistent related issue: {r}"
 
 @test("Existence: DecisionCreate rejects nonexistent rationale_issue", preamble=False)
@@ -522,8 +523,9 @@ def _():
 
 @test("Compound: EpisodeCreate with bad related_issue creates episode but returns error", preamble=False)
 def _():
-    r = json.loads(EpisodeCreate(human_input="hi", agent_response="hello",
-                                  related_issues=["I-nonexistent"]))
+    with _graph_episodes():
+        r = json.loads(EpisodeCreate(human_input="hi", agent_response="hello",
+                                      related_issues=["I-nonexistent"]))
     assert "error" in r, f"Should return error: {r}"
     # Episode node should still exist
     rows = _raw_query(f"MATCH (e:`{MEMORY_EPISODE}`) RETURN e.id LIMIT 1")

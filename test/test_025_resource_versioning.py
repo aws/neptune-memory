@@ -437,9 +437,10 @@ def _():
 @test("ResourceUpdate: source_episode creates prov:wasDerivedFrom edge on version")
 def _():
     # Create an episode to reference
-    ep = json.loads(EpisodeCreate(
-        human_input="test input",
-        agent_response="test response"))
+    with _graph_episodes():
+        ep = json.loads(EpisodeCreate(
+            human_input="test input",
+            agent_response="test response"))
     ep_id = ep["id"]
 
     r = json.loads(ResourceCreate(source="https://example.com/ep27"))

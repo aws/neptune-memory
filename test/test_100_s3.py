@@ -111,7 +111,8 @@ def _():
 
 @test("EpisodeCreate S3 tiering for large input")
 def _():
-    r = json.loads(EpisodeCreate(_BIG_TEXT, "short"))
+    with _graph_episodes():
+        r = json.loads(EpisodeCreate(_BIG_TEXT, "short"))
     rows = _raw_query(f"MATCH (e {{id: $eid}}) RETURN e.`{DCTERMS}source` AS uri, e.`{DCTERMS}description` AS text, e.`{DCTERMS}abstract` AS abstract",
                       {"eid": r["id"]})
     assert rows[0]["uri"] and rows[0]["uri"].startswith("s3://")

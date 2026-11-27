@@ -5,7 +5,7 @@
 
 Provides: server import, clear/preamble, test decorator, namespace constants.
 """
-import json, os, sys
+import contextlib, json, os, sys
 import atexit
 import logging; logging.getLogger("botocore").setLevel(logging.WARNING)
 
@@ -185,6 +185,24 @@ def cv(entity_id):
     row = [{"id": rid}]
     _server._annotate_current_version(row)
     return row[0].get("current_version", 0)
+
+
+@contextlib.contextmanager
+def _graph_episodes():
+    """Write episodes to the graph for a test that reads them back from it.
+
+    The default NEPTUNE_MEMORY_EPISODE_STORAGE is local (JSONL only), so a
+    test that queries the graph for an episode must not depend on the
+    caller's environment."""
+    saved = os.environ.get("NEPTUNE_MEMORY_EPISODE_STORAGE")
+    os.environ["NEPTUNE_MEMORY_EPISODE_STORAGE"] = "graph"
+    try:
+        yield
+    finally:
+        if saved is None:
+            os.environ.pop("NEPTUNE_MEMORY_EPISODE_STORAGE", None)
+        else:
+            os.environ["NEPTUNE_MEMORY_EPISODE_STORAGE"] = saved
 
 
 __all__ = [n for n in list(globals().keys()) if not n.startswith('__')]
