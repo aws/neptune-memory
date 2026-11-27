@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -31,7 +32,11 @@ if PROJECT_DIR not in sys.path:
 from neptune_memory.vocab import MEMORY  # noqa: E402 — constants only, no graph
 
 _LOCAL_HOSTS = ("://localhost", "://127.0.0.1", "://[::1]")
-TIMEOUT = int(os.environ.get("NM_CONSULT_TIMEOUT", "900"))
+#: How long the case waits for the consult to end. It must end before the
+#: hang watchdog (test/_hang_watchdog.py, NM_TEST_HANG_TIMEOUT, default
+#: 900 s from the case's start), or a consult that never ends kills the
+#: whole run with no report instead of failing this case.
+TIMEOUT = int(os.environ.get("NM_CONSULT_TIMEOUT", "600"))
 
 # Bound by graph_env: the temp HOME, the real XDG data dir (kiro-cli's login
 # lives there) and the neptune_memory modules.
@@ -166,6 +171,13 @@ def test_cel1_real_consult_runs_to_done(fresh_graph):
         if st in ("done", "failed", "blocked", "superseded") and not os.path.exists(f"/proc/{wpid}"):
             break
         time.sleep(5)
+    else:
+        # The consult did not end in time: stop the worker so it does not
+        # outlive the case, then fail it with what the task shows.
+        try:
+            os.kill(wpid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
     t = _status(tid)
     diag += f"\n--- task ---\n{t}" + _run_logs()
     assert t.get("status") == "done", f"consult {tid} ended {t.get('status')!r}{diag}"

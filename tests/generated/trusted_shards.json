@@ -78,10 +78,10 @@
       "id": "nm-shard-11c",
       "kiro_auth": false,
       "supervisor": false,
-      "needs_claude": false,
+      "needs_claude": true,
       "needs_kirocrew": false,
       "needs_neptune": true,
-      "task_role": "nm-ci-test",
+      "task_role": "nm-ci-claude",
       "files": [
         "test/test_strands_worker_integ.py",
         "test/test_worker_contract_strands.py"

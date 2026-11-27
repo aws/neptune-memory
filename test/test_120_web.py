@@ -48,6 +48,14 @@ def graph_data():
         SCHEMA_NAME, FACET_DOMAIN,
     )
 
+    # A file run earlier in this process (one pytest process covers every
+    # file of a CI shard) can leave graph.py's client, endpoint and graph id
+    # built from its own patched environment (_batch1_tests.py: test-graph at
+    # localhost:9876). Rebuild them from this process's environment before
+    # the wipe, so it and every query below reach this file's graph.
+    g._client = None
+    g._endpoint = None
+    g._graph_id = None
     q("MATCH (n) DETACH DELETE n")
     g._session_id_cached = g._SESSION_UNRESOLVED
     g._agent_node_id_cached = None

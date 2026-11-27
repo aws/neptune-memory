@@ -18,7 +18,7 @@ Environment (set by worker-loop):
     NEPTUNE_MEMORY_SCOPE_ID       — task scope
     NEPTUNE_MEMORY_EPISODE_STORAGE — default 'local'
     NM_WORKER_MODEL               — Bedrock model (default: us.anthropic.claude-sonnet-4-6)
-    NM_WORKER_REGION              — Bedrock region (default: us-west-2)
+    NM_WORKER_REGION              — Bedrock region (default: AWS_REGION, else us-west-2)
     NEPTUNE_MEMORY_AGENT_NAME     — PROV-O attribution (default: strands-anonymous-worker)
 
 Exit codes:
@@ -770,7 +770,10 @@ def execute_task(task_id: str, prompt: str) -> dict:
                 "phase": "edition"}
 
     model_id = os.environ.get("NM_WORKER_MODEL", "us.anthropic.claude-sonnet-4-6")
-    region = os.environ.get("NM_WORKER_REGION", "us-west-2")
+    # NM_WORKER_REGION, else the process's AWS_REGION (a CI task's region,
+    # where its Bedrock endpoint and model grants are), else us-west-2.
+    region = (os.environ.get("NM_WORKER_REGION") or os.environ.get("AWS_REGION")
+              or "us-west-2")
     graph_id = os.environ.get("NEPTUNE_GRAPH_ID", "")
 
     start = time.time()
