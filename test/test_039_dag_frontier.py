@@ -25,16 +25,66 @@ Tests:
 
 Requires:
   NEPTUNE_GRAPH_ID, NEPTUNE_ANALYTICS_ENDPOINT_URL, AWS_DEFAULT_REGION
+
+A pytest file: collecting it needs no graph. The module fixture fails every
+case (never skips) when the endpoint or graph id is not a local test graph,
+then imports the harness and binds its names here. The cases are the 66 of
+the script's runner list, in its order.
 """
 import json, os, sys, time
 from pathlib import Path
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from harness import *  # noqa: F403
+import pytest
 
-# Module-level scope for TaskCreate calls
-_frn_scope = json.loads(ScopeCreate('test-scope-dag-frontier', kind='project'))
-_frn_scope_id = _frn_scope['id']
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+_LOCAL_HOSTS = ("://localhost", "://127.0.0.1", "://[::1]")
+_GRAPH_CACHES = ("_client", "_graph_id", "_endpoint", "_gv_cache", "_gv_cache_ts",
+                 "_session_id_cached", "_session_pinned", "_agent_node_id_cached",
+                 "_person_node_id_cached", "_interaction_seq")
+
+# Module-level scope for TaskCreate calls; bound by graph_env.
+_frn_scope = _frn_scope_id = None
+
+
+@pytest.fixture(scope="module", autouse=True)
+def graph_env():
+    """Check the target is a local test graph, import the harness, bind its
+    names in this module (as the old star import did) and create the
+    module scope. os.environ, sys.path and graph.py's module caches are
+    restored afterwards: another file may share the pytest process."""
+    global _frn_scope, _frn_scope_id
+    ep = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
+    if not ep or not any(h in ep for h in _LOCAL_HOSTS):
+        pytest.fail(f"test_039_dag_frontier.py requires a local endpoint; got {ep!r}",
+                    pytrace=False)
+    gid = os.environ.get("NEPTUNE_GRAPH_ID", "")
+    if not gid or gid.startswith("g-"):
+        pytest.fail("NEPTUNE_GRAPH_ID must name a local test graph", pytrace=False)
+    saved_env = os.environ.copy()
+    saved_path = list(sys.path)
+    import neptune_memory.graph as _g
+    saved_caches = {k: getattr(_g, k) for k in _GRAPH_CACHES if hasattr(_g, k)}
+    g = globals()
+    added = []
+    try:
+        import harness
+        added = [n for n in harness.__all__ if not n.startswith("test") and n not in g]
+        for n in added:
+            g[n] = getattr(harness, n)
+        _frn_scope = json.loads(ScopeCreate('test-scope-dag-frontier', kind='project'))
+        _frn_scope_id = _frn_scope['id']
+        yield
+    finally:
+        for n in added:
+            g.pop(n, None)
+        os.environ.clear()
+        os.environ.update(saved_env)
+        sys.path[:] = saved_path
+        for k, v in saved_caches.items():
+            setattr(_g, k, v)
 
 
 def _frontier_query(completed_task_id: str) -> list[str]:
@@ -707,6 +757,188 @@ def test_STM04_blocked_transitions():
     assert ok, f"blocked→superseded should work: {err}"
 
     print("  STM04 PASS: blocked transitions")
+
+
+# The script ran STM05-STM13 right after STM04 (its runner list); they
+# are placed here so pytest runs them in that order.
+
+def _raw_rows(q, p):
+    return _raw_query(q, p) or []
+
+
+def test_STM05_backlog_done_out_of_band():
+    """backlog -> done with an outcome (work finished out of band):
+    status done, outcome and completed_at set, no claim, and the Interaction
+    stamp (task)-[prov:wasInfluencedBy]->(Interaction) of this call."""
+    from neptune_memory import session_identity as _si
+    import neptune_memory.graph as _g
+    pinned = _g._get_session_id() is None
+    if pinned:
+        _g.pin_session_id(_si.mint_session_id())
+    try:
+        _stm05_body()
+    finally:
+        if pinned:
+            _g.pin_session_id(None)
+
+
+def _stm05_body():
+    t = _create_task("STM05")
+    before = _raw_rows(
+        f"MATCH (t {{id: $id}})-[:`{PROV_INFLUENCED_BY}`]->(i) RETURN i.id AS i", {"id": t})
+    r = json.loads(TaskUpdate(task_id=t, status="done", outcome="landed in abc123 (CR-1)"))
+    assert "error" not in r, r
+    assert _get_status(t) == "done"
+    rows = _raw_rows(
+        f"MATCH (t {{id: $id}}) RETURN t.`{MEMORY_OUTCOME}` AS o, "
+        f"t.`{MEMORY_COMPLETED_AT}` AS c, t.`{MEMORY_CLAIMED_AT}` AS ca", {"id": t})
+    assert rows[0]["o"] == "landed in abc123 (CR-1)", rows
+    assert rows[0]["c"] is not None, "completed_at must be set"
+    assert rows[0]["ca"] is None, "out-of-band done must not fake a claim"
+    after = _raw_rows(
+        f"MATCH (t {{id: $id}})-[:`{PROV_INFLUENCED_BY}`]->(i:`{MEMORY_INTERACTION}`) "
+        f"RETURN i.id AS i", {"id": t})
+    assert len(after) == len(before) + 1, (before, after)
+    print("  STM05 PASS: backlog -> done out of band, with outcome, completed_at, stamp")
+
+
+def test_STM06_done_out_of_band_needs_outcome():
+    """Without an outcome, backlog -> done stays refused (STM01) and writes nothing."""
+    t = _create_task("STM06")
+    for o in (None, "", "   "):
+        r = json.loads(TaskUpdate(task_id=t, status="done", outcome=o))
+        assert "error" in r and "needs an outcome" in r["error"], (o, r)
+        assert _get_status(t) == "backlog"
+    print("  STM06 PASS: out-of-band done needs an outcome")
+
+
+def test_STM07_queued_task_is_not_closed():
+    """A backlog task with an outstanding Submit (dispatch_gen > claimed_gen,
+    pending file present) is refused, and its queued file still claims."""
+    t = _create_task("STM07")
+    s = json.loads(Submit(task_id=t))
+    assert s.get("status") == "submitted", s
+    r = json.loads(TaskUpdate(task_id=t, status="done", outcome="by hand"))
+    assert "error" in r and "unclaimed Submit" in r["error"], r
+    assert "superseded" in r["error"], f"advice must name TaskCancel then superseded: {r}"
+    assert _get_status(t) == "backlog"
+    c = json.loads(Claim(task_id=t, gen=s["dispatch_gen"], mode="status"))
+    assert "error" not in c, f"the queued run must still claim: {c}"
+    TaskUpdate(task_id=t, status="done", outcome="cleanup")
+    print("  STM07 PASS: queued task refused; its Submit still runs")
+
+
+def test_STM08_closed_task_file_cannot_claim():
+    """blocked -> done; then the queue file of the claimed generation (the
+    stale file a supervisor could still hold) fails Claim with not_ready,
+    which the supervisor turns into evict_unclaimable."""
+    t = _create_task("STM08")
+    s = json.loads(Submit(task_id=t))
+    g = s["dispatch_gen"]
+    c = json.loads(Claim(task_id=t, gen=g, mode="status"))
+    assert "error" not in c, c
+    b = json.loads(TaskUpdate(task_id=t, status="blocked", outcome="waiting"))
+    assert "error" not in b, b
+    r = json.loads(TaskUpdate(task_id=t, status="done", outcome="finished elsewhere"))
+    assert "error" not in r, r
+    assert _get_status(t) == "done"
+    c = json.loads(Claim(task_id=t, gen=g, mode="status"))
+    assert c.get("error") == "not_ready", c
+    print("  STM08 PASS: blocked -> done; a stale-gen Claim is not_ready")
+
+
+def test_STM09_blocked_does_not_bypass_the_guard():
+    """A queued backlog task moved to blocked keeps its unclaimed Submit:
+    blocked -> done is refused too (no backlog -> blocked -> done bypass)."""
+    t = _create_task("STM09")
+    s = json.loads(Submit(task_id=t))
+    assert s.get("status") == "submitted", s
+    b = json.loads(TaskUpdate(task_id=t, status="blocked", outcome="parked"))
+    assert "error" not in b, b
+    r = json.loads(TaskUpdate(task_id=t, status="done", outcome="by hand"))
+    assert "error" in r and "unclaimed Submit" in r["error"], r
+    assert _get_status(t) == "blocked"
+    # The advised path works: cancel, then superseded.
+    json.loads(TaskCancel(task_id=t))
+    sup = json.loads(TaskUpdate(task_id=t, status="superseded", outcome="by hand"))
+    assert "error" not in sup, sup
+    assert _get_status(t) == "superseded"
+    print("  STM09 PASS: blocked keeps the guard; TaskCancel then superseded closes")
+
+
+def test_STM10_file_first_window():
+    """File-first Submit writes pending/<iri>.g(n+1) before the dispatch_gen
+    bump. A close in that window wins: the task is done and a Submit after
+    it does not submit (the supervisor then drops the future file)."""
+    from neptune_memory import dispatch as _dq
+    t = _create_task("STM10")
+    _dq.enqueue(t, 1)                      # the file, bump not yet done
+    try:
+        r = json.loads(TaskUpdate(task_id=t, status="done", outcome="by hand"))
+        assert "error" not in r, r
+        assert _get_status(t) == "done"
+        s = json.loads(Submit(task_id=t))
+        assert s.get("status") != "submitted", s
+        c = json.loads(Claim(task_id=t, gen=1, mode="status"))
+        assert c.get("error") == "not_ready", c
+    finally:
+        _dq.unlink_pending(t)
+    print("  STM10 PASS: close wins the file-first window; nothing runs")
+
+
+def test_STM11_refused_while_worker_live():
+    """A blocked task whose worker is still live (active/ entry) is refused."""
+    from neptune_memory import dispatch as _dq
+    t = _create_task("STM11")
+    s = json.loads(Submit(task_id=t))
+    g = s["dispatch_gen"]
+    _dq.enqueue(t, g)                      # no-op if Submit already wrote it
+    assert _dq.accept(t, g) and _dq.is_active(t)
+    try:
+        json.loads(Claim(task_id=t, gen=g, mode="status"))
+        TaskUpdate(task_id=t, status="blocked", outcome="mid-run blocker")
+        r = json.loads(TaskUpdate(task_id=t, status="done", outcome="by hand"))
+        assert "error" in r and "still running" in r["error"], r
+        assert _get_status(t) == "blocked"
+    finally:
+        _dq.unlink_active(t)
+        _dq.unlink_pending(t)
+    r = json.loads(TaskUpdate(task_id=t, status="done", outcome="by hand"))
+    assert "error" not in r, f"no worker left: the close must work: {r}"
+    print("  STM11 PASS: refused under a live worker; allowed after")
+
+
+def test_STM12_releases_dependents_and_bug():
+    """Out-of-band done releases a waiting dependent (frontier Submit), works
+    for a Bug, and TaskAwait reports done."""
+    a = json.loads(TaskCreate(title="STM12-A", types=["memory:Bug"],
+                              scope_id=_frn_scope_id))["id"]
+    b = _create_task("STM12-B", deps=[a])
+    r = json.loads(TaskUpdate(task_id=a, status="done", outcome="fixed in a CR"))
+    assert "error" not in r, r
+    rows = _raw_rows(f"MATCH (t {{id: $id}}) RETURN t.`{MEMORY_DISPATCH_GEN}` AS g", {"id": b})
+    assert (rows[0]["g"] or 0) >= 1, f"dependent must be submitted: {rows}"
+    w = json.loads(TaskAwait(task_id=a, timeout=5))
+    assert "done" in json.dumps(w), w
+    from neptune_memory import dispatch as _dq
+    _dq.unlink_pending(b)
+    print("  STM12 PASS: dependent released; Bug closes; TaskAwait sees done")
+
+
+def test_STM13_terminal_named():
+    """done on done/superseded/failed names the state, not a missing outcome."""
+    d = _create_task("STM13-d")
+    TaskUpdate(task_id=d, status="done", outcome="x")
+    sp = _create_task("STM13-s")
+    TaskUpdate(task_id=sp, status="superseded", outcome="x")
+    f = _create_task("STM13-f")
+    TaskUpdate(task_id=f, status="failed", outcome="x")
+    for t, st in ((d, "done"), (sp, "superseded"), (f, "failed")):
+        for o in (None, "y"):
+            r = json.loads(TaskUpdate(task_id=t, status="done", outcome=o))
+            assert "error" in r and f"task is {st}" in r["error"], (st, o, r)
+            assert "needs an outcome" not in r["error"], r
+    print("  STM13 PASS: terminal/failed sources named")
 
 
 
@@ -1429,7 +1661,9 @@ def test_AW04_await_all_partial_failure():
     print("  AW04 PASS: mode=all returns failed when any task fails")
 
 
-def test_AW04b_await_all_early_return_on_failure():
+# Not in the script's runner list, so the script never ran it; kept
+# uncollected (leading underscore) so the case set is unchanged.
+def _AW04b_await_all_early_return_on_failure():
     """mode=all: A→{B, C, D}. B fails, C and D still pending. Returns immediately."""
     a = _create_task("AW04b-A")
     b = _create_task("AW04b-B", deps=[a])
@@ -1601,270 +1835,11 @@ def test_CC08_cascade_cancels_all_dependents():
     print("  CC08 PASS: cascade cancels all non-terminal dependents (v4, no host filter)")
 
 
-def _raw_rows(q, p):
-    return _raw_query(q, p) or []
-
-
-def test_STM05_backlog_done_out_of_band():
-    """backlog -> done with an outcome (work finished out of band):
-    status done, outcome and completed_at set, no claim, and the Interaction
-    stamp (task)-[prov:wasInfluencedBy]->(Interaction) of this call."""
-    from neptune_memory import session_identity as _si
-    import neptune_memory.graph as _g
-    pinned = _g._get_session_id() is None
-    if pinned:
-        _g.pin_session_id(_si.mint_session_id())
-    try:
-        _stm05_body()
-    finally:
-        if pinned:
-            _g.pin_session_id(None)
-
-
-def _stm05_body():
-    t = _create_task("STM05")
-    before = _raw_rows(
-        f"MATCH (t {{id: $id}})-[:`{PROV_INFLUENCED_BY}`]->(i) RETURN i.id AS i", {"id": t})
-    r = json.loads(TaskUpdate(task_id=t, status="done", outcome="landed in abc123 (CR-1)"))
-    assert "error" not in r, r
-    assert _get_status(t) == "done"
-    rows = _raw_rows(
-        f"MATCH (t {{id: $id}}) RETURN t.`{MEMORY_OUTCOME}` AS o, "
-        f"t.`{MEMORY_COMPLETED_AT}` AS c, t.`{MEMORY_CLAIMED_AT}` AS ca", {"id": t})
-    assert rows[0]["o"] == "landed in abc123 (CR-1)", rows
-    assert rows[0]["c"] is not None, "completed_at must be set"
-    assert rows[0]["ca"] is None, "out-of-band done must not fake a claim"
-    after = _raw_rows(
-        f"MATCH (t {{id: $id}})-[:`{PROV_INFLUENCED_BY}`]->(i:`{MEMORY_INTERACTION}`) "
-        f"RETURN i.id AS i", {"id": t})
-    assert len(after) == len(before) + 1, (before, after)
-    print("  STM05 PASS: backlog -> done out of band, with outcome, completed_at, stamp")
-
-
-def test_STM06_done_out_of_band_needs_outcome():
-    """Without an outcome, backlog -> done stays refused (STM01) and writes nothing."""
-    t = _create_task("STM06")
-    for o in (None, "", "   "):
-        r = json.loads(TaskUpdate(task_id=t, status="done", outcome=o))
-        assert "error" in r and "needs an outcome" in r["error"], (o, r)
-        assert _get_status(t) == "backlog"
-    print("  STM06 PASS: out-of-band done needs an outcome")
-
-
-def test_STM07_queued_task_is_not_closed():
-    """A backlog task with an outstanding Submit (dispatch_gen > claimed_gen,
-    pending file present) is refused, and its queued file still claims."""
-    t = _create_task("STM07")
-    s = json.loads(Submit(task_id=t))
-    assert s.get("status") == "submitted", s
-    r = json.loads(TaskUpdate(task_id=t, status="done", outcome="by hand"))
-    assert "error" in r and "unclaimed Submit" in r["error"], r
-    assert "superseded" in r["error"], f"advice must name TaskCancel then superseded: {r}"
-    assert _get_status(t) == "backlog"
-    c = json.loads(Claim(task_id=t, gen=s["dispatch_gen"], mode="status"))
-    assert "error" not in c, f"the queued run must still claim: {c}"
-    TaskUpdate(task_id=t, status="done", outcome="cleanup")
-    print("  STM07 PASS: queued task refused; its Submit still runs")
-
-
-def test_STM08_closed_task_file_cannot_claim():
-    """blocked -> done; then the queue file of the claimed generation (the
-    stale file a supervisor could still hold) fails Claim with not_ready,
-    which the supervisor turns into evict_unclaimable."""
-    t = _create_task("STM08")
-    s = json.loads(Submit(task_id=t))
-    g = s["dispatch_gen"]
-    c = json.loads(Claim(task_id=t, gen=g, mode="status"))
-    assert "error" not in c, c
-    b = json.loads(TaskUpdate(task_id=t, status="blocked", outcome="waiting"))
-    assert "error" not in b, b
-    r = json.loads(TaskUpdate(task_id=t, status="done", outcome="finished elsewhere"))
-    assert "error" not in r, r
-    assert _get_status(t) == "done"
-    c = json.loads(Claim(task_id=t, gen=g, mode="status"))
-    assert c.get("error") == "not_ready", c
-    print("  STM08 PASS: blocked -> done; a stale-gen Claim is not_ready")
-
-
-def test_STM09_blocked_does_not_bypass_the_guard():
-    """A queued backlog task moved to blocked keeps its unclaimed Submit:
-    blocked -> done is refused too (no backlog -> blocked -> done bypass)."""
-    t = _create_task("STM09")
-    s = json.loads(Submit(task_id=t))
-    assert s.get("status") == "submitted", s
-    b = json.loads(TaskUpdate(task_id=t, status="blocked", outcome="parked"))
-    assert "error" not in b, b
-    r = json.loads(TaskUpdate(task_id=t, status="done", outcome="by hand"))
-    assert "error" in r and "unclaimed Submit" in r["error"], r
-    assert _get_status(t) == "blocked"
-    # The advised path works: cancel, then superseded.
-    json.loads(TaskCancel(task_id=t))
-    sup = json.loads(TaskUpdate(task_id=t, status="superseded", outcome="by hand"))
-    assert "error" not in sup, sup
-    assert _get_status(t) == "superseded"
-    print("  STM09 PASS: blocked keeps the guard; TaskCancel then superseded closes")
-
-
-def test_STM10_file_first_window():
-    """File-first Submit writes pending/<iri>.g(n+1) before the dispatch_gen
-    bump. A close in that window wins: the task is done and a Submit after
-    it does not submit (the supervisor then drops the future file)."""
-    from neptune_memory import dispatch as _dq
-    t = _create_task("STM10")
-    _dq.enqueue(t, 1)                      # the file, bump not yet done
-    try:
-        r = json.loads(TaskUpdate(task_id=t, status="done", outcome="by hand"))
-        assert "error" not in r, r
-        assert _get_status(t) == "done"
-        s = json.loads(Submit(task_id=t))
-        assert s.get("status") != "submitted", s
-        c = json.loads(Claim(task_id=t, gen=1, mode="status"))
-        assert c.get("error") == "not_ready", c
-    finally:
-        _dq.unlink_pending(t)
-    print("  STM10 PASS: close wins the file-first window; nothing runs")
-
-
-def test_STM11_refused_while_worker_live():
-    """A blocked task whose worker is still live (active/ entry) is refused."""
-    from neptune_memory import dispatch as _dq
-    t = _create_task("STM11")
-    s = json.loads(Submit(task_id=t))
-    g = s["dispatch_gen"]
-    _dq.enqueue(t, g)                      # no-op if Submit already wrote it
-    assert _dq.accept(t, g) and _dq.is_active(t)
-    try:
-        json.loads(Claim(task_id=t, gen=g, mode="status"))
-        TaskUpdate(task_id=t, status="blocked", outcome="mid-run blocker")
-        r = json.loads(TaskUpdate(task_id=t, status="done", outcome="by hand"))
-        assert "error" in r and "still running" in r["error"], r
-        assert _get_status(t) == "blocked"
-    finally:
-        _dq.unlink_active(t)
-        _dq.unlink_pending(t)
-    r = json.loads(TaskUpdate(task_id=t, status="done", outcome="by hand"))
-    assert "error" not in r, f"no worker left: the close must work: {r}"
-    print("  STM11 PASS: refused under a live worker; allowed after")
-
-
-def test_STM12_releases_dependents_and_bug():
-    """Out-of-band done releases a waiting dependent (frontier Submit), works
-    for a Bug, and TaskAwait reports done."""
-    a = json.loads(TaskCreate(title="STM12-A", types=["memory:Bug"],
-                              scope_id=_frn_scope_id))["id"]
-    b = _create_task("STM12-B", deps=[a])
-    r = json.loads(TaskUpdate(task_id=a, status="done", outcome="fixed in a CR"))
-    assert "error" not in r, r
-    rows = _raw_rows(f"MATCH (t {{id: $id}}) RETURN t.`{MEMORY_DISPATCH_GEN}` AS g", {"id": b})
-    assert (rows[0]["g"] or 0) >= 1, f"dependent must be submitted: {rows}"
-    w = json.loads(TaskAwait(task_id=a, timeout=5))
-    assert "done" in json.dumps(w), w
-    from neptune_memory import dispatch as _dq
-    _dq.unlink_pending(b)
-    print("  STM12 PASS: dependent released; Bug closes; TaskAwait sees done")
-
-
-def test_STM13_terminal_named():
-    """done on done/superseded/failed names the state, not a missing outcome."""
-    d = _create_task("STM13-d")
-    TaskUpdate(task_id=d, status="done", outcome="x")
-    sp = _create_task("STM13-s")
-    TaskUpdate(task_id=sp, status="superseded", outcome="x")
-    f = _create_task("STM13-f")
-    TaskUpdate(task_id=f, status="failed", outcome="x")
-    for t, st in ((d, "done"), (sp, "superseded"), (f, "failed")):
-        for o in (None, "y"):
-            r = json.loads(TaskUpdate(task_id=t, status="done", outcome=o))
-            assert "error" in r and f"task is {st}" in r["error"], (st, o, r)
-            assert "needs an outcome" not in r["error"], r
-    print("  STM13 PASS: terminal/failed sources named")
-
-
 # ---------------------------------------------------------------------------
 # Runner
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    print("=== DAG Frontier Expansion Tests ===")
-    tests = [
-        test_FRN01_linear_chain,
-        test_FRN02_diamond,
-        test_FRN03_wide_fanout,
-        test_FRN04_partial_satisfaction,
-        test_FRN05_superseded_satisfies,
-        test_FRN06_failed_does_not_unblock,
-        test_FRN07_only_immediate_dependents,
-        test_FRN08_skip_already_running,
-        test_FRN09_orphan_backlog_never_touched,
-        test_FRN10_unrelated_dag_not_affected,
-        test_FRN11_transitive_closure_boundary,
-        test_FRN12_no_deps_no_frontier,
-        test_DEP01_submit_all_deps_done,
-        test_DEP02_submit_dep_still_active,
-        test_DEP03_submit_dep_failed,
-        test_DEP04_submit_dep_superseded,
-        test_DEP05_submit_resource_exists,
-        test_DEP06_submit_after_resource_deleted,
-        test_STM01_backlog_transitions,
-        test_STM02_terminal_is_terminal,
-        test_STM03_active_transitions,
-        test_STM04_blocked_transitions,
-        test_STM05_backlog_done_out_of_band,
-        test_STM06_done_out_of_band_needs_outcome,
-        test_STM07_queued_task_is_not_closed,
-        test_STM08_closed_task_file_cannot_claim,
-        test_STM09_blocked_does_not_bypass_the_guard,
-        test_STM10_file_first_window,
-        test_STM11_refused_while_worker_live,
-        test_STM12_releases_dependents_and_bug,
-        test_STM13_terminal_named,
-        test_DAG01_deep_chain,
-        test_DAG02_multi_root_convergence,
-        test_DAG03_partial_failure_blocks_downstream,
-        test_DAG04_resubmit_after_blocked,
-        test_DAG05_mixed_deps_task_and_resource,
-        test_DAG06_concurrent_completion,
-        test_SC01_duplicate_submit,
-        test_SC02_submit_wrong_states,
-        test_SC03_double_claim,
-        test_SC04_claim_non_ready,
-        test_SC05_dep_changes_between_submit_and_claim,
-        test_SC06_submit_from_any_non_terminal,
-        test_SC07_submit_queue_full,
-        test_STM02_done_to_backlog_rejected,
-        test_CC01_cancel_leaf_no_cascade,
-        test_CC02_cancel_root_with_cascade,
-        test_CC03_cascade_diamond,
-        test_CC04_cascade_fires_even_when_root_terminal,
-        test_CC05_cancel_active_task,
-        test_CC06_cancel_idempotent,
-        test_CC07_cancel_no_auth_gate,
-        test_GUARD01_supervisor_source_no_submit_outside_resubmit,
-        test_GUARD02_supervisor_tick_does_not_submit_backlog,
-        test_GUARD03_supervisor_bound_limit,
-        test_AW01_await_self_existing_behavior,
-        test_AW02_await_self_timeout,
-        test_AW03_await_all_linear_chain,
-        test_AW04_await_all_partial_failure,
-        test_AW05_await_all_timeout,
-        test_AW06_await_any_first_completes,
-        test_AW07_await_any_failure_counts,
-        test_AW08_await_any_timeout,
-        test_AW09_await_all_no_dependents,
-        test_AW10_await_all_respects_depth_limit,
-        test_CC08_cascade_cancels_all_dependents,
-    ]
-    passed = 0
-    failed = 0
-    for t in tests:
-        try:
-            t()
-            passed += 1
-        except Exception as e:
-            import traceback
-            print(f"  {t.__name__} FAIL: {e}")
-            traceback.print_exc()
-            failed += 1
-    print(f"\n{passed}/{passed+failed} passed")
-    if failed:
-        sys.exit(1)
+    # A script run goes through pytest, so every lane runs and counts
+    # the same cases (T190).
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))

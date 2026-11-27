@@ -10,9 +10,17 @@ ONE kiro-cli launch verifies:
 3. Graph MCP tool call succeeds (IBISCreateIssue creates a node)
 
 Usage:
-    NEPTUNE_GRAPH_ID=g-example004 python3 test/test_110_integration_kiro_cli.py
+    NEPTUNE_GRAPH_ID=local NEPTUNE_ANALYTICS_ENDPOINT_URL=http://localhost:PORT \
+        python3 test/test_110_integration_kiro_cli.py
+
+A pytest file: collecting it needs no graph and no kiro-cli. The module
+fixture fails every case (never skips) when the endpoint is not local or the
+graph id is unset or a g- graph, and creates the shared sandbox. Each @test
+case of the script is one pytest case, in the same order.
 """
 import json, os, signal, subprocess, sys, tempfile, shutil, time
+
+import pytest
 
 # kiro-cli cold start on Fargate 4-vCPU takes 50-60s (8s locally).
 # This is the budget for proc.communicate() — kiro may already be running.
@@ -20,9 +28,13 @@ import json, os, signal, subprocess, sys, tempfile, shutil, time
 KIRO_STARTUP_TIMEOUT = 120
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-GRAPH_ID = os.environ.get("NEPTUNE_GRAPH_ID")
-if not GRAPH_ID:
-    print("ERROR: Set NEPTUNE_GRAPH_ID"); sys.exit(1)
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+_LOCAL_HOSTS = ("://localhost", "://127.0.0.1", "://[::1]")
+#: Bound by graph_env.
+GRAPH_ID = None
+SANDBOX = None
 
 MEMORY = "http://aws.amazon.com/neptune/memory/vocab#"
 
@@ -45,23 +57,40 @@ def _kill_tree(pid):
     try: os.killpg(os.getpgid(pid), signal.SIGKILL)
     except (ProcessLookupError, PermissionError): pass
 
-PASS = FAIL = 0
-def test(name):
-    def decorator(fn):
-        global PASS, FAIL
-        try:
-            fn(); print(f"  ✓ {name}"); PASS += 1
-        except Exception as e:
-            print(f"  ✗ {name}: {e}"); FAIL += 1
-    return decorator
+@pytest.fixture(scope="module", autouse=True)
+def graph_env():
+    """Check the target, then create the sandbox every case shares.
 
-SANDBOX = tempfile.mkdtemp(prefix="nm-integ-kiro-")
+    os.environ and sys.path are restored and the sandbox removed afterwards:
+    another file may share the pytest process.
+    """
+    global GRAPH_ID, SANDBOX
+    ep = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
+    if not ep or not any(h in ep for h in _LOCAL_HOSTS):
+        pytest.fail(f"test_110_integration_kiro_cli.py requires a local endpoint; got {ep!r}",
+                    pytrace=False)
+    gid = os.environ.get("NEPTUNE_GRAPH_ID", "")
+    if not gid or gid.startswith("g-"):
+        pytest.fail("NEPTUNE_GRAPH_ID must name a local test graph", pytrace=False)
+    GRAPH_ID = gid
+    saved_env = os.environ.copy()
+    saved_path = list(sys.path)
+    SANDBOX = tempfile.mkdtemp(prefix="nm-integ-kiro-")
+    try:
+        yield
+    finally:
+        shutil.rmtree(SANDBOX, ignore_errors=True)
+        os.environ.clear()
+        os.environ.update(saved_env)
+        sys.path[:] = saved_path
+
+
 MARKER = f"integ-kiro-{os.getpid()}-{int(time.time())}"
 
 # ── Setup registers both hooks ─────────────────────────────────────────
 
-@test("Setup registers both userPromptSubmit and stop hooks")
-def _():
+def test_setup_registers_both_userpromptsubmit_and_stop_hooks():
+    """Setup registers both userPromptSubmit and stop hooks"""
     subprocess.run(["python3", os.path.join(PROJECT_DIR, "bin", "setup"), "--target", SANDBOX, "--no-supervisor"],
                    capture_output=True, text=True,
                    env={**os.environ, "NEPTUNE_GRAPH_ID": GRAPH_ID,
@@ -74,8 +103,8 @@ def _():
 
 # ── Two-hook episode capture (subprocess, no kiro-cli) ─────────────────
 
-@test("Two-hook episode capture: userPromptSubmit saves prompt, stop writes episode")
-def _():
+def test_two_hook_episode_capture():
+    """Two-hook episode capture: userPromptSubmit saves prompt, stop writes episode"""
     cwd = os.path.join(SANDBOX, "hook-test")
     os.makedirs(cwd, exist_ok=True)
     launcher_session(cwd)   # USI 4b: the launcher writes the session file
@@ -122,8 +151,8 @@ def _():
 
 # ── kiro-cli launch: MCP tool call ────────────────────────────────────
 
-@test("kiro-cli: MCP starts, IBISCreateIssue writes to graph")
-def _():
+def test_kiro_cli_mcp_starts_ibiscreateissue_writes_to_graph():
+    """kiro-cli: MCP starts, IBISCreateIssue writes to graph"""
     proc = subprocess.Popen(
         ["kiro-cli", "chat", "--agent", "NeptuneMemory", "--no-interactive",
          "--trust-tools=IBISCreateIssue,GraphSearch,GraphQuery", "--require-mcp-startup",
@@ -167,8 +196,8 @@ def _():
 
 ECHO_MARKER = f"echo-{MARKER}"
 
-@test("kiro-cli: hooks capture episode with prompt and response")
-def _():
+def test_kiro_cli_hooks_capture_episode_with_prompt_and_response():
+    """kiro-cli: hooks capture episode with prompt and response"""
     # 1. Sandbox deploy — run bin/setup with test graph env
     setup_env = {**os.environ, "NEPTUNE_GRAPH_ID": GRAPH_ID}
     r = subprocess.run(
@@ -235,8 +264,8 @@ def _():
 # bells. Run the real check against a real interactive kiro-cli so the drift
 # fails here.
 
-@test("kiro-cli TUI: idle prompt reads idle to lib-pane-idle.sh")
-def _():
+def test_kiro_cli_tui_idle_prompt_reads_idle_to_lib_pane_idle():
+    """kiro-cli TUI: idle prompt reads idle to lib-pane-idle.sh"""
     if shutil.which("tmux") is None:
         raise AssertionError("tmux not installed; this check needs a real TUI pane")
     lib = os.path.join(PROJECT_DIR, "bin", "tmux", "lib-pane-idle.sh")
@@ -344,12 +373,7 @@ def _():
         # The record is this test's own (a temp dir's hash): never leave it.
         shutil.rmtree(rec_dir, ignore_errors=True)
 
-# ── Summary ────────────────────────────────────────────────────────────
-
-shutil.rmtree(SANDBOX, ignore_errors=True)
-
-print()
-print("┌──────────────────────────────────────────┐")
-print(f"│ Integration kiro-cli: {PASS} passed, {FAIL} failed     │")
-print("└──────────────────────────────────────────┘")
-if FAIL: sys.exit(1)
+if __name__ == "__main__":
+    # A script run goes through pytest, so every lane runs and counts
+    # the same cases (T190).
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))

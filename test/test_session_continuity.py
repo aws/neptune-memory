@@ -18,39 +18,62 @@ Requires: tmux, Neptune container (local). Does NOT require kiro-cli.
 Usage:
     NEPTUNE_GRAPH_ID=local NEPTUNE_ANALYTICS_ENDPOINT_URL=http://localhost:PORT \
         python3 test/test_session_continuity.py
+
+A pytest file: collecting it needs no graph and no tmux. The module fixture
+fails every case (never skips) when the endpoint is not local or the graph
+id is not 'local', skips when tmux reports an error (as the script did), and
+then runs the script's setup. Each check() of the script is one case, in
+order; SC-01..SC-04 share the dispatch results through module globals.
 """
 import json, os, signal, subprocess, sys, tempfile, time, shutil, secrets
 
+import pytest
+
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, PROJECT_DIR)
+if PROJECT_DIR not in sys.path:
+    sys.path.insert(0, PROJECT_DIR)
 
-_graph_id = os.environ.get("NEPTUNE_GRAPH_ID", "")
-if not _graph_id:
-    print("FATAL: Set NEPTUNE_GRAPH_ID"); sys.exit(1)
-if _graph_id != "local":
-    print(f"FATAL: NEPTUNE_GRAPH_ID must be 'local', got '{_graph_id}'"); sys.exit(1)
-_endpoint = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
-if not _endpoint:
-    print("FATAL: Set NEPTUNE_ANALYTICS_ENDPOINT_URL"); sys.exit(1)
-
-r = subprocess.run(["tmux", "-V"], capture_output=True)
-if r.returncode != 0:
-    print("SKIP: tmux not available"); sys.exit(0)
-
-import neptune_memory.bootstrap as _bs
-from neptune_memory.server import (
-    TaskCreate, TaskGet, TaskUpdate, ActorCreate, ScopeCreate, Claim,
-)
+_LOCAL_HOSTS = ("://localhost", "://127.0.0.1", "://[::1]")
+_GRAPH_CACHES = ("_client", "_graph_id", "_endpoint", "_gv_cache", "_gv_cache_ts",
+                 "_session_id_cached", "_session_pinned", "_agent_node_id_cached",
+                 "_person_node_id_cached", "_interaction_seq")
 
 SESSION = "sc-integ"
-PASS = FAIL = 0
+
+#: Bound by graph_env / earlier cases (module globals in the script).
+_graph_id = _endpoint = ""
+TaskCreate = TaskGet = TaskUpdate = ActorCreate = ScopeCreate = Claim = None
+SCOPE_ID = AGENT_IRI = TMPDIR = AGENT_DIR = None
+pane_content = ""
+agent_ready = False
+TOKEN = None
+DISPATCH_SCRIPT = SWAP_BACK_SCRIPT = None
+dispatch_env = None
+status1 = outcome1 = status2 = outcome2 = None
+_failures = []
+
 
 def check(name, condition, detail=""):
-    global PASS, FAIL
     if condition:
-        print(f"  ✓ {name}"); PASS += 1
+        print(f"  ✓ {name}")
     else:
-        print(f"  ✗ {name}: {detail}"); FAIL += 1
+        print(f"  ✗ {name}: {detail}")
+        _failures.append(f"{name}: {detail}")
+
+
+def _assert_case():
+    """Fail the current case if any of its check() calls failed."""
+    bad = list(_failures)
+    _failures.clear()
+    if bad:
+        pytest.fail("; ".join(bad), pytrace=False)
+
+
+def _require_agent_ready():
+    # The script exited after a failed SC-00 ("ABORT: agent not ready").
+    if not agent_ready:
+        pytest.fail("SC-00 failed: mini agent not ready, cannot continue", pytrace=False)
+
 
 def _cleanup():
     subprocess.run(["tmux", "kill-session", "-t", SESSION],
@@ -148,136 +171,183 @@ if __name__ == "__main__":
     main()
 '''
 
-_cleanup()
 
-# ── Setup ────────────────────────────────────────────────────────────
-scope_result = json.loads(ScopeCreate(name="sc-integ-scope", kind="feature"))
-SCOPE_ID = scope_result.get("id", "").split("/")[-1]
-agent_result = json.loads(ActorCreate(kind="agent", name="sc-integ-agent"))
-agent_iri = agent_result.get("id", "")
-if "/" in agent_iri:
-    parts = agent_iri.rsplit("/", 2)
-    AGENT_IRI = "/".join(parts[-2:]) if len(parts) >= 2 else agent_iri
-else:
-    AGENT_IRI = agent_iri
+@pytest.fixture(scope="module", autouse=True)
+def graph_env():
+    """Check the target and tmux, then run the script's setup: scope, agent,
+    workspace.json, tmux session and the mini agent's window.
 
-TMPDIR = tempfile.mkdtemp(prefix="sc-integ-")
-AGENT_DIR = os.path.join(TMPDIR, "agent-project")
-os.makedirs(AGENT_DIR, exist_ok=True)
+    os.environ, sys.path and graph.py's module caches are restored, the tmux
+    sessions killed and the temp dir removed afterwards: another file may
+    share the pytest process.
+    """
+    global _graph_id, _endpoint, TaskCreate, TaskGet, TaskUpdate, ActorCreate
+    global ScopeCreate, Claim, SCOPE_ID, AGENT_IRI, TMPDIR, AGENT_DIR
+    global pane_content, agent_ready, TOKEN
+    _endpoint = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
+    if not _endpoint or not any(h in _endpoint for h in _LOCAL_HOSTS):
+        pytest.fail(f"test_session_continuity.py requires a local endpoint; got {_endpoint!r}",
+                    pytrace=False)
+    _graph_id = os.environ.get("NEPTUNE_GRAPH_ID", "")
+    if not _graph_id:
+        pytest.fail("Set NEPTUNE_GRAPH_ID", pytrace=False)
+    if _graph_id != "local":
+        pytest.fail(f"NEPTUNE_GRAPH_ID must be 'local', got '{_graph_id}'", pytrace=False)
 
-# Write mini agent
-agent_script = os.path.join(AGENT_DIR, "sc_agent.py")
-with open(agent_script, "w") as f:
-    f.write(MINI_AGENT_SC)
-os.chmod(agent_script, 0o755)
+    r = subprocess.run(["tmux", "-V"], capture_output=True)
+    if r.returncode != 0:
+        pytest.skip("tmux not available")
 
-# Write workspace.json with parked agent
-ws_path = os.path.join(TMPDIR, ".neptune-memory", "workspace.json")
-os.makedirs(os.path.dirname(ws_path), exist_ok=True)
-with open(ws_path, "w") as f:
-    json.dump({"windows": [{
-        "label": "sc-agent",
-        "directory": AGENT_DIR,
-        "agent_iri": AGENT_IRI,
-        "parked": False,
-        "agent": "NeptuneMemory",
-    }]}, f)
+    saved_env = os.environ.copy()
+    saved_path = list(sys.path)
+    import neptune_memory.graph as _g
+    saved_caches = {k: getattr(_g, k) for k in _GRAPH_CACHES if hasattr(_g, k)}
+    try:
+        import neptune_memory.bootstrap as _bs  # noqa: F401  (the script imported it)
+        from neptune_memory import server as _s
+        TaskCreate, TaskGet, TaskUpdate = _s.TaskCreate, _s.TaskGet, _s.TaskUpdate
+        ActorCreate, ScopeCreate, Claim = _s.ActorCreate, _s.ScopeCreate, _s.Claim
 
-# Create tmux session
-subprocess.run(["tmux", "new-session", "-d", "-s", SESSION, "-x", "200", "-y", "50"],
-               capture_output=True, timeout=10)
+        _cleanup()
 
-# Create a window with the mini agent running (simulating a live agent)
-ENV = os.environ.copy()
-ENV["NEPTUNE_PROJECT_ROOT"] = PROJECT_DIR
-agent_cmd = f"exec -a kiro-cli python3 {agent_script}"
-subprocess.run(
-    ["tmux", "new-window", "-d", "-t", f"{SESSION}:", "-n", "sc-agent",
-     f"cd {AGENT_DIR} && NEPTUNE_GRAPH_ID={_graph_id} "
-     f"NEPTUNE_ANALYTICS_ENDPOINT_URL={_endpoint} "
-     f"NEPTUNE_PROJECT_ROOT={PROJECT_DIR} "
-     f"{agent_cmd}"],
-    capture_output=True, timeout=10)
+        # ── Setup ────────────────────────────────────────────────────
+        scope_result = json.loads(ScopeCreate(name="sc-integ-scope", kind="feature"))
+        SCOPE_ID = scope_result.get("id", "").split("/")[-1]
+        agent_result = json.loads(ActorCreate(kind="agent", name="sc-integ-agent"))
+        agent_iri = agent_result.get("id", "")
+        if "/" in agent_iri:
+            parts = agent_iri.rsplit("/", 2)
+            AGENT_IRI = "/".join(parts[-2:]) if len(parts) >= 2 else agent_iri
+        else:
+            AGENT_IRI = agent_iri
 
-# Wait for agent to be ready
-time.sleep(2)
-pane_content = subprocess.run(
-    ["tmux", "capture-pane", "-t", f"{SESSION}:=sc-agent", "-p"],
-    capture_output=True, text=True, timeout=5).stdout
-agent_ready = "›" in pane_content or "ready" in pane_content
+        TMPDIR = tempfile.mkdtemp(prefix="sc-integ-")
+        AGENT_DIR = os.path.join(TMPDIR, "agent-project")
+        os.makedirs(AGENT_DIR, exist_ok=True)
 
-TOKEN = f"SCT-{secrets.token_hex(8)}"
+        # Write mini agent
+        agent_script = os.path.join(AGENT_DIR, "sc_agent.py")
+        with open(agent_script, "w") as f:
+            f.write(MINI_AGENT_SC)
+        os.chmod(agent_script, 0o755)
 
-print(f"\n  Session Continuity Integration Tests")
-print(f"  {'='*50}\n")
+        # Write workspace.json with parked agent
+        ws_path = os.path.join(TMPDIR, ".neptune-memory", "workspace.json")
+        os.makedirs(os.path.dirname(ws_path), exist_ok=True)
+        with open(ws_path, "w") as f:
+            json.dump({"windows": [{
+                "label": "sc-agent",
+                "directory": AGENT_DIR,
+                "agent_iri": AGENT_IRI,
+                "parked": False,
+                "agent": "NeptuneMemory",
+            }]}, f)
 
-check("SC-00: mini agent started",
-      agent_ready,
-      f"pane content: {pane_content[:100]}")
+        # Create tmux session
+        subprocess.run(["tmux", "new-session", "-d", "-s", SESSION, "-x", "200", "-y", "50"],
+                       capture_output=True, timeout=10)
 
-if not agent_ready:
-    print(f"  ABORT: agent not ready, cannot continue")
-    _cleanup()
-    shutil.rmtree(TMPDIR, ignore_errors=True)
-    sys.exit(1)
+        # Create a window with the mini agent running (simulating a live agent)
+        agent_cmd = f"exec -a kiro-cli python3 {agent_script}"
+        subprocess.run(
+            ["tmux", "new-window", "-d", "-t", f"{SESSION}:", "-n", "sc-agent",
+             f"cd {AGENT_DIR} && NEPTUNE_GRAPH_ID={_graph_id} "
+             f"NEPTUNE_ANALYTICS_ENDPOINT_URL={_endpoint} "
+             f"NEPTUNE_PROJECT_ROOT={PROJECT_DIR} "
+             f"{agent_cmd}"],
+            capture_output=True, timeout=10)
 
-try:
-    DISPATCH_SCRIPT = os.path.join(PROJECT_DIR, "bin", "tmux", "tmux-dispatch-task")
-    SWAP_BACK_SCRIPT = os.path.join(PROJECT_DIR, "bin", "tmux", "tmux-swap-back")
+        # Wait for agent to be ready
+        time.sleep(2)
+        pane_content = subprocess.run(
+            ["tmux", "capture-pane", "-t", f"{SESSION}:=sc-agent", "-p"],
+            capture_output=True, text=True, timeout=5).stdout
+        agent_ready = "›" in pane_content or "ready" in pane_content
 
-    dispatch_env = os.environ.copy()
-    dispatch_env.update({
-        "NEPTUNE_GRAPH_ID": _graph_id,
-        "NEPTUNE_ANALYTICS_ENDPOINT_URL": _endpoint,
-        "NEPTUNE_PROJECT_ROOT": PROJECT_DIR,
-        "NEPTUNE_TMUX_SESSION": SESSION,
-        "NEPTUNE_WORKER_PID": str(os.getpid()),
-        "NEPTUNE_WORKER_MAX": "2",
-    })
+        TOKEN = f"SCT-{secrets.token_hex(8)}"
 
-    def _dispatch_and_await(task_id, label, instruction_hint):
-        """Dispatch via real tmux-dispatch-task, await completion, swap-back."""
-        # Claim task (backlog → active)
-        Claim(task_id=task_id)
+        print(f"\n  Session Continuity Integration Tests")
+        print(f"  {'='*50}\n")
+        yield
+    finally:
+        _cleanup()
+        if TMPDIR:
+            shutil.rmtree(TMPDIR, ignore_errors=True)
+        os.environ.clear()
+        os.environ.update(saved_env)
+        sys.path[:] = saved_path
+        for k, v in saved_caches.items():
+            setattr(_g, k, v)
 
-        # Dispatch via real script (live path — break-pane to staging)
-        dr = subprocess.run(
-            [DISPATCH_SCRIPT, "--label", label, "--task", task_id,
-             "--session", SESSION],
-            capture_output=True, text=True, timeout=30, env=dispatch_env)
-        if dr.returncode != 0:
-            return None, f"dispatch failed rc={dr.returncode}: {dr.stderr[:200]}"
 
-        # Parse dispatch output
-        staging_pane = staging_session = staging_slot = mirror_fifo = ""
-        for line in dr.stdout.strip().split("\n"):
-            if line.startswith("STAGING_PANE_ID="): staging_pane = line.split("=",1)[1]
-            elif line.startswith("STAGING_SESSION="): staging_session = line.split("=",1)[1]
-            elif line.startswith("STAGING_SLOT="): staging_slot = line.split("=",1)[1]
-            elif line.startswith("MIRROR_FIFO="): mirror_fifo = line.split("=",1)[1]
+def _dispatch_and_await(task_id, label, instruction_hint):
+    """Dispatch via real tmux-dispatch-task, await completion, swap-back."""
+    global DISPATCH_SCRIPT, SWAP_BACK_SCRIPT, dispatch_env
+    if dispatch_env is None:
+        DISPATCH_SCRIPT = os.path.join(PROJECT_DIR, "bin", "tmux", "tmux-dispatch-task")
+        SWAP_BACK_SCRIPT = os.path.join(PROJECT_DIR, "bin", "tmux", "tmux-swap-back")
+        dispatch_env = os.environ.copy()
+        dispatch_env.update({
+            "NEPTUNE_GRAPH_ID": _graph_id,
+            "NEPTUNE_ANALYTICS_ENDPOINT_URL": _endpoint,
+            "NEPTUNE_PROJECT_ROOT": PROJECT_DIR,
+            "NEPTUNE_TMUX_SESSION": SESSION,
+            "NEPTUNE_WORKER_PID": str(os.getpid()),
+            "NEPTUNE_WORKER_MAX": "2",
+        })
 
-        # Wait for task completion
-        for _ in range(30):
-            time.sleep(1)
-            info = json.loads(TaskGet(task_id=task_id, mode="status"))
-            status = (info.get("task") or {}).get("status", "")
-            if status in ("done", "failed", "blocked"):
-                break
+    # Claim task (backlog → active)
+    Claim(task_id=task_id)
 
-        # Swap-back (return pane to work)
-        if staging_pane:
-            subprocess.run(
-                [SWAP_BACK_SCRIPT,
-                 "--pane-id", staging_pane, "--label", label,
-                 "--session", SESSION,
-                 "--staging-session", staging_session or f"{SESSION}-staging-0",
-                 ] + (["--slot", staging_slot] if staging_slot else [])
-                  + (["--mirror-fifo", mirror_fifo] if mirror_fifo else []),
-                capture_output=True, text=True, timeout=15)
+    # Dispatch via real script (live path — break-pane to staging)
+    dr = subprocess.run(
+        [DISPATCH_SCRIPT, "--label", label, "--task", task_id,
+         "--session", SESSION],
+        capture_output=True, text=True, timeout=30, env=dispatch_env)
+    if dr.returncode != 0:
+        return None, f"dispatch failed rc={dr.returncode}: {dr.stderr[:200]}"
 
-        outcome = (info.get("task") or {}).get("outcome", "")
-        return status, outcome
+    # Parse dispatch output
+    staging_pane = staging_session = staging_slot = mirror_fifo = ""
+    for line in dr.stdout.strip().split("\n"):
+        if line.startswith("STAGING_PANE_ID="): staging_pane = line.split("=",1)[1]
+        elif line.startswith("STAGING_SESSION="): staging_session = line.split("=",1)[1]
+        elif line.startswith("STAGING_SLOT="): staging_slot = line.split("=",1)[1]
+        elif line.startswith("MIRROR_FIFO="): mirror_fifo = line.split("=",1)[1]
 
+    # Wait for task completion
+    for _ in range(30):
+        time.sleep(1)
+        info = json.loads(TaskGet(task_id=task_id, mode="status"))
+        status = (info.get("task") or {}).get("status", "")
+        if status in ("done", "failed", "blocked"):
+            break
+
+    # Swap-back (return pane to work)
+    if staging_pane:
+        subprocess.run(
+            [SWAP_BACK_SCRIPT,
+             "--pane-id", staging_pane, "--label", label,
+             "--session", SESSION,
+             "--staging-session", staging_session or f"{SESSION}-staging-0",
+             ] + (["--slot", staging_slot] if staging_slot else [])
+              + (["--mirror-fifo", mirror_fifo] if mirror_fifo else []),
+            capture_output=True, text=True, timeout=15)
+
+    outcome = (info.get("task") or {}).get("outcome", "")
+    return status, outcome
+
+
+def test_sc_00_mini_agent_started():
+    check("SC-00: mini agent started",
+          agent_ready,
+          f"pane content: {pane_content[:100]}")
+    _assert_case()
+
+
+def test_sc_01_task_1_completed_store_token():
+    global status1, outcome1
+    _require_agent_ready()
     # ── Task 1: store token via real staging dispatch ────────────────
     r1 = json.loads(TaskCreate(
         title=f"SC-01: store token",
@@ -289,10 +359,24 @@ try:
     check("SC-01: task 1 completed (store token)",
           status1 == "done",
           f"status={status1} outcome={outcome1[:100]}")
+    _assert_case()
+
+
+def test_sc_02_task_1_outcome_confirms_token_stored():
+    _require_agent_ready()
+    if outcome1 is None:
+        pytest.fail("SC-01 did not run its dispatch", pytrace=False)
     check("SC-02: task 1 outcome confirms token stored",
           TOKEN in (outcome1 or ""),
           f"outcome={outcome1[:100]}")
+    _assert_case()
 
+
+def test_sc_03_task_2_completed_recall_token():
+    global status2, outcome2
+    _require_agent_ready()
+    if outcome1 is None:
+        pytest.fail("SC-01 did not run its dispatch", pytrace=False)
     # ── Task 2: recall token via real staging dispatch ────────────────
     r2 = json.loads(TaskCreate(
         title=f"SC-03: recall token",
@@ -304,21 +388,20 @@ try:
     check("SC-03: task 2 completed (recall token)",
           status2 == "done",
           f"status={status2} outcome={outcome2[:100]}")
+    _assert_case()
+
+
+def test_sc_04_task_2_outcome_contains_original_token():
+    _require_agent_ready()
+    if outcome2 is None:
+        pytest.fail("SC-03 did not run its dispatch", pytrace=False)
     check("SC-04: task 2 outcome contains original token (session continuity)",
           TOKEN in (outcome2 or ""),
           f"Expected TOKEN={TOKEN} in outcome: {outcome2[:200]}")
+    _assert_case()
 
-except Exception as e:
-    import traceback
-    print(f"  ✗ Exception: {e}")
-    traceback.print_exc()
-    FAIL += 1
 
-finally:
-    _cleanup()
-    shutil.rmtree(TMPDIR, ignore_errors=True)
-
-print(f"\n  {'='*50}")
-print(f"  Results: {PASS} passed, {FAIL} failed")
-print(f"  {'='*50}\n")
-sys.exit(1 if FAIL else 0)
+if __name__ == "__main__":
+    # A script run goes through pytest, so every lane runs and counts
+    # the same cases (T190).
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))
