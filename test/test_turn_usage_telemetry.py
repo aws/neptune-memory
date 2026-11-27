@@ -217,6 +217,20 @@ def _kiro_log(home, cwd, lines, session_json=None):
         (d / "session.json").write_text(json.dumps(session_json))
 
 
+def test_kiro_turn_start_without_an_id_is_still_the_boundary(home, tmp_path):
+    """A current turn_start with no usable executionId still ends the
+    current turn: the scan stops at the previous turn's summary and does
+    not walk into older turns."""
+    cwd = str(tmp_path / "w")
+    current = _turn("ignored", model="qdev::current", end=False)
+    current[1] = _rec({"type": "turn_start", "executionId": "\x00"})   # unreadable id
+    _kiro_log(home, cwd, _turn("a", model="qdev::a", credits=0.5)
+              + _turn("b", model="qdev::b", credits=0.7) + current)
+    info = turn_usage.kiro_v3_turn_usage(cwd, SID)
+    assert info["turn_id"] is None and info["model"] == "qdev::current"
+    assert info["credits"] == [{"turn_id": "b", "credits": 0.7}]
+
+
 def test_kiro_stop_sees_the_previous_turns_credits(home, tmp_path):
     cwd = str(tmp_path / "proj")
     _kiro_log(home, cwd, _turn("a", credits=0.25) + _turn("b", end=False))

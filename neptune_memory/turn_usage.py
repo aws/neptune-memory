@@ -335,6 +335,10 @@ def kiro_v3_turn_usage(cwd: object, session_id: object) -> Optional[dict]:
     if f is None:
         return None
     turn_id = model = None
+    # Passed the current turn's turn_start, whether or not its executionId
+    # was readable: the boundary, kept apart from turn_id so a start with no
+    # usable id still ends the current turn and the scan stops one turn back.
+    seen_start = False
     pending: list[tuple[str, float]] = []   # summaries after the current start
     credits: list[dict] = []
     with f:
@@ -353,7 +357,7 @@ def kiro_v3_turn_usage(cwd: object, session_id: object) -> Optional[dict]:
                 if kind == "usage_summary":
                     tid = clean_text(p.get("executionId") or p.get("turnId"))
                     amount = _credits(p)
-                    if turn_id is None:
+                    if not seen_start:
                         if tid and amount is not None:
                             pending.append((tid, amount))
                     else:
@@ -363,12 +367,16 @@ def kiro_v3_turn_usage(cwd: object, session_id: object) -> Optional[dict]:
                             credits.append({"turn_id": tid, "credits": amount})
                         break
                 elif kind == "turn_start":
-                    if turn_id is not None:
+                    if seen_start:
                         break       # the previous turn had no usage_summary
+                    seen_start = True
                     turn_id = clean_text(p.get("executionId")) or None
-                    credits = [{"turn_id": t, "credits": a}
-                               for t, a in pending if t == turn_id]
-                elif turn_id is None and model is None:
+                    # The current turn's own summary, if kiro already wrote
+                    # it; with no usable id it cannot be matched, so none.
+                    credits = ([{"turn_id": t, "credits": a}
+                                for t, a in pending if t == turn_id]
+                               if turn_id else [])
+                elif not seen_start and model is None:
                     model = clean_text(p.get("reasoningModelId")) or None
         except OSError:
             return None
