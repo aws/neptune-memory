@@ -196,15 +196,34 @@ class TestCaptureBridgeRealHooks(_CaptureEnv):
         self.assertNotIn("input_tokens", rec)
 
     def test_turn_usage_helper_reads_the_latest_invocation(self):
+        # latest_agent_invocation is a property in Strands, not a method.
         E = types.SimpleNamespace
         inv = E(usage={"inputTokens": 5, "outputTokens": 2, "totalTokens": 7})
-        agent = E(event_loop_metrics=E(latest_agent_invocation=lambda: inv))
+        agent = E(event_loop_metrics=E(latest_agent_invocation=inv))
         self.assertEqual(_sw._turn_usage(agent, "m"),
                          {"model": "m", "inputTokens": 5, "outputTokens": 2})
-        none = E(event_loop_metrics=E(latest_agent_invocation=lambda: None))
+        none = E(event_loop_metrics=E(latest_agent_invocation=None))
         self.assertIsNone(_sw._turn_usage(none, "m"))
         self.assertIsNone(_sw._turn_usage(None, "m"))
         self.assertIsNone(_sw._turn_usage(E(), "m"))   # never raises
+
+    def test_turn_usage_helper_with_real_strands_metrics(self):
+        """Against Strands' own EventLoopMetrics, so a fake cannot drift
+        from the library's API (latest_agent_invocation is a property)."""
+        try:
+            from strands.telemetry.metrics import AgentInvocation, EventLoopMetrics
+        except ImportError:
+            self.skipTest("strands-agents not installed")
+        metrics = EventLoopMetrics()
+        agent = types.SimpleNamespace(event_loop_metrics=metrics)
+        self.assertIsNone(_sw._turn_usage(agent, "m"))   # no invocation yet
+        inv = AgentInvocation()
+        inv.usage.update(inputTokens=11, outputTokens=4, totalTokens=15,
+                         cacheReadInputTokens=3)
+        metrics.agent_invocations.append(inv)
+        self.assertEqual(_sw._turn_usage(agent, "m"),
+                         {"model": "m", "inputTokens": 11, "outputTokens": 4,
+                          "cacheReadInputTokens": 3})
 
     def test_hooks_env_carries_no_session(self):
         """the hooks read the run dir's file, never the env."""

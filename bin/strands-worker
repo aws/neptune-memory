@@ -617,7 +617,7 @@ def _turn_usage(agent, model_id: str) -> dict | None:
     turn), as Strands recorded them from Bedrock's responses; None when the
     agent was never built or ran no model call. Never raises."""
     try:
-        inv = agent.event_loop_metrics.latest_agent_invocation() if agent else None
+        inv = agent.event_loop_metrics.latest_agent_invocation if agent else None
         usage = dict(inv.usage) if inv is not None else {}
     except Exception:  # noqa: BLE001 — telemetry never fails the turn
         return None
