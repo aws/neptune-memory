@@ -137,7 +137,10 @@ def graph_env():
         IRI_BASE = _graph._graph_endpoint()
         th.start()
         started = True
-        ready.wait()
+        # The old script waited without a limit; a server that never finishes
+        # initialize must fail the file, not hang the shard.
+        if not ready.wait(timeout=120):
+            raise RuntimeError("MCP server did not initialize within 120 s")
         if errors or _session is None:
             raise RuntimeError(f"MCP server did not start: {errors!r}")
         try:

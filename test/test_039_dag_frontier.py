@@ -67,12 +67,13 @@ def graph_env():
     saved_path = list(sys.path)
     import neptune_memory.graph as _g
     saved_caches = {k: getattr(_g, k) for k in _GRAPH_CACHES if hasattr(_g, k)}
-    import harness
     g = globals()
-    added = [n for n in harness.__all__ if not n.startswith("test") and n not in g]
-    for n in added:
-        g[n] = getattr(harness, n)
+    added = []
     try:
+        import harness
+        added = [n for n in harness.__all__ if not n.startswith("test") and n not in g]
+        for n in added:
+            g[n] = getattr(harness, n)
         _frn_scope = json.loads(ScopeCreate('test-scope-dag-frontier', kind='project'))
         _frn_scope_id = _frn_scope['id']
         yield
