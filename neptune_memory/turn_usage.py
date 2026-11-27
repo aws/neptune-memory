@@ -189,10 +189,10 @@ def claude_code_usage(transcript_path: object, since_ms: Optional[int] = None) -
     ``since_ms`` (the prompt hook's start time); without it, every record
     after the last prompt the person typed. Returns ``{"model", "partial",
     "input_tokens", "output_tokens", "cached_input_tokens",
-    "cache_creation_input_tokens"}``. When the turn used more than one model,
-    the counts are those of the model with the most tokens and ``partial`` is
-    True; ``partial`` is also True when the turn's start lies beyond
-    LOG_MAX_BYTES.
+    "cache_creation_input_tokens", "models"}``: the counts are the turn's
+    totals over every model; ``model`` is the model with the most tokens;
+    ``models`` lists ``{"model", <counts>}`` per model, most tokens first.
+    ``partial`` is True when the turn's start lies beyond LOG_MAX_BYTES.
     """
     f = _open_transcript(transcript_path)
     if f is None:
@@ -241,10 +241,11 @@ def claude_code_usage(transcript_path: object, since_ms: Optional[int] = None) -
     per_model = {m: c for m, c in per_model.items() if any(c.values())}
     if not per_model:
         return None
-    model = max(per_model, key=lambda m: (sum(per_model[m].values()), m))
+    ranked = sorted(per_model, key=lambda m: (-sum(per_model[m].values()), m))
     truncated = not reached_start and size > LOG_MAX_BYTES
-    return {"model": model, "partial": len(per_model) > 1 or truncated,
-            **per_model[model]}
+    totals = {k: sum(c[k] for c in per_model.values()) for k in COUNT_KEYS}
+    return {"model": ranked[0], "partial": truncated, **totals,
+            "models": [{"model": m, **per_model[m]} for m in ranked]}
 
 
 # ── kiro-cli V3 ──────────────────────────────────────────────────────────
@@ -403,6 +404,27 @@ def strands_usage(hook_input: dict) -> Optional[dict]:
     return {**({"model": model} if model else {}), **counts}
 
 
+#: Per-model slots on a TurnUsage record: model_1 .. model_<MAX_MODEL_SLOTS>.
+MAX_MODEL_SLOTS = 3
+
+
+def model_slots(models: list[dict]) -> dict:
+    """Flat per-model properties for a TurnUsage record, most tokens first:
+    ``model_<n>`` and ``model_<n>_<count key>`` for n = 1..MAX_MODEL_SLOTS,
+    and ``model_count``. Flat keys, like the server's bedrock_{purpose}_*
+    telemetry, so a Logs Insights query can price each slot by its model.
+    When a turn used more models than there are slots, ``model_slots_partial``
+    is True: the turn totals still count every model, the slots do not."""
+    out: dict = {"model_count": len(models)}
+    for n, entry in enumerate(models[:MAX_MODEL_SLOTS], start=1):
+        out[f"model_{n}"] = entry["model"]
+        for key in COUNT_KEYS:
+            out[f"model_{n}_{key}"] = entry.get(key, 0)
+    if len(models) > MAX_MODEL_SLOTS:
+        out["model_slots_partial"] = True
+    return out
+
+
 def task_id() -> Optional[str]:
     """The worker's task (NEPTUNE_TASK_ID, set by bin/worker-loop), in the
     bare ``T-xxxxxxxx`` form the server's tool telemetry uses; None outside
@@ -447,6 +469,7 @@ def turn_usage(hook_input: dict, *, claude_code: bool, started_at: object,
                 props["model"] = usage["model"]
                 for key in COUNT_KEYS:
                     props[key] = usage[key]
+                props.update(model_slots(usage["models"]))
                 props["usage_source"] = SOURCE_CLAUDE_TRANSCRIPT
                 if usage["partial"]:
                     props["usage_partial"] = True
@@ -454,6 +477,8 @@ def turn_usage(hook_input: dict, *, claude_code: bool, started_at: object,
             usage = strands_usage(hook_input)
             if usage:
                 props.update(usage)
+                if usage.get("model"):
+                    props.update(model_slots([usage]))
                 props["usage_source"] = SOURCE_STRANDS
         elif engine == ENGINE_KIRO_V3:
             info = kiro_v3_turn_usage(hook_input.get("cwd"), hook_input.get("session_id"))

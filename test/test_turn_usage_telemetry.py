@@ -84,7 +84,9 @@ def test_claude_counts_this_turn_once_per_message(home):
     assert turn_usage.claude_code_usage(path, T0) == {
         "model": "claude-opus-4-8", "partial": False,
         "input_tokens": 17, "output_tokens": 8,
-        "cached_input_tokens": 100, "cache_creation_input_tokens": 50}
+        "cached_input_tokens": 100, "cache_creation_input_tokens": 50,
+        "models": [{"model": "claude-opus-4-8", "input_tokens": 17, "output_tokens": 8,
+                    "cached_input_tokens": 100, "cache_creation_input_tokens": 50}]}
 
 
 def test_claude_without_start_stops_at_last_typed_prompt(home):
@@ -95,14 +97,42 @@ def test_claude_without_start_stops_at_last_typed_prompt(home):
     assert turn_usage.claude_code_usage(path)["input_tokens"] == 4
 
 
-def test_claude_several_models_is_partial(home):
+def test_claude_several_models_keeps_every_models_tokens(home):
     path = _transcript(home, [
-        _user(T0), _assistant("a", T0 + 1, input_tokens=100),
-        _assistant("b", T0 + 2, model="claude-haiku-4-5", input_tokens=10),
+        _user(T0), _assistant("a", T0 + 1, input_tokens=100, output_tokens=7),
+        _assistant("b", T0 + 2, model="claude-haiku-4-5", input_tokens=10, output_tokens=2),
     ])
     usage = turn_usage.claude_code_usage(path, T0)
-    assert usage["model"] == "claude-opus-4-8" and usage["partial"] is True
-    assert usage["input_tokens"] == 100
+    assert usage["model"] == "claude-opus-4-8" and usage["partial"] is False
+    assert (usage["input_tokens"], usage["output_tokens"]) == (110, 9)
+    assert [(m["model"], m["input_tokens"]) for m in usage["models"]] == [
+        ("claude-opus-4-8", 100), ("claude-haiku-4-5", 10)]
+    props, _ = turn_usage.turn_usage({"transcript_path": path}, claude_code=True,
+                                     started_at=T0, ended_at_ms=T0 + 10)
+    assert props["input_tokens"] == 110 and props["model_count"] == 2
+    assert (props["model_1"], props["model_1_input_tokens"], props["model_1_output_tokens"]) \
+        == ("claude-opus-4-8", 100, 7)
+    assert (props["model_2"], props["model_2_input_tokens"], props["model_2_output_tokens"]) \
+        == ("claude-haiku-4-5", 10, 2)
+    assert "model_3" not in props and "usage_partial" not in props
+    assert "model_slots_partial" not in props
+
+
+def test_model_slots_beyond_the_last_slot():
+    models = [{"model": f"m{i}", "input_tokens": 10 - i} for i in range(5)]
+    out = turn_usage.model_slots(models)
+    assert out["model_count"] == 5 and out["model_slots_partial"] is True
+    assert [out[f"model_{n}"] for n in (1, 2, 3)] == ["m0", "m1", "m2"]
+    assert out["model_3_output_tokens"] == 0 and "model_4" not in out
+
+
+def test_strands_usage_fills_slot_one(monkeypatch):
+    monkeypatch.setenv("NEPTUNE_MEMORY_CLIENT", "strands")
+    props, _ = turn_usage.turn_usage(
+        {"nm_usage": {"model": "us.anthropic.claude", "inputTokens": 8, "outputTokens": 3}},
+        claude_code=False, started_at=None)
+    assert (props["model_1"], props["model_1_input_tokens"], props["model_count"]) \
+        == ("us.anthropic.claude", 8, 1)
 
 
 def test_claude_refuses_a_transcript_outside_its_projects_folder(home, tmp_path):
@@ -336,6 +366,19 @@ def test_nested_tool_call_keeps_the_outer_calls_tokens(graph_mod):
     g._reset_timing()
 
 
+def test_a_second_model_for_one_purpose_is_marked_mixed(graph_mod):
+    g = graph_mod
+    g._record_bedrock_usage("embed", "m-a", input_tokens=3)
+    g._record_bedrock_usage("embed", "m-a", input_tokens=2)
+    assert g._timing.bedrock_embed_model == "m-a"
+    g._record_bedrock_usage("embed", "m-b", input_tokens=4)
+    g._record_bedrock_usage("embed", "m-a", input_tokens=1)
+    got = g._drain_timing()
+    assert got["bedrock_embed_model"] == g.BEDROCK_MIXED_MODELS
+    assert got["bedrock_embed_input_tokens"] == 10
+    g._reset_timing()
+
+
 def test_bad_usage_values_count_as_zero(graph_mod):
     g = graph_mod
     g._record_bedrock_usage("embed", "m", input_tokens="12", output_tokens=-4)
@@ -441,6 +484,27 @@ def test_hooks_emit_credits_for_kiro_v3(home, run):
     assert rec["model"] == "qdev::claude-opus-5.5"
     (c,) = credits
     assert (c["kiro_turn_id"], c["credits"], c["usage_source"]) == ("a", 0.5, "kiro-session-log")
+    assert c["scope_id"] == rec["scope_id"]
+
+
+def test_turn_usage_is_written_when_the_episode_write_fails(home, run):
+    """Graph mode with no reachable graph: no episode id can be made and no
+    episode is stored, but the turn still used what it used, so its
+    TurnUsage record is written, without episode_id."""
+    _hook(SUBMIT_HOOK, home, run, {"hook_event_name": "userPromptSubmit",
+                                   "cwd": str(run), "prompt": "p"})
+    subprocess.run([sys.executable, STOP_HOOK],
+                   input=json.dumps({"hook_event_name": "Stop", "cwd": str(run),
+                                     "assistant_response": "hi"}),
+                   capture_output=True, text=True, cwd=str(run), timeout=120,
+                   env=_env(home, {"NEPTUNE_MEMORY_EPISODE_STORAGE": "graph",
+                                   "NEPTUNE_GRAPH_ID": "g-nonexistent0",
+                                   "AWS_EC2_METADATA_DISABLED": "true",
+                                   "AWS_CONFIG_FILE": os.devnull,
+                                   "AWS_SHARED_CREDENTIALS_FILE": os.devnull}))
+    (rec,) = _records(home, "TurnUsage")
+    assert "episode_id" not in rec
+    assert rec["engine"] == "kiro-v2" and rec["turn_duration_ms"] > 0
 
 
 def test_no_turn_usage_without_an_episode(home, run):

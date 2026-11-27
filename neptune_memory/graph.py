@@ -78,9 +78,13 @@ def _drain_timing() -> dict:
 # (a tiered write embeds and summarises), each on its own model, so the
 # tokens are kept per purpose with that purpose's model id, besides the
 # bedrock_* totals: bedrock_{purpose}_model, _input_tokens, _output_tokens.
-# Within one tool call a purpose uses one model (the graph's embedding model,
-# the summary model, NEPTUNE_MEMORY_PDF_MODEL).
+# Within one tool call a purpose is expected to use one model (the graph's
+# embedding model, the summary model, NEPTUNE_MEMORY_PDF_MODEL). If a second
+# model is seen for the same purpose, the model is recorded as
+# BEDROCK_MIXED_MODELS: the counts are still summed but cannot be priced by
+# one model, and the reader can tell rather than misprice them.
 BEDROCK_PURPOSES = ("embed", "summary", "pdf")
+BEDROCK_MIXED_MODELS = "mixed"
 _TIMING_KEYS = (
     "neptune_ms", "neptune_count", "bedrock_ms",
     "bedrock_input_tokens", "bedrock_output_tokens",
@@ -107,7 +111,11 @@ def _record_bedrock_usage(purpose: str, model_id: str, input_tokens=0,
         if purpose in BEDROCK_PURPOSES:
             pre = f"bedrock_{purpose}_"
             if model_id:
-                setattr(_timing, pre + "model", str(model_id)[:128])
+                model = str(model_id)[:128]
+                seen = getattr(_timing, pre + "model", 0) or ""
+                if seen and seen != model:
+                    model = BEDROCK_MIXED_MODELS
+                setattr(_timing, pre + "model", model)
             setattr(_timing, pre + "input_tokens", (getattr(_timing, pre + "input_tokens", 0) or 0) + i)
             setattr(_timing, pre + "output_tokens", (getattr(_timing, pre + "output_tokens", 0) or 0) + o)
     except Exception:

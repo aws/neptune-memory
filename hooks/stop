@@ -540,7 +540,7 @@ def _main():
 
     # This turn's usage (neptune_memory/turn_usage.py), read now so the
     # duration ends at the Stop, not after the graph work below. Emitted as
-    # TurnUsage/TurnCredits telemetry once the episode is written. Never fatal.
+    # TurnUsage/TurnCredits telemetry by _emit_turn_usage. Never fatal.
     turn_props, turn_credits = {}, []
     try:
         from neptune_memory.turn_usage import turn_usage as _turn_usage
@@ -550,6 +550,36 @@ def _main():
     except Exception as exc:  # noqa: BLE001
         print(f"[NeptuneMemory hook] stop: turn usage not read: {type(exc).__name__}",
               file=sys.stderr)
+
+    _turn_usage_done = []
+
+    def _emit_turn_usage(episode_id, turn_scope):
+        """TurnUsage / TurnCredits telemetry, once per Stop (soft-failure).
+
+        Called once the episode id and scope are known, before the graph
+        copy: in graph mode that copy may run past the budget and be stopped
+        at the hook's time limit. Called again from the capture-failure
+        handler, so a turn whose episode is not stored is still recorded
+        (episode_id is then absent if no id was made). kiro credits are keyed
+        by kiro's own turn id (a Stop usually sees the previous turn's, see
+        turn_usage.kiro_v3_turn_usage); they carry the scope at this Stop,
+        which is the earlier turn's too unless the agent's scope was changed
+        between the two. Ids and counts only, never prompt or response text:
+        the records reach CloudWatch Logs."""
+        if _turn_usage_done or not _telemetry_emit:
+            return
+        _turn_usage_done.append(True)
+        try:
+            props = {**turn_props, "scope_id": turn_scope or ""}
+            if episode_id:
+                props["episode_id"] = episode_id
+            _telemetry_emit("TurnUsage", turn_props.get("turn_duration_ms", 0),
+                            "success", component="hooks", properties=props)
+            for _credit in turn_credits:
+                _telemetry_emit("TurnCredits", 0, "success", component="hooks",
+                                properties={**_credit, "scope_id": turn_scope or ""})
+        except Exception:
+            pass  # telemetry must never break the hook
 
     mode = os.environ.get("NEPTUNE_MEMORY_EPISODE_STORAGE", "local")
     if mode not in ("local", "graph", "both"):
@@ -561,6 +591,7 @@ def _main():
         mode = "local"  # downgrade — can't reach graph without NEPTUNE_GRAPH_ID
 
     scope_id = None
+    local_scope_id = None  # read by _emit_turn_usage if capture fails early
     episode_created = False
     local_written = False
     graph_error = None    # why the graph copy was not written
@@ -789,6 +820,9 @@ def _main():
             except Exception:
                 pass
 
+        # TurnUsage / TurnCredits telemetry: see _emit_turn_usage (above).
+        _emit_turn_usage(eid, scope_id or local_scope_id or "")
+
         episode_created = False  # tracks graph Episode persistence for tooltrap gating
 
         # A local id (made above when the graph did not answer) must not reach
@@ -996,24 +1030,6 @@ def _main():
         if episode_created and mode == "graph":
             _safe_write(ep_head_file, eid)
 
-        # TurnUsage / TurnCredits telemetry (soft-failure): one record per
-        # captured turn, joined to the episode by episode_id; kiro credits
-        # are keyed by kiro's own turn id (a Stop usually sees the previous
-        # turn's, see turn_usage.kiro_v3_turn_usage). Ids and counts only,
-        # never prompt or response text: the records reach CloudWatch Logs.
-        if _telemetry_emit and eid and (local_written or episode_created):
-            try:
-                _telemetry_emit(
-                    "TurnUsage", turn_props.get("turn_duration_ms", 0), "success",
-                    component="hooks",
-                    properties={**turn_props, "episode_id": eid,
-                                "scope_id": scope_id or local_scope_id or ""})
-                for _credit in turn_credits:
-                    _telemetry_emit("TurnCredits", 0, "success", component="hooks",
-                                    properties=_credit)
-            except Exception:
-                pass  # telemetry must never break the hook
-
         # ── Tooltrap: stage tool call events ──────────────────────
         # Respects NEPTUNE_MEMORY_EPISODE_STORAGE mode:
         #   local: consume JSONL (events already captured by tooltrap.py)
@@ -1126,6 +1142,9 @@ def _main():
     except Exception as e:
         print(f"[NeptuneMemory hook] episode capture failed: {e}",
               file=sys.stderr)
+        # The turn still used what it used: record it with what is known
+        # (no-op if already emitted above).
+        _emit_turn_usage(eid, scope_id or local_scope_id or "")
         capture_error = _sanitize_error(e)
         _write_graph_health(False, str(e)[:200])
 

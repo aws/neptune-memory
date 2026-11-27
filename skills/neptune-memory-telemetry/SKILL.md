@@ -60,7 +60,7 @@ Files are read in arbitrary order. Always `sort` by timestamp. `fromjson?` skips
 - `outcome`: Claim's `already_claimed` / `deps_unsatisfied`.
 - `error_type`: for an error the tool returned, its error code (such as `task_not_backlog`) or `structured_error` when it has none; for an exception the tool raised, the exception class name. `error_message` holds the first line, at most 256 characters.
 - Sub-durations, present only when non-zero, so use `// 0`: `neptune_ms`, `neptune_count`, `bedrock_ms`, `bedrock_input_tokens`, `bedrock_output_tokens`, `s3_ms` (S3 and S3 Vectors), `index_ms` (episode-daemon searches only).
-- Bedrock tokens per purpose, present only when the tool call made that kind of call: `bedrock_{embed,summary,pdf}_model`, `_input_tokens` and `_output_tokens` (embeddings report input tokens only). The `bedrock_input_tokens` / `bedrock_output_tokens` totals sum all purposes; price each purpose with its own model.
+- Bedrock tokens per purpose, present only when the tool call made that kind of call: `bedrock_{embed,summary,pdf}_model`, `_input_tokens` and `_output_tokens` (embeddings report input tokens only). The `bedrock_input_tokens` / `bedrock_output_tokens` totals sum all purposes; price each purpose with its own model. `bedrock_{purpose}_model` is `mixed` when one tool call used two models for the same purpose: its counts are still summed but cannot be priced by one model.
 
 **SupervisorTick:** one record per supervisor per window of at least 60 s, emitted even when idle. A window closes when the first tick after the 60 s mark finishes, so a healthy supervisor writes a little under 60 per hour. Fields:
 - `ticks`, `tick_errors`, `partition`, `max_workers`.
@@ -92,8 +92,8 @@ Files are read in arbitrary order. Always `sort` by timestamp. `fromjson?` skips
 - `injected` / `injected_src` (2.43.0): the injected items as full IRIs (at most 50) and each one's source (`rule`, `output_rule`, `constraint`, `mca`). Properties, never dimensions. Absent when the hook has no graph endpoint.
 - SteeringFeedback server records carry `steering_signal` and `steering_target` (the rated entity's full IRI, as a property, never a dimension). Join a rating to the turn that injected it on `session_id`, `steering_target` ∈ `injected`, and the window between that turn's userPromptSubmit and the next.
 - `EpisodeCreated` and `S3Tiered`.
-- `TurnUsage` (stop hook): one record per captured turn, with `episode_id`, `scope_id` and `engine` (`claude-code`, `kiro-v3`, `strands`, `kiro-v2`), plus `task_id` (bare `T-…`) on worker turns. `Duration` is the turn's duration (prompt submitted to Stop), also in `turn_duration_ms`; `Duration` is 0 when the turn's start is not known. When the harness records them: `model` (raw, as the harness names it), and the provider-reported `input_tokens`, `output_tokens`, `cached_input_tokens`, `cache_creation_input_tokens`: for Claude Code from its transcript (`usage_source=claude-code-transcript`, and `usage_partial=true` when the turn used several models, the counts being the main model's, or its start was beyond 8 MiB of the transcript), for the Strands worker from the agent's metrics (`usage_source=strands-agent-metrics`). kiro-cli V3 adds `kiro_turn_id`. kiro records no token counts. Counts and ids only, never prompt or response text.
-- `TurnCredits` (stop hook, kiro-cli V3): `kiro_turn_id`, `credits`, `usage_source=kiro-session-log`. kiro writes a turn's credits after its Stop hooks run, so a Stop usually reports the previous turn's: join to `TurnUsage` on `kiro_turn_id` and keep one record per `kiro_turn_id`. The last turn of a session gets its credits only if kiro had written them by its Stop. No record for accounts kiro does not bill in credits.
+- `TurnUsage` (stop hook): one record per captured turn, written before the episode's graph copy, so a turn whose episode is not stored is still recorded. It has `episode_id` (absent when no episode id could be made, for example graph mode with the graph unreachable), `scope_id` and `engine` (`claude-code`, `kiro-v3`, `strands`, `kiro-v2`), plus `task_id` (bare `T-…`) on worker turns. `Duration` is the turn's duration (prompt submitted to Stop), also in `turn_duration_ms`; `Duration` is 0 when the turn's start is not known. When the harness records them: `model` (raw, as the harness names it), and the provider-reported `input_tokens`, `output_tokens`, `cached_input_tokens`, `cache_creation_input_tokens`: for Claude Code from its transcript (`usage_source=claude-code-transcript`, and `usage_partial=true` when the turn's start was beyond 8 MiB of the transcript), for the Strands worker from the agent's metrics (`usage_source=strands-agent-metrics`). The token counts are the turn's totals over every model, and `model` is the model with the most tokens. Per model, most tokens first, in flat slots: `model_1`..`model_3` with `model_<n>_input_tokens`, `_output_tokens`, `_cached_input_tokens` and `_cache_creation_input_tokens`, plus `model_count`; `model_slots_partial=true` when the turn used more than three models (the totals still count them all). Price a turn by its slots, each with its own model. kiro-cli V3 adds `kiro_turn_id`. kiro records no token counts. `kiro-v2` turns have `engine` and duration only: no `model`, tokens or credits are read for them. Counts and ids only, never prompt or response text.
+- `TurnCredits` (stop hook, kiro-cli V3): `kiro_turn_id`, `credits`, `scope_id` (the scope at the Stop that wrote it; that is the credited turn's scope too unless the agent's scope changed between the two turns), `usage_source=kiro-session-log`. kiro writes a turn's credits after its Stop hooks run, so a Stop usually reports the previous turn's: join to `TurnUsage` on `kiro_turn_id` and keep one record per `kiro_turn_id`. The last turn of a session gets its credits only if kiro had written them by its Stop. No record for accounts kiro does not bill in credits.
 - `EpisodeScopeLink` and `EpisodeSessionLink`, from `bin/neptune-memory-capture`, error only: the Episode was stored but its scope or session link was not written (the turn's ToolActions are still written). `error_type` is the exception class name.
 
 **Wait-type durations:** TaskAwait, ProcedureRun, Submit with `await_completion`, TaskCancel and WorkerEnd measure waiting or lifetime, not work. Keep them out of latency rankings.
@@ -211,8 +211,21 @@ filter Tool = "TurnUsage"
 ```
 
 ```
+Tokens per model, for pricing (each slot is priced by its own model):
+
+```
+filter Tool = "TurnUsage" and ispresent(model_1)
+| stats sum(model_1_input_tokens) as input, sum(model_1_output_tokens) as output,
+        sum(model_1_cached_input_tokens) as cache_read,
+        sum(model_1_cache_creation_input_tokens) as cache_write
+  by datefloor(@timestamp, 1d) as day, scope_id, model_1 as priced_model
+```
+
+Run it again with `model_2` and `model_3` in place of `model_1`, and add the rows by `priced_model`.
+
+```
 filter Tool = "TurnCredits"
-| stats max(credits) as turn_credits by kiro_turn_id, session_id
+| stats max(credits) as turn_credits by kiro_turn_id, session_id, scope_id
 ```
 
 Sum the second query's `turn_credits` (one row per kiro turn) for totals. Cost is not recorded: a reader multiplies tokens by the provider's rates, or credits by the plan's dollar rate, and labels the result an estimate.
