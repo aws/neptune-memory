@@ -376,6 +376,7 @@ def graph_mod(monkeypatch):
 
 def test_tokens_are_kept_per_purpose_and_model(graph_mod, monkeypatch):
     g = graph_mod
+    monkeypatch.delenv("NEPTUNE_MEMORY_SUMMARY_MODEL", raising=False)
     monkeypatch.setattr(g, "_embedding_model_cached", "amazon.titan-embed-text-v2:0")
     monkeypatch.setattr(g, "_get_bedrock",
                         lambda: _Bedrock({"embedding": [0.0], "inputTextTokenCount": 11}))
@@ -392,6 +393,38 @@ def test_tokens_are_kept_per_purpose_and_model(graph_mod, monkeypatch):
     assert (got["bedrock_input_tokens"], got["bedrock_output_tokens"]) == (51, 9)
     assert not any(k.startswith("bedrock_pdf_") for k in got)
     g._reset_timing()   # the fixture drains again
+
+
+def test_summary_model_setting(graph_mod, monkeypatch):
+    """NEPTUNE_MEMORY_SUMMARY_MODEL: unset or empty is the default model,
+    another id is used as given, and ``off`` calls no model at all."""
+    g = graph_mod
+    calls = []
+
+    class _Rec(_Bedrock):
+        def invoke_model(self, **kw):
+            calls.append(kw["modelId"])
+            return super().invoke_model(**kw)
+
+    doc = {"usage": {"inputTokens": 1, "outputTokens": 1},
+           "output": {"message": {"content": [{"text": "short"}]}}}
+    monkeypatch.setattr(g, "_get_bedrock", lambda: _Rec(doc))
+    for value, model in ((None, g.DEFAULT_SUMMARY_MODEL), ("", g.DEFAULT_SUMMARY_MODEL),
+                         (" us.amazon.nova-lite-v1:0 ", "us.amazon.nova-lite-v1:0")):
+        if value is None:
+            monkeypatch.delenv("NEPTUNE_MEMORY_SUMMARY_MODEL", raising=False)
+        else:
+            monkeypatch.setenv("NEPTUNE_MEMORY_SUMMARY_MODEL", value)
+        assert g._generate_abstract("x" * 500, max_length=50) == "short"
+        assert calls[-1] == model
+    for off in ("off", "OFF"):
+        monkeypatch.setenv("NEPTUNE_MEMORY_SUMMARY_MODEL", off)
+        n = len(calls)
+        assert g._generate_abstract("abc " * 100, max_length=10) == "abc abc ab..."
+        assert len(calls) == n            # no Bedrock call
+    assert g._generate_abstract("short", max_length=10) == "short"   # under the limit
+    g._drain_timing()
+    g._reset_timing()
 
 
 def test_pdf_extraction_is_counted(graph_mod, monkeypatch):

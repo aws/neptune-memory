@@ -64,7 +64,8 @@ Questions, bug reports and feature requests: [GitHub issues](https://github.com/
     (`amazon.nova-2-multimodal-embeddings-v1:0`, chosen with
     `NEPTUNE_MEMORY_EMBEDDING_MODEL`, see [Embedding Model Selection](#embedding-model-selection));
   - `amazon.nova-micro-v1:0`, which writes the short summaries of content
-    over 4 KB;
+    over 4 KB (another model with `NEPTUNE_MEMORY_SUMMARY_MODEL`, or none
+    with `NEPTUNE_MEMORY_SUMMARY_MODEL=off`);
   - for PDF resources only, the model `NEPTUNE_MEMORY_PDF_MODEL` names
     (default `anthropic.claude-sonnet-4-20250514`).
 - AWS credentials (an IAM user or role) from the standard boto3 chain, with
@@ -261,6 +262,7 @@ LaunchAgents and the supervisor. [Uninstall](#uninstall) removes all of it.
 | `NEPTUNE_MEMORY_S3_BUCKET` | No | `neptune-memory-{graph-id}` | S3 bucket for content tiering |
 | `NEPTUNE_MEMORY_EMBEDDING_MODEL` | No | `amazon.titan-embed-text-v2:0` | Bedrock embedding model (fresh graphs only) |
 | `NEPTUNE_MEMORY_PDF_MODEL` | No | `anthropic.claude-sonnet-4-20250514` | Bedrock model for PDF text extraction |
+| `NEPTUNE_MEMORY_SUMMARY_MODEL` | No | `amazon.nova-micro-v1:0` | Bedrock model for generated abstracts; `off` cuts the content to length instead and calls no model (CI) |
 | `NEPTUNE_MEMORY_EPISODE_STORAGE` | No | `local` | Episode write target: `local` (JSONL only), `graph` (Neptune only), `both` |
 | `NEPTUNE_MEMORY_EPISODE_INDEX_PATH` | No | `~/.local/share/neptune-memory/episode-index/` | Tantivy index directory |
 | `NEPTUNE_MEMORY_EPISODE_DIR` | No | `~/.local/share/neptune-memory/episodes/` | JSONL episode source directory |

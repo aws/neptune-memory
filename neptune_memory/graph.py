@@ -3434,16 +3434,42 @@ def _s3v_put_vectors(**kw):
 
 _ABSTRACT_MAX = 200  # chars — target length for generated abstracts
 
+#: Bedrock model for generated abstracts (NEPTUNE_MEMORY_SUMMARY_MODEL).
+DEFAULT_SUMMARY_MODEL = "amazon.nova-micro-v1:0"
+#: The NEPTUNE_MEMORY_SUMMARY_MODEL value that turns generated abstracts off.
+SUMMARY_MODEL_OFF = "off"
+
+
+def _summary_model() -> str | None:
+    """The summary model id, or None when NEPTUNE_MEMORY_SUMMARY_MODEL is
+    ``off``: abstracts are then the content cut to length, with no Bedrock
+    call. Unset or empty means DEFAULT_SUMMARY_MODEL. Read per call."""
+    value = os.environ.get("NEPTUNE_MEMORY_SUMMARY_MODEL", "").strip()
+    if not value:
+        return DEFAULT_SUMMARY_MODEL
+    if value.lower() == SUMMARY_MODEL_OFF:
+        return None
+    return value
+
+
+def _truncated_abstract(content: str, max_length: int) -> str:
+    return content[:max_length].strip() + "..."
+
+
 def _generate_abstract(content: str, content_type: str = "text/plain",
                        max_length: int = _ABSTRACT_MAX) -> str:
     """Generate a concise abstract via Bedrock, with truncation fallback.
 
     max_length is the target character count. Bedrock is prompted to respect
     it; output is capped at 2x max_length as a safety net against verbose
-    model responses.
+    model responses. With NEPTUNE_MEMORY_SUMMARY_MODEL=off no model is
+    called and the abstract is the content cut to max_length.
     """
     if len(content) <= max_length:
         return content
+    model_id = _summary_model()
+    if model_id is None:
+        return _truncated_abstract(content, max_length)
     # Content-type-aware prompt
     if content_type and content_type.startswith(("text/x-python", "text/x-sh",
                                                   "application/javascript")):
@@ -3455,7 +3481,7 @@ def _generate_abstract(content: str, content_type: str = "text/plain",
     prompt = (f"{task} in at most {max_length} characters. "
               f"Return ONLY the summary, no preamble.\n\n{content[:8000]}")
     try:
-        kw = dict(modelId="amazon.nova-micro-v1:0",
+        kw = dict(modelId=model_id,
                   contentType="application/json", accept="application/json",
                   body=json.dumps({"inferenceConfig": {"max_new_tokens": max_length // 4},
                                    "messages": [{"role": "user",
@@ -3487,7 +3513,7 @@ def _generate_abstract(content: str, content_type: str = "text/plain",
         raise  # credential errors must propagate
     except Exception:
         # Fallback to truncation if Bedrock fails (non-credential errors only)
-        return content[:max_length].strip() + "..."
+        return _truncated_abstract(content, max_length)
 
 # ---------------------------------------------------------------------------
 # Status helpers
