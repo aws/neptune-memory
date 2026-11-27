@@ -90,8 +90,11 @@ def _serve(ready, stop, errors):
         global _session, _loop
         _loop = asyncio.get_running_loop()
         env = dict(os.environ)
+        # sys.executable, not "python3": the interpreter running the tests has
+        # the package's dependencies; PATH's python3 may not (the trusted
+        # shard's child PATH is fixed and holds no venv).
         server_params = StdioServerParameters(
-            command="python3", args=[_server_path], env=env)
+            command=sys.executable, args=[_server_path], env=env)
         async with stdio_client(server_params) as (read, write):
             async with ClientSession(read, write) as session:
                 await session.initialize()
