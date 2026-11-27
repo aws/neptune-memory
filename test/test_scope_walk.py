@@ -370,7 +370,8 @@ def test_t11_no_error():
 
 def test_t11_results_include_test_tasks():
     """T11: scope_walk without scope_id — ignored, no error."""
-    assert len({r["id"] for r in _r("t11").get("results", [])}) >= 1, f"found {len({r["id"] for r in _r("t11").get("results", [])})} results"
+    found = {r["id"] for r in _r("t11").get("results", [])}
+    assert len(found) >= 1, f"found {len(found)} results"
 
 
 _CALLS["t12"] = lambda: _timed_both_from_ws()  # T12: depth limit — completes in bounded time with correct results.

@@ -100,7 +100,18 @@ def graph_env():
         _preamble = _clear = _server = _graph = _replay_mod = None
 
 
-_needs_graph = pytest.mark.usefixtures("graph_env")
+#: The graph cases (phases 6-12) exist only where an endpoint is set, as the
+#: script defined them only then: the hosted unit-h lane, which sets none,
+#: keeps counting the 60 unit cases. A set endpoint that is not a local test
+#: graph still fails them in graph_env, never skips them.
+_HAS_ENDPOINT = bool(os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL"))
+
+
+def _needs_graph(fn):
+    if not _HAS_ENDPOINT:
+        fn.__test__ = False  # not collected
+        return fn
+    return pytest.mark.usefixtures("graph_env")(fn)
 
 
 def _fresh_audit_env(tmpdir):
