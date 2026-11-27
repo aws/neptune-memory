@@ -22,32 +22,38 @@ name such as opus, or a Bedrock model id); unset lets Claude Code pick its
 own default model.
 
 Usage:
-    NEPTUNE_GRAPH_ID=g-example004 python3 test/test_112_integration_claude_code.py
+    NEPTUNE_GRAPH_ID=local NEPTUNE_ANALYTICS_ENDPOINT_URL=http://localhost:<PORT> \
+        python3 -m pytest test/test_112_integration_claude_code.py
+
+A pytest file: collecting it needs no graph and no claude. The module fixture
+fails every case (never skips) when the endpoint or graph id is not a local
+test graph, or when the claude CLI is missing (this file runs only on
+needs_claude shards). The three cases run in the script's order and share the
+sandbox the first one installs.
 """
-import atexit, gzip, json, os, signal, subprocess, sys, tempfile, shutil, time
+import gzip, json, os, signal, subprocess, sys, tempfile, shutil, time
 from pathlib import Path
 
+import pytest
 import yaml
 
 # Budget for one `claude -p` run. On Fargate the whole test (setup and both
 # runs) takes about 27 s; kiro-cli alone needs 50-60 s to start there (test_110).
 CLAUDE_TIMEOUT = 240
 
-PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-GRAPH_ID = os.environ.get("NEPTUNE_GRAPH_ID")
-if not GRAPH_ID:
-    print("ERROR: Set NEPTUNE_GRAPH_ID"); sys.exit(1)
-CLAUDE = shutil.which("claude")
-if not CLAUDE:
-    print("ERROR: claude CLI not on PATH (the CI image has it at /usr/local/bin/claude)")
-    sys.exit(1)
+HERE = os.path.dirname(os.path.abspath(__file__))
+PROJECT_DIR = os.path.dirname(HERE)
+_LOCAL_HOSTS = ("://localhost", "://127.0.0.1", "://[::1]")
+_GRAPH_CACHES = ("_client", "_graph_id", "_endpoint", "_gv_cache", "_gv_cache_ts",
+                 "_session_id_cached", "_session_pinned", "_agent_node_id_cached",
+                 "_person_node_id_cached", "_interaction_seq")
+# Bound by graph_env (the script set them at import time).
+GRAPH_ID = CLAUDE = None
 MODEL = os.environ.get("NM_CLAUDE_MODEL", "")
 AGENT_IDENTITY = "claude-code"  # bin/setup CLAUDE_AGENT_IDENTITY
 
 MEMORY = "http://aws.amazon.com/neptune/memory/vocab#"
 DCTERMS = "http://purl.org/dc/terms/"
-
-from _live_scope import ensure_live_scope  # noqa: E402  (IBIS nodes need a scope)
 
 def _query(cypher, params=None):
     import boto3; from botocore.config import Config
@@ -66,71 +72,112 @@ def _kill_group(pgid, sig=signal.SIGTERM):
     try: os.killpg(pgid, sig)
     except (ProcessLookupError, PermissionError): pass
 
-PASS = FAIL = 0
-def test(name):
-    def decorator(fn):
-        global PASS, FAIL
-        try:
-            fn(); print(f"  ✓ {name}"); PASS += 1
-        except Exception as e:
-            print(f"  ✗ {name}: {e}"); FAIL += 1
-    return decorator
-
-SANDBOX = tempfile.mkdtemp(prefix="nm-integ-claude-")
+SANDBOX = CLAUDE_CONFIG = AUDIT_DIR = LOCAL_DIR = TMUX_DIR = None
+BASE_ENV = SETUP_ENV = RUN_ENV = None
 MARKER = f"integ-claude-{os.getpid()}-{int(time.time())}"
 
-# Claude Code runs the hooks of a project agent (<SANDBOX>/.claude/agents) only
-# in a folder the user has trusted, and `claude -p` cannot show the trust
-# prompt. A user accepts the prompt once; the test writes the same trust entry
-# into a Claude Code config folder of its own (CLAUDE_CONFIG_DIR), so the
-# caller's ~/.claude.json is not touched.
-CLAUDE_CONFIG = tempfile.mkdtemp(prefix="nm-integ-claude-config-")
-Path(CLAUDE_CONFIG, ".claude.json").write_text(json.dumps(
-    {"projects": {os.path.realpath(SANDBOX): {"hasTrustDialogAccepted": True}}}))
-# The audit log, episodes, tool events and token log of the `claude` runs go
-# to temp folders, and their hooks send episodes to a socket where no daemon
-# listens. HOME is the caller's, as in test_110: setup adds its defaults to
-# ~/.neptune-memory/config.yaml, and the hooks write graph-health.json,
-# steering-audit.jsonl and telemetry under HOME, as any session does.
-AUDIT_DIR = tempfile.mkdtemp(prefix="nm-integ-claude-audit-")
-LOCAL_DIR = tempfile.mkdtemp(prefix="nm-integ-claude-local-")
-# tmux: a folder of the test's own, with no server in it (see BASE_ENV).
-TMUX_DIR = tempfile.mkdtemp(prefix="nm-integ-claude-tmux-")
+
+def _make_sandbox():
+    """The script's import-time setup: temp folders and the run environments."""
+    global SANDBOX, CLAUDE_CONFIG, AUDIT_DIR, LOCAL_DIR, TMUX_DIR
+    global BASE_ENV, SETUP_ENV, RUN_ENV
+    SANDBOX = tempfile.mkdtemp(prefix="nm-integ-claude-")
+    # Claude Code runs the hooks of a project agent (<SANDBOX>/.claude/agents) only
+    # in a folder the user has trusted, and `claude -p` cannot show the trust
+    # prompt. A user accepts the prompt once; the test writes the same trust entry
+    # into a Claude Code config folder of its own (CLAUDE_CONFIG_DIR), so the
+    # caller's ~/.claude.json is not touched.
+    CLAUDE_CONFIG = tempfile.mkdtemp(prefix="nm-integ-claude-config-")
+    Path(CLAUDE_CONFIG, ".claude.json").write_text(json.dumps(
+        {"projects": {os.path.realpath(SANDBOX): {"hasTrustDialogAccepted": True}}}))
+    # The audit log, episodes, tool events and token log of the `claude` runs go
+    # to temp folders, and their hooks send episodes to a socket where no daemon
+    # listens. HOME is the caller's, as in test_110: setup adds its defaults to
+    # ~/.neptune-memory/config.yaml, and the hooks write graph-health.json,
+    # steering-audit.jsonl and telemetry under HOME, as any session does.
+    AUDIT_DIR = tempfile.mkdtemp(prefix="nm-integ-claude-audit-")
+    LOCAL_DIR = tempfile.mkdtemp(prefix="nm-integ-claude-local-")
+    # tmux: a folder of the test's own, with no server in it (see BASE_ENV).
+    TMUX_DIR = tempfile.mkdtemp(prefix="nm-integ-claude-tmux-")
+
+    # The agent name must come from setup's default, not from the caller's shell.
+    # No TMUX or TMUX_PANE, and TMUX_TMPDIR names the test's own folder (as the
+    # conftest fixture _no_real_tmux_server does for the pytest suites): run from a
+    # tmux pane, the hooks would otherwise reach the caller's tmux server (the turn
+    # owner, the pane colour, the bell), with TMUX unset too through the PID walk
+    # on the default socket. The folder must exist: tmux ignores a missing one.
+    BASE_ENV = {k: v for k, v in os.environ.items()
+                if k not in ("NEPTUNE_MEMORY_AGENT_NAME", "TMUX", "TMUX_PANE")}
+    BASE_ENV.update({"NEPTUNE_GRAPH_ID": GRAPH_ID, "NEPTUNE_MEMORY_EPISODE_STORAGE": "both",
+                     "TMUX_TMPDIR": TMUX_DIR,
+                     "CLAUDE_CONFIG_DIR": CLAUDE_CONFIG, "NEPTUNE_MEMORY_AUDIT_DIR": AUDIT_DIR,
+                     # For setup's `claude mcp` calls too, not only for `claude -p`:
+                     # no update check and no non-essential traffic.
+                     "DISABLE_AUTOUPDATER": "1", "DISABLE_UPDATES": "1",
+                     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
+    # Setup also runs the caller's episode-index daemon (one per user). It bakes
+    # NEPTUNE_MEMORY_EPISODE_DIR and NEPTUNE_MEMORY_EPISODE_INDEX_SOCK into the
+    # daemon's systemd or launchd unit, and restarts the daemon when that changes
+    # the unit. So setup gets none of the temp folders, and NO_SYSTEMD/NO_LAUNCHD
+    # keep it off the caller's unit. When no daemon answers on the caller's
+    # socket, setup still starts one there (from the checkout's .venv) without a
+    # supervisor, as setup does on a host without systemd or launchd. That daemon
+    # keeps running after this test, with SETUP_ENV as its environment.
+    SETUP_ENV = {**BASE_ENV, "NEPTUNE_MEMORY_NO_SYSTEMD": "1", "NEPTUNE_MEMORY_NO_LAUNCHD": "1"}
+    RUN_ENV = {**BASE_ENV,
+               "NEPTUNE_MEMORY_EPISODE_DIR": os.path.join(LOCAL_DIR, "episodes"),
+               "NEPTUNE_MEMORY_TOOL_EVENTS_DIR": os.path.join(LOCAL_DIR, "tool-events"),
+               "XDG_STATE_HOME": os.path.join(LOCAL_DIR, "state"),
+               "NEPTUNE_MEMORY_EPISODE_INDEX_SOCK": os.path.join(LOCAL_DIR, "no-daemon.sock")}
+
 
 def _cleanup():
     for d in (SANDBOX, CLAUDE_CONFIG, AUDIT_DIR, LOCAL_DIR, TMUX_DIR):
-        shutil.rmtree(d, ignore_errors=True)
-atexit.register(_cleanup)
+        if d:
+            shutil.rmtree(d, ignore_errors=True)
 
-# The agent name must come from setup's default, not from the caller's shell.
-# No TMUX or TMUX_PANE, and TMUX_TMPDIR names the test's own folder (as the
-# conftest fixture _no_real_tmux_server does for the pytest suites): run from a
-# tmux pane, the hooks would otherwise reach the caller's tmux server (the turn
-# owner, the pane colour, the bell), with TMUX unset too through the PID walk
-# on the default socket. The folder must exist: tmux ignores a missing one.
-BASE_ENV = {k: v for k, v in os.environ.items()
-            if k not in ("NEPTUNE_MEMORY_AGENT_NAME", "TMUX", "TMUX_PANE")}
-BASE_ENV.update({"NEPTUNE_GRAPH_ID": GRAPH_ID, "NEPTUNE_MEMORY_EPISODE_STORAGE": "both",
-                 "TMUX_TMPDIR": TMUX_DIR,
-                 "CLAUDE_CONFIG_DIR": CLAUDE_CONFIG, "NEPTUNE_MEMORY_AUDIT_DIR": AUDIT_DIR,
-                 # For setup's `claude mcp` calls too, not only for `claude -p`:
-                 # no update check and no non-essential traffic.
-                 "DISABLE_AUTOUPDATER": "1", "DISABLE_UPDATES": "1",
-                 "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
-# Setup also runs the caller's episode-index daemon (one per user). It bakes
-# NEPTUNE_MEMORY_EPISODE_DIR and NEPTUNE_MEMORY_EPISODE_INDEX_SOCK into the
-# daemon's systemd or launchd unit, and restarts the daemon when that changes
-# the unit. So setup gets none of the temp folders, and NO_SYSTEMD/NO_LAUNCHD
-# keep it off the caller's unit. When no daemon answers on the caller's
-# socket, setup still starts one there (from the checkout's .venv) without a
-# supervisor, as setup does on a host without systemd or launchd. That daemon
-# keeps running after this test, with SETUP_ENV as its environment.
-SETUP_ENV = {**BASE_ENV, "NEPTUNE_MEMORY_NO_SYSTEMD": "1", "NEPTUNE_MEMORY_NO_LAUNCHD": "1"}
-RUN_ENV = {**BASE_ENV,
-           "NEPTUNE_MEMORY_EPISODE_DIR": os.path.join(LOCAL_DIR, "episodes"),
-           "NEPTUNE_MEMORY_TOOL_EVENTS_DIR": os.path.join(LOCAL_DIR, "tool-events"),
-           "XDG_STATE_HOME": os.path.join(LOCAL_DIR, "state"),
-           "NEPTUNE_MEMORY_EPISODE_INDEX_SOCK": os.path.join(LOCAL_DIR, "no-daemon.sock")}
+
+@pytest.fixture(scope="module", autouse=True)
+def graph_env():
+    """Check the target and the claude CLI, then make the sandbox.
+
+    Fails (never skips): this file runs only on needs_claude shards, where the
+    script failed too when claude was missing. os.environ, sys.path and
+    graph.py's module caches are restored and the temp folders removed
+    afterwards: another file may share the pytest process.
+    """
+    global GRAPH_ID, CLAUDE
+    ep = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
+    if not ep or not any(h in ep for h in _LOCAL_HOSTS):
+        pytest.fail(f"test_112_integration_claude_code.py requires a local endpoint; got {ep!r}",
+                    pytrace=False)
+    gid = os.environ.get("NEPTUNE_GRAPH_ID", "")
+    if not gid or gid.startswith("g-"):
+        pytest.fail("NEPTUNE_GRAPH_ID must name a local test graph", pytrace=False)
+    claude = shutil.which("claude")
+    if not claude:
+        pytest.fail("claude CLI not on PATH (the CI image has it at /usr/local/bin/claude)",
+                    pytrace=False)
+    GRAPH_ID, CLAUDE = gid, claude
+    saved_env = os.environ.copy()
+    saved_path = list(sys.path)
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)   # _live_scope
+    if PROJECT_DIR not in sys.path:
+        sys.path.insert(0, PROJECT_DIR)
+    import neptune_memory.graph as _g
+    saved_caches = {k: getattr(_g, k) for k in _GRAPH_CACHES if hasattr(_g, k)}
+    try:
+        _make_sandbox()
+        yield
+    finally:
+        _cleanup()
+        os.environ.clear()
+        os.environ.update(saved_env)
+        sys.path[:] = saved_path
+        for k, v in saved_caches.items():
+            setattr(_g, k, v)
+
 
 #: Claude Code's built-in tools, all switched off: the turns need none of them.
 #: A tool named here is not offered to the model at all, in subagents too.
@@ -245,8 +292,8 @@ def _delete_run(node_ids):
 
 # ── Setup writes the Claude Code agent and the MCP server ──────────────────
 
-@test("Setup writes the Claude Code agent with its hooks and the MCP server as claude-code")
-def _():
+def test_setup_writes_claude_code_agent_with_hooks_and_mcp_server_as_claude_code():
+    """Setup writes the Claude Code agent with its hooks and the MCP server as claude-code"""
     r = subprocess.run(
         [sys.executable, os.path.join(PROJECT_DIR, "bin", "setup"), "--target", SANDBOX,
          "--target-type", "claude", "--graph-id", GRAPH_ID,
@@ -291,8 +338,9 @@ def _audit_entries(op, marker):
                 found.append(entry)
     return found
 
-@test("claude: MCP starts, IBISCreateIssue writes to graph as claude-code")
-def _():
+def test_claude_mcp_starts_ibiscreateissue_writes_to_graph_as_claude_code():
+    """claude: MCP starts, IBISCreateIssue writes to graph as claude-code"""
+    from _live_scope import ensure_live_scope  # IBIS nodes need a scope
     code, out, err = _run_claude(
         f"Call the IBISCreateIssue tool with text '{MARKER}' and scope_id "
         f"'{ensure_live_scope(_query)}'. Return the JSON result.",
@@ -330,8 +378,8 @@ def _():
 
 ECHO_MARKER = f"echo-{MARKER}"
 
-@test("claude: hooks capture episode with prompt and response")
-def _():
+def test_claude_hooks_capture_episode_with_prompt_and_response():
+    """claude: hooks capture episode with prompt and response"""
     code, out, err = _run_claude(
         f"Reply with exactly this phrase and nothing else: {ECHO_MARKER}")
     rows = []
@@ -353,10 +401,7 @@ def _():
     finally:
         _delete_run([r.get(k) for r in rows for k in ("id", "ta")])
 
-# ── Summary ────────────────────────────────────────────────────────────
-
-print()
-print("┌──────────────────────────────────────────┐")
-print(f"│ Integration Claude Code: {PASS} passed, {FAIL} failed  │")
-print("└──────────────────────────────────────────┘")
-if FAIL: sys.exit(1)
+if __name__ == "__main__":
+    # A script run goes through pytest, so every lane runs and counts
+    # the same cases (T190).
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))

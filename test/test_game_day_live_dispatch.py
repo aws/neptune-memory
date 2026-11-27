@@ -33,7 +33,12 @@ Requires:
 
 Usage:
   NEPTUNE_GRAPH_ID=local NEPTUNE_ANALYTICS_ENDPOINT_URL=http://localhost:33001 \
-    python3 test/test_game_day_live_dispatch.py
+    python3 -m pytest test/test_game_day_live_dispatch.py
+
+A pytest file: collecting it needs no graph, tmux or kiro-cli. The module
+fixture fails every case (never skips) on the script's safety guards and
+precondition checks. Each @test case of the former script is one pytest
+case, in the script's order (01-05, 09, 10, 06, 07, 08, 12-15, 17, 18).
 """
 import json
 import os
@@ -44,29 +49,17 @@ import sys
 import tempfile
 import time
 
+import pytest
+
 # ── Project paths ────────────────────────────────────────────────────
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, PROJECT_DIR)
 
-# ── Safety guards ────────────────────────────────────────────────────
-_graph_id = os.environ.get("NEPTUNE_GRAPH_ID", "")
-if not _graph_id:
-    print("FATAL: Set NEPTUNE_GRAPH_ID")
-    sys.exit(1)
-if _graph_id != "local":
-    print(f"FATAL: NEPTUNE_GRAPH_ID must be 'local' for integration tests, got '{_graph_id}'")
-    sys.exit(1)
-
+_LOCAL_HOSTS = ("://localhost", "://127.0.0.1", "://[::1]")
+_GRAPH_CACHES = ("_client", "_graph_id", "_endpoint", "_gv_cache", "_gv_cache_ts",
+                 "_session_id_cached", "_session_pinned", "_agent_node_id_cached",
+                 "_person_node_id_cached", "_interaction_seq")
 _endpoint = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
-if not _endpoint:
-    print("FATAL: Set NEPTUNE_ANALYTICS_ENDPOINT_URL to local container")
-    sys.exit(1)
 
-from neptune_memory.graph import _is_local_endpoint
-if not _is_local_endpoint():
-    print(f"FATAL: Tests MUST run against a local Neptune Analytics container.")
-    print(f"  NEPTUNE_ANALYTICS_ENDPOINT_URL={_endpoint!r}")
-    sys.exit(1)
 
 # ── Precondition checks ─────────────────────────────────────────────
 def _check_preconditions():
@@ -74,8 +67,11 @@ def _check_preconditions():
     errors = []
 
     # tmux available
-    r = subprocess.run(["tmux", "-V"], capture_output=True, text=True)
-    if r.returncode != 0:
+    try:
+        r = subprocess.run(["tmux", "-V"], capture_output=True, text=True)
+        if r.returncode != 0:
+            errors.append("tmux not found or not running")
+    except OSError:
         errors.append("tmux not found or not running")
 
     # Dispatch scripts exist
@@ -93,19 +89,69 @@ def _check_preconditions():
             errors.append(f"Missing: {path}")
 
     if errors:
-        print("FATAL: Precondition checks failed:")
-        for e in errors:
-            print(f"  - {e}")
-        sys.exit(1)
+        pytest.fail("Precondition checks failed:\n" +
+                    "\n".join(f"  - {e}" for e in errors), pytrace=False)
 
-_check_preconditions()
 
-# ── Imports (after safety checks) ────────────────────────────────────
-import neptune_memory.bootstrap as _bs
-from neptune_memory.graph import _raw_query
-from neptune_memory.server import (
-    TaskCreate, TaskGet, TaskUpdate, Submit, ActorCreate, ScopeCreate,
-)
+# Bound by graph_env (the script imported them at module level, after its
+# safety checks).
+_bs = _raw_query = None
+TaskCreate = TaskGet = TaskUpdate = Submit = ActorCreate = ScopeCreate = None
+
+
+@pytest.fixture(scope="module", autouse=True)
+def graph_env():
+    """The script's safety guards and precondition checks, then its imports.
+
+    Fails every case (pytrace=False, never skips) when NEPTUNE_GRAPH_ID is
+    not 'local', the endpoint is unset or not local, or tmux or a dispatch
+    script is missing (the script exited 1 on each). os.environ, sys.path and
+    graph.py's module caches are restored afterwards: another file may share
+    the pytest process.
+    """
+    global _endpoint, _bs, _raw_query
+    global TaskCreate, TaskGet, TaskUpdate, Submit, ActorCreate, ScopeCreate
+    _graph_id = os.environ.get("NEPTUNE_GRAPH_ID", "")
+    if not _graph_id:
+        pytest.fail("Set NEPTUNE_GRAPH_ID", pytrace=False)
+    if _graph_id != "local":
+        pytest.fail(f"NEPTUNE_GRAPH_ID must be 'local' for integration tests, got '{_graph_id}'",
+                    pytrace=False)
+    _endpoint = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
+    if not _endpoint:
+        pytest.fail("Set NEPTUNE_ANALYTICS_ENDPOINT_URL to local container", pytrace=False)
+    if not any(h in _endpoint for h in _LOCAL_HOSTS):
+        pytest.fail("Tests MUST run against a local Neptune Analytics container. "
+                    f"NEPTUNE_ANALYTICS_ENDPOINT_URL={_endpoint!r}", pytrace=False)
+    saved_env = os.environ.copy()
+    saved_path = list(sys.path)
+    if PROJECT_DIR not in sys.path:
+        sys.path.insert(0, PROJECT_DIR)
+    from neptune_memory.graph import _is_local_endpoint
+    import neptune_memory.graph as _g
+    saved_caches = {k: getattr(_g, k) for k in _GRAPH_CACHES if hasattr(_g, k)}
+    try:
+        if not _is_local_endpoint():
+            pytest.fail("Tests MUST run against a local Neptune Analytics container. "
+                        f"NEPTUNE_ANALYTICS_ENDPOINT_URL={_endpoint!r}", pytrace=False)
+        _check_preconditions()
+        # ── Imports (after safety checks) ──
+        import neptune_memory.bootstrap as _bs_mod
+        from neptune_memory.graph import _raw_query as _rq
+        from neptune_memory import server as _s
+        _bs, _raw_query = _bs_mod, _rq
+        TaskCreate, TaskGet, TaskUpdate = _s.TaskCreate, _s.TaskGet, _s.TaskUpdate
+        Submit, ActorCreate, ScopeCreate = _s.Submit, _s.ActorCreate, _s.ScopeCreate
+        print(f"\n  Game Day Live Dispatch Integration Tests")
+        print(f"  {'='*50}\n")
+        yield
+    finally:
+        os.environ.clear()
+        os.environ.update(saved_env)
+        sys.path[:] = saved_path
+        for k, v in saved_caches.items():
+            setattr(_g, k, v)
+
 
 # ── Constants ────────────────────────────────────────────────────────
 SESSION_NAME = "gd-live-dispatch"
@@ -115,7 +161,6 @@ SUPERVISOR_SCRIPT = os.path.join(PROJECT_DIR, "bin", "worker-supervisor")
 WORKER_LOOP = os.path.join(PROJECT_DIR, "bin", "worker-loop")
 
 # ── Test state ───────────────────────────────────────────────────────
-_counts = {"pass": 0, "fail": 0}
 _tmpdir = None          # Set per-test
 _agent_iri = None       # Set during setup
 
@@ -345,39 +390,28 @@ def _cleanup(tmpdir):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
-# ── Test decorator ───────────────────────────────────────────────────
-def test(name, preamble=True):
-    def decorator(fn):
-        tmpdir = None
-        try:
-            if preamble:
-                _clear_graph()
-            _kill_session()
-            fn()
-            print(f"  ✓ {name}")
-            _counts["pass"] += 1
-        except Exception as e:
-            print(f"  ✗ {name}: {e}")
-            import traceback
-            traceback.print_exc()
-            _counts["fail"] += 1
-        finally:
-            # Always clean up
-            _kill_session()
-    return decorator
+# ── Per-case wrapper (the script's @test decorator) ─────────────────
+def _run_case(fn, preamble=True):
+    """Run one case as the script's decorator did: clear the graph (unless
+    preamble=False), kill the test session, run the body, always kill the
+    session afterwards. A failure fails the case in its body."""
+    try:
+        if preamble:
+            _clear_graph()
+        _kill_session()
+        fn()
+    finally:
+        # Always clean up
+        _kill_session()
 
 
 # =====================================================================
 # Test Cases
 # =====================================================================
 
-print(f"\n  Game Day Live Dispatch Integration Tests")
-print(f"  {'='*50}\n")
-
 
 # ── GD-INT-01: Happy path — full dispatch cycle ─────────────────────
-@test("GD-INT-01: Happy path — full dispatch cycle")
-def _():
+def _gd_int_01():
     """Full end-to-end: dispatch → staging → agent claims+completes → swap-back.
     Uses mini_agent_gd.py as kiro-cli substitute (process named kiro-cli)."""
     tmpdir, env = _create_test_env()
@@ -450,9 +484,13 @@ def _():
         _cleanup(tmpdir)
 
 
+def test_GD_INT_01_happy_path_full_dispatch_cycle():
+    """GD-INT-01: Happy path — full dispatch cycle"""
+    _run_case(_gd_int_01)
+
+
 # ── GD-INT-02: Agent not ready ──────────────────────────────────────
-@test("GD-INT-02: Agent not ready — kiro not running")
-def _():
+def _gd_int_02():
     """Window exists with bash, not kiro. Dispatch should exit 4, task blocked."""
     tmpdir, env = _create_test_env()
     try:
@@ -500,9 +538,13 @@ def _():
         _cleanup(tmpdir)
 
 
+def test_GD_INT_02_agent_not_ready_kiro_not_running():
+    """GD-INT-02: Agent not ready — kiro not running"""
+    _run_case(_gd_int_02)
+
+
 # ── GD-INT-03: Duplicate window name rejection ─────────────────────
-@test("GD-INT-03: Duplicate window name rejection")
-def _():
+def _gd_int_03():
     """Two windows with same name. Dispatch should exit 1, task failed."""
     tmpdir, env = _create_test_env()
     try:
@@ -543,9 +585,13 @@ def _():
         _cleanup(tmpdir)
 
 
+def test_GD_INT_03_duplicate_window_name_rejection():
+    """GD-INT-03: Duplicate window name rejection"""
+    _run_case(_gd_int_03)
+
+
 # ── GD-INT-04: Staging busy ─────────────────────────────────────────
-@test("GD-INT-04: Staging busy — all slots occupied")
-def _():
+def _gd_int_04():
     """All staging slots pre-locked. Dispatch should exit 2, task blocked."""
     tmpdir, env = _create_test_env()
     try:
@@ -595,9 +641,13 @@ def _():
         _cleanup(tmpdir)
 
 
+def test_GD_INT_04_staging_busy_all_slots_occupied():
+    """GD-INT-04: Staging busy — all slots occupied"""
+    _run_case(_gd_int_04)
+
+
 # ── GD-INT-05: non-parked agent always gets live dispatch ────────────
-@test("GD-INT-05: non-parked agent — live dispatch (no opt-out)")
-def _():
+def _gd_int_05():
     """Non-parked workspace.json entry with matching IRI always takes the
     live dispatch path. There is no live_dispatch gate — all non-parked
     IRI-matched agents get live dispatch for burst mode, context reuse,
@@ -645,9 +695,13 @@ def _():
         _cleanup(tmpdir)
 
 
+def test_GD_INT_05_non_parked_agent_live_dispatch_no_opt_out():
+    """GD-INT-05: non-parked agent — live dispatch (no opt-out)"""
+    _run_case(_gd_int_05)
+
+
 # ── GD-INT-09: IRI matching negative — wrong agent ──────────────────
-@test("GD-INT-09: IRI matching — wrong agent rejected")
-def _():
+def _gd_int_09():
     """Task assigned to AG-bbb, workspace has AG-aaa. No match → anonymous."""
     tmpdir, env = _create_test_env()
     try:
@@ -698,9 +752,13 @@ def _():
         _cleanup(tmpdir)
 
 
+def test_GD_INT_09_iri_matching_wrong_agent_rejected():
+    """GD-INT-09: IRI matching — wrong agent rejected"""
+    _run_case(_gd_int_09)
+
+
 # ── GD-INT-10: IRI matching negative — empty workspace ──────────────
-@test("GD-INT-10: IRI matching — empty workspace fallthrough")
-def _():
+def _gd_int_10():
     """Empty workspace.json. No match → anonymous headless."""
     tmpdir, env = _create_test_env()
     try:
@@ -730,9 +788,13 @@ def _():
         _cleanup(tmpdir)
 
 
+def test_GD_INT_10_iri_matching_empty_workspace_fallthrough():
+    """GD-INT-10: IRI matching — empty workspace fallthrough"""
+    _run_case(_gd_int_10)
+
+
 # ── GD-INT-06: Swap-back on dispatch failure (rollback) ─────────────
-@test("GD-INT-06: Swap-back on dispatch failure (rollback)")
-def _():
+def _gd_int_06():
     """Dispatch script called directly with a nonexistent window label.
     Should exit 3 (window not found), task marked failed. No break-pane,
     no staging slot leaked."""
@@ -767,9 +829,13 @@ def _():
         _cleanup(tmpdir)
 
 
+def test_GD_INT_06_swap_back_on_dispatch_failure_rollback():
+    """GD-INT-06: Swap-back on dispatch failure (rollback)"""
+    _run_case(_gd_int_06)
+
+
 # ── GD-INT-07: Worker crash recovery ────────────────────────────────
-@test("GD-INT-07: Worker crash recovery (supervisor reap)")
-def _():
+def _gd_int_07():
     """Dispatch succeeds, then SIGKILL the worker. Second supervisor tick
     should detect orphan via staging slot and clean up."""
     tmpdir, env = _create_test_env()
@@ -864,11 +930,15 @@ def _():
         _cleanup(tmpdir)
 
 
+def test_GD_INT_07_worker_crash_recovery_supervisor_reap():
+    """GD-INT-07: Worker crash recovery (supervisor reap)"""
+    _run_case(_gd_int_07)
+
+
 # ── GD-INT-08: IRI matching positive ────────────────────────────────
 # This is verified indirectly by GD-INT-02 (agent-ready fires, meaning
 # the IRI matched and took the live dispatch path). Making it explicit:
-@test("GD-INT-08: IRI matching — full IRI resolves to short form", preamble=False)
-def _():
+def _gd_int_08():
     """workspace.json has short IRI (actor/AG-xxx), graph returns full IRI.
     Matching should succeed. Verified by checking that GD-INT-02 took the
     live path (agent-ready exit 4 means IRI matched → live dispatch → agent check)."""
@@ -880,6 +950,11 @@ def _():
     pass  # Verified by GD-INT-02
 
 
+def test_GD_INT_08_iri_matching_full_iri_resolves_to_short_form():
+    """GD-INT-08: IRI matching — full IRI resolves to short form"""
+    _run_case(_gd_int_08, preamble=False)
+
+
 # ── GD-INT-11: Dead agent health check ──────────────────────────────
 # This requires a live dispatch to succeed (agent in staging), then killing
 # the agent process. The health check should detect the dead pane.
@@ -889,8 +964,7 @@ def _():
 
 
 # ── GD-INT-12: Parked agent staging dispatch ────────────────────────
-@test("GD-INT-12: Parked agent — staging dispatch creates kiro pane")
-def _():
+def _gd_int_12():
     """Parked agent dispatch via --parked: creates a new kiro-cli pane in
     staging (no break-pane), pastes instruction, agent completes task.
     Exercises the parked dispatch path end-to-end."""
@@ -952,9 +1026,13 @@ exec -a kiro-cli python3 {mini_agent} "$@"
         _cleanup(tmpdir)
 
 
+def test_GD_INT_12_parked_agent_staging_dispatch_creates_kiro_pane():
+    """GD-INT-12: Parked agent — staging dispatch creates kiro pane"""
+    _run_case(_gd_int_12)
+
+
 # ── GD-INT-13: ESC cancel — placeholder forwards ESC, task blocked ──
-@test("GD-INT-13: ESC cancel — placeholder forwards ESC, task goes blocked")
-def _():
+def _gd_int_13():
     """Dispatch task, wait for agent to start working, send ESC to
     placeholder window, verify task transitions to blocked with
     'cancelled by human' outcome. Uses MINI_AGENT_DELAY to keep
@@ -1052,9 +1130,13 @@ def _():
         _cleanup(tmpdir)
 
 
+def test_GD_INT_13_esc_cancel_placeholder_forwards_esc_task_goes_blocked():
+    """GD-INT-13: ESC cancel — placeholder forwards ESC, task goes blocked"""
+    _run_case(_gd_int_13)
+
+
 # ── GD-INT-14: Empty endpoint env not propagated to placeholder ─────
-@test("GD-INT-14: Empty endpoint env — placeholder inherits only GRAPH_ID")
-def _():
+def _gd_int_14():
     """When NEPTUNE_ANALYTICS_ENDPOINT_URL is empty (production auto-discovery
     via NEPTUNE_GRAPH_ID), tmux-dispatch-task must NOT pass an empty string
     to the placeholder. Empty string overrides auto-discovery, breaking
@@ -1087,9 +1169,13 @@ def _():
         _cleanup(tmpdir)
 
 
+def test_GD_INT_14_empty_endpoint_env_placeholder_inherits_only_graph_id():
+    """GD-INT-14: Empty endpoint env — placeholder inherits only GRAPH_ID"""
+    _run_case(_gd_int_14)
+
+
 # ── GD-INT-15: Double ESC latch — repeated ESC only cancels once ────
-@test("GD-INT-15: Double ESC latch — repeated ESC triggers single cancel")
-def _():
+def _gd_int_15():
     """Send three ESC keypresses rapidly to the placeholder. Verify
     the CANCEL_SENT latch prevents duplicate TaskUpdate calls —
     task should be blocked exactly once, not triple-blocked."""
@@ -1180,9 +1266,13 @@ def _():
         _cleanup(tmpdir)
 
 
+def test_GD_INT_15_double_esc_latch_repeated_esc_triggers_single_cancel():
+    """GD-INT-15: Double ESC latch — repeated ESC triggers single cancel"""
+    _run_case(_gd_int_15)
+
+
 # ── GD-INT-17: ESC/done race — both cancel and complete fire ────────
-@test("GD-INT-17: ESC/done race — task ends in valid terminal state")
-def _():
+def _gd_int_17():
     """Dispatch a fast-completing task and send ESC at near the same time.
     The task should end in either 'done' (agent won) or 'blocked' (ESC won)
     — never corrupted. No leaked slots or windows."""
@@ -1269,9 +1359,13 @@ def _():
         _cleanup(tmpdir)
 
 
+def test_GD_INT_17_esc_done_race_task_ends_in_valid_terminal_state():
+    """GD-INT-17: ESC/done race — task ends in valid terminal state"""
+    _run_case(_gd_int_17)
+
+
 # ── GD-INT-18: Prompt text EBUSY — dispatch rejected when prompt has text ──
-@test("GD-INT-18: Prompt text EBUSY — dispatch deferred, task blocked")
-def _():
+def _gd_int_18():
     """Type text onto the agent prompt before dispatch. Verify that
     tmux-dispatch-task exits 6 and worker-loop blocks the task with
     EBUSY outcome — text is not clobbered, task retryable."""
@@ -1347,11 +1441,12 @@ def _():
         _cleanup(tmpdir)
 
 
-# =====================================================================
-# Summary
-# =====================================================================
-print(f"\n  {'='*50}")
-print(f"  Results: {_counts['pass']} passed, {_counts['fail']} failed")
-print(f"  {'='*50}\n")
+def test_GD_INT_18_prompt_text_ebusy_dispatch_deferred_task_blocked():
+    """GD-INT-18: Prompt text EBUSY — dispatch deferred, task blocked"""
+    _run_case(_gd_int_18)
 
-sys.exit(1 if _counts["fail"] else 0)
+
+if __name__ == "__main__":
+    # A script run goes through pytest, so every lane runs and counts
+    # the same cases (T190).
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))
