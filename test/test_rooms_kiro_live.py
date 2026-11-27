@@ -94,11 +94,12 @@ def rooms_env():
         ROOT = tempfile.mkdtemp(prefix="rooms-live-")
         os.environ["HOME"] = os.path.join(ROOT, "home")
         os.makedirs(os.environ["HOME"])
-        import neptune_memory.server as _S
         import neptune_memory.graph as _g
+        # Saved before the server import, so what that import sets is undone too.
+        saved_caches = {k: getattr(_g, k) for k in _GRAPH_CACHES if hasattr(_g, k)}
+        import neptune_memory.server as _S
         from neptune_memory import session_identity as _si
         from neptune_memory import vocab as _v
-        saved_caches = {k: getattr(_g, k) for k in _GRAPH_CACHES if hasattr(_g, k)}
         S, session_identity = _S, _si
         MEMORY_CHAIN_HEAD, PROV, MEMORY_EPISODE, MEMORY_ROOM, AS_AUDIENCE = (
             _v.MEMORY_CHAIN_HEAD, _v.PROV, _v.MEMORY_EPISODE, _v.MEMORY_ROOM, _v.AS_AUDIENCE)
