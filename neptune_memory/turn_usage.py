@@ -70,7 +70,8 @@ SOURCE_CLAUDE_TRANSCRIPT = "claude-code-transcript"
 SOURCE_KIRO_SESSION_LOG = "kiro-session-log"
 SOURCE_STRANDS = "strands-agent-metrics"
 
-_TASK_ID_RE = re.compile(r"T-[0-9a-f]{8}$")
+# 8 hex, or 12 for deterministically derived ids (the backfill v2 planner).
+_TASK_ID_RE = re.compile(r"T-[0-9a-f]{8}(?:[0-9a-f]{4})?$")
 
 # Claude Code's usage keys -> the property names emitted.
 _CLAUDE_FIELDS = {
@@ -461,7 +462,7 @@ def model_slots(models: list[dict]) -> dict:
 
 def task_id() -> Optional[str]:
     """The worker's task (NEPTUNE_TASK_ID, set by bin/worker-loop), in the
-    bare ``T-xxxxxxxx`` form the server's tool telemetry uses; None outside
+    bare ``T-xxxxxxxx`` (or 12-hex) form the server's tool telemetry uses; None outside
     a worker run."""
     value = os.environ.get("NEPTUNE_TASK_ID") or ""
     m = _TASK_ID_RE.search(value)

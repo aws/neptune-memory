@@ -289,6 +289,9 @@ def test_engine_of_strands_worker(monkeypatch):
     ("T-0000a001", "T-0000a001"),
     ("task/T-0000a001", "T-0000a001"),
     ("https://g-example010.example.com/task/T-0000a001", "T-0000a001"),
+    ("T-0000a001b2c3", "T-0000a001b2c3"),                 # 12-hex (backfill planner)
+    ("task/T-0000a001b2c3", "T-0000a001b2c3"),
+    ("T-0000a001b", None), ("T-0000a001b2c3d", None),     # neither 8 nor 12
     ("XT-0000a001", None), ("T-0000A001", None), ("", None),
 ])
 def test_task_id_from_worker_env(value, expected, monkeypatch):
