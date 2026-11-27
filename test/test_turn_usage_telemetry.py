@@ -82,7 +82,7 @@ def test_claude_counts_this_turn_once_per_message(home):
         _assistant("msg-x", T0 + 2600, model="<synthetic>"),
     ])
     assert turn_usage.claude_code_usage(path, T0) == {
-        "model": "claude-opus-4-8", "partial": False,
+        "model": "claude-opus-4-8", "partial": True, "subagents": True,
         "input_tokens": 17, "output_tokens": 8,
         "cached_input_tokens": 100, "cache_creation_input_tokens": 50,
         "models": [{"model": "claude-opus-4-8", "input_tokens": 17, "output_tokens": 8,
@@ -104,6 +104,7 @@ def test_claude_several_models_keeps_every_models_tokens(home):
     ])
     usage = turn_usage.claude_code_usage(path, T0)
     assert usage["model"] == "claude-opus-4-8" and usage["partial"] is False
+    assert usage["subagents"] is False
     assert (usage["input_tokens"], usage["output_tokens"]) == (110, 9)
     assert [(m["model"], m["input_tokens"]) for m in usage["models"]] == [
         ("claude-opus-4-8", 100), ("claude-haiku-4-5", 10)]
@@ -116,6 +117,31 @@ def test_claude_several_models_keeps_every_models_tokens(home):
         == ("claude-haiku-4-5", 10, 2)
     assert "model_3" not in props and "usage_partial" not in props
     assert "model_slots_partial" not in props
+
+
+@pytest.mark.parametrize("tool", ["Task", "Agent"])
+def test_claude_turn_that_runs_a_subagent_is_marked_unmeasured(home, tool):
+    """Subagent tokens are not read: the turn says so rather than report
+    the main loop's tokens as the whole turn."""
+    call = _assistant("a", T0 + 1, input_tokens=20, output_tokens=5)
+    call["message"]["content"] = [{"type": "tool_use", "id": "tu1", "name": tool,
+                                   "input": {"prompt": "x"}}]
+    path = _transcript(home, [_user(T0), call,
+                              _assistant("b", T0 + 2, input_tokens=4)])
+    props, _ = turn_usage.turn_usage({"transcript_path": path}, claude_code=True,
+                                     started_at=T0, ended_at_ms=T0 + 10)
+    assert props["input_tokens"] == 24
+    assert props["usage_partial"] is True and props["subagents_unmeasured"] is True
+
+
+def test_claude_other_tool_calls_are_not_subagents(home):
+    call = _assistant("a", T0 + 1, input_tokens=20)
+    call["message"]["content"] = [{"type": "tool_use", "id": "tu1", "name": "Bash",
+                                   "input": {}}]
+    path = _transcript(home, [_user(T0), call])
+    props, _ = turn_usage.turn_usage({"transcript_path": path}, claude_code=True,
+                                     started_at=T0, ended_at_ms=T0 + 10)
+    assert "usage_partial" not in props and "subagents_unmeasured" not in props
 
 
 def test_model_slots_beyond_the_last_slot():

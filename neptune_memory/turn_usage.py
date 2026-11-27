@@ -17,7 +17,9 @@ What each harness records:
   output, cache read, cache write), as the model provider reported it, and
   ``message.model``. A streamed message is written as several records with
   the same ``message.id`` and the same usage, so each id is counted once.
-  Subagent (``isSidechain``) records carry no usage on disk and are skipped.
+  Subagent (Task/Agent tool) tokens are NOT measured: where Claude Code
+  records them is not verified. A turn that ran a subagent is marked
+  ``usage_partial`` and ``subagents_unmeasured``.
 * **kiro-cli V3** writes no token counts. Its session log names the model on
   ``Reasoning`` records (``reasoningModelId``) and, after each turn, writes a
   ``usage_summary`` record whose ``promptTurnSummaries`` hold the credits the
@@ -181,6 +183,18 @@ def _is_prompt_record(rec: dict) -> bool:
     return False
 
 
+#: Claude Code's subagent tool, by the names its releases have used.
+_SUBAGENT_TOOLS = frozenset({"Task", "Agent"})
+
+
+def _starts_subagent(msg: dict) -> bool:
+    """An assistant message that calls the subagent tool."""
+    content = msg.get("content")
+    return isinstance(content, list) and any(
+        isinstance(c, dict) and c.get("type") == "tool_use"
+        and c.get("name") in _SUBAGENT_TOOLS for c in content)
+
+
 def claude_code_usage(transcript_path: object, since_ms: Optional[int] = None) -> Optional[dict]:
     """Token counts of the current Claude Code turn, or None when there are
     none to read.
@@ -192,7 +206,10 @@ def claude_code_usage(transcript_path: object, since_ms: Optional[int] = None) -
     "cache_creation_input_tokens", "models"}``: the counts are the turn's
     totals over every model; ``model`` is the model with the most tokens;
     ``models`` lists ``{"model", <counts>}`` per model, most tokens first.
-    ``partial`` is True when the turn's start lies beyond LOG_MAX_BYTES.
+    ``subagents`` is True when the turn ran a subagent (a Task/Agent tool
+    call, or a sidechain record): subagent tokens are not read, so the
+    counts are the main loop's only. ``partial`` is True then, and when the
+    turn's start lies beyond LOG_MAX_BYTES.
     """
     f = _open_transcript(transcript_path)
     if f is None:
@@ -200,6 +217,7 @@ def claude_code_usage(transcript_path: object, since_ms: Optional[int] = None) -
     per_model: dict[str, dict] = {}
     seen_ids: set = set()
     reached_start = False
+    subagents = False
     with f:
         try:
             size = os.fstat(f.fileno()).st_size
@@ -218,10 +236,17 @@ def claude_code_usage(transcript_path: object, since_ms: Optional[int] = None) -
                 elif _is_prompt_record(rec):
                     reached_start = True
                     break
-                if rec.get("type") != "assistant" or rec.get("isSidechain"):
+                if rec.get("type") != "assistant":
                     continue
                 msg = rec.get("message")
-                if not isinstance(msg, dict) or not isinstance(msg.get("usage"), dict):
+                if rec.get("isSidechain"):
+                    subagents = True   # a subagent's record: its tokens are not read
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                if _starts_subagent(msg):
+                    subagents = True
+                if not isinstance(msg.get("usage"), dict):
                     continue
                 model = clean_text(msg.get("model"))
                 # "<synthetic>" assistant messages (errors, interrupts) carry
@@ -244,7 +269,8 @@ def claude_code_usage(transcript_path: object, since_ms: Optional[int] = None) -
     ranked = sorted(per_model, key=lambda m: (-sum(per_model[m].values()), m))
     truncated = not reached_start and size > LOG_MAX_BYTES
     totals = {k: sum(c[k] for c in per_model.values()) for k in COUNT_KEYS}
-    return {"model": ranked[0], "partial": truncated, **totals,
+    return {"model": ranked[0], "partial": truncated or subagents,
+            "subagents": subagents, **totals,
             "models": [{"model": m, **per_model[m]} for m in ranked]}
 
 
@@ -473,6 +499,8 @@ def turn_usage(hook_input: dict, *, claude_code: bool, started_at: object,
                 props["usage_source"] = SOURCE_CLAUDE_TRANSCRIPT
                 if usage["partial"]:
                     props["usage_partial"] = True
+                if usage["subagents"]:
+                    props["subagents_unmeasured"] = True
         elif engine == ENGINE_STRANDS:
             usage = strands_usage(hook_input)
             if usage:
