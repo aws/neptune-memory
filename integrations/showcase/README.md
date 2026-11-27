@@ -122,8 +122,6 @@ nothing is written and there is no run id:
 - the Episode's `dcterms:isPartOf` edges give its scope and its session, and
   its `dcterms:created` orders the session's turns;
 - the session's `prov:wasAttributedTo` edges give the agent and the person;
-- the Episode's `memory:engine` gives the harness (`claude-code`, `kiro-v2`,
-  `kiro-v3`), shown as recorded;
 - for a worker session, its task (`dcterms:isPartOf`) and the task's
   task-type tags.
 
@@ -136,7 +134,6 @@ Limits:
 - Turns with no scope form scope runs of their own, shown as "(no scope)".
 - The agent is the session's agent, which is found by
   `NEPTUNE_MEMORY_AGENT_NAME`; agents left on the default name share one.
-- Episodes written before `memory:engine` existed show "engine not recorded".
 
 **Task types** counts Tasks and Bugs by their task-type tags (`dcterms:subject`
 Concepts in the task-type facet). Tasks with no task-type tag count as

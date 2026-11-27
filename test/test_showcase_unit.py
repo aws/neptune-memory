@@ -375,9 +375,9 @@ S1, S2 = f"{G}/session/s-0000000000a1", f"{G}/session/s-0000000000a2"
 SC_A, SC_B = f"{G}/scope/S-0000000a", f"{G}/scope/S-0000000b"
 
 
-def _ep(session, n, minute, scopes, engine="kiro-v3"):
+def _ep(session, n, minute, scopes):
     return {"session": session, "episode": f"{G}/episode/E-0000{n:04x}",
-            "created": f"2026-11-02T10:{minute:02d}:00Z", "engine": engine,
+            "created": f"2026-11-02T10:{minute:02d}:00Z",
             "scopes": scopes, "room_posts": 0}
 
 
@@ -385,7 +385,7 @@ def test_segment_splits_on_scope_change_only():
     from integrations.showcase.scope_runs import segment
     rows = [  # given out of order: the session is ordered by created
         _ep(S1, 3, 20, [SC_B]), _ep(S1, 1, 0, [SC_A]), _ep(S1, 2, 10, [SC_A]),
-        _ep(S1, 4, 50, [SC_A], engine="claude-code"),  # long gap: no split for it
+        _ep(S1, 4, 50, [SC_A]),  # long gap: no split for it
         _ep(S1, 5, 55, [SC_A]),
     ]
     runs = segment(rows)
@@ -395,7 +395,7 @@ def test_segment_splits_on_scope_change_only():
     first, _, last = runs
     assert (first["start"], first["end"]) == ("2026-11-02T10:00:00Z", "2026-11-02T10:10:00Z")
     assert first["span_s"] == 600.0 and runs[1]["span_s"] == 0.0
-    assert last["engines"] == ["claude-code", "kiro-v3"]  # engine change: same run
+    assert (last["start"], last["end"]) == ("2026-11-02T10:50:00Z", "2026-11-02T10:55:00Z")
 
 
 def test_segment_keeps_sessions_apart_and_unscoped_turns_split():
@@ -412,12 +412,6 @@ def test_segment_flags_an_episode_in_two_scopes():
     from integrations.showcase.scope_runs import segment
     (run,) = segment([_ep(S1, 1, 0, [SC_B, SC_A])])
     assert run["scope"] == SC_A and run["ambiguous_scope"] is True
-
-
-def test_segment_without_engine_records_none():
-    from integrations.showcase.scope_runs import segment
-    (run,) = segment([_ep(S1, 1, 0, [SC_A], engine=None)])
-    assert run["engines"] == []
 
 
 def _fake_graph(showcase_app, monkeypatch, client, episodes):
@@ -445,7 +439,7 @@ def test_scope_runs_endpoint(client, showcase_app, monkeypatch):
     assert run["agent"] == "victor-agent" and run["person"] == "tester"
     assert run["scope_id"] == "scope/S-0000000b" and run["session"] == "session/s-0000000000a1"
     assert d["summary"] == {"runs": 2, "turns": 2, "sessions": 1, "multi_scope_sessions": 1,
-                            "scopes": 2, "agents": 1, "engines": ["kiro-v3"]}
+                            "scopes": 2, "agents": 1}
     assert "NEPTUNE_MEMORY_EPISODE_STORAGE" in d["note"]
     # Read-only, and every query reads Episodes, Sessions or names: no run nodes.
     for cypher, _ in client.calls:

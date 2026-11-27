@@ -184,13 +184,6 @@ MEMORY_AGENT_RESP_URI = f"{MEMORY}agentResponseUri"
 MEMORY_SESSION_ID     = f"{MEMORY}session_id"
 MEMORY_CWD_SLUG       = f"{MEMORY}cwd_slug"
 MEMORY_SCOPE_ID       = f"{MEMORY}scope_id"  # denormalized for local JSONL (canonical: dcterms:isPartOf edge)
-# Episode: the harness that ran the turn, written by hooks/stop. One of
-# ENGINE_VALUES; absent when the hook cannot tell.
-MEMORY_ENGINE         = f"{MEMORY}engine"
-ENGINE_CLAUDE_CODE    = "claude-code"
-ENGINE_KIRO_V2        = "kiro-v2"
-ENGINE_KIRO_V3        = "kiro-v3"
-ENGINE_VALUES         = frozenset({ENGINE_CLAUDE_CODE, ENGINE_KIRO_V2, ENGINE_KIRO_V3})
 MEMORY_SEQ            = f"{MEMORY}seq"
 MEMORY_BODY           = f"{MEMORY}body"
 MEMORY_EXECUTABLE     = f"{MEMORY}executable"

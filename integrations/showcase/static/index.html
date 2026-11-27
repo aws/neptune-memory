@@ -1586,8 +1586,7 @@ document.getElementById("sectionNav").addEventListener("click", e => {
 // SCOPE RUNS — /api/scope-runs (integrations/showcase/scope_runs.py)
 //
 // A scope run is a stretch of one session's turns in one scope, computed
-// from Episodes when the page asks. Engine values are shown as recorded;
-// nothing here lists harnesses or models.
+// from Episodes when the page asks.
 // ═══════════════════════════════════════════════════════════════════════
 const SR_NO_SCOPE = "(no scope)";
 let srWin = "30d";
@@ -1694,9 +1693,6 @@ function renderSrRun(r) {
     : "";
   const who = [r.agent ? esc(r.agent) : `<span style="color:var(--dust)">unknown agent</span>`,
                r.person ? esc(r.person) : ""].filter(Boolean).join(" · ");
-  const engines = (r.engines && r.engines.length)
-    ? r.engines.map(esc).join(", ")
-    : `<span style="color:var(--dust)">engine not recorded</span>`;
   const task = r.task_id
     ? `<div class="split-ph">task: ${esc(r.task || r.task_id)}` +
       `${(r.task_types || []).length ? " · " + r.task_types.map(esc).join(", ") : ""}</div>`
@@ -1706,7 +1702,7 @@ function renderSrRun(r) {
     : "";
   return `<div class="split">` +
     `<div class="split-model">${srTime(r.start)} → ${srTime(r.end)}</div>` +
-    `<div class="split-ph">${who} · ${engines}</div>` +
+    `<div class="split-ph">${who}</div>` +
     `<div class="split-nums">` +
       `<span>${fmtInt(r.turns)} turn${r.turns === 1 ? '' : 's'}</span>` +
       `<span>${r.span_s == null ? "—" : fmtSec(r.span_s)}</span>` +

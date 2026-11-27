@@ -14,7 +14,6 @@ each time from data the core already stores.
 - The Episode's ``dcterms:isPartOf`` edges give its Scope and its Session.
 - The Episode's ``dcterms:created`` orders the turns of a Session.
 - The Session's ``prov:wasAttributedTo`` edges give the agent and the person.
-- The Episode's ``memory:engine`` gives the harness that ran the turn.
 - A worker Session's ``dcterms:isPartOf`` Task gives the task and its
   task-type tags (``dcterms:subject`` Concepts in the task-type facet).
 
@@ -41,7 +40,7 @@ from typing import Callable, Iterable
 
 from neptune_memory.vocab import (
     AS_AUDIENCE, DCTERMS_CREATED, DCTERMS_IS_PART_OF, DCTERMS_SUBJECT,
-    DCTERMS_TITLE, FACET_TASK_TYPE, MEMORY_BUG, MEMORY_ENGINE, MEMORY_EPISODE,
+    DCTERMS_TITLE, FACET_TASK_TYPE, MEMORY_BUG, MEMORY_EPISODE,
     MEMORY_LOGIN, MEMORY_SESSION, MEMORY_TASK, PROV_ATTRIBUTED_TO, PROV_PERSON,
     PROV_SOFTWARE_AGENT, RDFS_LABEL, SCHEMA_NAME, SCOPE_KIND_LABELS,
     SKOS_IN_SCHEME, SKOS_PREF_LABEL,
@@ -70,7 +69,6 @@ def scope_predicate(var: str, exclude: Iterable[str] = ()) -> str:
 
 def _episode_columns() -> str:
     return (f"e.id AS episode, toString(e.`{DCTERMS_CREATED}`) AS created, "
-            f"e.`{MEMORY_ENGINE}` AS engine, "
             f"collect(DISTINCT sc.id) AS scopes, "
             f"count(rm) AS room_posts")
 
@@ -78,7 +76,7 @@ def _episode_columns() -> str:
 def episode_rows(query: Query, since: str | None = None,
                  scope_iri: str | None = None) -> list[dict]:
     """One row per Episode that is part of a Session: session, episode,
-    created, engine and scope.
+    created and scope.
 
     ``scope_iri`` keeps every Episode of each Session that has at least one
     turn in that Scope: a run is only found by segmenting the whole Session.
@@ -144,7 +142,7 @@ def segment(rows: Iterable[dict]) -> list[dict]:
             if current is None or current["scope"] != scope:
                 current = {"session": sid, "scope": scope, "position": 0,
                            "start": r.get("created"), "end": r.get("created"),
-                           "turns": 0, "engines": [], "ambiguous_scope": False,
+                           "turns": 0, "ambiguous_scope": False,
                            "first_episode": r["episode"],
                            "last_episode": r["episode"]}
                 runs.append(current)
@@ -152,16 +150,12 @@ def segment(rows: Iterable[dict]) -> list[dict]:
             current["end"] = r.get("created")
             current["last_episode"] = r["episode"]
             current["ambiguous_scope"] = current["ambiguous_scope"] or len(scopes) > 1
-            engine = r.get("engine")
-            if engine and engine not in current["engines"]:
-                current["engines"].append(engine)
     position: dict[str, int] = {}
     for run in runs:
         position[run["session"]] = position.get(run["session"], 0) + 1
         run["position"] = position[run["session"]]
         t0, t1 = _parse_time(run["start"]), _parse_time(run["end"])
         run["span_s"] = round((t1 - t0).total_seconds(), 1) if t0 and t1 else None
-        run["engines"].sort()
     for run in runs:
         run["runs_in_session"] = position[run["session"]]
     return runs
@@ -242,7 +236,6 @@ def scope_runs(query: Query, since: str | None = None,
             "task_id": _short(d.get("task_id")),
             "task": d.get("task"),
             "task_types": d.get("task_types") or [],
-            "engines": r["engines"],
             "turns": r["turns"],
             "start": r["start"],
             "end": r["end"],
@@ -259,7 +252,7 @@ def scope_runs(query: Query, since: str | None = None,
 
 
 def summarize(runs: list[dict]) -> dict:
-    """Totals for the page header: runs, sessions, scopes, agents, engines,
+    """Totals for the page header: runs, sessions, scopes, agents,
     and the sessions that worked more than one scope."""
     sessions: dict[str, set] = {}
     for r in runs:
@@ -273,5 +266,4 @@ def summarize(runs: list[dict]) -> dict:
         "scopes": len({r["scope_id"] for r in runs if r["scope_id"]}),
         "agents": len({r["agent_id"] or r["agent"] for r in runs
                        if r["agent_id"] or r["agent"]}),
-        "engines": sorted({e for r in runs for e in r["engines"]}),
     }

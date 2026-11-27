@@ -168,7 +168,6 @@ def test_v3_stop_writes_episode_end_to_end(home, tmp_path):
     assert len(eps) == 1, r.stderr
     assert eps[0]["dcterms:description"] == "what is 2+2"
     assert eps[0]["memory:agentResponse"] == "It is 4."
-    assert eps[0]["memory:engine"] == "kiro-v3"
 
 
 def test_tooltrap_stage_accepts_capitalized_post(tmp_path):
@@ -261,32 +260,6 @@ def test_v2_payload_wins_over_log(home, tmp_path):
                               "assistant_response": "from-payload"})
     assert r.returncode == 0, r.stderr
     assert [e["memory:agentResponse"] for e in _episodes(home)] == ["from-payload"]
-    assert [e.get("memory:engine") for e in _episodes(home)] == ["kiro-v2"]
-
-
-def test_claude_code_stop_records_its_engine(home, tmp_path):
-    """memory:engine: Claude Code is told by NEPTUNE_MEMORY_CLIENT, as the
-    response is."""
-    cwd = str(tmp_path / "proj")
-    _prompt_file(cwd)
-    r = _run_hook(home, cwd, {"hook_event_name": "Stop", "cwd": cwd, "session_id": SID,
-                              "last_assistant_message": "done"},
-                  NEPTUNE_MEMORY_CLIENT="claude-code")
-    assert r.returncode == 0, r.stderr
-    assert [e.get("memory:engine") for e in _episodes(home)] == ["claude-code"], r.stderr
-
-
-def test_unknown_host_records_no_engine(home, tmp_path):
-    """A Stop that is neither Claude Code nor kiro-cli V2/V3 (a response under
-    last_assistant_message without NEPTUNE_MEMORY_CLIENT) gets no engine
-    rather than a guessed one."""
-    cwd = str(tmp_path / "proj")
-    _prompt_file(cwd)
-    r = _run_hook(home, cwd, {"hook_event_name": "Stop", "cwd": cwd, "session_id": SID,
-                              "last_assistant_message": "done"})
-    assert r.returncode == 0, r.stderr
-    eps = _episodes(home)
-    assert len(eps) == 1 and "memory:engine" not in eps[0], r.stderr
 
 
 def test_fifo_at_log_path_does_not_hang(home, tmp_path):
