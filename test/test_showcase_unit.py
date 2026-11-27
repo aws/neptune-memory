@@ -826,6 +826,36 @@ def test_a_card_shows_its_nearest_project(client, showcase_app, monkeypatch, mar
     assert cards[0]["origin_project"] == "alpha" and cards[0]["origin_scope_id"] == "S-0000000a"
 
 
+def test_procedure_cards_count_runs_from_execution_count(client, showcase_app, monkeypatch):
+    from neptune_memory.vocab import MEMORY_EXECUTION_COUNT
+    marker = "MATCH (p:`http://aws.amazon.com/neptune/memory/vocab#Procedure`) "
+    nid = "https://g-test.example/procedure/PR-0000abcd"
+    seen = []
+
+    def fake_raw(cypher, params=None):
+        if cypher.startswith(marker):
+            seen.append(cypher)
+            return [{"id": nid, "title": "a playbook", "run_count": 7}]
+        return []
+
+    monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
+    monkeypatch.setitem(showcase_app._cards_cache, "data", None)
+    (card,) = [c for c in client.get("/api/cards").json()["cards"] if c["id"] == nid]
+    assert card["run_count"] == 7 and card["injection_count"] == 0
+    (cypher,) = seen
+    assert f"p.`{MEMORY_EXECUTION_COUNT}` AS run_count" in cypher
+
+
+def test_the_page_reads_only_counts_the_api_sends():
+    # retrieval_count was read by the page but never sent; runs come from run_count.
+    src = _page_source("index.html")
+    assert "retrieval_count" not in src and "reuseGapFindings" not in src
+    app_src = (SHOWCASE / "app.py").read_text()
+    for field in set(re.findall(r"\bc\.(\w+_count)\b|\bp\.(\w+_count)\b", src)):
+        name = next(f for f in field if f)
+        assert f'"{name}"' in app_src, name
+
+
 def test_the_card_queries_have_no_project_columns(client, showcase_app, monkeypatch):
     # The project comes from _origin_projects, so the card queries no longer
     # join Projects (which made a row per Project).
@@ -967,6 +997,29 @@ def test_nodes_are_looked_up_by_their_exact_id(client):
         client.get(path)
         params = [p for _c, p in client.calls if p]
         assert params and params[0] == {"iri": "https://g-test.example/constraint/CN-0000abcd"}, path
+
+
+def test_the_node_drawer_reads_relations_of_the_node_itself(client, showcase_app, monkeypatch):
+    # The field loops must not rebind the node's IRI before the relations query.
+    from neptune_memory.vocab import DCTERMS_TITLE, PROV_DERIVED_FROM
+    node = "https://g-test.example/constraint/CN-0000abcd"
+    source = "https://g-test.example/decision/D-0000abcd"
+
+    def fake_raw(cypher, params=None):
+        client.calls.append((cypher, params))
+        if "properties(n)" in cypher:
+            return [{"labels": [showcase_app.CONSTRAINT],
+                     "props": {DCTERMS_TITLE: "t", "https://g-test.example/x": "y"}}]
+        if params == {"iri": node}:
+            return [{"edge": PROV_DERIVED_FROM, "target": source,
+                     "tl": [showcase_app.DECISION]}]
+        return []
+
+    monkeypatch.setattr(showcase_app, "_raw_query", fake_raw)
+    d = client.get("/api/node/constraint/CN-0000abcd").json()
+    assert [p for _c, p in client.calls] == [{"iri": node}, {"iri": node}]
+    assert d["relations"] == [{"rel": "derived from", "ref": "decision/D-0000abcd",
+                               "target_type": "Decision"}]
 
 
 @pytest.mark.parametrize("path", ["/api/node/nonsense/zzz", "/api/wiki/page/constraint/zzz"])

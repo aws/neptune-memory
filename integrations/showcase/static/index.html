@@ -1325,7 +1325,7 @@
       <div class="ana-cell">
         <div class="kick">— B — Retrieval</div>
         <h3>How often each memory <em>fires</em></h3>
-        <div class="subtitle">Auto-injection (constraints) vs recall on demand (procedures, decisions). Log scale — the tail matters.</div>
+        <div class="subtitle">Auto-injection (constraints) vs runs on demand (procedures). Log scale — the tail matters.</div>
         <div class="ana-chart" id="chartRetention"></div>
         <div class="ana-note" id="noteRetention"></div>
       </div>
@@ -1339,7 +1339,7 @@
       <div class="ana-cell">
         <div class="kick">— D — Longevity</div>
         <h3>Shelf <em>life</em></h3>
-        <div class="subtitle">Age of each memory when last retrieved — the anti-goldfish proof.</div>
+        <div class="subtitle">Age of each memory when last injected — the anti-goldfish proof.</div>
         <div class="ana-chart" id="chartShelfLife"></div>
         <div class="ana-note" id="noteShelfLife"></div>
       </div>
@@ -1424,10 +1424,11 @@
   <section id="section-reuse" style="display:none">
     <div class="kicker">— 04 — Economics</div>
     <h1 class="section-title">Write once, <em>read many</em>.</h1>
-    <p class="dek">Procedures are recipes. Each is written once and then retrieved
-      many times — that's the amortization argument. Below: the reuse distribution,
-      the top-10 re-fetched procedures, and the silent-reuse gap (heavy-reuse procedures
-      that have never been rated — the closed-loop signal missing from the graph).</p>
+    <p class="dek">Procedures are recipes. Each is written once and then run
+      many times — that's the amortization argument. Runs are ProcedureRun calls
+      (memory:executionCount); reading a procedure is not counted. Below: the run
+      distribution, the top-10 most-run procedures, and the silent-reuse gap
+      (heavily run procedures that have never been rated).</p>
 
     <div id="reuseHero" class="reuse-hero"></div>
     <div id="reuseCurve" class="reuse-curve"></div>
@@ -2014,20 +2015,15 @@ function renderVelocity(cards) {
 //   automatically — this is what makes agents "elephants." Median + mean
 //   tick marks anchor the reader.
 //
-//   Block 2 (recall on demand, procedures / decisions / deliberations):
-//   three thin strips on a shared log axis. These are pulled deliberately
-//   when the agent looks them up. Deliberations rarely fire (they're
-//   reasoning trails, not steering) — which is a design choice, not a bug.
-//   Caption below spells this out so 0/66 never reads as broken.
+//   Block 2 (on demand): run_count per procedure (memory:executionCount,
+//   which ProcedureRun increments). The core counts no reads of procedures,
+//   decisions or deliberations, so decisions and deliberations show
+//   "not tracked" instead of a strip of zeros.
 function renderRetention(cards) {
-  const buckets = { incident: [], playbook: [], decision: [], deliberation: [] };
+  const buckets = { incident: [], playbook: [] };
   cards.forEach(c => {
-    const t = c.type;
-    if (buckets[t] === undefined) return;
-    // Injections dominate for constraints; retrievals dominate for the rest.
-    // Sum both because the graph tracks each on its own edge.
-    const uses = (c.injection_count || 0) + (c.retrieval_count || 0);
-    buckets[t].push(uses);
+    if (c.type === "incident") buckets.incident.push(c.injection_count || 0);
+    else if (c.type === "playbook") buckets.playbook.push(c.run_count || 0);
   });
 
   const W = 400, stripH = 24;
@@ -2085,8 +2081,11 @@ function renderRetention(cards) {
     };
   };
   const procStat = perTypeStat("playbook");
-  const decStat = perTypeStat("decision");
-  const delibStat = perTypeStat("deliberation");
+  const notTracked = label =>
+    `<div class="ret-subrow">` +
+      `<span class="ret-sublabel">${label}</span>` +
+      `<span class="ret-meta">not tracked</span>` +
+    `</div>`;
 
   document.getElementById("chartRetention").innerHTML =
     `<div class="ret-block">` +
@@ -2099,30 +2098,22 @@ function renderRetention(cards) {
     `</div>` +
     `<div class="ret-block ret-block-on-demand">` +
       `<div class="ret-head">` +
-        `<span class="ret-title">Recall on demand</span>` +
-        `<span class="ret-meta">pulled deliberately by the agent</span>` +
+        `<span class="ret-title">On demand</span>` +
+        `<span class="ret-meta">procedure runs (ProcedureRun)</span>` +
       `</div>` +
       `<div class="ret-subrow">` +
         `<span class="ret-sublabel">Procedures</span>` +
         stripSvg(buckets.playbook, "var(--t-procedure)") +
         `<span class="ret-substat">${procStat.per_memory}×</span>` +
       `</div>` +
-      `<div class="ret-subrow">` +
-        `<span class="ret-sublabel">Decisions</span>` +
-        stripSvg(buckets.decision, "var(--t-decision)") +
-        `<span class="ret-substat">${decStat.per_memory}×</span>` +
-      `</div>` +
-      `<div class="ret-subrow">` +
-        `<span class="ret-sublabel">Deliberations</span>` +
-        stripSvg(buckets.deliberation, "var(--t-deliberation)") +
-        `<span class="ret-substat">${delibStat.per_memory}×</span>` +
-      `</div>` +
+      notTracked("Decisions") +
+      notTracked("Deliberations") +
     `</div>`;
 
   document.getElementById("noteRetention").innerHTML =
     `<span class="ana-callout">${cInjMean}×</span> average firings per active constraint. ` +
-    `Auto-injection is a constraint behavior — <b>${procStat.per_memory}×</b> for procedures, ` +
-    `<b>${decStat.per_memory}×</b> for decisions. Deliberations rarely fire (${delibStat.fired}/${delibStat.total}) by design: they're reasoning trails, not steering. Log scale — the tail carries the durability argument.`;
+    `Procedures that were run at least once (${procStat.fired}/${procStat.total}) average <b>${procStat.per_memory}×</b> runs. ` +
+    `The graph does not count reads of procedures, decisions or deliberations. Log scale — the tail carries the durability argument.`;
 }
 
 // C. Concentration — top N origin projects, minimalist bars.
@@ -2157,19 +2148,19 @@ function renderConcentration(cards) {
 function renderShelfLife(cards) {
   const now = new Date();
   const dots = cards
-    .filter(c => c.last_injected && ((c.injection_count || 0) + (c.retrieval_count || 0) > 0))
+    .filter(c => c.last_injected && (c.injection_count || 0) > 0)
     .map(c => {
       const created = new Date(c.created + "T00:00:00Z");
       const lastUsed = new Date(c.last_injected);
       const ageDays = Math.max(0, (lastUsed - created) / 86400000);
-      const uses = (c.injection_count || 0) + (c.retrieval_count || 0);
+      const uses = c.injection_count || 0;
       return { c, ageDays, uses };
     })
     .filter(d => d.ageDays >= 0 && d.uses > 0);
   if (!dots.length) {
     document.getElementById("chartShelfLife").innerHTML =
-      `<div style="font-family:var(--sans); color:var(--dust); padding:40px 0; text-align:center">no retrieval telemetry yet</div>`;
-    document.getElementById("noteShelfLife").innerHTML = "Telemetry starts recording retrievals when the graph is written to.";
+      `<div style="font-family:var(--sans); color:var(--dust); padding:40px 0; text-align:center">no injection telemetry yet</div>`;
+    document.getElementById("noteShelfLife").innerHTML = "Injections are recorded from the first turn the hook injects a memory.";
     return;
   }
   const maxAge = Math.max(...dots.map(d => d.ageDays));
@@ -2225,8 +2216,8 @@ function renderShelfLife(cards) {
     `<div class="type-legend">${typeLegendHTML(countByType)}</div>`;
   document.getElementById("noteShelfLife").innerHTML =
     `<span class="ana-callout">${twoWeeks}</span> memories still working after two weeks. ` +
-    `Each dot is one memory, colored by kind: how old it was (→) when last used, and how many times (↑). ` +
-    `The oldest — <b>${esc((oldest.c.headline || oldest.c.learning || "").slice(0, 50))}${(oldest.c.headline || oldest.c.learning || "").length > 50 ? "…" : ""}</b> — was <b>${Math.round(oldest.ageDays)} days</b> old at its last retrieval.`;
+    `Each dot is one memory, colored by kind: how old it was (→) when last injected, and how many times (↑). ` +
+    `The oldest — <b>${esc((oldest.c.headline || oldest.c.learning || oldest.c.title || "").slice(0, 50))}${(oldest.c.headline || oldest.c.learning || oldest.c.title || "").length > 50 ? "…" : ""}</b> — was <b>${Math.round(oldest.ageDays)} days</b> old at its last injection.`;
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -2770,21 +2761,12 @@ async function renderMomentsFeed() {
 
 // ═══════════════════════════════════════════════════════════════════════
 // REUSE — write-once-read-many economics for Procedures.
-// Hero: avg retrievals per procedure. Curve: injection-count log distribution.
-// Top-10: named heavy-reuse procedures. Silent-reuse gap: procedures heavily
-// re-fetched but never rated (agent's investigation feeds this callout).
-// Amortization: reuse per origin project.
+// Every number is run_count: memory:executionCount, which ProcedureRun
+// increments. Reading a procedure (ProcedureGet) is not counted.
+// Hero: avg runs per procedure. Curve: run-count log distribution.
+// Top-10: the most-run procedures. Silent-reuse gap: procedures run often
+// but never rated. Amortization: runs per origin project.
 // ═══════════════════════════════════════════════════════════════════════
-// Findings from the reuse-gap investigator agent, 2026-08-11.
-// Not fabricated — see the workflow output at /tmp/…/abf747ffeb7963344.output.
-// This block encodes the human-verified characterization; the raw list below
-// is still computed live from /api/cards so it stays current.
-const reuseGapFindings = {
-  pattern: "It's a project-culture gap, not a procedure-quality gap. Cousteau (11 unrated / 4 rated) and NeptuneMemory Development (7 unrated / 1 rated) account for 18 of the 36 offenders. tsifdb-brain runs the same graph with 14 rated / 4 unrated — same tools, wildly better rating hygiene. Heavy reuse isn't the trigger; the origin scope is.",
-  recommendation: "Rate the top-5 listed below — they alone account for 245 injections. Root cause is friction: the graph records 2 ratings across 1,300+ nodes because the AnnotationCreate flow is a tool call, not a click.",
-  verdict: "Working finding, not a keynote slide.",
-};
-
 async function loadReuse() {
   try {
     if (!cardsCache) {
@@ -2801,25 +2783,25 @@ async function loadReuse() {
 }
 
 function renderReuseHero(procs) {
-  const active = procs.filter(p => (p.injection_count || 0) + (p.retrieval_count || 0) > 0);
-  const totalRetrievals = procs.reduce((s, p) => s + (p.injection_count || 0) + (p.retrieval_count || 0), 0);
-  const avgPerProc = active.length ? Math.round(totalRetrievals / active.length) : 0;
+  const active = procs.filter(p => (p.run_count || 0) > 0);
+  const totalRuns = procs.reduce((s, p) => s + (p.run_count || 0), 0);
+  const avgPerProc = active.length ? Math.round(totalRuns / active.length) : 0;
   document.getElementById("reuseHero").innerHTML =
     `<div>` +
       `<div class="n">${avgPerProc}<span class="x">×</span></div>` +
     `</div>` +
     `<div>` +
-      `<div class="lbl">average retrievals per authored <b>procedure</b>. ${fmtInt(totalRetrievals)} pulls across ${active.length} procedures with any usage — one write, many reads.</div>` +
-      `<div class="sub">${procs.length} total procedures in the graph · ${active.length} retrieved at least once</div>` +
+      `<div class="lbl">average runs per authored <b>procedure</b>. ${fmtInt(totalRuns)} runs across ${active.length} procedures run at least once — one write, many runs.</div>` +
+      `<div class="sub">${procs.length} total procedures in the graph · ${active.length} run at least once</div>` +
     `</div>`;
 }
 
 function renderReuseCurve(procs) {
-  const uses = procs.map(p => (p.injection_count || 0) + (p.retrieval_count || 0));
+  const uses = procs.map(p => (p.run_count || 0));
   const nonZero = uses.filter(v => v > 0);
   if (!nonZero.length) {
     document.getElementById("reuseCurve").innerHTML =
-      `<h4>Reuse distribution</h4><div style="color:var(--slate); padding:8px 0;">No retrievals recorded yet.</div>`;
+      `<h4>Run distribution</h4><div style="color:var(--slate); padding:8px 0;">No procedure runs recorded yet.</div>`;
     return;
   }
   nonZero.sort((a, b) => a - b);
@@ -2835,7 +2817,7 @@ function renderReuseCurve(procs) {
     const x = pad + (logX(v) / maxLog) * (W - pad * 2);
     const yJitter = ((i * 13) % 20) - 10;
     const y = H / 2 + yJitter * 0.6;
-    return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3" fill="var(--signal)" fill-opacity="0.5"><title>${v}× retrievals</title></circle>`;
+    return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3" fill="var(--signal)" fill-opacity="0.5"><title>${v}× runs</title></circle>`;
   }).join("");
   const medianX = pad + (logX(median) / maxLog) * (W - pad * 2);
   const medianTick = `<line x1="${medianX.toFixed(1)}" y1="6" x2="${medianX.toFixed(1)}" y2="${H - 6}" stroke="var(--signal)" stroke-width="1.5"/>` +
@@ -2847,17 +2829,19 @@ function renderReuseCurve(procs) {
   }).join("");
 
   document.getElementById("reuseCurve").innerHTML =
-    `<h4>Reuse distribution · log scale</h4>` +
+    `<h4>Run distribution · log scale</h4>` +
     `<svg viewBox="0 0 ${W} ${H + 24}" preserveAspectRatio="none">${axisTicks}${dots}${medianTick}</svg>` +
-    `<div class="curve-note">${nonZero.length} procedures retrieved at least once · median <b>${median}×</b> · heaviest <b>${max}×</b>. Every dot is one procedure.</div>`;
+    `<div class="curve-note">${nonZero.length} procedures run at least once · median <b>${median}×</b> · heaviest <b>${max}×</b>. Every dot is one procedure.</div>`;
 }
 
 function renderReuseTop(procs) {
-  const top = [...procs].sort((a, b) => (b.injection_count || 0) + (b.retrieval_count || 0) - (a.injection_count || 0) - (a.retrieval_count || 0)).slice(0, 10);
+  const top = procs.filter(p => (p.run_count || 0) > 0)
+    .sort((a, b) => (b.run_count || 0) - (a.run_count || 0)).slice(0, 10);
   document.getElementById("reuseTop").innerHTML =
-    `<h4>Top 10 re-fetched procedures</h4>` +
+    `<h4>Top 10 most-run procedures</h4>` +
+    (top.length ? "" : `<div style="color:var(--slate); padding:8px 0;">No procedure runs recorded yet.</div>`) +
     top.map(c => {
-      const uses = (c.injection_count || 0) + (c.retrieval_count || 0);
+      const uses = (c.run_count || 0);
       return `<div class="reuse-row">` +
         `<span class="r-n">${fmtInt(uses)}×</span>` +
         `<span class="r-title">${esc(c.title || (c.learning || "").slice(0, 80))}</span>` +
@@ -2867,65 +2851,53 @@ function renderReuseTop(procs) {
 }
 
 function renderReuseGap(procs) {
-  // Silent reuse gap: procedures re-fetched heavily but never rated. The
-  // investigator agent is running in the background; when it returns with
-  // reuseGapFindings, this function is re-called to swap in the deeper
-  // characterization (top-5 offenders + pattern + intervention CTA).
+  // Silent reuse gap: procedures run often but never rated.
   const HEAVY = 20;
   const gap = procs.filter(p => {
-    const uses = (p.injection_count || 0) + (p.retrieval_count || 0);
+    const uses = (p.run_count || 0);
     const rated = (p.rating_count || 0) > 0;
     return uses >= HEAVY && !rated;
-  }).sort((a, b) => (b.injection_count || 0) + (b.retrieval_count || 0) - (a.injection_count || 0) - (a.retrieval_count || 0));
+  }).sort((a, b) => (b.run_count || 0) - (a.run_count || 0));
 
-  const totalInj = gap.reduce((s, p) => s + (p.injection_count || 0) + (p.retrieval_count || 0), 0);
+  const totalRuns = gap.reduce((s, p) => s + (p.run_count || 0), 0);
   const el = document.getElementById("reuseGap");
 
-  // When the investigator returns, its finding overrides the raw preview.
-  const findingBlock = reuseGapFindings
-    ? `<div style="font-family:var(--sans); font-size:13px; color:var(--paper); max-width:44em; margin-top:14px; line-height:1.55;">` +
-        `<b style="color:var(--bone)">Investigator finding:</b> ${esc(reuseGapFindings.pattern || "")}` +
-        (reuseGapFindings.recommendation ? `<br><b style="color:var(--bone)">Recommendation:</b> ${esc(reuseGapFindings.recommendation)}` : "") +
-      `</div>`
-    : `<div class="gap-cta-note">Investigator agent running — deeper characterization + specific procedures + intervention CTA will land here shortly.</div>`;
-
   el.innerHTML =
-    `<h4>Silent reuse gap · heavy retrieval, zero ratings</h4>` +
+    `<h4>Silent reuse gap · run often, never rated</h4>` +
     `<div class="gap-hero">` +
       `<div class="gap-n">${gap.length}</div>` +
-      `<div class="gap-cap">procedures re-fetched <b>${HEAVY}+ times</b> but <b>never rated</b>. ` +
-      `Total unrated retrievals: <b>${fmtInt(totalInj)}</b>. Rating a retrieved procedure is how the operating guide says agents should close the loop — this gap is what the loop looks like when it's open.</div>` +
+      `<div class="gap-cap">procedures run <b>${HEAVY}+ times</b> but <b>never rated</b>. ` +
+      `Total unrated runs: <b>${fmtInt(totalRuns)}</b>. Rating a procedure after using it is how the operating guide says agents should close the loop — this gap is what the loop looks like when it's open.</div>` +
     `</div>` +
     `<div class="gap-list">` +
       gap.slice(0, 8).map(p => {
-        const uses = (p.injection_count || 0) + (p.retrieval_count || 0);
+        const uses = (p.run_count || 0);
         return `<div class="gap-row">` +
           `<span class="gap-inj">${fmtInt(uses)}×</span>` +
           `<span class="r-title">${esc(p.title || (p.learning || "").slice(0, 70))}</span>` +
           `<span class="gap-origin">${esc(p.origin_project || "(unscoped)")}</span>` +
         `</div>`;
       }).join("") +
-    `</div>` +
-    findingBlock;
+    `</div>`;
 }
 
 function renderReuseAmort(procs) {
   const byOrigin = new Map();
   procs.forEach(p => {
     const key = p.origin_project || "(unscoped)";
-    const uses = (p.injection_count || 0) + (p.retrieval_count || 0);
-    if (!byOrigin.has(key)) byOrigin.set(key, { count: 0, retrievals: 0 });
+    const uses = (p.run_count || 0);
+    if (!byOrigin.has(key)) byOrigin.set(key, { count: 0, runs: 0 });
     const b = byOrigin.get(key);
     b.count += 1;
-    b.retrievals += uses;
+    b.runs += uses;
   });
   const rows = [...byOrigin.entries()]
-    .map(([k, v]) => ({ origin: k, procs: v.count, uses: v.retrievals }))
+    .map(([k, v]) => ({ origin: k, procs: v.count, uses: v.runs }))
     .sort((a, b) => b.uses - a.uses)
     .slice(0, 8);
   const max = Math.max(1, ...rows.map(r => r.uses));
   document.getElementById("reuseAmort").innerHTML =
-    `<h4>Amortization by origin project · total retrievals</h4>` +
+    `<h4>Amortization by origin project · total runs</h4>` +
     rows.map(r => {
       const w = 100 * r.uses / max;
       return `<div class="amort-row">` +

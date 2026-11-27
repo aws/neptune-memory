@@ -76,7 +76,7 @@ from neptune_memory.vocab import (  # noqa: E402
     DCTERMS, DCTERMS_IS_PART_OF, DCTERMS_SUBJECT, FACET_TASK_TYPE, IANA_VER_HISTORY,
     IBIS, IBIS_ARGUMENT, IBIS_ISSUE, IBIS_POSITION, MEMORY, MEMORY_BUG,
     MEMORY_CONSTRAINT, MEMORY_DECISION, MEMORY_EPISODE, MEMORY_EVIDENCE,
-    MEMORY_FOCUS, MEMORY_INJECTION_COUNT, MEMORY_INTERACTION,
+    MEMORY_EXECUTION_COUNT, MEMORY_FOCUS, MEMORY_INJECTION_COUNT, MEMORY_INTERACTION,
     MEMORY_LAST_INJECTED_AT, MEMORY_LOGIN, MEMORY_PROC_VER, MEMORY_PROCEDURE,
     MEMORY_PROJECT, MEMORY_RESOURCE, MEMORY_SCOPE_TYPE, MEMORY_SESSION,
     MEMORY_TASK, MEMORY_WORKSPACE, OA_ANNOTATION, OA_BODY_VALUE, OA_HAS_TARGET,
@@ -524,13 +524,15 @@ def build_decision_cards() -> list[dict]:
 
 def build_playbook_cards() -> list[dict]:
     """Procedure cards, one row per Procedure (count() groups by it).
-    Deprecated Procedures are left out."""
+    Deprecated Procedures are left out. run_count is memory:executionCount,
+    which ProcedureRun increments; reading a procedure is not counted."""
     rows = q(
         f"MATCH (p:`{PROCEDURE}`) WHERE {_not_status('p', STATUS_DEPRECATED)} "
         f"OPTIONAL MATCH (v)-[:`{IANA_VER_HISTORY}`]->(p) "
         f"RETURN p.id AS id, p.`{DC}title` AS title, "
         f"  p.`{DC}created` AS created, count(v) AS versions, "
-        f"  p.`{INJ_COUNT}` AS inj_count, p.`{INJ_LAST}` AS inj_last "
+        f"  p.`{INJ_COUNT}` AS inj_count, p.`{INJ_LAST}` AS inj_last, "
+        f"  p.`{MEMORY_EXECUTION_COUNT}` AS run_count "
         f"ORDER BY created DESC"
     )
     origins = _origin_projects(PROCEDURE)
@@ -543,6 +545,7 @@ def build_playbook_cards() -> list[dict]:
             "created": _date(r.get("created")),
             "injection_count": r.get("inj_count") or 0,
             "last_injected": _date(r.get("inj_last")),
+            "run_count": r.get("run_count") or 0,
         }, origins)
         for r in rows
         if r.get("title")
@@ -787,17 +790,17 @@ def node_detail(kind: str, local: str):
 
     # Ordered, labeled fields.
     fields, seen = [], set()
-    for iri, label in _FIELD_LABELS:
-        if iri in props and props[iri] not in (None, ""):
-            fields.append({"label": label, "value": str(props[iri])})
-            seen.add(iri)
-    for iri, val in props.items():
-        if iri in _SKIP_PROPS or iri in seen or val in (None, ""):
+    for prop, label in _FIELD_LABELS:
+        if prop in props and props[prop] not in (None, ""):
+            fields.append({"label": label, "value": str(props[prop])})
+            seen.add(prop)
+    for prop, val in props.items():
+        if prop in _SKIP_PROPS or prop in seen or val in (None, ""):
             continue
-        if iri == f"{DC}created":
+        if prop == f"{DC}created":
             fields.append({"label": "Created", "value": str(val)[:19].replace("T", " ")})
         else:
-            fields.append({"label": _short_label(iri), "value": str(val)})
+            fields.append({"label": _short_label(prop), "value": str(val)})
 
     # Outgoing relations worth navigating.
     rels = q(

@@ -157,7 +157,7 @@ function render(){
   LINKS.forEach(l=>{ deg[l.source]=(deg[l.source]||0)+1; deg[l.target]=(deg[l.target]||0)+1; });
   NODES.forEach(n=> n.deg = deg[n.ref]||0);
   const hub = NODES.find(n=>n.kind==="Scope");   // pin the scope at center
-  if(hub){ hub.fx = W/2; hub.fy = H/2; }
+  if(hub){ hub.pinned = true; hub.fx = W/2; hub.fy = H/2; }
 
   const link = linkG.selectAll("line").data(LINKS, (d,i)=>i)
     .join("line")
@@ -200,7 +200,11 @@ function drag(){
   return d3.drag()
     .on("start",(e,d)=>{ if(!e.active) sim.alphaTarget(.3).restart(); d.fx=d.x; d.fy=d.y; })
     .on("drag",(e,d)=>{ d.fx=e.x; d.fy=e.y; })
-    .on("end",(e,d)=>{ if(!e.active) sim.alphaTarget(0); d.fx=null; d.fy=null; });
+    .on("end",(e,d)=>{
+      if(!e.active) sim.alphaTarget(0);
+      // The scope hub goes back to the center; other nodes are released.
+      if(d.pinned){ d.fx=W/2; d.fy=H/2; } else { d.fx=null; d.fy=null; }
+    });
 }
 
 function showPanel(d){

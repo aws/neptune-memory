@@ -103,6 +103,11 @@ none.
 forward-only and never back-dated. Where a memory was retrieved into is not
 shown: the core records no edge for it.
 
+**Procedure runs** (the Reuse tab and the "on demand" strip) read
+`memory:executionCount`, which `ProcedureRun` increments. Reading a
+procedure with `ProcedureGet` is not counted, and the core keeps no counter
+for reads of Decisions or deliberations, so those show "not tracked".
+
 **Scope runs.** A scope run is a stretch of one session's turns (Episodes)
 that all belong to the same scope; a new scope run starts only when the
 session's next turn is in a different scope. They show the order in which one
