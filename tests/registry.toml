@@ -1201,6 +1201,7 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
+floor_reason = "9 publish-starter-kit cases (36-44) moved to the internal edition: they read features/starter-kits/trident-ard/, which the public export withholds (OD-8 default)"
 baseline = "fargate"
 
 [[file]]

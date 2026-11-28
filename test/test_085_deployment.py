@@ -12,7 +12,8 @@ Verifies that bin/setup --target produces a correct, complete deployment:
 - Graph id baked into each per-agent MCP env (kiro-cli 2.26+ passes MCP servers only that env)
 - _deploy_package copies correct files
 - Steering and skills deployed
-- publish-starter-kit dry-run produces correct order
+(The publish-starter-kit cases run in the internal edition only: the public
+export withholds the features/starter-kits/ data they read.)
 
 A pytest file: collecting it needs no graph. Each @test case of the former
 script is one pytest case, in the script's order. The module fixture fails
@@ -903,109 +904,11 @@ def test_35_all_subagents_have_a_description_field():
             agent = json.load(f)
         assert agent.get("description"), f"{name} missing description"
 
-# ── publish-starter-kit dry-run ────────────────────────────────────────
+# ── publish-starter-kit (cases 36-44) ─────────────────────────────────
+# They read features/starter-kits/trident-ard/, which the public export
+# withholds (all of features/, OD-8 default): they run in the internal
+# edition only (tests/registry.toml floor_reason).
 
-def test_36_publish_starter_kit_dry_run_succeeds_and_produces_correct_order():
-    # Old case: 'publish-starter-kit --dry-run succeeds and produces correct order'
-    r = subprocess.run(
-        ["python3", os.path.join(PROJECT_DIR, "bin", "publish-starter-kit"), "--dry-run", "--scope-id", "S-test"],
-        capture_output=True, text=True, cwd=PROJECT_DIR,
-        env={**os.environ, "PYTHONPATH": PROJECT_DIR})
-    assert r.returncode == 0, f"Dry-run failed: {r.stderr}"
-    # Parse the "Publication order" section — lines like "  1. TP-0010-project-entry.md (leaf)"
-    import re
-    filenames = re.findall(r"^\s+\d+\.\s+(\S+\.md)\s+\(", r.stdout, re.MULTILINE)
-    assert "TP-0010-project-entry.md" in filenames, f"Missing TP-0010-project-entry.md in order: {filenames}"
-    assert "TP-0400-decompose.md" in filenames, f"Missing TP-0400-decompose.md in order: {filenames}"
-    # Validate actual dependency relationships (from {{PROC:...}} references)
-    idx_610 = filenames.index("TP-0610-phase-review.md")
-    idx_500 = filenames.index("TP-0500-red.md")
-    idx_510 = filenames.index("TP-0510-green.md")
-    idx_330 = filenames.index("TP-0330-specify-bench.md")
-    assert idx_610 < idx_500, f"TP-0610 must come before TP-0500: {filenames}"
-    assert idx_610 < idx_510, f"TP-0610 must come before TP-0510: {filenames}"
-    assert idx_330 < idx_510, f"TP-0330 must come before TP-0510: {filenames}"
-    assert filenames[-1] == "TP-0100-ard-workflow.md", f"Last should be TP-0100-ard-workflow.md, got {filenames[-1]}"
-
-def test_37_publish_starter_kit_dry_run_publishes_15_files_no_readme():
-    # Old case: 'publish-starter-kit --dry-run publishes 15 files (no README)'
-    r = subprocess.run(
-        ["python3", os.path.join(PROJECT_DIR, "bin", "publish-starter-kit"), "--dry-run", "--scope-id", "S-test"],
-        capture_output=True, text=True, cwd=PROJECT_DIR,
-        env={**os.environ, "PYTHONPATH": PROJECT_DIR})
-    import re
-    m = re.search(r"Publication order \((\d+) files\)", r.stdout)
-    assert m, f"Expected 'Publication order (N files)' in output, got: {r.stdout[:300]}"
-    count = int(m.group(1))
-    assert count == 15, f"Expected 15 procedure files, got {count}"
-
-def test_38_publish_starter_kit_dry_run_is_idempotent_second_run_same_output():
-    # Old case: 'publish-starter-kit --dry-run is idempotent (second run same output)'
-    cmd = ["python3", os.path.join(PROJECT_DIR, "bin", "publish-starter-kit"), "--dry-run", "--scope-id", "S-test"]
-    env = {**os.environ, "PYTHONPATH": PROJECT_DIR}
-    r1 = subprocess.run(cmd, capture_output=True, text=True, cwd=PROJECT_DIR, env=env)
-    r2 = subprocess.run(cmd, capture_output=True, text=True, cwd=PROJECT_DIR, env=env)
-    assert r1.returncode == 0, f"First run failed: {r1.stderr}"
-    assert r2.returncode == 0, f"Second run failed: {r2.stderr}"
-    assert r1.stdout == r2.stdout, "Dry-run output differs between runs (not idempotent)"
-
-def test_39_publish_starter_kit_constraints_only_dry_run_is_idempotent_no_duplicates():
-    # Old case: 'publish-starter-kit --constraints-only --dry-run is idempotent (no duplicates)'
-    cmd = ["python3", os.path.join(PROJECT_DIR, "bin", "publish-starter-kit"), "--dry-run", "--scope-id", "S-test", "--constraints-only"]
-    env = {**os.environ, "PYTHONPATH": PROJECT_DIR}
-    r1 = subprocess.run(cmd, capture_output=True, text=True, cwd=PROJECT_DIR, env=env)
-    r2 = subprocess.run(cmd, capture_output=True, text=True, cwd=PROJECT_DIR, env=env)
-    assert r1.returncode == 0, f"First run failed: {r1.stderr}"
-    assert r2.returncode == 0, f"Second run failed: {r2.stderr}"
-    assert r1.stdout == r2.stdout, "Constraint dry-run output differs between runs (not idempotent)"
-
-def test_40_starter_kit_constraints_use_tc_nnnn_prefix():
-    # Old case: 'starter-kit constraints use TC-NNNN prefix'
-    constraints_dir = os.path.join(PROJECT_DIR, "features", "starter-kits", "trident-ard", "constraints")
-    import re
-    files = [f for f in sorted(os.listdir(constraints_dir)) if f.endswith(".md")]
-    assert len(files) >= 10, f"Expected at least 10 constraint files, got {len(files)}"
-    for f in files:
-        assert re.match(r"TC-\d{4}-", f), f"Constraint file {f} doesn't match TC-NNNN- pattern"
-
-def test_41_starter_kit_procedures_use_tp_nnnn_prefix():
-    # Old case: 'starter-kit procedures use TP-NNNN prefix'
-    procedures_dir = os.path.join(PROJECT_DIR, "features", "starter-kits", "trident-ard", "procedures")
-    import re
-    files = [f for f in sorted(os.listdir(procedures_dir)) if f.endswith(".md") and f != "README.md"]
-    assert len(files) >= 15, f"Expected at least 15 procedure files, got {len(files)}"
-    for f in files:
-        assert re.match(r"TP-\d{4}-", f), f"Procedure file {f} doesn't match TP-NNNN- pattern"
-
-def test_42_no_old_style_numeric_filenames_remain_in_procedures():
-    # Old case: 'No old-style numeric filenames remain in procedures/'
-    procedures_dir = os.path.join(PROJECT_DIR, "features", "starter-kits", "trident-ard", "procedures")
-    import re
-    files = [f for f in os.listdir(procedures_dir) if f.endswith(".md") and f != "README.md"]
-    old_style = [f for f in files if re.match(r"^\d+-", f)]
-    assert not old_style, f"Old-style filenames still present: {old_style}"
-
-def test_43_no_stale_proc_nn_references_in_procedure_files():
-    # Old case: 'No stale {{PROC:./NN-...}} references in procedure files'
-    import re
-    procedures_dir = os.path.join(PROJECT_DIR, "features", "starter-kits", "trident-ard", "procedures")
-    for f in os.listdir(procedures_dir):
-        if not f.endswith(".md"):
-            continue
-        content = open(os.path.join(procedures_dir, f)).read()
-        old_refs = re.findall(r"\{\{PROC:\./\d+-", content)
-        assert not old_refs, f"{f} has stale old-style PROC refs: {old_refs}"
-
-def test_44_no_self_referencing_proc_self_md_must_use_self_instead():
-    # Old case: 'No self-referencing {{PROC:./self.md}} — must use {{SELF}} instead'
-    import re
-    procedures_dir = os.path.join(PROJECT_DIR, "features", "starter-kits", "trident-ard", "procedures")
-    for f in os.listdir(procedures_dir):
-        if not f.endswith(".md"):
-            continue
-        content = open(os.path.join(procedures_dir, f)).read()
-        self_refs = re.findall(r"\{\{PROC:\./(" + re.escape(f) + r")\}\}", content)
-        assert not self_refs, f"{f} has self-referencing PROC (use {{{{SELF}}}} instead): {self_refs}"
 
 def test_45_setup_an_invalid_config_yaml_fails_setup_and_is_left_untouched():
     # Old case: 'setup: an invalid config.yaml fails setup and is left untouched'
