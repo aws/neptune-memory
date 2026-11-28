@@ -227,13 +227,17 @@ def graph_env():
     sys.path.insert(0, SELF_DIR)
     import neptune_memory.graph as _g
     saved_caches = {k: getattr(_g, k) for k in _GRAPH_CACHES if hasattr(_g, k)}
-    # Mock S3 upload — local container has no S3 bucket
+    # Mock S3 upload — local container has no S3 bucket. server.py imports
+    # the function by name, so patch its copy too: when another file in this
+    # pytest process imported server first, it holds the real function and a
+    # patch of graph's name alone does not reach it (ResourceCreate then
+    # uploads for real: AccessDenied).
     import unittest.mock as _um
-    _s3_patch = _um.patch(
-        "neptune_memory.graph._upload_resource_to_s3",
-        return_value="s3://mock-bucket/mock-key"
-    )
-    _s3_patch.start()
+    _s3_patches = [_um.patch(target, return_value="s3://mock-bucket/mock-key")
+                   for target in ("neptune_memory.graph._upload_resource_to_s3",
+                                  "neptune_memory.server._upload_resource_to_s3")]
+    for _p in _s3_patches:
+        _p.start()
     try:
         print("Setting up test fixtures...")
         scope_id = _create_scope(f"hook-subprocess-test-{int(time.time())}")
@@ -242,7 +246,8 @@ def graph_env():
         print(f"  Scope: {scope_id}")
         yield
     finally:
-        _s3_patch.stop()
+        for _p in reversed(_s3_patches):
+            _p.stop()
         os.environ.clear()
         os.environ.update(saved_env)
         sys.path[:] = saved_path
