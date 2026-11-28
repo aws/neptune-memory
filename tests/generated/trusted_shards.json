@@ -213,6 +213,7 @@
         "test/ci/test_workflow_policy.py",
         "test/edition_contract/test_contract_suite.py",
         "test/test_credential_seam.py",
+        "test/test_s3_emulator.py",
         "test/test_setup_check_only.py",
         "test/ci/test_codeowners.py",
         "test/ci/test_community_files.py",

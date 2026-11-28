@@ -76,7 +76,12 @@ web = ["fastapi>=0.100,<1", "uvicorn[standard]>=0.20,<1", "lxml>=5.0,<7"]
 # extras (test/test_120_web.py needs lxml; test/ci/test_governance_files.py
 # walks their licence closure). The hosted lane installs only the dev-extra
 # lock (tests/hosted-dev.lock), so dev must carry them.
-dev = ["pytest>=9.0,<10", "pytest-anyio>=0.0.0", "httpx>=0.27,<1", "moto[s3]>=5.2,<6", "cryptography>=42,<51", "setuptools>=68.0", "pip>=23.0", "botocore>=1.35,<2", "neptune-memory[web,ontology,oss-gate]"]
+# flask, flask-cors: moto's server mode (moto.server), without the
+# all-services moto[server] extra. The trusted CI lane runs a loopback moto
+# server as the shard's S3 and S3 Vectors endpoint (its task roles write no
+# bucket), so ToolAction and tiered-content writes from worker subprocesses
+# succeed.
+dev = ["pytest>=9.0,<10", "pytest-anyio>=0.0.0", "httpx>=0.27,<1", "moto[s3]>=5.2,<6", "flask>=3,<4", "flask-cors>=5,<7", "cryptography>=42,<51", "setuptools>=68.0", "pip>=23.0", "botocore>=1.35,<2", "neptune-memory[web,ontology,oss-gate]"]
 # The OSS publication gate (edition/oss_gate) verifies its signed ruleset
 # with cryptography; install this extra wherever the gate runs.
 oss-gate = ["cryptography>=42,<51"]

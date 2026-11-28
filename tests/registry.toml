@@ -2082,6 +2082,19 @@ needs_neptune = true
 baseline = "fargate"
 
 [[file]]
+path = "test/test_s3_emulator.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 3
+baseline = "new"
+
+[[file]]
 path = "test/test_hooks_kiro_cli_subprocess.py"
 lane = "T"
 shard = "nm-shard-7"

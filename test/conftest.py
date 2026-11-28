@@ -41,6 +41,8 @@ import _path_guard  # noqa: E402
 _path_guard.install()  # tests never write production logs/telemetry
 import _hang_watchdog  # noqa: E402
 _hang_watchdog.install()  # a hung test dumps every stack and fails the run
+import _s3_emulator  # noqa: E402
+_s3_emulator.install()  # NM_TEST_S3_EMULATOR=1: loopback S3 for every child
 
 _TEST_DIR = Path(__file__).resolve().parent
 
