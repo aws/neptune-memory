@@ -42,6 +42,9 @@
 /tests/                     @aws/neptune-memory
 /test/ci/                   @aws/neptune-memory
 /test/test_all.py           @aws/neptune-memory
+# The two suite wrappers read the registry to pick the files they run
+/test/test_tmux_shell.py    @aws/neptune-memory
+/test/test_kirocrew_suite.py @aws/neptune-memory
 /RESERVED_PATHS             @aws/neptune-memory
 /.nm-public-export          @aws/neptune-memory
 

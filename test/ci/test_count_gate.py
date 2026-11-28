@@ -281,10 +281,11 @@ def test_expired_quarantines_do_not_count_toward_the_cap():
 
 def test_future_dated_quarantine_is_not_active():
     # Review T07-1: a quarantine that has not started yet covers nothing. On the
-    # real registry, test-agent-iri.sh dropping 62 vs its floor of 63 under a
+    # real registry, a sharded file dropping one case below its floor under a
     # 2030 record must fail today, not pass for three years.
     reg = registry_lib.load()
-    e = next(x for x in reg["file"] if x["path"] == "bin/tmux/test-agent-iri.sh")
+    e = next(x for x in reg["file"] if x.get("shard") and x.get("min_executed", 0) > 1
+             and "disposition" not in x and "quarantine" not in x)
     e["quarantine"] = _quarantine(["test_x"], since="2030-01-01", expires="2030-01-14")
     counts = {x["path"]: x["min_executed"] for x in reg["file"]
               if x.get("shard") == e["shard"] and "disposition" not in x}

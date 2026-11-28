@@ -99,6 +99,15 @@ def executing_lanes(entry, registry):
         lanes.add("fargate")
         if entry["lane"] in TRUSTED_LANES:
             lanes.add("trusted")
+    elif entry.get("via"):
+        # A wrapped file with no shard of its own runs as a case of its
+        # wrapper, on the wrapper's shard.
+        wrapper = next((w for w in registry_lib.entries(registry)
+                        if w["path"] == entry["via"]), None)
+        if wrapper and wrapper.get("shard"):
+            lanes.add("fargate")
+            if wrapper["lane"] in TRUSTED_LANES:
+                lanes.add("trusted")
     if path in LANE_LAUNCHERS:
         lanes.add("hydra")
     if path in IMAGE_CHECKS:

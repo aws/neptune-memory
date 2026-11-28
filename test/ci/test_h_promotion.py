@@ -261,8 +261,9 @@ def run_promotion(path, root, tmp, environ=None):
 
 
 def pin_problems(public, committed):
-    """Every ``H?`` entry, wrapped files included, runs on a trusted shard
-    under ``nm-ci-test`` and never on the hosted unit-h lane.
+    """Every ``H?`` entry runs on a trusted shard under ``nm-ci-test`` (a
+    wrapped file with no shard of its own, through its wrapper's shard) and
+    never on the hosted unit-h lane.
 
     ``committed`` is the generated ``trusted_shards.json``; the role is also
     derived straight from the registry so a stale generated file cannot hide
@@ -276,18 +277,26 @@ def pin_problems(public, committed):
         if e["lane"] != "H?":
             continue
         path, sid = e["path"], e.get("shard")
+        wrapper = None
+        if not sid and e.get("via"):
+            # A wrapped file with no shard of its own runs as a case of its
+            # wrapper: the wrapper's shard and role are the ones that count.
+            wrapper = next((w for w in registry_lib.entries(public) if w["path"] == e["via"]), None)
+            sid = (wrapper or {}).get("shard")
         if not sid:
             problems.append(f"{path}: H? with no trusted shard; its cases would run nowhere")
             continue
+        flags_of = wrapper or e
         try:
-            role = registry_gen.task_role({f: e[f] for f in registry_gen.SHARD_FLAGS})
+            role = registry_gen.task_role({f: flags_of[f] for f in registry_gen.SHARD_FLAGS})
         except registry_gen.GeneratorError as exc:
             problems.append(f"{path}: {exc}")
             continue
         if role != registry_gen.ROLE_TEST:
             problems.append(f"{path}: shard {sid} derives {role}, not {registry_gen.ROLE_TEST}")
         shard = by_id.get(sid)
-        listed = shard and path in (shard.get("files", []) + shard.get("wrapped", []))
+        listed_path = wrapper["path"] if wrapper else path
+        listed = shard and listed_path in (shard.get("files", []) + shard.get("wrapped", []))
         if not listed:
             problems.append(f"{path}: not in {registry_gen.TRUSTED_SHARDS} under {sid}")
         elif shard["task_role"] != registry_gen.ROLE_TEST:

@@ -324,7 +324,9 @@ def validate(registry, schema=None, today=None):
             target = listed.get(via)
             if target is None:
                 problems.append(f"{path}: via {via} is not a registered file")
-            elif target.get("shard") != e.get("shard"):
+            elif "shard" in e and target.get("shard") != e.get("shard"):
+                # A wrapped file with no shard of its own is counted in the
+                # trusted lane only through its wrapper's cases.
                 problems.append(f"{path}: shard must equal the shard of its via file {via}")
         if "shard" not in e and any(e[k] for k in _KEY_FLAGS):
             problems.append(f"{path}: a key flag is set but the file has no shard")

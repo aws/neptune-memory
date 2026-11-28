@@ -37,7 +37,7 @@ hosted = ["test/ci", "test/edition_contract"]
 [[file]]
 path = "bin/tmux/test-agent-iri.sh"
 lane = "T"
-shard = "nm-shard-8a"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_tmux_shell.py (its suite run alone by run-tests-safe.sh); the hosted unit-h job counts it from that wrapper's output."
 via = "test/test_tmux_shell.py"
 harness = "tmux"
 kiro_auth = false
@@ -52,7 +52,7 @@ baseline = "static"
 [[file]]
 path = "bin/tmux/test-agent-scope.sh"
 lane = "T"
-shard = "nm-shard-8a"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_tmux_shell.py (its suite run alone by run-tests-safe.sh); the hosted unit-h job counts it from that wrapper's output."
 via = "test/test_tmux_shell.py"
 harness = "tmux"
 kiro_auth = false
@@ -67,7 +67,7 @@ baseline = "static"
 [[file]]
 path = "bin/tmux/test-bell-age.sh"
 lane = "H"
-shard = "nm-shard-8a"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_tmux_shell.py (its suite run alone by run-tests-safe.sh); the hosted unit-h job counts it from that wrapper's output."
 via = "test/test_tmux_shell.py"
 harness = "tmux"
 kiro_auth = false
@@ -80,7 +80,7 @@ baseline = "static"
 [[file]]
 path = "bin/tmux/test-bell-check.sh"
 lane = "H"
-shard = "nm-shard-8a"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_tmux_shell.py (its suite run alone by run-tests-safe.sh); the hosted unit-h job counts it from that wrapper's output."
 via = "test/test_tmux_shell.py"
 harness = "tmux"
 kiro_auth = false
@@ -93,7 +93,7 @@ baseline = "static"
 [[file]]
 path = "bin/tmux/test-bell-color.sh"
 lane = "H"
-shard = "nm-shard-8a"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_tmux_shell.py (its suite run alone by run-tests-safe.sh); the hosted unit-h job counts it from that wrapper's output."
 via = "test/test_tmux_shell.py"
 harness = "tmux"
 kiro_auth = false
@@ -106,7 +106,7 @@ baseline = "static"
 [[file]]
 path = "bin/tmux/test-bell-real.sh"
 lane = "H"
-shard = "nm-shard-8a"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_tmux_shell.py (its suite run alone by run-tests-safe.sh); the hosted unit-h job counts it from that wrapper's output."
 via = "test/test_tmux_shell.py"
 harness = "tmux"
 kiro_auth = false
@@ -119,7 +119,7 @@ baseline = "static"
 [[file]]
 path = "bin/tmux/test-bell-toggle.sh"
 lane = "H"
-shard = "nm-shard-8a"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_tmux_shell.py (its suite run alone by run-tests-safe.sh); the hosted unit-h job counts it from that wrapper's output."
 via = "test/test_tmux_shell.py"
 harness = "tmux"
 kiro_auth = false
@@ -132,7 +132,7 @@ baseline = "static"
 [[file]]
 path = "bin/tmux/test-bell.sh"
 lane = "H"
-shard = "nm-shard-8a"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_tmux_shell.py (its suite run alone by run-tests-safe.sh); the hosted unit-h job counts it from that wrapper's output."
 via = "test/test_tmux_shell.py"
 harness = "tmux"
 kiro_auth = false
@@ -145,7 +145,7 @@ baseline = "static"
 [[file]]
 path = "bin/tmux/test-dispatch-lands-clear.sh"
 lane = "H"
-shard = "nm-shard-8a"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_tmux_shell.py (its suite run alone by run-tests-safe.sh); the hosted unit-h job counts it from that wrapper's output."
 via = "test/test_tmux_shell.py"
 harness = "tmux"
 kiro_auth = false
@@ -158,7 +158,7 @@ baseline = "static"
 [[file]]
 path = "bin/tmux/test-dispatch-split.sh"
 lane = "H"
-shard = "nm-shard-8a"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_tmux_shell.py (its suite run alone by run-tests-safe.sh); the hosted unit-h job counts it from that wrapper's output."
 via = "test/test_tmux_shell.py"
 harness = "tmux"
 kiro_auth = false
@@ -171,7 +171,7 @@ baseline = "static"
 [[file]]
 path = "bin/tmux/test-dispatch.sh"
 lane = "H"
-shard = "nm-shard-8a"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_tmux_shell.py (its suite run alone by run-tests-safe.sh); the hosted unit-h job counts it from that wrapper's output."
 via = "test/test_tmux_shell.py"
 harness = "tmux"
 kiro_auth = false
@@ -184,7 +184,7 @@ baseline = "static"
 [[file]]
 path = "bin/tmux/test-heat.sh"
 lane = "H"
-shard = "nm-shard-8a"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_tmux_shell.py (its suite run alone by run-tests-safe.sh); the hosted unit-h job counts it from that wrapper's output."
 via = "test/test_tmux_shell.py"
 harness = "tmux"
 kiro_auth = false
@@ -197,7 +197,7 @@ baseline = "static"
 [[file]]
 path = "bin/tmux/test-human-active.sh"
 lane = "H"
-shard = "nm-shard-8a"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_tmux_shell.py (its suite run alone by run-tests-safe.sh); the hosted unit-h job counts it from that wrapper's output."
 via = "test/test_tmux_shell.py"
 harness = "tmux"
 kiro_auth = false
@@ -210,7 +210,7 @@ baseline = "static"
 [[file]]
 path = "bin/tmux/test-install.sh"
 lane = "H"
-shard = "nm-shard-8a"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_tmux_shell.py (its suite run alone by run-tests-safe.sh); the hosted unit-h job counts it from that wrapper's output."
 via = "test/test_tmux_shell.py"
 harness = "tmux"
 kiro_auth = false
@@ -223,7 +223,7 @@ baseline = "static"
 [[file]]
 path = "bin/tmux/test-lifecycle.sh"
 lane = "T"
-shard = "nm-shard-8a"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_tmux_shell.py (its suite run alone by run-tests-safe.sh); the hosted unit-h job counts it from that wrapper's output."
 via = "test/test_tmux_shell.py"
 harness = "tmux"
 kiro_auth = false
@@ -238,7 +238,7 @@ baseline = "static"
 [[file]]
 path = "bin/tmux/test-pane-idle.sh"
 lane = "H"
-shard = "nm-shard-8a"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_tmux_shell.py (its suite run alone by run-tests-safe.sh); the hosted unit-h job counts it from that wrapper's output."
 via = "test/test_tmux_shell.py"
 harness = "tmux"
 kiro_auth = false
@@ -251,7 +251,7 @@ baseline = "static"
 [[file]]
 path = "bin/tmux/test-park.sh"
 lane = "T"
-shard = "nm-shard-8a"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_tmux_shell.py (its suite run alone by run-tests-safe.sh); the hosted unit-h job counts it from that wrapper's output."
 via = "test/test_tmux_shell.py"
 harness = "tmux"
 kiro_auth = false
@@ -266,7 +266,7 @@ baseline = "static"
 [[file]]
 path = "bin/tmux/test-setup.sh"
 lane = "H"
-shard = "nm-shard-8a"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_tmux_shell.py (its suite run alone by run-tests-safe.sh); the hosted unit-h job counts it from that wrapper's output."
 via = "test/test_tmux_shell.py"
 harness = "tmux"
 kiro_auth = false
@@ -279,7 +279,7 @@ baseline = "static"
 [[file]]
 path = "bin/tmux/test-staging-dispatch.sh"
 lane = "H"
-shard = "nm-shard-8a"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_tmux_shell.py (its suite run alone by run-tests-safe.sh); the hosted unit-h job counts it from that wrapper's output."
 via = "test/test_tmux_shell.py"
 harness = "tmux"
 kiro_auth = false
@@ -292,7 +292,7 @@ baseline = "static"
 [[file]]
 path = "bin/tmux/test-template.sh"
 lane = "T"
-shard = "nm-shard-8a"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_tmux_shell.py (its suite run alone by run-tests-safe.sh); the hosted unit-h job counts it from that wrapper's output."
 via = "test/test_tmux_shell.py"
 harness = "tmux"
 kiro_auth = false
@@ -307,7 +307,7 @@ baseline = "static"
 [[file]]
 path = "bin/tmux/test-window.sh"
 lane = "T"
-shard = "nm-shard-8a"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_tmux_shell.py (its suite run alone by run-tests-safe.sh); the hosted unit-h job counts it from that wrapper's output."
 via = "test/test_tmux_shell.py"
 harness = "tmux"
 kiro_auth = false
@@ -339,7 +339,7 @@ reason = "host-only: needs real HOME and kiro-cli (see file header)"
 [[file]]
 path = "bin/tmux/test-workspace-trust.sh"
 lane = "H"
-shard = "nm-shard-8a"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_tmux_shell.py (its suite run alone by run-tests-safe.sh); the hosted unit-h job counts it from that wrapper's output."
 via = "test/test_tmux_shell.py"
 harness = "tmux"
 kiro_auth = false
@@ -352,7 +352,7 @@ baseline = "static"
 [[file]]
 path = "integrations/kirocrew/test/test_admin.py"
 lane = "H/I"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -366,7 +366,7 @@ baseline = "static"
 [[file]]
 path = "integrations/kirocrew/test/test_admin_host_tooling.py"
 lane = "H/I"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -379,7 +379,7 @@ baseline = "new"
 [[file]]
 path = "integrations/kirocrew/test/test_app_extensions.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -392,7 +392,7 @@ baseline = "new"
 [[file]]
 path = "integrations/kirocrew/test/test_app_reload.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -405,7 +405,7 @@ baseline = "static"
 [[file]]
 path = "integrations/kirocrew/test/test_capture_optout_matrix.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -418,7 +418,7 @@ baseline = "static"
 [[file]]
 path = "integrations/kirocrew/test/test_checkout_version.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -431,7 +431,7 @@ baseline = "static"
 [[file]]
 path = "integrations/kirocrew/test/test_e2e_isolated.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -445,7 +445,7 @@ baseline = "static"
 [[file]]
 path = "integrations/kirocrew/test/test_hook_swap_safety.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -458,7 +458,7 @@ baseline = "static"
 [[file]]
 path = "integrations/kirocrew/test/test_kirocrew_app.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -472,7 +472,7 @@ baseline = "static"
 [[file]]
 path = "integrations/kirocrew/test/test_ledger.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -485,7 +485,7 @@ baseline = "static"
 [[file]]
 path = "integrations/kirocrew/test/test_manifest.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -499,7 +499,7 @@ baseline = "static"
 [[file]]
 path = "integrations/kirocrew/test/test_public_install_path.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -512,7 +512,7 @@ baseline = "new"
 [[file]]
 path = "integrations/kirocrew/test/test_mcp_degraded.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -525,7 +525,7 @@ baseline = "new"
 [[file]]
 path = "integrations/kirocrew/test/test_mcp_catalog_detect.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -538,7 +538,7 @@ baseline = "static"
 [[file]]
 path = "integrations/kirocrew/test/test_mcp_catalog_edition.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -551,7 +551,7 @@ baseline = "new"
 [[file]]
 path = "integrations/kirocrew/test/test_mcp_servers.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -564,7 +564,7 @@ baseline = "static"
 [[file]]
 path = "integrations/kirocrew/test/test_mcp_shim_session.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -577,7 +577,7 @@ baseline = "static"
 [[file]]
 path = "integrations/kirocrew/test/test_nm_agents_only.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -590,7 +590,7 @@ baseline = "static"
 [[file]]
 path = "integrations/kirocrew/test/test_nmcore_edition.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -603,7 +603,7 @@ baseline = "new"
 [[file]]
 path = "integrations/kirocrew/test/test_nmcore_edition_app_root.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -616,7 +616,7 @@ baseline = "new"
 [[file]]
 path = "integrations/kirocrew/test/test_skill_drift.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -629,7 +629,7 @@ baseline = "static"
 [[file]]
 path = "integrations/kirocrew/test/test_supervisor_mgmt.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -642,7 +642,7 @@ baseline = "static"
 [[file]]
 path = "integrations/kirocrew/test/test_tool_capture_setting.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -655,7 +655,7 @@ baseline = "static"
 [[file]]
 path = "integrations/kirocrew/test/test_tool_spool_isolation.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -668,7 +668,7 @@ baseline = "static"
 [[file]]
 path = "integrations/kirocrew/test/test_ui_page.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -682,7 +682,7 @@ baseline = "static"
 [[file]]
 path = "integrations/kirocrew/test/test_wiring_multi.py"
 lane = "H?"
-shard = "nm-shard-8b"
+unscheduled = "No trusted shard of its own: the trusted lane runs it as one case of test/test_kirocrew_suite.py (the file in a pytest process of its own); the hosted unit-h job runs it on its own once its lane allows."
 via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
@@ -2212,6 +2212,7 @@ baseline = "fargate"
 [[file]]
 path = "test/test_kirocrew_suite.py"
 lane = "H?"
+floor_reason = "Now a pytest file counted per suite file: one case per wrapped integrations/kirocrew/test file (26) plus the registration check, instead of the 1383 cases inside them; each file keeps its own count on the hosted lane"
 shard = "nm-shard-8b"
 harness = "kirocrew"
 kiro_auth = false
@@ -3515,6 +3516,7 @@ baseline = "fargate"
 [[file]]
 path = "test/test_tmux_shell.py"
 lane = "H?"
+floor_reason = "Now a pytest file counted per suite: one case per wrapped bin/tmux suite (22) plus the harness-coverage check, instead of the 101 checks the suites print; each suite keeps its own count on the hosted lane"
 shard = "nm-shard-8a"
 harness = "tmux"
 kiro_auth = false
