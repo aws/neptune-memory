@@ -282,11 +282,16 @@ def test_RET05_metrics_logged():
         env_home = tmpdir
         metrics_dir = Path(env_home) / ".local" / "share" / "neptune-memory"
         metrics_dir.mkdir(parents=True)
-        # Also need .aws/config+credentials for subprocess
+        # The subprocess's HOME is tmpdir: copy the AWS files it would read
+        # there, where this HOME has them. Credentials from the environment
+        # (the CI shard's container endpoint, or exported keys) reach it
+        # through env below either way; a per-test HOME has no ~/.aws.
         aws_dir = Path(env_home) / ".aws"
         aws_dir.mkdir()
-        shutil.copy(Path.home() / ".aws" / "credentials", aws_dir / "credentials")
-        shutil.copy(Path.home() / ".aws" / "config", aws_dir / "config")
+        for name in ("credentials", "config"):
+            src = Path.home() / ".aws" / name
+            if src.is_file():
+                shutil.copy(src, aws_dir / name)
 
         tid = _create_ready_task(title="RET05")
         cmd = _write_worker_script(tmpdir, "complete_first")

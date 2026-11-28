@@ -1293,8 +1293,10 @@ def test_SC07_submit_queue_full():
     import neptune_memory.dispatch as d
     # Clean any leftover pending files from prior tests
     root = d._dispatch_root()
-    for f in (root / "pending").iterdir():
-        f.unlink()
+    # Under a fresh per-test HOME the folder does not exist yet: nothing to clean.
+    if (root / "pending").is_dir():
+        for f in (root / "pending").iterdir():
+            f.unlink()
     old_val = os.environ.get("NEPTUNE_DISPATCH_MAX_PENDING")
     os.environ["NEPTUNE_DISPATCH_MAX_PENDING"] = "1"
     original_max = d.MAX_PENDING
