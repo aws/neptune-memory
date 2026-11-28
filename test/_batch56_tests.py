@@ -34,8 +34,16 @@ _VOCAB_NAMES = (
 )
 
 # Bound by graph_env (the script bound them at import): the harness
-# preamble, neptune_memory.graph, the replay module and the endpoint IRI.
+# preamble, neptune_memory.graph, the replay module, the endpoint IRI and
+# the _VOCAB_NAMES constants (declared here so ruff's F821 check sees them).
 _preamble = _clear = _graph = _replay_mod = IRI = None
+(IBIS_RESPONDS_TO, IBIS_SUPPORTS, IBIS_OPPOSES,
+    MEMORY_GROUNDS, MEMORY_BACKS, MEMORY_STATUS, MEMORY_ASSIGNED_TO,
+    DCTERMS_IS_PART_OF, DCTERMS_TITLE,
+    ORG_HAS_MEMBER, ORG_SUB_ORG_OF,
+    SKOS_NARROWER, SKOS_PREF_LABEL,
+    IANA_LATEST_VER, IANA_VER_HISTORY,
+    PROV, OA_HAS_TARGET, SCHEMA_RATING) = (None,) * len(_VOCAB_NAMES)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -82,7 +90,7 @@ def graph_env():
         yield
     finally:
         for n in _VOCAB_NAMES:
-            globals().pop(n, None)
+            globals()[n] = None
         os.environ.clear()
         os.environ.update(saved_env)
         sys.path[:] = saved_path

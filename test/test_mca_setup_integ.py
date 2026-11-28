@@ -43,6 +43,12 @@ SESSION = "http://aws.amazon.com/neptune/memory/vocab#Session"
 _LOCAL_HOSTS = ("://localhost", "://127.0.0.1", "://[::1]")
 
 
+# The harness names the cases use, bound by graph_env (the old star
+# import bound them at import). Declared here so ruff's F821 check sees them.
+_HARNESS_NAMES = ("ScopeCreate", "TaskGet", "_preamble", "_server")
+(ScopeCreate, TaskGet, _preamble, _server) = (None,) * len(_HARNESS_NAMES)
+
+
 @pytest.fixture(scope="module", autouse=True)
 def graph_env():
     """Check the target is a local test graph, import the harness and bind
@@ -58,14 +64,13 @@ def graph_env():
     saved = os.environ.copy()
     import harness
     g = globals()
-    added = [n for n in harness.__all__ if not n.startswith("test") and n not in g]
-    for n in added:
+    for n in _HARNESS_NAMES:
         g[n] = getattr(harness, n)
     try:
         yield
     finally:
-        for n in added:
-            g.pop(n, None)
+        for n in _HARNESS_NAMES:
+            g[n] = None
         os.environ.clear()
         os.environ.update(saved)
 

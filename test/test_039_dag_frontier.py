@@ -49,6 +49,20 @@ _GRAPH_CACHES = ("_client", "_graph_id", "_endpoint", "_gv_cache", "_gv_cache_ts
 _frn_scope = _frn_scope_id = None
 
 
+# The harness names the cases use, bound by graph_env (the old star
+# import bound them at import). Declared here so ruff's F821 check sees them.
+_HARNESS_NAMES = ("Claim", "DCTERMS_REQUIRES", "MEMORY_CLAIMED_AT", "MEMORY_COMPLETED_AT",
+    "MEMORY_DISPATCH_GEN", "MEMORY_INTERACTION", "MEMORY_OUTCOME", "MEMORY_STATUS",
+    "PROV_INFLUENCED_BY", "ResourceCreate", "SKOS_CONCEPT", "STATUS_BACKLOG", "STATUS_DONE",
+    "STATUS_FAILED", "STATUS_SUPERSEDED", "ScopeCreate", "Submit", "TaskAwait",
+    "TaskCancel", "TaskCreate", "TaskUpdate", "_raw_query", "_task_label_match")
+(Claim, DCTERMS_REQUIRES, MEMORY_CLAIMED_AT, MEMORY_COMPLETED_AT, MEMORY_DISPATCH_GEN,
+    MEMORY_INTERACTION, MEMORY_OUTCOME, MEMORY_STATUS, PROV_INFLUENCED_BY, ResourceCreate,
+    SKOS_CONCEPT, STATUS_BACKLOG, STATUS_DONE, STATUS_FAILED, STATUS_SUPERSEDED,
+    ScopeCreate, Submit, TaskAwait, TaskCancel, TaskCreate, TaskUpdate, _raw_query,
+    _task_label_match) = (None,) * len(_HARNESS_NAMES)
+
+
 @pytest.fixture(scope="module", autouse=True)
 def graph_env():
     """Check the target is a local test graph, import the harness, bind its
@@ -68,18 +82,16 @@ def graph_env():
     import neptune_memory.graph as _g
     saved_caches = {k: getattr(_g, k) for k in _GRAPH_CACHES if hasattr(_g, k)}
     g = globals()
-    added = []
     try:
         import harness
-        added = [n for n in harness.__all__ if not n.startswith("test") and n not in g]
-        for n in added:
+        for n in _HARNESS_NAMES:
             g[n] = getattr(harness, n)
         _frn_scope = json.loads(ScopeCreate('test-scope-dag-frontier', kind='project'))
         _frn_scope_id = _frn_scope['id']
         yield
     finally:
-        for n in added:
-            g.pop(n, None)
+        for n in _HARNESS_NAMES:
+            g[n] = None
         os.environ.clear()
         os.environ.update(saved_env)
         sys.path[:] = saved_path
