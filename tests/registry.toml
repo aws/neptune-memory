@@ -3344,7 +3344,7 @@ needs_kirocrew = true
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-floor_reason = "hosted part only: the live Bedrock and STS cases need AWS credentials, which no hosted job has; they run on the trusted shard, which keeps the whole-file floor"
+floor_reason = "the 2 live STS and Bedrock cases are a developer opt-in (NM_RUN_LIVE_TESTS=1 and a named NEPTUNE_MEMORY_AWS_PROFILE); no CI lane sets either (the trusted shard uses container credentials and is not granted the worker's Claude model), so both lanes run 53 cases"
 baseline = "fargate"
 
 [[file]]
