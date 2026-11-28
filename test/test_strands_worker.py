@@ -534,7 +534,7 @@ class TestNoInstanceMetadata(unittest.TestCase):
         mcp = dict(_sw._build_mcp_server_params().env or {})
         hooks = _sw._hook_env("session/s-0123456789ab")
         for env in (mcp, hooks):
-            self.assertEqual(env["AWS_ENDPOINT_URL"], "http://127.0.0.1:1")
+            self.assertNotIn("AWS_ENDPOINT_URL", env)
             self.assertEqual(env["AWS_ENDPOINT_URL_S3"], "http://127.0.0.1:2")
             self.assertEqual(env["AWS_ENDPOINT_URL_S3VECTORS"], "http://127.0.0.1:3")
 

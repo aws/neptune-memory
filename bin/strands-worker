@@ -334,10 +334,11 @@ _MCP_ENV_ALLOWLIST = (
     "LC_ALL",
     "AWS_EC2_METADATA_DISABLED",   # always "true"
     "AWS_EC2_METADATA_SERVICE_ENDPOINT",  # kept so a stub can prove zero IMDS calls
-    # Service endpoint overrides (no credential): a run whose S3 is a local
-    # endpoint (the trusted CI lane's loopback emulator) must keep it in the
-    # MCP server and the capture hooks, or their writes go to real S3.
-    "AWS_ENDPOINT_URL",
+    # S3 and S3 Vectors endpoint overrides (no credential): a run whose S3 is
+    # a local endpoint (the trusted CI lane's loopback emulator) must keep it
+    # in the MCP server and the capture hooks, or their writes go to real S3.
+    # Not the global AWS_ENDPOINT_URL: it would redirect every service
+    # (Bedrock, Neptune Analytics, STS), not only S3.
     "AWS_ENDPOINT_URL_S3",
     "AWS_ENDPOINT_URL_S3VECTORS",
 )
