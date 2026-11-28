@@ -907,7 +907,7 @@ def test_35_all_subagents_have_a_description_field():
 # ── publish-starter-kit (cases 36-44) ─────────────────────────────────
 # They read features/starter-kits/trident-ard/, which the public export
 # withholds (all of features/, OD-8 default): they run in the internal
-# edition only (tests/registry.toml floor_reason).
+# edition only (see this file's floor_reason in the test registry).
 
 
 def test_45_setup_an_invalid_config_yaml_fails_setup_and_is_left_untouched():

@@ -403,7 +403,9 @@ def test_3_6d_resourcecreate_source_only_bookmark_no_upload():
         "MATCH (n {id: $id}) RETURN n.`" + DCTERMS_SOURCE + "` AS src",
         {"id": r["id"]})
     src = rows[0]["src"] if rows else ""
-    assert "docs.example.com" in src, f"expected the bookmark URL in source, got: {src}"
+    from urllib.parse import urlparse
+    assert urlparse(str(src)).hostname == "docs.example.com", \
+        f"expected the bookmark URL in source, got: {src}"
     assert "s3://" not in str(src), "bookmark should NOT upload to S3"
 
 def test_3_6e_resourcecreate_error_no_params_error():
