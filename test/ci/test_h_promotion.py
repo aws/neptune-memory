@@ -72,9 +72,13 @@ PROMOTION = {
         # A script run goes through pytest.main since T190.
         "output": "pytest", "timeout": 300, "heavy": False,
     },
+    # The two suite wrappers are pytest files whose floor counts their own
+    # cases (one per wrapped file), so they are run under pytest, as the
+    # hosted lane runs them; their script mode counts the wrapped files'
+    # cases instead.
     "test/test_kirocrew_suite.py": {
         "why": "needs a public kirodotdev/KiroCrew checkout",
-        "output": "pytest", "timeout": 1200, "heavy": False,
+        "output": "pytest", "runner": "pytest", "timeout": 1200, "heavy": False,
     },
     "test/test_placeholder.py": {
         "why": "tmux environment in a slim image",
@@ -86,7 +90,7 @@ PROMOTION = {
     },
     "test/test_tmux_shell.py": {
         "why": "inner 900 s run; agent-iri/agent-scope sections use the graph when present",
-        "output": "checks", "timeout": 1200, "heavy": True,
+        "output": "pytest", "runner": "pytest", "timeout": 1200, "heavy": True,
     },
 }
 
@@ -246,8 +250,10 @@ def run_promotion(path, root, tmp, environ=None):
     home.mkdir(parents=True, exist_ok=True)
     tmux_dir.mkdir(parents=True, exist_ok=True)
     try:
+        argv = ([sys.executable, "-P", "-m", "pytest", "-q", "-p", "no:cacheprovider", path]
+                if spec.get("runner") == "pytest" else [sys.executable, path])
         proc = subprocess.run(
-            [sys.executable, path], cwd=root, env=probe_env(home, tmux_dir, environ),
+            argv, cwd=root, env=probe_env(home, tmux_dir, environ),
             capture_output=True, text=True, timeout=spec["timeout"],
         )
     except subprocess.TimeoutExpired as exc:
@@ -607,6 +613,12 @@ def test_promotion_output_kind_matches_the_file(path):
     # check is what catches a suite converted to pytest (or back) while its
     # PROMOTION entry keeps the old kind (PR 9: test_placeholder and
     # test_process_name moved to pytest.main, still declared "checks").
+    if PROMOTION[path].get("runner") == "pytest":
+        # Run under pytest (a suite wrapper): its output is pytest's, whatever
+        # its script mode prints.
+        assert PROMOTION[path]["output"] == "pytest", path
+        assert "import pytest" in (ROOT / path).read_text(encoding="utf-8"), path
+        return
     source = (ROOT / path).read_text(encoding="utf-8")
     assert PROMOTION[path]["output"] == output_mode(source), path
 

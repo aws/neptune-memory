@@ -2211,7 +2211,7 @@ baseline = "fargate"
 
 [[file]]
 path = "test/test_kirocrew_suite.py"
-lane = "H?"
+lane = "H"
 floor_reason = "Now a pytest file counted per suite file: one case per wrapped integrations/kirocrew/test file (26) plus the registration check, instead of the 1383 cases inside them; each file keeps its own count on the hosted lane"
 shard = "nm-shard-8b"
 harness = "kirocrew"
