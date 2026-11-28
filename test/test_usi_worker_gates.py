@@ -59,6 +59,10 @@ def _nm_share(home: Path) -> Path:
 #: The end the stop hook gives a tool-event file it claims before it reads it:
 #: <stem>.claimed-<pid>-<ns>.jsonl (hooks/tooltrap_stage._claim).
 _CLAIMED = re.compile(r"\.claimed-\d+-\d+(?=\.jsonl)")
+#: Where the stop hook moves the files of a turn it failed to stage
+#: (hooks/tooltrap_stage.quarantine_tooltrap_files), renamed with a time and
+#: pid suffix.
+_QUARANTINE = ".failed"
 
 
 def _trap_key(name: str) -> str:
@@ -84,6 +88,8 @@ class _TooltrapSnapshot:
             if self.root.is_dir():
                 # *.jsonl* also catches the stop hook's claimed file.
                 for p in self.root.rglob("*.jsonl*"):
+                    if _QUARANTINE in p.parts:
+                        continue  # a failed staging's copy, checked on its own
                     try:
                         data = p.read_text(errors="replace")
                     except OSError:
@@ -141,8 +147,7 @@ def _run(task_iri: str, session: str) -> subprocess.CompletedProcess:
     cmd = [sys.executable, str(wc.PROJECT_DIR / "bin" / "worker-loop"),
            "--task", task_iri, "--session", session,
            "--cli-options=--trust-all-tools"]
-    return subprocess.run(cmd, env=env, capture_output=True, text=True,
-                          timeout=wc.RUN_TIMEOUT, cwd=str(wc.PROJECT_DIR))
+    return wc.run_bounded(cmd, env=env, timeout=wc.RUN_TIMEOUT, cwd=str(wc.PROJECT_DIR))
 
 
 def _tail(proc, task_iri):
@@ -228,7 +233,11 @@ def test_usi_worker_gates_single_run():
     # session's hook, so none may remain; every name and entry seen must
     # carry sid.
     share = _nm_share(home) / "tool-events"
-    left = [p.name for p in share.rglob("*.jsonl*")] if share.is_dir() else []
+    found = list(share.rglob("*.jsonl*")) if share.is_dir() else []
+    quarantined = [p.name for p in found if _QUARANTINE in p.parts]
+    assert not quarantined, (f"T-SESS-03 the stop hook failed to stage this turn's tool "
+                             f"events and quarantined them: {quarantined}{tail}")
+    left = [p.name for p in found if _QUARANTINE not in p.parts]
     assert all(_trap_key(n).endswith(f"_{sid}.jsonl") for n in left), \
         f"T-SESS-03 tooltrap files keyed by another session remain: {left}"
     for name in trap.files:

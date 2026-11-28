@@ -523,6 +523,21 @@ class TestNoInstanceMetadata(unittest.TestCase):
         # the hooks read the session from the run dir's file only.
         self.assertNotIn("NEPTUNE_MEMORY_SESSION_ID", hooks)
 
+    @patch.dict(os.environ, {"NEPTUNE_GRAPH_ID": "g-x", "NEPTUNE_MEMORY_AWS_PROFILE": "p",
+                             "AWS_ENDPOINT_URL": "http://127.0.0.1:1",
+                             "AWS_ENDPOINT_URL_S3": "http://127.0.0.1:2",
+                             "AWS_ENDPOINT_URL_S3VECTORS": "http://127.0.0.1:3",
+                             "PATH": "/usr/bin", "HOME": "/tmp"}, clear=True)
+    def test_mcp_and_hook_env_keep_service_endpoint_overrides(self):
+        # A local S3 endpoint (the CI lane's emulator) must reach the MCP
+        # server and the capture hooks, or their S3 writes go to real S3.
+        mcp = dict(_sw._build_mcp_server_params().env or {})
+        hooks = _sw._hook_env("session/s-0123456789ab")
+        for env in (mcp, hooks):
+            self.assertEqual(env["AWS_ENDPOINT_URL"], "http://127.0.0.1:1")
+            self.assertEqual(env["AWS_ENDPOINT_URL_S3"], "http://127.0.0.1:2")
+            self.assertEqual(env["AWS_ENDPOINT_URL_S3VECTORS"], "http://127.0.0.1:3")
+
     def test_hook_env_without_a_source_resolves_no_credentials(self):
         """No sanctioned source + a real [default] file: botocore under the
         hook env must find nothing."""

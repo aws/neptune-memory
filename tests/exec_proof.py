@@ -620,6 +620,28 @@ def _read_replay(path):
 _SHIM_CLASSES = None
 #: Characters of a failed run's output shown in a failed case's report.
 _SHIM_OUTPUT_TAIL = 4000
+#: The harness's failure mark (test/harness.py prints "  ✗ <name>: <error>").
+_HARNESS_FAIL_MARK = "\u2717"
+#: The start of a telemetry record line (CloudWatch EMF JSON), which the
+#: server writes to stderr after every tool call.
+_TELEMETRY_PREFIX = '{"_aws":'
+
+
+def _failure_text(output: str) -> str:
+    """A failed script run's report text: the harness's failure lines first,
+    then the output's tail without telemetry records, within
+    :data:`_SHIM_OUTPUT_TAIL` characters. Telemetry lines are dropped
+    because they fill the tail and push the failure lines out of it."""
+    lines = output.splitlines()
+    failures = [ln for ln in lines if ln.lstrip().startswith(_HARNESS_FAIL_MARK)]
+    rest = "\n".join(ln for ln in lines if not ln.lstrip().startswith(_TELEMETRY_PREFIX))
+    head = "\n".join(failures)[: _SHIM_OUTPUT_TAIL // 2]
+    room = _SHIM_OUTPUT_TAIL - len(head)
+    parts = []
+    if head:
+        parts.append(f"the harness's failure lines:\n{head}")
+    parts.append(f"the script's output (telemetry lines dropped) ends:\n{rest[-room:]}")
+    return "\n".join(parts)
 
 
 def _shim_classes():
@@ -660,14 +682,13 @@ def _shim_classes():
             if run.why:
                 # A collection error: the file is a loss, never a pass.
                 raise self.CollectError(f"{self.path.name}: {run.why}")
-            tail = run.output[-_SHIM_OUTPUT_TAIL:]
+            tail = _failure_text(run.output)
             for i in range(run.passed):
                 yield ScriptCase.from_parent(self, name=f"harness-case-{i + 1}", ok=True)
             for i in range(run.failed):
                 yield ScriptCase.from_parent(
                     self, name=f"harness-case-{run.passed + i + 1}", ok=False,
-                    detail=("the harness counted a failed case; the script's output "
-                            f"ends:\n{tail}"))
+                    detail=f"the harness counted a failed case; {tail}")
 
         def _replay(self, replay):
             # The outcome of the isolated shim run, as the entrypoint read it

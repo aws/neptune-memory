@@ -555,5 +555,24 @@ def test_n2_several_nonzero_summaries_pass(run_fixture, tmp_path):
 # edition/test/test_execution_proof_fargate.py.
 
 
+def test_shim_failure_text_keeps_harness_failures_and_drops_telemetry():
+    # A failed script's report: the server's telemetry records fill the
+    # output's tail, so the harness's failure lines come first and the
+    # telemetry lines are dropped from the tail.
+    out = "\n".join(["== suite ==", "  \u2713 A-01 ok", "  \u2717 A-02: claim refused"]
+                    + ['{"_aws":{"Timestamp":1}}'] * 500 + ["last line"])
+    text = exec_proof._failure_text(out)
+    assert text.startswith("the harness's failure lines:\n  \u2717 A-02: claim refused")
+    assert '{"_aws"' not in text
+    assert text.endswith("last line")
+    assert len(text) <= exec_proof._SHIM_OUTPUT_TAIL + 200
+
+
+def test_shim_failure_text_without_failure_lines_is_the_filtered_tail():
+    text = exec_proof._failure_text("x" * 10000)
+    assert "failure lines" not in text
+    assert text.endswith("x" * 100) and len(text) <= exec_proof._SHIM_OUTPUT_TAIL + 200
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__]))

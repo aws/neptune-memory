@@ -216,10 +216,17 @@ def test_staged_config_beats_poisoned_global_config(wl, tmp_path, engine):
     env = {**os.environ, "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")}
     # kiro-cli login data lives in the REAL XDG data dir (conftest captures it)
     env["XDG_DATA_HOME"] = os.environ.get("NM_TEST_REAL_XDG_DATA_HOME", os.path.expanduser("~/.local/share"))
-    r = subprocess.run(["kiro-cli", "chat", "--no-interactive", "--trust-all-tools",
-                        "--agent-engine", engine, "--agent", "NeptuneMemory",
-                        "reply with the single word PONG"],
-                       cwd=str(run), env=env, capture_output=True, text=True, timeout=300)
+    try:
+        r = subprocess.run(["kiro-cli", "chat", "--no-interactive", "--trust-all-tools",
+                            "--agent-engine", engine, "--agent", "NeptuneMemory",
+                            "reply with the single word PONG"],
+                           cwd=str(run), env=env, capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired as e:
+        # Say what kiro printed before it stalled, not just that it did.
+        out = "".join(b.decode(errors="replace") if isinstance(b, bytes) else (b or "")
+                      for b in (e.stdout, e.stderr))
+        pytest.fail(f"kiro-cli chat ({engine}) did not finish in {e.timeout}s; "
+                    f"hook marker written: {marker.exists()}; output:\n{out[-3000:]}")
     if "ModelRegistryAccessDeniedError" in (r.stdout + r.stderr):
         # Environment, not code: this kiro account (Fargate CI's KIRO_API_KEY)
         # has no model access on this engine, so kiro aborts before any hook.

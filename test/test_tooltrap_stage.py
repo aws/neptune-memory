@@ -482,15 +482,23 @@ class TestClaim:
         gone.wait()  # a pid that no longer runs
         dead = date_dir / f"project_{_SAFE_SESSION}.claimed-{gone.pid}-1.jsonl"
         _write_jsonl(dead, [_make_post_event(tool_output={"result": "from the killed stop"})])
-        live = date_dir / f"project_{_SAFE_SESSION}.claimed-{os.getppid()}-2.jsonl"
-        _write_jsonl(live, [_make_post_event(tool_output={"result": "being staged"})])
-        other = (date_dir.parent.parent / "another-host" / date_dir.name
-                 / f"project_{_SAFE_SESSION}.claimed-{gone.pid}-3.jsonl")
-        other.parent.mkdir(parents=True)
-        _write_jsonl(other, [_make_post_event(tool_output={"result": "another host's"})])
+        # A still-running claimer of this user: a child of the test, not its
+        # parent, which may belong to another user (root in a CI shard),
+        # whose pid reads as gone by design.
+        running = subprocess.Popen(["sleep", "60"])
+        try:
+            live = date_dir / f"project_{_SAFE_SESSION}.claimed-{running.pid}-2.jsonl"
+            _write_jsonl(live, [_make_post_event(tool_output={"result": "being staged"})])
+            other = (date_dir.parent.parent / "another-host" / date_dir.name
+                     / f"project_{_SAFE_SESSION}.claimed-{gone.pid}-3.jsonl")
+            other.parent.mkdir(parents=True)
+            _write_jsonl(other, [_make_post_event(tool_output={"result": "another host's"})])
 
-        events, files = find_tooltrap_events(
-            tool_events_dir=str(tmp_path), session_id=_TEST_SESSION, claim=True)
+            events, files = find_tooltrap_events(
+                tool_events_dir=str(tmp_path), session_id=_TEST_SESSION, claim=True)
+        finally:
+            running.kill()
+            running.wait()
         text = json.dumps(events)
         assert "from the killed stop" in text, "the killed stop hook's events were not picked up"
         assert "being staged" not in text and "another host's" not in text

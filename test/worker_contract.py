@@ -69,7 +69,26 @@ from neptune_memory.vocab import (  # noqa: E402 — one source for IRIs
 # kiro-cli cold start on Fargate is 50-60s; a real model then makes several
 # tool calls. Generous, but bounded so a hung backend fails the shard.
 from _run_session import session_args  # noqa: E402  (USI 3a: claim's session)
-RUN_TIMEOUT = int(os.environ.get("NM_CONTRACT_TIMEOUT", "900"))
+# Below the hang watchdog's 900 s (NM_TEST_HANG_TIMEOUT), so a hung worker
+# fails its own assertion with the worker's output (run_bounded) instead of
+# the watchdog killing the whole test process with no report.
+RUN_TIMEOUT = int(os.environ.get("NM_CONTRACT_TIMEOUT", "600"))
+#: The returncode run_bounded reports for a worker it stopped at its timeout.
+TIMEOUT_RC = 124
+
+
+def run_bounded(cmd, *, timeout: int, **kw) -> subprocess.CompletedProcess:
+    """subprocess.run(capture_output=True, text=True) that returns, rather
+    than raises, when ``timeout`` passes: returncode TIMEOUT_RC and the
+    output captured so far, so the caller's assertion shows it."""
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kw)
+    except subprocess.TimeoutExpired as e:
+        def text(b):
+            return b.decode(errors="replace") if isinstance(b, bytes) else (b or "")
+        return subprocess.CompletedProcess(
+            cmd, TIMEOUT_RC, text(e.stdout),
+            text(e.stderr) + f"\n[worker_contract] stopped after {timeout}s (NM_CONTRACT_TIMEOUT)")
 REQUIRED_TOOLS = ("GraphSearch", "TaskUpdate")
 EXPECTED_CREATOR = {"strands": "strands-anonymous-worker",
                     "kiro": "worker", "kiro-v2": "worker", "kiro-v3": "worker"}
@@ -159,8 +178,7 @@ def run_worker(backend: str, task_iri: str, extra_env: dict | None = None,
            *session_args(task_iri)]
     if backend.startswith("kiro"):
         cmd.append("--cli-options=--trust-all-tools")
-    return subprocess.run(cmd, env=env, capture_output=True, text=True,
-                          timeout=timeout, cwd=str(PROJECT_DIR))
+    return run_bounded(cmd, env=env, timeout=timeout, cwd=str(PROJECT_DIR))
 
 
 def check_contract(backend: str, task_iri: str, marker: str,

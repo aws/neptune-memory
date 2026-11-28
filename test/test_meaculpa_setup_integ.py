@@ -4,9 +4,10 @@
 
 """MeaCulpa integration test MI-05: bootstrap on a fresh graph via real bin/setup.
 
-No fakes: the graph is wiped (no harness bootstrap), then the real
-`bin/setup --bootstrap-only` runs as a subprocess against the shard's local
-Neptune container, with a temp HOME. The test then reads the graph.
+No fakes: the graph is wiped (no harness bootstrap), then bin/setup's real
+graph bootstrap step (``_bootstrap_graph_and_s3``, which every setup run
+takes) runs in a subprocess against the shard's local Neptune container, with
+a temp HOME. The test then reads the graph.
 
 A pytest file: collecting it needs no graph. The case runs only against a
 local Neptune container; the module fixture fails it (never skips) when the
@@ -104,8 +105,23 @@ def _mca_ids():
     return sorted(r["id"] for r in rows)
 
 
+#: Runs bin/setup's own graph step (graph check, schema bootstrap, bucket),
+#: the step every setup run takes, without the rest of install(): the agent
+#: configs, CloudWatch, daemon, config file and supervisor write to the host.
+#: argv: the bin/setup path, the graph id.
+_SETUP_BOOTSTRAP = """
+import importlib.machinery, importlib.util, os, sys
+path, graph_id = sys.argv[1], sys.argv[2]
+loader = importlib.machinery.SourceFileLoader("nm_setup", path)
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("nm_setup", loader, origin=path))
+mod.__file__ = path
+loader.exec_module(mod)
+mod._bootstrap_graph_and_s3(graph_id, region=os.environ.get("AWS_DEFAULT_REGION") or "us-east-1")
+"""
+
+
 def test_mi05_real_setup_bootstraps_a_fresh_graph():
-    """MI-05: fresh graph + real bin/setup --bootstrap-only: four schemes, subclass edge, /__MCA with the id the tool ensures."""
+    """MI-05: fresh graph + bin/setup's real graph bootstrap step: four schemes, subclass edge, /__MCA with the id the tool ensures."""
     H._clear()                                 # fresh graph: nothing bootstrapped
     G._session_id_cached = G._SESSION_UNRESOLVED
     G.pin_session_id(None)
@@ -117,11 +133,12 @@ def test_mi05_real_setup_bootstraps_a_fresh_graph():
     assert not _mca_ids(), f"graph not fresh: /__MCA exists before setup: {_mca_ids()}"
 
     env = {**os.environ, "HOME": TMP_HOME, "PYTHONPATH": PROJECT_DIR}
-    r = subprocess.run([sys.executable, os.path.join(PROJECT_DIR, "bin", "setup"),
-                        "--bootstrap-only"],
+    r = subprocess.run([sys.executable, "-c", _SETUP_BOOTSTRAP, os.path.join(PROJECT_DIR, "bin", "setup"),
+                        os.environ["NEPTUNE_GRAPH_ID"]],
                        env=env, cwd=PROJECT_DIR, capture_output=True, text=True, timeout=300)
-    out = f"\n--- bin/setup rc={r.returncode} ---\n{r.stdout[-4000:]}\n{r.stderr[-4000:]}"
+    out = f"\n--- bin/setup bootstrap rc={r.returncode} ---\n{r.stdout[-4000:]}\n{r.stderr[-4000:]}"
     print(out)
+    assert r.returncode == 0, f"bin/setup's graph bootstrap exited {r.returncode}{out}"
     assert "Bootstrap failed" not in r.stdout + r.stderr, f"bin/setup bootstrap failed{out}"
     assert "/__MCA scope skipped" not in r.stdout + r.stderr, f"bin/setup skipped /__MCA{out}"
 

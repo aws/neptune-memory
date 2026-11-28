@@ -44,6 +44,27 @@ _hang_watchdog.install()  # a hung test dumps every stack and fails the run
 import _s3_emulator  # noqa: E402
 _s3_emulator.install()  # NM_TEST_S3_EMULATOR=1: loopback S3 for every child
 
+
+def _usable_login_shell() -> None:
+    """tmux runs a bare session's first window in $SHELL, and with SHELL
+    unset, in the passwd login shell. A CI test user's login shell is
+    /usr/sbin/nologin, which exits at once and takes the tmux server with
+    it. Give the run (and every child) a real shell in that case only."""
+    def usable(sh):
+        return bool(sh) and os.path.basename(sh) not in ("nologin", "false") \
+            and os.access(sh, os.X_OK)
+    shell = os.environ.get("SHELL", "")
+    if not shell:
+        try:
+            import pwd
+            shell = pwd.getpwuid(os.getuid()).pw_shell
+        except (ImportError, KeyError):
+            shell = ""
+    os.environ["SHELL"] = shell if usable(shell) else "/bin/sh"
+
+
+_usable_login_shell()
+
 _TEST_DIR = Path(__file__).resolve().parent
 
 # Suites test_all.py tags "PYTEST" but that still cannot run on the build

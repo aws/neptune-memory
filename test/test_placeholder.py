@@ -42,8 +42,16 @@ def _run_scenario():
     subprocess.run(["tmux", "kill-session", "-t", SESSION], capture_output=True)
 
     try:
-        subprocess.run(["tmux", "new-session", "-d", "-s", SESSION, "-x", "120", "-y", "40"],
-                       capture_output=True, timeout=5)
+        # The session's first window runs the default shell ($SHELL); a
+        # session that did not start (or exited at once) leaves no server,
+        # and every later tmux call below would fail silently.
+        r = subprocess.run(["tmux", "new-session", "-d", "-s", SESSION, "-x", "120", "-y", "40"],
+                           capture_output=True, text=True, timeout=5)
+        alive = subprocess.run(["tmux", "has-session", "-t", SESSION], capture_output=True)
+        if r.returncode != 0 or alive.returncode != 0:
+            raise RuntimeError(f"tmux session {SESSION} did not stay up (new-session "
+                               f"rc={r.returncode}, SHELL={os.environ.get('SHELL')!r}): "
+                               f"{r.stderr.strip()}")
 
         # ── PH01: Mirror file is regular file, not FIFO ──
         print("\nMirror plumbing:")

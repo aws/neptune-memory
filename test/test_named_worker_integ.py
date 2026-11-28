@@ -82,10 +82,15 @@ def _run_worker_loop(task_id, capture_dir, home_dir=None, timeout=60):
     for k in _STRIP_ENV_KEYS:
         env.pop(k, None)
 
-    # Create tmux session — dispatch-task needs a tmux server
-    subprocess.run(["tmux", "new-session", "-d", "-s", session,
-                    "-x", "200", "-y", "50"],
-                   capture_output=True, timeout=10, env=env)
+    # Create tmux session — dispatch-task needs a tmux server. The first
+    # window runs a command of its own, not $SHELL: a CI test user's login
+    # shell is nologin, which exits and takes the server with it.
+    r = subprocess.run(["tmux", "new-session", "-d", "-s", session,
+                        "-x", "200", "-y", "50", "sleep 3600"],
+                       capture_output=True, text=True, timeout=10, env=env)
+    if r.returncode != 0:
+        raise RuntimeError(f"tmux new-session -s {session} failed "
+                           f"(rc={r.returncode}): {r.stderr.strip()}")
 
     try:
         cmd = [sys.executable, _WORKER_LOOP,
