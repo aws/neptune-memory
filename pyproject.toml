@@ -25,11 +25,12 @@ dependencies = [
     # install path is pip install -e from this file, so the floor must be here,
     # not only in uv.lock: GHSA-6q48-6c7w-9gw2 (certifi, fixed in 2026.10.19;
     # 2026.10.18 is not fixed) and CVE-2026-114603 (opentelemetry-api 1.45.1).
+    # opentelemetry-sdk moves with opentelemetry-api.
     # certifi has no upper bound on purpose: it is a CA bundle versioned by
     # date, and a cap would block future root-store security updates.
     "certifi>=2026.10.19",
-    "opentelemetry-api>=1.45.1,<2",
-    "opentelemetry-sdk>=1.45.1,<2",
+    "opentelemetry-api>=1.45.2,<2",
+    "opentelemetry-sdk>=1.45.2,<2",
 ]
 
 # The public repository (tests/repo_identity.py). Private until
