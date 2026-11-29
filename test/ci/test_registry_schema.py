@@ -25,6 +25,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from tests import registry_lib  # noqa: E402
+from tests.fleet_env import is_git_checkout  # noqa: E402
 
 DISPOSED = {"test/test_procedure_run_integ.py", "test/test_worker_contract_kiro_v3.py",
             "bin/tmux/test-workspace-trust-live.sh"}
@@ -328,7 +329,16 @@ def test_count_cases_reports_a_collection_error_not_zero(tmp_path):
     assert counts == {"test/test_ok.py": 2, "test/test_broken.py": None, "bin/tmux/test-x.sh": 3}
 
 
+def _require_base_registry():
+    """Skip when base_registry has neither git nor NM_REGISTRY_BASE_FILE."""
+    if not os.environ.get("NM_REGISTRY_BASE_FILE") and not is_git_checkout(ROOT):
+        pytest.skip("no git checkout or no git binary, and NM_REGISTRY_BASE_FILE unset "
+                    "(an archive or export of the source has no .git): no base registry "
+                    "to compare with")
+
+
 def test_registry_changes_since_base_carry_reasons(tree_registry):
+    _require_base_registry()
     # Both registries on both sides, so a file that moved from the public
     # registry to the internal one is followed, not lost.
     _label, base = registry_lib.base_registry(ROOT, combined=True)
@@ -336,6 +346,7 @@ def test_registry_changes_since_base_carry_reasons(tree_registry):
 
 
 def test_files_registered_since_base_have_their_current_count_as_floor(tree_registry):
+    _require_base_registry()
     label, base = registry_lib.base_registry(ROOT, combined=True)
     new = [e for e in registry_lib.new_entries(base, tree_registry) if e["baseline"] == "new"]
     counts = registry_lib.count_cases(ROOT, [e["path"] for e in new])

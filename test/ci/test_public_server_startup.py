@@ -36,6 +36,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tests.pyproject_version import pyproject_version  # noqa: E402
+from tests.fleet_env import child_pythonpath  # noqa: E402
 
 #: Seconds a startup reply may take; the import of the server is the slow
 #: part (a cold import is a few seconds on a hosted runner).
@@ -181,6 +182,30 @@ runpy.run_path(tree + "/bin/mcp-server", run_name="__main__")
 """
 
 
+def _with_inherited_deps(env: dict) -> dict:
+    """Append the inherited dependency path to ``env["PYTHONPATH"]``, after
+    any entries the caller set there, and return ``env``.
+
+    The inherited path is taken minus every entry that holds a neptune_memory
+    copy (so nothing points back at the source tree): where the interpreter
+    finds mcp only there, the child needs it (tests/fleet_env.py). In a
+    virtualenv it is usually empty. A caller's own PYTHONPATH is merged, not left to replace
+    the deps, or the child would again fail ``No module named 'mcp'``."""
+    merged = child_pythonpath(*env.get("PYTHONPATH", "").split(os.pathsep))
+    if merged:
+        env["PYTHONPATH"] = merged
+    return env
+
+
+def test_caller_pythonpath_keeps_the_inherited_deps(tmp_path, monkeypatch):
+    deps, own = tmp_path / "deps", tmp_path / "own"
+    deps.mkdir()
+    own.mkdir()
+    monkeypatch.setenv("PYTHONPATH", str(deps))
+    env = _with_inherited_deps({"PYTHONPATH": str(own)})
+    assert env["PYTHONPATH"].split(os.pathsep) == [str(own), str(deps)]
+
+
 def _start(tmp_path: Path, *, session_file: bool,
            extra_env: dict | None = None):
     """Start ``bin/mcp-server`` from a public copy; returns (proc, tree)."""
@@ -202,6 +227,7 @@ def _start(tmp_path: Path, *, session_file: bool,
         "TMPDIR": str(tmp_path),
         **(extra_env or {}),
     }
+    _with_inherited_deps(env)
     proc = subprocess.Popen(
         [sys.executable, "-c", _BOOTSTRAP, str(tree),
          json.dumps([_module_name(p) for p in skipped

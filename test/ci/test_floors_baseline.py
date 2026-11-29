@@ -31,6 +31,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from tests import count_gate, registry_gen, registry_lib  # noqa: E402
+from tests.fleet_env import GIT_MISSING, git_available, require_git, run_git  # noqa: E402
 
 REG_HEAD = '''schema_version = 1
 baseline_run = "run-1"
@@ -125,6 +126,8 @@ def test_an_open_decision_entry_keeps_its_floor_inline():
 def test_migration_kept_every_floor():
     # The baseline is the old inline floors moved, value for value: the merged
     # view equals the base revision's merged view wherever the base has a floor.
+    if not os.environ.get("NM_REGISTRY_BASE_FILE"):
+        require_git()  # the base is then read from git history
     try:
         _label, base = registry_lib.base_registry(ROOT, combined=True)
     except RuntimeError as exc:
@@ -152,6 +155,8 @@ def test_an_existing_file_may_not_move_its_floor_back_inline():
 
 
 def test_real_tree_inline_floors_are_new_registrations():
+    if not os.environ.get("NM_REGISTRY_BASE_FILE"):
+        require_git()  # the base is then read from git history
     try:
         _label, base = registry_lib.base_registry(ROOT, combined=True, merged=False)
     except RuntimeError as exc:
@@ -281,11 +286,15 @@ def test_refresh_of_the_real_tree_only_moves_new_registrations():
 
 
 def test_unit_h_matrix_is_not_committed():
-    proc = subprocess.run(["git", "ls-files", "tests/generated/unit_h_matrix.json"], cwd=ROOT,
-                          capture_output=True, text=True)
+    # The HOSTED_OUTPUTS half needs no git, so it runs first; the tracked-file
+    # half needs a git binary and is reported as skipped (not passed) without one.
+    assert "tests/generated/unit_h_matrix.json" not in registry_gen.HOSTED_OUTPUTS
+    if not git_available():
+        pytest.skip(GIT_MISSING + ": HOSTED_OUTPUTS checked; git ls-files half not run")
+    proc = run_git(["ls-files", "tests/generated/unit_h_matrix.json"], cwd=ROOT,
+                   capture_output=True, text=True)
     if proc.returncode == 0:
         assert proc.stdout.strip() == ""
-    assert "tests/generated/unit_h_matrix.json" not in registry_gen.HOSTED_OUTPUTS
 
 
 def test_generation_is_byte_identical():

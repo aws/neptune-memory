@@ -24,6 +24,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tests import hosted_lanes as hl  # noqa: E402
+from tests.fleet_env import child_pythonpath  # noqa: E402
 
 SHA_A = "a" * 40
 SHA_B = "b" * 40
@@ -273,7 +274,9 @@ def test_smoke_script_runs_and_reports_json(tmp_path):
     """The child script reports what the verdict reads (here against the
     checkout, so smoke_problems would refuse its module path)."""
     env = hl.smoke_env(tmp_path, os.environ)
-    env["PYTHONPATH"] = str(ROOT)
+    # The checkout first, then the inherited dependency path: where the
+    # interpreter finds mcp only there, the child needs it (tests/fleet_env.py).
+    env["PYTHONPATH"] = child_pythonpath(str(ROOT))
     proc = subprocess.run([sys.executable, "-c", hl.SMOKE_SCRIPT], cwd=tmp_path, env=env,
                           capture_output=True, text=True, timeout=300)
     assert proc.returncode == 0, proc.stderr[-2000:]

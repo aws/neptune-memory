@@ -37,6 +37,9 @@ from urllib.parse import urlsplit
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from tests.fleet_env import is_git_checkout  # noqa: E402
 PUBLIC_INDEX = "https://pypi.org/simple"
 PUBLIC_HOSTS = frozenset({"pypi.org", "files.pythonhosted.org"})
 # The uv the trusted shard image pins (ci/trusted/Dockerfile.shard).
@@ -105,6 +108,10 @@ def _venv(path: Path) -> Path:
 
 @pytest.fixture(scope="module")
 def src(tmp_path_factory):
+    if not is_git_checkout(ROOT):
+        pytest.skip("no git checkout or no git binary (an archive or export of the "
+                    "source has no .git), so the tracked-file copy (git ls-files) "
+                    "cannot be made")
     return _tracked_copy(tmp_path_factory.mktemp("r6") / "src")
 
 

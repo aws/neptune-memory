@@ -28,6 +28,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from tests import count_gate, registry_lib  # noqa: E402
+from tests.fleet_env import is_git_checkout  # noqa: E402
 
 TODAY = datetime.date(2026, 10, 29)
 
@@ -196,6 +197,12 @@ def test_moved_files_keep_min_executed():
     # Real tree: every moved entry's floor equals its old path's floor at the
     # base revision (per-file diff 0). In the public export no entry is moved
     # into an internal root, so this checks the public registry alone.
+    # The base revision comes from git unless NM_REGISTRY_BASE_FILE names it;
+    # the synthetic checks above have already run.
+    if not os.environ.get("NM_REGISTRY_BASE_FILE") and not is_git_checkout(ROOT):
+        pytest.skip("no git checkout or no git binary, and NM_REGISTRY_BASE_FILE unset "
+                    "(an archive or export of the source has no .git): no base registry "
+                    "for the real-tree moved-floor check")
     _label, base_reg = registry_lib.base_registry(ROOT, combined=True)
     before = {e["path"]: e for e in registry_lib.entries(base_reg)} if base_reg else {}
     head = registry_lib.load_combined(ROOT)

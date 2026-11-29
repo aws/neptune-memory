@@ -25,6 +25,7 @@ sys.path.insert(0, ROOT)
 from neptune_memory import _identity  # noqa: E402
 from neptune_memory.server import ServerVersion, mcp  # noqa: E402
 from tests.pyproject_version import pyproject_version  # noqa: E402
+from tests.fleet_env import child_pythonpath, run_git  # noqa: E402
 
 # The registered tool count before code identity was added. Code identity
 # must not add an MCP tool; change this only together with a reviewed tool
@@ -98,8 +99,8 @@ def _git(cwd, *args):
     env.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
                GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com",
                GIT_CONFIG_NOSYSTEM="1", HOME=str(cwd))
-    return subprocess.run(["git", "-C", str(cwd), *args], check=True,
-                          capture_output=True, text=True, env=env).stdout.strip()
+    return run_git(["-C", str(cwd), *args], check=True,
+                   capture_output=True, text=True, env=env).stdout.strip()
 
 
 def _make_repo(path):
@@ -117,8 +118,8 @@ def _make_repo(path):
 def _archive(repo, dest):
     """Export ``repo`` HEAD the way Fargate does: git archive, no .git."""
     dest.mkdir()
-    tar = subprocess.run(["git", "-C", str(repo), "archive", "HEAD"],
-                         check=True, capture_output=True).stdout
+    tar = run_git(["-C", str(repo), "archive", "HEAD"],
+                  check=True, capture_output=True).stdout
     subprocess.run(["tar", "-x", "-C", str(dest)], input=tar, check=True)
     assert not (dest / ".git").exists()
 
@@ -129,7 +130,7 @@ def test_git_clone_reports_commit_sha(tmp_path):
     origin = tmp_path / "origin"
     sha, tree = _make_repo(origin)
     clone = tmp_path / "clone"
-    subprocess.run(["git", "clone", "-q", str(origin), str(clone)], check=True)
+    run_git(["clone", "-q", str(origin), str(clone)], check=True)
 
     ident = _identity.resolve(root=str(clone), source="auto", edition="oss")
     assert ident["source"] == "sha"
@@ -521,6 +522,15 @@ def test_wheel_of_real_tree_ships_the_whole_package(tmp_path):
             os.path.join(d, f), src / "neptune_memory")).exists())
 
 
+def _keep_inherited_deps(env):
+    """Set ``env["PYTHONPATH"]`` to the inherited dependency path (minus every
+    entry that holds a neptune_memory copy), where the interpreter finds mcp
+    only there (tests/fleet_env.py); leave it unset when that is empty."""
+    deps = child_pythonpath()
+    if deps:
+        env["PYTHONPATH"] = deps
+
+
 def test_installed_wheel_starts_without_the_checkout(tmp_path):
     """The installed package imports, loads its instructions and reports its
     version with no checkout beside it (no resources/, no pyproject.toml)."""
@@ -528,6 +538,9 @@ def test_installed_wheel_starts_without_the_checkout(tmp_path):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("AWS_", "NEPTUNE_", "NM_")) and k != "PYTHONPATH"}
     env.update(HOME=str(tmp_path), NEPTUNE_GRAPH_ID="local")
+    # The inherited dependency path only, without any entry that holds a
+    # neptune_memory copy, so the probe still sees no checkout.
+    _keep_inherited_deps(env)
     proc = subprocess.run([sys.executable, "-P", "-c", _INSTALLED_PROBE, str(site)],
                           cwd=str(tmp_path), env=env, capture_output=True, text=True,
                           timeout=300)
@@ -595,6 +608,9 @@ def test_installed_wheel_ignores_a_foreign_pyproject_beside_it(tmp_path):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("AWS_", "NEPTUNE_", "NM_")) and k != "PYTHONPATH"}
     env.update(HOME=str(tmp_path), NEPTUNE_GRAPH_ID="local")
+    # The inherited dependency path only, without any entry that holds a
+    # neptune_memory copy, so the probe still sees no checkout.
+    _keep_inherited_deps(env)
     probe = _INSTALLED_PROBE.replace(
         '"telemetry_version": telemetry._SERVICE_VERSION',
         '"telemetry_version": telemetry._SERVICE_VERSION, '

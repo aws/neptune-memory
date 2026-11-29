@@ -57,6 +57,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_key_scoping as ks  # noqa: E402  (shared tree and YAML helpers)
+from tests.fleet_env import run_git  # noqa: E402
 
 #: Operator-supplied ruleset locations (bucket or package names).
 LOCATIONS_VAR = "NM_OSS_GATE_RULESET_LOCATIONS"
@@ -308,8 +309,8 @@ def artifact_problem(rel, data):
 
 def _tracked(root=ROOT):
     try:
-        out = subprocess.run(["git", "ls-files", "-z"], cwd=root, check=True,
-                             capture_output=True).stdout.decode("utf-8", "replace")
+        out = run_git(["ls-files", "-z"], cwd=root, check=True,
+                      capture_output=True).stdout.decode("utf-8", "replace")
     except (OSError, subprocess.CalledProcessError):
         pytest.skip("not a git checkout")
     return [p for p in out.split("\0") if p]
@@ -574,8 +575,8 @@ def _git_tree(tmp_path, files):
         p = tmp_path / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(data)
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    run_git(["init", "-q"], cwd=tmp_path, check=True)
+    run_git(["add", "-A"], cwd=tmp_path, check=True)
     return _tracked(tmp_path)
 
 

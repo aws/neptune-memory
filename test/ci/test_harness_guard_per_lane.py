@@ -34,6 +34,9 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 TEST_DIR = REPO / "test"
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+from tests.fleet_env import child_pythonpath  # noqa: E402
 RUN_SHARD = REPO / "ci" / "fargate" / "run-shard.py"
 TMUX_GUARD = REPO / "bin" / "tmux" / "test-graph-guard.sh"
 
@@ -158,7 +161,9 @@ def _lane_command(lane, stub, tmp_path, guard_off, endpoint=None):
     pythonpath = [str(REPO)]
     if guard_off and lane in ("harness", "test_all"):
         pythonpath.insert(0, _guard_off_pythonpath(tmp_path))
-    env["PYTHONPATH"] = os.pathsep.join(pythonpath)
+    # Then the inherited dependency path: where the interpreter finds
+    # boto3/mcp only there, the child needs it (tests/fleet_env.py).
+    env["PYTHONPATH"] = child_pythonpath(*pythonpath)
 
     if lane == "harness":
         # A minimal suite: import the shared harness, then make the first

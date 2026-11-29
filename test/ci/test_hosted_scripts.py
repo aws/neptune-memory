@@ -41,6 +41,9 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from tests.fleet_env import run_git  # noqa: E402
 SCRIPTS = ROOT / ".github" / "scripts"
 GLOB_CASES = ROOT / "test" / "ci" / "fixtures" / "reserved_paths" / "glob_cases.json"
 SCRIPT_NAMES = ("public_lint", "reserved_paths", "no_gitlinks", "changelog_field",
@@ -115,8 +118,8 @@ class Repo:
         self.base = self.commit("base")
 
     def git(self, *args, check=True):
-        p = subprocess.run(["git", "-C", str(self.root), *args], env=_env(self.home),
-                           capture_output=True, text=True)
+        p = run_git(["-C", str(self.root), *args], env=_env(self.home),
+                    capture_output=True, text=True)
         if check and p.returncode != 0:
             raise AssertionError(p.stderr)
         return p
@@ -443,8 +446,7 @@ def test_gitmodules_file_rejected(gitlinks, repo, capsys):
 
 
 def test_this_tree_has_no_gitlinks(gitlinks, capsys):
-    p = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True,
-                       text=True)
+    p = run_git(["-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True)
     if p.returncode != 0:
         pytest.skip("not a git checkout")
     code, out, _ = _run(gitlinks, ["--git-dir", str(ROOT / ".git"), "--commit",

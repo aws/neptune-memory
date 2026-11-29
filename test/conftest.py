@@ -299,9 +299,15 @@ def _real_supervisors():
 
 
 def _checkout_git_hooks():
-    """This checkout's core.hooksPath ("" when unset)."""
-    r = _subprocess.run(["git", "-C", _os.path.dirname(_os.path.dirname(
-        _os.path.abspath(__file__))), "config", "--get", "core.hooksPath"],
+    """This checkout's core.hooksPath ("" when unset).
+
+    None when there is no git binary or the tree is not a git checkout (an
+    archive or export of the source, or a host without git): there is no
+    checkout config to protect, so the session check is skipped."""
+    root = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+    if _shutil.which("git") is None or not _os.path.exists(_os.path.join(root, ".git")):
+        return None
+    r = _subprocess.run(["git", "-C", root, "config", "--get", "core.hooksPath"],
         capture_output=True, text=True)
     return r.stdout.strip() if r.returncode in (0, 1) else f"<rc={r.returncode}>"
 
@@ -339,6 +345,8 @@ def pytest_sessionstart(session):
     session.config._real_crontab_before = _read_real_crontab()
     session.config._real_sup_before = _real_supervisors()
     session.config._git_hooks_before = _checkout_git_hooks()
+    if session.config._git_hooks_before is None:
+        print("NOTE: no git or no .git here; checkout core.hooksPath check skipped")
     session.config._real_gitconfig_before = _real_global_git_config()
 
 

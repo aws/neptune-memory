@@ -78,6 +78,7 @@ REPO_ROOT = HERE.parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 from tests.repo_identity import GITHUB_SLUG  # noqa: E402
+from tests.fleet_env import is_git_checkout, run_git  # noqa: E402
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 ACTIONS_LOCK = REPO_ROOT / "actions.lock"
 FIXTURES = HERE / "fixtures" / "workflows"
@@ -1297,12 +1298,11 @@ def test_fork_workflow_guard_checks_out_the_merge_ref_and_its_parents() -> None:
 
 
 def _git(repo: Path, *args: str) -> str:
-    import subprocess
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(repo),
            "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
-    p = subprocess.run(["git", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false",
-                        *args], cwd=repo, env=env, capture_output=True, text=True, check=True)
+    p = run_git(["-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false", *args],
+                cwd=repo, env=env, capture_output=True, text=True, check=True)
     return p.stdout
 
 
@@ -1482,9 +1482,12 @@ def test_fork_workflow_guard_step_blocks_any_github_change(tmp_path: Path, head_
 def test_no_symlink_or_gitlink_under_github() -> None:
     """Everything under .github is a regular tracked file, so what CI runs
     cannot change through a file outside .github that a link points at."""
-    import subprocess
-    p = subprocess.run(["git", "ls-files", "-s", "--", ":(icase).github"], cwd=REPO_ROOT,
-                       capture_output=True, text=True, check=True)
+    if not is_git_checkout(REPO_ROOT):
+        pytest.skip("no git checkout or no git binary (an archive or export of the "
+                    "source has no .git), so the tracked modes under .github "
+                    "(git ls-files -s) are unknown")
+    p = run_git(["ls-files", "-s", "--", ":(icase).github"], cwd=REPO_ROOT,
+                capture_output=True, text=True, check=True)
     entries = [ln.split(None, 3) for ln in p.stdout.splitlines()]
     assert entries, "no tracked files under .github"
     odd = [e[3] for e in entries if e[0] not in ("100644", "100755")]

@@ -15,7 +15,6 @@ import importlib.util
 import itertools
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 
@@ -27,6 +26,9 @@ SPEC = importlib.util.spec_from_file_location("nm_public_lint", ROOT / "tests" /
 pl = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(pl)
 WORKFLOW = ROOT / ".github" / "workflows" / "public-lint.yml"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from tests.fleet_env import require_git, run_git  # noqa: E402
 
 # Bad values, assembled so that no literal sits in this file.
 CORP = "corp" + "-intra" + ".com"  # a host nobody allowed
@@ -255,18 +257,18 @@ def test_tracked_files_and_cli_exit_codes(tmp_path, capsys):
     (repo / "a.md").write_text("https://example.org/\n")
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path),
            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
-    subprocess.run(["git", "init", "-q"], cwd=repo, env=env, check=True)
-    subprocess.run(["git", "add", "-A"], cwd=repo, env=env, check=True)
+    run_git(["init", "-q"], cwd=repo, env=env, check=True)
+    run_git(["add", "-A"], cwd=repo, env=env, check=True)
     assert pl.tracked_files(repo) == ["a.md", "tests/public-lint.allow"]
     assert pl.main(["--root", str(repo)]) == 0
     (repo / "b.md").write_text(BAD["host"])
-    subprocess.run(["git", "add", "b.md"], cwd=repo, env=env, check=True)
+    run_git(["add", "b.md"], cwd=repo, env=env, check=True)
     assert pl.main(["--root", str(repo)]) == 1
     assert "b.md:1: host:" in capsys.readouterr().out
     empty = tmp_path / "empty"
     (empty / "tests").mkdir(parents=True)
     (empty / "tests" / "public-lint.allow").write_text("")
-    subprocess.run(["git", "init", "-q"], cwd=empty, env=env, check=True)
+    run_git(["init", "-q"], cwd=empty, env=env, check=True)
     assert pl.main(["--root", str(empty)]) == 2  # nothing to scan is not clean
 
 
@@ -345,6 +347,7 @@ def test_workflow_passes_the_hosted_policy():
 
 
 def _tracked():
+    require_git()  # pl.tracked_files runs git ls-files
     try:
         return pl.tracked_files(ROOT)
     except pl.LintError:

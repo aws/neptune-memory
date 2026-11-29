@@ -35,6 +35,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures" / "exec_proof"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from tests import exec_proof  # noqa: E402
+from tests.fleet_env import child_pythonpath  # noqa: E402
 
 
 def _held(fn, *args, **kwargs):
@@ -76,7 +77,7 @@ def run_fixture(monkeypatch):
 
     def _run(name, test_dir=FIXTURES):
         res = _held(exec_proof.run_file, test_dir / name, cwd=str(ROOT),
-                    pythonpath=str(ROOT), timeout=300,
+                    pythonpath=child_pythonpath(str(ROOT)), timeout=300,
                     provides=os.environ.get(exec_proof.LANE_PROVIDES_ENV, ""))
         if res.why:
             print(f"R12: {name}: {res.why}")
