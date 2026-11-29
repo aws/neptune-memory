@@ -1301,8 +1301,11 @@ _RE_DESTRUCTIVE = _re.compile(r'\b(DELETE|REMOVE)\b', _re.IGNORECASE)
 _RE_SET_WIPE = _re.compile(r'\bSET\s+\w+\s*=\s*([{$])', _re.IGNORECASE)
 # ID constraint must appear inside (...) — a node/relationship pattern context.
 # This prevents bypass via RETURN {id: 1} or map literals in non-binding positions.
-_RE_ID_IN_PATTERN = _re.compile(r'\([^)]*[{,]\s*(?:id|`id`)\s*:[^)]*\)')
-_RE_TID_IN_PATTERN = _re.compile(r'\([^)]*[{,]\s*`~id`\s*:[^)]*\)')
+# The key is searched inside one (...) group at a time (_paren_group_has):
+# a single regex `\([^)]*<key>[^)]*\)` backtracks polynomially on input
+# such as many '(' with no ')'.
+_RE_ID_KEY = _re.compile(r'[{,]\s*(?:id|`id`)\s*:')
+_RE_TID_KEY = _re.compile(r'[{,]\s*`~id`\s*:')
 _RE_BACKTICK_CONTENT = _re.compile(r'`([^`]*)`')
 _RE_COMPOUND_WITH = _re.compile(r'\b(STARTS|ENDS)\s+WITH\b', _re.IGNORECASE)
 _RE_WITH_BOUNDARY = _re.compile(r'\bWITH\b', _re.IGNORECASE)
@@ -1310,14 +1313,18 @@ _RE_WITH_BOUNDARY = _re.compile(r'\bWITH\b', _re.IGNORECASE)
 _RE_NEW_MATCH = _re.compile(r'\b(?:OPTIONAL\s+)?MATCH\b|\bMERGE\b|\bFOREACH\b|\bCALL\b|\bUNWIND\b', _re.IGNORECASE)
 # Variable tracking: extract variable names bound to ID-constrained patterns
 # Matches: (varname {id: ...}), (varname {`~id`: ...}), (varname {prop, id: ...})
-_RE_ID_BOUND_VAR = _re.compile(
-    r'\(\s*(\w+)\s*[^)]*[{,]\s*(?:id|`id`|`~id`)\s*:')
+# The old single regex `\(\s*(\w+)\s*[^)]*[{,]\s*(?:id|`id`|`~id`)\s*:`
+# backtracked polynomially; _id_bound_var_names gives the same names in
+# linear time.
+_RE_ANY_ID_KEY = _re.compile(r'[{,]\s*(?:id|`id`|`~id`)\s*:')
+_RE_PAREN_VAR = _re.compile(r'\s*(\w+)')
 # Node variable extraction: (\s*varname...) — captures variable name from node patterns
 _RE_NODE_VAR = _re.compile(r'\(\s*(\w+)')
 # Relationship variable extraction: [\s*varname...] — captures variable name from rel patterns
 _RE_REL_VAR = _re.compile(r'\[\s*(\w+)')
 # Variable-length relationship detection: any [..*..]  (catches [*], [r*], [:TYPE*1..5])
-_RE_VARLEN = _re.compile(r'\[[^\]]*\*')
+# (_has_varlen: '[' then '*' before the next ']', in linear time; the
+# regex `\[[^\]]*\*` backtracked polynomially on many '[' with no '*'.)
 # REMOVE target extraction: REMOVE var.prop or REMOVE var:Label
 _RE_REMOVE_TARGET = _re.compile(r'\bREMOVE\s+(\w+)\s*[.:]', _re.IGNORECASE)
 # Extract DELETE/DETACH DELETE target variable(s) — comma-separated
@@ -1329,18 +1336,67 @@ _RE_SET_WIPE_TARGET = _re.compile(
 # Tokenizer: matches strings, backtick-quoted identifiers, and comments.
 # Backtick-quoted identifiers are preserved (they contain property names like `~id`).
 # Strings and comments are replaced with empty string to prevent bypass.
-_RE_STRIP = _re.compile(
-    r"(?P<keep>`[^`]*`)"           # backtick-quoted identifier — KEEP
-    r"|'(?:[^'\\]|\\.)*'"          # single-quoted string — strip
-    r"|\"(?:[^\"\\]|\\.)*\""       # double-quoted string — strip
-    r"|/\*.*?\*/"                   # block comment — strip
-    r"|//[^\n]*",                   # line comment — strip
-    _re.DOTALL)
+# _strip_non_code scans by hand. The equivalent regex (a `...`
+# identifier kept; '...' and "..." strings with backslash escapes, /* */
+# and // comments removed; an unterminated token is left as it is)
+# backtracked polynomially on many unterminated quotes or block comments.
+
+
+def _quoted_end(s: str, i: int) -> int:
+    """End (exclusive) of the quoted string opening at s[i], or -1 when it
+    is not closed. A backslash escapes the next character."""
+    q, j, n = s[i], i + 1, len(s)
+    while j < n:
+        c = s[j]
+        if c == '\\':
+            j += 2
+        elif c == q:
+            return j + 1
+        else:
+            j += 1
+    return -1
 
 
 def _strip_non_code(cypher: str) -> str:
-    """Remove string literals and comments, preserving backtick-quoted identifiers."""
-    return _RE_STRIP.sub(lambda m: m.group('keep') or '', cypher)
+    """Remove string literals and comments, preserving backtick-quoted identifiers.
+
+    Linear time: once a quote or block comment is found unterminated, every
+    later one of the same kind is too, so each kind is given up at its first
+    failure."""
+    s, n = cypher, len(cypher)
+    out, i, start = [], 0, 0
+    open_quote = {"'": True, '"': True}
+    open_block = True
+    while i < n:
+        c = s[i]
+        end = -1
+        keep = False
+        if c == '`':
+            j = s.find('`', i + 1)
+            if j >= 0:
+                end, keep = j + 1, True
+        elif c in open_quote and open_quote[c]:
+            end = _quoted_end(s, i)
+            if end < 0:
+                open_quote[c] = False
+        elif c == '/' and i + 1 < n and s[i + 1] == '*' and open_block:
+            j = s.find('*/', i + 2)
+            if j >= 0:
+                end = j + 2
+            else:
+                open_block = False
+        elif c == '/' and i + 1 < n and s[i + 1] == '/':
+            j = s.find('\n', i + 2)
+            end = n if j < 0 else j
+        if end < 0:
+            i += 1
+            continue
+        out.append(s[start:i])
+        if keep:
+            out.append(s[i:end])
+        i = start = end
+    out.append(s[start:])
+    return ''.join(out)
 
 
 def _neutralize_backticks(s: str) -> str:
@@ -1349,10 +1405,52 @@ def _neutralize_backticks(s: str) -> str:
         lambda m: m.group(0) if m.group(1) in ('~id', 'id') else '``', s)
 
 
+def _paren_group_has(s: str, key) -> bool:
+    """True when ``key`` matches between a '(' and the next ')' of ``s``.
+
+    Each ')'-delimited piece is searched once, from its first '(' (every
+    later '(' of the piece reaches the same ')'), so the cost is linear."""
+    pieces = s.split(')')
+    for piece in pieces[:-1]:  # the last piece has no closing ')'
+        p = piece.find('(')
+        if p >= 0 and key.search(piece, p + 1):
+            return True
+    return False
+
+
+def _id_bound_var_names(s: str) -> set:
+    """Lowercased names v of ``(v ... {id:`` / ``{`~id`:`` patterns: a '('
+    with a variable name, then an id key before the next ')' (or the end).
+
+    Per ')'-delimited piece only the first '(' that has a name can match:
+    a later '(' of the piece sees a suffix of the same text."""
+    names = set()
+    for piece in s.split(')'):
+        p = piece.find('(')
+        while p >= 0:
+            m = _RE_PAREN_VAR.match(piece, p + 1)
+            if m:
+                if _RE_ANY_ID_KEY.search(piece, m.end()):
+                    names.add(m.group(1).lower())
+                break
+            p = piece.find('(', p + 1)
+    return names
+
+
+def _has_varlen(s: str) -> bool:
+    """True when a '[' is followed by '*' before the next ']' (a
+    variable-length relationship: [*], [r*], [:TYPE*1..5])."""
+    for piece in s.split(']'):
+        p = piece.find('[')
+        if p >= 0 and piece.find('*', p + 1) >= 0:
+            return True
+    return False
+
+
 def _segment_has_id(segment: str) -> bool:
     """Check if a WITH-segment has an ID constraint in a node/rel pattern."""
     n = _neutralize_backticks(segment)
-    return bool(_RE_ID_IN_PATTERN.search(n) or _RE_TID_IN_PATTERN.search(n))
+    return _paren_group_has(n, _RE_ID_KEY) or _paren_group_has(n, _RE_TID_KEY)
 
 
 def _extract_id_bound_vars(segment: str) -> set:
@@ -1378,7 +1476,7 @@ def _extract_id_bound_vars(segment: str) -> set:
     # and extract ALL variable names from it (excluding var-length).
     #
     # Step 1: Find direct ID-bound vars
-    direct = {m.group(1).lower() for m in _RE_ID_BOUND_VAR.finditer(n)}
+    direct = _id_bound_var_names(n)
     bound |= direct
     # Step 2: Split into individual MATCH/MERGE sub-clauses
     pattern_parts = _re.split(r'\b(?:OPTIONAL\s+)?MATCH\b|\bMERGE\b', n, flags=_re.IGNORECASE)
@@ -1403,7 +1501,7 @@ def _extract_id_bound_vars(segment: str) -> set:
             # This sub-path has a bounded node.
             # Check for variable-length relationships — if present,
             # only the already-bounded vars are safe, NOT the far-end node.
-            if _RE_VARLEN.search(sp):
+            if _has_varlen(sp):
                 # Only keep vars already in bound set
                 bound |= sp_node_vars & bound
             else:

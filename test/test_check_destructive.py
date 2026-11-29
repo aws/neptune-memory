@@ -390,3 +390,81 @@ def test_cypherbatch_dangerous_batch_allowed_on_local():
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))
+
+
+# ── Linear-time scans (the guard reads agent-supplied Cypher) ─────────
+# The guard's former regexes, kept here as the reference the scans must equal.
+import random
+import re
+import time
+
+from neptune_memory import graph as _g
+
+_OLD_ID_IN_PATTERN = re.compile(r'\([^)]*[{,]\s*(?:id|`id`)\s*:[^)]*\)')
+_OLD_TID_IN_PATTERN = re.compile(r'\([^)]*[{,]\s*`~id`\s*:[^)]*\)')
+_OLD_ID_BOUND_VAR = re.compile(r'\(\s*(\w+)\s*[^)]*[{,]\s*(?:id|`id`|`~id`)\s*:')
+_OLD_VARLEN = re.compile(r'\[[^\]]*\*')
+_OLD_STRIP = re.compile(
+    r"(?P<keep>`[^`]*`)"
+    r"|'(?:[^'\\]|\\.)*'"
+    r"|\"(?:[^\"\\]|\\.)*\""
+    r"|/\*.*?\*/"
+    r"|//[^\n]*",
+    re.DOTALL)
+
+# Short random strings over the characters the scans react to.
+_TOKENS = ["(", ")", "[", "]", "{", "}", ",", ":", " ", "\n", "*", "/", "'", '"', "\\",
+           "`", "id", "~id", "`id`", "`~id`", "n", "ab", "_1", "x"]
+
+
+def _random_inputs(count=20000, seed=20261129):
+    rnd = random.Random(seed)
+    for _ in range(count):
+        yield "".join(rnd.choice(_TOKENS) for _ in range(rnd.randint(0, 14)))
+
+
+def test_scans_equal_the_former_regexes():
+    for s in _random_inputs():
+        assert _g._paren_group_has(s, _g._RE_ID_KEY) == bool(_OLD_ID_IN_PATTERN.search(s)), s
+        assert _g._paren_group_has(s, _g._RE_TID_KEY) == bool(_OLD_TID_IN_PATTERN.search(s)), s
+        assert _g._id_bound_var_names(s) == {m.group(1).lower() for m in _OLD_ID_BOUND_VAR.finditer(s)}, s
+        assert _g._has_varlen(s) == bool(_OLD_VARLEN.search(s)), s
+        assert _g._strip_non_code(s) == _OLD_STRIP.sub(lambda m: m.group('keep') or '', s), s
+
+
+# Inputs the former regexes backtracked on, at a size where they took
+# minutes; each scan must finish in well under a second.
+_SLOW_INPUTS = {
+    "unclosed (": "(" * 50000,
+    "(0 then spaces": "(0" + " " * 50000,
+    "(,id: repeated": "(" + ",id:" * 20000,
+    "(,~id: repeated": "(" + ",`~id`:" * 20000,
+    "unclosed [": "[" * 50000,
+    "unterminated ' with escapes": "'" + "\\'" * 50000,
+    'unterminated " with escapes': '"' + '\\"' * 50000,
+    "unterminated block comments": "/*" + "a/*" * 30000,
+}
+
+
+@pytest.mark.parametrize("name", sorted(_SLOW_INPUTS))
+def test_guard_scans_are_linear_on_backtracking_inputs(name):
+    s = _SLOW_INPUTS[name]
+    t0 = time.perf_counter()
+    _g._strip_non_code(s)
+    _g._segment_has_id(s)
+    _g._extract_id_bound_vars(s)
+    _g._has_varlen(s)
+    assert time.perf_counter() - t0 < 2.0, name
+
+
+@pytest.mark.parametrize("name", sorted(_SLOW_INPUTS))
+def test_the_guard_is_quick_on_backtracking_inputs(name):
+    # The whole guard, as on production, on each such input followed by an
+    # unbounded delete. The verdict depends on the input; the time must not.
+    s = _SLOW_INPUTS[name] + " MATCH (n) DETACH DELETE n"
+    t0 = time.perf_counter()
+    try:
+        _on_prod(s)
+    except GraphError:
+        pass
+    assert time.perf_counter() - t0 < 5.0, name
