@@ -41,12 +41,15 @@ def _run_scenario():
         subprocess.run(["tmux", "new-session", "-d", "-s", SESSION, "-x", "80", "-y", "24"],
                        capture_output=True, timeout=5)
 
-        # Test 1: exec -a kiro-cli sleep 3600 (the mechanism we use)
-        # exec -a sets argv[0] on the exec'd binary directly — no bash -c wrapper
-        # which would fork sleep as a child and lose the argv[0] override
+        # Test 1: exec -a kiro-cli <python> (the mechanism the dispatch and
+        # game-day tests use). exec -a sets argv[0] on the exec'd binary
+        # directly — no bash -c wrapper, which would fork a child and lose the
+        # override. A real executable, not sleep: where coreutils is one
+        # multi-call program run through shebang wrappers (coreutils-single),
+        # argv[0] becomes the wrapper's interpreter, "coreutils".
         subprocess.run(["tmux", "new-window", "-d", "-t", f"{SESSION}:",
                         "-n", "exec-a-test",
-                        "exec -a kiro-cli sleep 3600"],
+                        f"exec -a kiro-cli {sys.executable} -c 'import time; time.sleep(3600)'"],
                        capture_output=True, timeout=5)
         time.sleep(2)
         r = subprocess.run(["tmux", "display-message", "-t", f"{SESSION}:=exec-a-test",
@@ -76,7 +79,10 @@ def _run_scenario():
                             "-p", "#{pane_current_command}"],
                            capture_output=True, text=True, timeout=5)
         cmd_sleep = r.stdout.strip()
-        check(f"PN03: sleep shows as sleep (got: {cmd_sleep})", cmd_sleep == "sleep")
+        # The not-ready tests need a pane whose command is not kiro-cli. sleep
+        # reports "sleep", or "coreutils" where coreutils is one multi-call
+        # program (coreutils-single).
+        check(f"PN03: sleep shows as sleep (got: {cmd_sleep})", cmd_sleep in ("sleep", "coreutils"))
 
         # Test 4: window stays alive after exec -a (pane is still there)
         r = subprocess.run(["tmux", "list-windows", "-t", SESSION, "-F", "#{window_name}"],

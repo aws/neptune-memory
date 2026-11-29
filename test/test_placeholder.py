@@ -23,6 +23,10 @@ import pytest
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLACEHOLDER = os.path.join(PROJECT_DIR, "bin", "tmux", "tmux-dispatch-placeholder")
+#: Where tmux-dispatch-task makes its mirror directory (``mktemp -d
+#: /tmp/tmux-dispatch-mirror-XXXXXX``); the placeholder accepts a mirror under
+#: it only. Not $TMPDIR, which a CI shard points elsewhere.
+MIRROR_PARENT = "/tmp"
 DISPATCH = os.path.join(PROJECT_DIR, "bin", "tmux", "tmux-dispatch-task")
 SESSION = "test-placeholder"
 
@@ -55,7 +59,7 @@ def _run_scenario():
 
         # ── PH01: Mirror file is regular file, not FIFO ──
         print("\nMirror plumbing:")
-        with tempfile.TemporaryDirectory(prefix="tmux-dispatch-mirror-") as mirror_dir:
+        with tempfile.TemporaryDirectory(prefix="tmux-dispatch-mirror-", dir=MIRROR_PARENT) as mirror_dir:
             mirror_path = os.path.join(mirror_dir, "pipe.fifo")
             # Simulate what tmux-dispatch-task does
             open(mirror_path, 'w').close()  # touch, not mkfifo
@@ -73,7 +77,7 @@ def _run_scenario():
 
         # ── PH03: pipe-pane writes to regular file without blocking ──
         print("\npipe-pane with regular file:")
-        with tempfile.TemporaryDirectory(prefix="tmux-dispatch-mirror-") as mirror_dir:
+        with tempfile.TemporaryDirectory(prefix="tmux-dispatch-mirror-", dir=MIRROR_PARENT) as mirror_dir:
             mirror_path = os.path.join(mirror_dir, "pipe.fifo")
             open(mirror_path, 'w').close()
 
@@ -109,7 +113,7 @@ def _run_scenario():
 
         # ── PH04: Placeholder header displays correctly ──
         print("\nPlaceholder display:")
-        with tempfile.TemporaryDirectory(prefix="tmux-dispatch-mirror-") as mirror_dir:
+        with tempfile.TemporaryDirectory(prefix="tmux-dispatch-mirror-", dir=MIRROR_PARENT) as mirror_dir:
             mirror_path = os.path.join(mirror_dir, "pipe.fifo")
             open(mirror_path, 'w').close()
 
