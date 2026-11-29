@@ -4486,6 +4486,24 @@ def test_a_redeploy_leaves_every_other_entry_at_its_path(tmp_path, monkeypatch):
     assert _state_kept(dst)
 
 
+def _signal_the_setup_thread(signum):
+    """Send signum to the thread that runs setup, as a Ctrl-C reaches setup.
+
+    bin/setup has one thread, so a process-directed signal (os.kill) can only
+    land on it, and _signals_held blocks it there. The test process may have
+    more threads: with NM_TEST_S3_EMULATOR=1 conftest starts the moto S3
+    emulator thread (test/_s3_emulator.py), and the kernel delivers a
+    process-directed signal to a thread that does not block it, so the
+    Ctrl-C would skip the mask and fire mid-rename. Directing the signal at
+    the main thread, where pytest runs this test and setup's mask applies,
+    is what os.kill does in setup itself. The assertions are unchanged: a
+    rename that ran with the signal unblocked still fails them."""
+    import signal
+    import threading
+    assert threading.current_thread() is threading.main_thread()
+    signal.pthread_kill(threading.main_thread().ident, signum)
+
+
 def test_a_ctrl_c_during_a_redeploy_waits_until_the_package_is_in_place(tmp_path, monkeypatch):
     """A Ctrl-C while setup renames the parts takes effect once every part is
     in place: the package is not left half old and half new, and nothing
@@ -4500,7 +4518,7 @@ def test_a_ctrl_c_during_a_redeploy_waits_until_the_package_is_in_place(tmp_path
         out = real_rename(src, dst_path)
         if not sent:
             sent.append(src)
-            os.kill(os.getpid(), signal.SIGINT)
+            _signal_the_setup_thread(signal.SIGINT)
         return out
 
     monkeypatch.setattr(setup.os, "rename", rename)
@@ -4530,8 +4548,8 @@ def test_every_signal_that_came_during_a_redeploy_is_acted_on(tmp_path, monkeypa
         out = real_rename(src, dst_path)
         if not sent:
             sent.append(src)
-            os.kill(os.getpid(), signal.SIGTERM)
-            os.kill(os.getpid(), signal.SIGINT)
+            _signal_the_setup_thread(signal.SIGTERM)
+            _signal_the_setup_thread(signal.SIGINT)
         return out
 
     monkeypatch.setattr(setup.os, "rename", rename)

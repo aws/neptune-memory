@@ -91,23 +91,68 @@ class TestEpisodeStorageDefault(unittest.TestCase):
                 + "\n".join(violations)
             )
 
-    def test_no_unregistered_readers(self):
-        """No source file outside SOURCE_FILES should read EPISODE_STORAGE with a default."""
+    # The files test_no_unregistered_readers scans, as git pathspecs (a "*"
+    # also matches "/", so "*.py" is every .py file in the tree).
+    TRACKED_PATTERNS = ("*.py", "bin/*", "hooks/*")
+
+    def _manifest_files(self):
+        """The tree's files from its PUBLIC_EXPORT_MARKER manifest, or None
+        when the tree has no manifest (setup.read_manifest refuses it).
+
+        A tree with no .git has no git to ask. The trusted lane checks the
+        commit out without one and writes the manifest of the commit's
+        regular files into the marker, as the sdist build does
+        (setup.write_public_marker); setup.py builds such a tree from that
+        list. It is the same list git ls-files gives in a checkout, and
+        unlike a walk of the disk it holds no untracked file (the lane's
+        .venv sits in the tree)."""
+        import fnmatch
+        import importlib.util
+        root = self._repo_root()
+        spec = importlib.util.spec_from_file_location(
+            "_nm_setup_manifest", os.path.join(root, "setup.py"))
+        setup = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(setup)
+        if not os.path.isfile(os.path.join(root, setup.PUBLIC_EXPORT_MARKER)):
+            return None
+        try:
+            listed = setup.read_manifest(root)
+        except setup.BuildRefused:
+            return None
+        return sorted(f for f in listed
+                      if any(fnmatch.fnmatchcase(f, p) for p in self.TRACKED_PATTERNS))
+
+    def _tracked_files(self):
+        """Repo-relative paths of the tracked files the scan covers: from git
+        in a checkout, else from the tree's manifest. Skips when neither can
+        answer."""
         import subprocess
+        if not os.path.lexists(os.path.join(self._repo_root(), ".git")):
+            files = self._manifest_files()
+            if files is None:
+                self.skipTest("not a git checkout and no manifest of the tree's files")
+            return files
         try:
             result = subprocess.run(
-                ["git", "ls-files", "--", "*.py", "bin/*", "hooks/*"],
+                ["git", "ls-files", "--", *self.TRACKED_PATTERNS],
                 capture_output=True, text=True, cwd=self._repo_root()
             )
         except FileNotFoundError:
             self.skipTest("git not available")
         if result.returncode != 0:
             self.skipTest("git ls-files failed")
+        return result.stdout.strip().split("\n")
+
+    def test_no_unregistered_readers(self):
+        """No source file outside SOURCE_FILES should read EPISODE_STORAGE with a default."""
+        tracked = self._tracked_files()
+        # Not vacuous: the list holds the readers test_all_defaults_are_local checks.
+        assert set(self.SOURCE_FILES) <= set(tracked), sorted(set(self.SOURCE_FILES) - set(tracked))
 
         # Use full repo-relative paths, not basenames
         known = set(self.SOURCE_FILES)
         unregistered = []
-        for tracked_file in result.stdout.strip().split("\n"):
+        for tracked_file in tracked:
             if not tracked_file or tracked_file in known:
                 continue
             full = os.path.join(self._repo_root(), tracked_file)

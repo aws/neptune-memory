@@ -179,11 +179,26 @@ def test_stop_emits_hook_execution():
         assert "CloudWatchMetrics" not in p.stderr, p.stderr[-2000:]
 
 
+#: -W filter for urllib3's NotOpenSSLWarning ("urllib3 v2 only supports
+#: OpenSSL 1.1.1+, currently the 'ssl' module is compiled with ...", urllib3
+#: issue 3020). By message and module, not category: a -W category outside
+#: builtins is imported when the interpreter reads the filter, so naming
+#: urllib3.exceptions.NotOpenSSLWarning would load urllib3 in every child.
+_URLLIB3_NOT_OPENSSL = "ignore:urllib3 v2 only supports OpenSSL::urllib3"
+
+
 def _run_child(tmp: str, code: str) -> subprocess.CompletedProcess:
     env = _env(tmp)
     # Prepend (never replace) so the dry-run's pytest path survives and this
     # tree's neptune_memory wins over any installed copy.
     env["PYTHONPATH"] = str(HOOKS.parent) + os.pathsep + env.get("PYTHONPATH", "")
+    # These tests assert on the child's stderr. On a Python whose ssl module
+    # is not OpenSSL (the CI image's is AWS-LC FIPS), importing urllib3 (an
+    # AWS SDK dependency) prints its NotOpenSSLWarning there, which no NeptuneMemory code
+    # writes. Ignore that one warning by its text and module only; every
+    # other warning and every telemetry record still reaches stderr.
+    env["PYTHONWARNINGS"] = ",".join(
+        w for w in (env.get("PYTHONWARNINGS", ""), _URLLIB3_NOT_OPENSSL) if w)
     return subprocess.run([sys.executable, "-c", code], capture_output=True,
                           text=True, env=env, cwd=str(HOOKS.parent), timeout=60)
 
