@@ -318,6 +318,25 @@ def _():
                 aud._ROTATION_THRESHOLD = old_thresh
 
 
+#: graph.py's module caches a case can rebuild from its patched environment
+#: (test-graph at localhost:9876, _fresh_audit_env).
+_GRAPH_CACHES = ("_client", "_endpoint", "_graph_id", "_session_id_cached", "_session_pinned")
+
+
+@pytest.fixture(autouse=True)
+def _restore_graph_caches():
+    """Put graph.py's client, endpoint, graph id and session back after each
+    case. One pytest process runs every file of a CI shard, so a client or
+    endpoint left pointing at this file's fake test-graph would send a later
+    file's queries there (test_038_future_semantics.py: connection refused
+    at test-graph.localhost:9876)."""
+    import neptune_memory.graph as g
+    saved = {k: getattr(g, k) for k in _GRAPH_CACHES if hasattr(g, k)}
+    yield
+    for k, v in saved.items():
+        setattr(g, k, v)
+
+
 @pytest.mark.parametrize("fn", [fn for _, fn in _CASES], ids=[name for name, _ in _CASES])
 def test_case(fn):
     fn()
