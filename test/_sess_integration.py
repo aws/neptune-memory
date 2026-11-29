@@ -333,10 +333,25 @@ class Sandbox:
         shutil.rmtree(self.root, ignore_errors=True)
 
 
+SETUP_LOG = "bin-setup.log"
+
+
+def _setup_log(sb, tail=3000):
+    """The tail of this sandbox's bin/setup output, for a failure message."""
+    p = sb.home / SETUP_LOG
+    try:
+        return p.read_text(errors="replace")[-tail:] if p.is_file() else f"({p} not written)"
+    except OSError as e:
+        return f"({p}: {type(e).__name__})"
+
+
 def _setup_cmd(extra=""):
-    """bin/setup invocation for a launch template (cwd = project dir)."""
+    """bin/setup invocation for a launch template (cwd = project dir). Its
+    output is appended to the sandbox HOME's bin-setup.log (one sandbox per
+    case), which a kiro-ready failure prints: a setup that fails leaves
+    kiro without its agent config, and the pane does not show why."""
     return (f"{PY} {REPO}/bin/setup --graph-id local --no-supervisor{extra} "
-            f">/dev/null 2>&1")
+            f">>\"$HOME/{SETUP_LOG}\" 2>&1")
 
 
 def _wait(pred, timeout, step=0.5):
@@ -668,7 +683,8 @@ def _kiro_logs(sb, limit=3, tail=1500):
 def _wait_kiro_ready(sb, label, timeout=KIRO_READY_TIMEOUT):
     ok = _wait(lambda: "ask a question or describe a task" in _pane(sb, label), timeout, 2)
     check(ok, f"{label}: kiro-cli never reached its prompt; pane:\n{_pane(sb, label)[-1200:]}"
-              f"\nkiro-cli logs:\n{_kiro_logs(sb) if not ok else ''}")
+              f"\nkiro-cli logs:\n{_kiro_logs(sb) if not ok else ''}"
+              f"\nbin/setup output:\n{_setup_log(sb) if not ok else ''}")
 
 
 def _send(sb, label, text):
