@@ -28,7 +28,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from tests import count_gate, registry_lib  # noqa: E402
-from tests.fleet_env import is_git_checkout  # noqa: E402
+from tests.fleet_env import git_available, is_git_checkout  # noqa: E402
 
 TODAY = datetime.date(2026, 10, 29)
 
@@ -585,3 +585,25 @@ def test_hosted_ratchet_raises_the_hosted_floor_line():
         '[min_executed]\n"test/test_a.py" = 9\n\n[hosted_min_executed]\n"test/test_a.py" = 7\n')
     with pytest.raises(ValueError):
         count_gate.apply_ratchet(text, {"test/test_a.py": (6, 7)})  # min_executed is 9
+
+
+# ── is_git_checkout (tests/fleet_env.py): the skip decision of the base-ref tests above ──
+
+def test_is_git_checkout_false_without_dot_git(tmp_path):
+    """An export of the source has no .git: the git-only checks may skip."""
+    assert is_git_checkout(tmp_path) is False
+
+
+@pytest.mark.skipif(not git_available(), reason="git binary not available on this host")
+def test_is_git_checkout_true_for_a_repository(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    assert is_git_checkout(tmp_path) is True
+
+
+@pytest.mark.skipif(not git_available(), reason="git binary not available on this host")
+def test_is_git_checkout_raises_when_git_cannot_read_dot_git(tmp_path):
+    """A .git that git cannot read is a real checkout gone wrong, never an
+    export: the callers would skip on False, so it raises instead."""
+    (tmp_path / ".git").write_text("gitdir: /nonexistent/nm-fleet-env-check\n")
+    with pytest.raises(RuntimeError, match="exists but git cannot read it"):
+        is_git_checkout(tmp_path)

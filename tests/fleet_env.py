@@ -76,12 +76,21 @@ def is_git_checkout(root) -> bool:
     """True when ``root`` itself is a git checkout (an archive or export of
     the source has no ``.git``) and a ``git`` binary can read it. ``root/.git``
     must exist, so a copy placed inside some other work tree does not count;
-    with no git binary the answer is False even when ``.git`` exists."""
+    with no git binary the answer is False even when ``.git`` exists.
+
+    A ``.git`` that the git binary cannot read (dubious ownership, a broken
+    repository, a timeout) raises instead of returning False: callers skip on
+    False, and a real checkout must not turn its checks into silent skips."""
     if not os.path.exists(os.path.join(str(root), ".git")):
+        return False
+    if not git_available():
         return False
     try:
         r = subprocess.run(["git", "-C", str(root), "rev-parse", "--is-inside-work-tree"],
                            capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return r.returncode == 0 and r.stdout.strip() == "true"
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise RuntimeError(f"{root}/.git exists but git cannot read it: {e!r}") from e
+    if r.returncode != 0 or r.stdout.strip() != "true":
+        raise RuntimeError(f"{root}/.git exists but git cannot read it (rc={r.returncode}): "
+                           f"{(r.stderr or r.stdout).strip()[:500]}")
+    return True
