@@ -105,7 +105,10 @@ class TestEpisodeStorageDefault(unittest.TestCase):
         (setup.write_public_marker); setup.py builds such a tree from that
         list. It is the same list git ls-files gives in a checkout, and
         unlike a walk of the disk it holds no untracked file (the lane's
-        .venv sits in the tree)."""
+        .venv sits in the tree). The listed files are checked against the
+        manifest's sha256 (setup.verify_manifest) before the list is used,
+        so a manifest from another commit, or a tree edited after the
+        export, fails the test instead of being trusted."""
         import fnmatch
         import importlib.util
         root = self._repo_root()
@@ -119,8 +122,13 @@ class TestEpisodeStorageDefault(unittest.TestCase):
             listed = setup.read_manifest(root)
         except setup.BuildRefused:
             return None
-        return sorted(f for f in listed
-                      if any(fnmatch.fnmatchcase(f, p) for p in self.TRACKED_PATTERNS))
+        files = sorted(f for f in listed
+                       if any(fnmatch.fnmatchcase(f, p) for p in self.TRACKED_PATTERNS))
+        try:
+            setup.verify_manifest(root, files, "scanned files")
+        except setup.BuildRefused as e:
+            self.fail(f"the tree's manifest is stale, so it cannot stand in for git ls-files: {e}")
+        return files
 
     def _tracked_files(self):
         """Repo-relative paths of the tracked files the scan covers: from git
@@ -169,6 +177,41 @@ class TestEpisodeStorageDefault(unittest.TestCase):
                 "Unregistered EPISODE_STORAGE readers found — add to SOURCE_FILES:\n"
                 + "\n".join(unregistered)
             )
+
+
+def _manifest_tree(tmp_path):
+    """A tree with no .git whose marker lists setup.py, a .py file and a
+    bin/ file, and a test instance rooted at it."""
+    import shutil
+    import importlib.util
+    root = os.path.join(os.path.dirname(__file__), "..")
+    shutil.copy(os.path.join(root, "setup.py"), tmp_path / "setup.py")
+    (tmp_path / "a.py").write_text("x = 1\n")
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "tool").write_text("#!/bin/sh\n")
+    (tmp_path / "README").write_text("not scanned\n")
+    spec = importlib.util.spec_from_file_location("_nm_setup_t", tmp_path / "setup.py")
+    setup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(setup)
+    setup.write_public_marker(str(tmp_path), ["setup.py", "a.py", "bin/tool", "README"])
+    case = TestEpisodeStorageDefault("test_no_unregistered_readers")
+    case._repo_root = lambda: str(tmp_path)
+    return case
+
+
+def test_manifest_fallback_lists_the_matching_files(tmp_path):
+    assert _manifest_tree(tmp_path)._manifest_files() == ["a.py", "bin/tool", "setup.py"]
+
+
+@pytest.mark.parametrize("stale", ["edited", "deleted"])
+def test_manifest_fallback_fails_on_a_stale_manifest(tmp_path, stale):
+    case = _manifest_tree(tmp_path)
+    if stale == "edited":
+        (tmp_path / "a.py").write_text("x = 2\n")
+    else:
+        (tmp_path / "a.py").unlink()
+    with pytest.raises(AssertionError, match="manifest is stale.*a.py"):
+        case._manifest_files()
 
 
 if __name__ == "__main__":

@@ -4497,7 +4497,10 @@ def _signal_the_setup_thread(signum):
     Ctrl-C would skip the mask and fire mid-rename. Directing the signal at
     the main thread, where pytest runs this test and setup's mask applies,
     is what os.kill does in setup itself. The assertions are unchanged: a
-    rename that ran with the signal unblocked still fails them."""
+    rename that ran with the signal unblocked still fails them. This proves
+    the mask for setup as it ships, single-threaded; it does not prove the
+    mask holds in a multi-threaded setup (_signals_held blocks only the
+    calling thread), a pre-existing hole out of this test's scope."""
     import signal
     import threading
     assert threading.current_thread() is threading.main_thread()
