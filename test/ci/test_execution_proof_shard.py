@@ -568,6 +568,29 @@ def test_shim_failure_text_keeps_harness_failures_and_drops_telemetry():
     assert len(text) <= exec_proof._SHIM_OUTPUT_TAIL + 200
 
 
+def test_shim_failure_text_prints_each_failure_line_once():
+    # A failure line shown in the head is not repeated in the tail, so the
+    # tail's room goes to the rest of the script's output.
+    out = "\n".join(["== suite ==", "  \u2713 A-01 ok", "  \u2717 A-02: claim refused",
+                     "  \u2717 A-03: timed out", "last line"])
+    text = exec_proof._failure_text(out)
+    assert text.count("A-02: claim refused") == 1
+    assert text.count("A-03: timed out") == 1
+    tail = text.split("the script's output (telemetry lines dropped) ends:\n", 1)[1]
+    assert tail == "== suite ==\n  \u2713 A-01 ok\nlast line"
+
+
+def test_shim_failure_text_keeps_a_cut_failure_line_in_the_tail():
+    # The head holds half the budget; a failure line it cuts short is still
+    # printed whole in the tail.
+    long_line = "  \u2717 A-09: " + "y" * exec_proof._SHIM_OUTPUT_TAIL
+    out = "\n".join(["  \u2717 A-01: short", long_line, "last line"])
+    text = exec_proof._failure_text(out)
+    assert text.count("A-01: short") == 1
+    tail = text.split("the script's output (telemetry lines dropped) ends:\n", 1)[1]
+    assert tail.endswith("y" * 100 + "\nlast line")
+
+
 def test_shim_failure_text_without_failure_lines_is_the_filtered_tail():
     text = exec_proof._failure_text("x" * 10000)
     assert "failure lines" not in text

@@ -631,11 +631,22 @@ def _failure_text(output: str) -> str:
     """A failed script run's report text: the harness's failure lines first,
     then the output's tail without telemetry records, within
     :data:`_SHIM_OUTPUT_TAIL` characters. Telemetry lines are dropped
-    because they fill the tail and push the failure lines out of it."""
+    because they fill the tail and push the failure lines out of it. A
+    failure line the head shows whole is left out of the tail, so it is not
+    printed twice; one the head cuts short stays in the tail."""
     lines = output.splitlines()
-    failures = [ln for ln in lines if ln.lstrip().startswith(_HARNESS_FAIL_MARK)]
-    rest = "\n".join(ln for ln in lines if not ln.lstrip().startswith(_TELEMETRY_PREFIX))
-    head = "\n".join(failures)[: _SHIM_OUTPUT_TAIL // 2]
+    fail_idx = [i for i, ln in enumerate(lines) if ln.lstrip().startswith(_HARNESS_FAIL_MARK)]
+    head = "\n".join(lines[i] for i in fail_idx)[: _SHIM_OUTPUT_TAIL // 2]
+    # The failure lines that end inside the (possibly cut) head.
+    shown, end = set(), 0
+    for i in fail_idx:
+        end += len(lines[i])
+        if end > len(head):
+            break
+        shown.add(i)
+        end += 1  # the newline that joins it to the next failure line
+    rest = "\n".join(ln for i, ln in enumerate(lines)
+                     if i not in shown and not ln.lstrip().startswith(_TELEMETRY_PREFIX))
     room = _SHIM_OUTPUT_TAIL - len(head)
     parts = []
     if head:
