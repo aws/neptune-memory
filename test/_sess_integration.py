@@ -644,9 +644,31 @@ def _pane(sb, label):
     return sb.tmux("capture-pane", "-p", "-t", f"work:={label}", check_rc=False).stdout
 
 
+def _kiro_logs(sb, limit=3, tail=1500):
+    """The tail of kiro-cli's newest log files (its chat and MCP logs), for a
+    failure message: kiro writes them under its temp or home directory, and
+    the pane alone does not say what it is waiting for."""
+    roots = [sb.home, Path(os.environ.get("TMPDIR", "/tmp")), Path("/tmp")]
+    found = []
+    for root in roots:
+        try:
+            found += [p for p in root.rglob("*.log") if "kiro" in str(p).lower() and p.is_file()]
+        except OSError:
+            continue
+    found = sorted(set(found), key=lambda p: p.stat().st_mtime, reverse=True)[:limit]
+    out = []
+    for p in found:
+        try:
+            out.append(f"--- {p} ---\n{p.read_text(errors='replace')[-tail:]}")
+        except OSError:
+            continue
+    return "\n".join(out) or "(no kiro-cli log file found)"
+
+
 def _wait_kiro_ready(sb, label, timeout=KIRO_READY_TIMEOUT):
     ok = _wait(lambda: "ask a question or describe a task" in _pane(sb, label), timeout, 2)
-    check(ok, f"{label}: kiro-cli never reached its prompt; pane:\n{_pane(sb, label)[-1200:]}")
+    check(ok, f"{label}: kiro-cli never reached its prompt; pane:\n{_pane(sb, label)[-1200:]}"
+              f"\nkiro-cli logs:\n{_kiro_logs(sb) if not ok else ''}")
 
 
 def _send(sb, label, text):

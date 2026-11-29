@@ -135,7 +135,15 @@ def _claim(task_iri: str) -> str:
     return si.to_iri(si.short_id(res["session_id"]))
 
 
-def _run(task_iri: str, session: str) -> subprocess.CompletedProcess:
+#: Each worker run of the retry test: it makes two runs, and both must end
+#: inside the hang watchdog's 900 s (NM_TEST_HANG_TIMEOUT) so a stalled run
+#: fails its own assertion with the worker's output (wc.run_bounded) instead
+#: of the watchdog killing the process with no report. A normal run takes
+#: 15-60 s.
+RETRY_RUN_TIMEOUT = min(wc.RUN_TIMEOUT, 400)
+
+
+def _run(task_iri: str, session: str, timeout: int = wc.RUN_TIMEOUT) -> subprocess.CompletedProcess:
     env = {**os.environ, "NM_WORKER_COMMAND": BACKEND,
            "NEPTUNE_MEMORY_EPISODE_STORAGE": "both",
            "PYTHONPATH": str(wc.PROJECT_DIR)}
@@ -147,7 +155,7 @@ def _run(task_iri: str, session: str) -> subprocess.CompletedProcess:
     cmd = [sys.executable, str(wc.PROJECT_DIR / "bin" / "worker-loop"),
            "--task", task_iri, "--session", session,
            "--cli-options=--trust-all-tools"]
-    return wc.run_bounded(cmd, env=env, timeout=wc.RUN_TIMEOUT, cwd=str(wc.PROJECT_DIR))
+    return wc.run_bounded(cmd, env=env, timeout=timeout, cwd=str(wc.PROJECT_DIR))
 
 
 def _tail(proc, task_iri):
@@ -306,7 +314,7 @@ def test_usi_worker_gates_retry_two_processes():
     marker = f"usi-r-{secrets.token_hex(4)}"
     task_iri = _task(marker, fail=True)
     s1 = _claim(task_iri)
-    p1 = _run(task_iri, s1)
+    p1 = _run(task_iri, s1, timeout=RETRY_RUN_TIMEOUT)
     st = (json.loads(TaskGet(task_id=task_iri)).get("task") or {}).get("status")
     assert st == "failed", f"first run left status {st!r}{_tail(p1, task_iri)}"
     # Retry (failed -> backlog), then a second Claim mints a new run session.
@@ -314,7 +322,7 @@ def test_usi_worker_gates_retry_two_processes():
                               outcome=f"usi {marker} first attempt"))
     assert not r.get("error"), f"reset to backlog: {r}"
     s2 = _claim(task_iri)
-    p2 = _run(task_iri, s2)
+    p2 = _run(task_iri, s2, timeout=RETRY_RUN_TIMEOUT)
     st = (json.loads(TaskGet(task_id=task_iri)).get("task") or {}).get("status")
     assert st == "done", f"second run left status {st!r}{_tail(p2, task_iri)}"
     linked = _linked_sessions(task_iri)
