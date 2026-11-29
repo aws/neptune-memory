@@ -370,8 +370,8 @@ _HARNESS_CASE_RE = re.compile(r"^\s*@(?:harness\.)?test\(", re.MULTILINE)
 # test_rooms_post_concurrent.py and test_rooms_post_graph.py do, so lingering
 # MCP threads cannot hang the exit) skips the ``finally``, so os._exit is
 # wrapped to record the counter first. Only the script's own process records:
-# a forked child inherits the wrapper and must not overwrite the parent's
-# count. A script killed by a signal or os.abort records nothing, and the shim
+# a forked child inherits the wrapper and the ``finally`` and must not
+# overwrite the parent's count, so both are pid-guarded. A script killed by a signal or os.abort records nothing, and the shim
 # fails the file. The harness's own atexit hook (exit 1 on a failed case) runs
 # after this, at interpreter exit.
 _COUNTED_RUN = r"""
@@ -411,7 +411,10 @@ os._exit = _exit_recording
 try:
     runpy.run_path(path, run_name="__main__")
 finally:
-    _record()
+    # A forked child that leaves by sys.exit or an exception unwinds into
+    # this finally too; it must not overwrite the parent's count.
+    if os.getpid() == _pid:
+        _record()
 """
 
 

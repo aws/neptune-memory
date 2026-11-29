@@ -354,6 +354,22 @@ def test_counted_run_ignores_os_exit_in_a_forked_child(tmp_path):
     assert res.passed == 0
 
 
+def test_counted_run_ignores_sys_exit_in_a_forked_child(tmp_path):
+    # The child leaves by sys.exit after the parent's os._exit, so it unwinds
+    # into the counted run's ``finally``; it must not overwrite the parent's
+    # recorded count with its 99.
+    res = _counted(tmp_path,
+                   "import sys, time\n\n\n"
+                   "@test('a')\ndef case_a():\n    pass\n\n\n"
+                   "pid = os.fork()\n"
+                   "if pid == 0:\n"
+                   "    _counts['pass'] = 99\n"
+                   "    time.sleep(0.05)\n"
+                   "    sys.exit(0)\n"
+                   "os._exit(0)\n")
+    assert (res.returncode, res.why, res.passed, res.failed) == (0, "", 1, 0)
+
+
 def test_counted_run_still_records_a_script_that_returns(tmp_path):
     res = _counted(tmp_path, "@test('a')\ndef case_a():\n    pass\n")
     assert (res.returncode, res.why, res.passed, res.failed) == (0, "", 1, 0)
