@@ -3633,7 +3633,6 @@ baseline = "fargate"
 
 [[file]]
 path = "test/test_usi_unit_19_20.py"
-floor_reason = "test_state_dir_not_owned needs root to chown a directory and skips in a trusted shard, which runs the tests as an unprivileged user; the Fargate baseline ran as root"
 lane = "H/T"
 shard = "nm-shard-8d"
 harness = "none"
@@ -3644,7 +3643,7 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
-floor_reason = "hosted part only: the state-dir ownership case chowns to another uid and needs root, which the hosted runner is not; it runs on the trusted shard, which keeps the whole-file floor"
+floor_reason = "the state-dir ownership case (test_state_dir_not_owned) chowns to another uid and needs root; neither the hosted runner nor a trusted shard (which runs the tests as an unprivileged user) is root, so it skips on both; only the Fargate baseline ran it as root"
 baseline = "fargate"
 
 [[file]]
