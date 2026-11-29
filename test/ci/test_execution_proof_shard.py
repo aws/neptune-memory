@@ -296,6 +296,69 @@ def test_skip_printed_on_stderr_is_checked_too(run_fixture, tmp_path, monkeypatc
 # lane makes the skip check fire) are in edition/test/test_execution_proof_fargate.py.
 
 
+# ── T177: the shim's harness count survives os._exit ────────────────────────
+# test_rooms_post_concurrent.py and test_rooms_post_graph.py end with
+# os._exit (so lingering MCP threads cannot hang the exit), which skips the
+# counted run's ``finally``. A stub harness stands in for test/harness.py
+# (which needs a graph): the recorder reads only its module-level _counts.
+
+_STUB_HARNESS = (
+    "_counts = {'pass': 0, 'fail': 0}\n\n\n"
+    "def test(name):\n"
+    "    def deco(fn):\n"
+    "        try:\n"
+    "            fn()\n"
+    "            _counts['pass'] += 1\n"
+    "        except Exception:\n"
+    "            _counts['fail'] += 1\n"
+    "    return deco\n")
+
+
+def _counted(tmp_path, body):
+    (tmp_path / "harness.py").write_text(_STUB_HARNESS)
+    script = tmp_path / "os_exit_test.py"
+    script.write_text("import os\nfrom harness import test, _counts\n\n\n" + body)
+    return _held(exec_proof.run_counted, script, cwd=str(tmp_path), timeout=120)
+
+
+def test_counted_run_records_the_count_when_the_script_os_exits(tmp_path):
+    res = _counted(tmp_path,
+                   "@test('a')\ndef case_a():\n    pass\n\n\n"
+                   "@test('b')\ndef case_b():\n    pass\n\n\n"
+                   "os._exit(1 if _counts['fail'] else 0)\n")
+    assert (res.returncode, res.why, res.passed, res.failed) == (0, "", 2, 0)
+
+
+def test_counted_run_records_a_failed_case_before_os_exit(tmp_path):
+    res = _counted(tmp_path,
+                   "@test('a')\ndef case_a():\n    pass\n\n\n"
+                   "@test('b')\ndef case_b():\n    raise AssertionError('no')\n\n\n"
+                   "os._exit(1 if _counts['fail'] else 0)\n")
+    assert (res.returncode, res.passed, res.failed) == (1, 1, 1)
+
+
+def test_counted_run_ignores_os_exit_in_a_forked_child(tmp_path):
+    # The child inherits the os._exit wrapper; it must not write its counter.
+    # The parent then dies by SIGKILL, so it records nothing either: the file
+    # is a loss, never the child's 99.
+    res = _counted(tmp_path,
+                   "import signal\n\n\n"
+                   "@test('a')\ndef case_a():\n    pass\n\n\n"
+                   "pid = os.fork()\n"
+                   "if pid == 0:\n"
+                   "    _counts['pass'] = 99\n"
+                   "    os._exit(0)\n"
+                   "os.waitpid(pid, 0)\n"
+                   "os.kill(os.getpid(), signal.SIGKILL)\n")
+    assert res.why.startswith("no harness count was recorded"), res.why
+    assert res.passed == 0
+
+
+def test_counted_run_still_records_a_script_that_returns(tmp_path):
+    res = _counted(tmp_path, "@test('a')\ndef case_a():\n    pass\n")
+    assert (res.returncode, res.why, res.passed, res.failed) == (0, "", 1, 0)
+
+
 # ── R12d: the hole files are real pytest files with their full case count ──
 # Static (collect-only) count per file. 29 cases across the 6 Fargate-silent
 # files; test_120_web + test_slack_bridge_kiro_integration were 45 when the

@@ -2986,6 +2986,7 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
+floor_reason = "the Fargate-baseline floor (5) counted cases this public tree does not collect; the pytest form (#40) collects 3: 2 gate cases and test_real_home_isolation"
 baseline = "fargate"
 
 [[file]]
@@ -3000,6 +3001,7 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
+floor_reason = "the Fargate-baseline floor (4) counted cases this public tree does not collect; the pytest form (#40) collects 3: 2 gate cases and test_real_home_isolation"
 baseline = "fargate"
 
 [[file]]
@@ -3014,6 +3016,7 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
+floor_reason = "the Fargate-baseline floor (4) counted cases this public tree does not collect; the pytest form (#40) collects 2: 1 gate case and test_real_home_isolation"
 baseline = "fargate"
 
 [[file]]
@@ -3042,6 +3045,7 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
+floor_reason = "the Fargate-baseline floor (4) counted cases this public tree does not collect; the pytest form (#40) collects 3: 2 gate cases and test_real_home_isolation"
 baseline = "fargate"
 
 [[file]]

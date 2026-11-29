@@ -366,9 +366,14 @@ _HARNESS_CASE_RE = re.compile(r"^\s*@(?:harness\.)?test\(", re.MULTILINE)
 
 # Runs the script as ``python <path>`` would (``__main__``, its directory first
 # on sys.path), then records every loaded harness module's counter, also when
-# the script ends with sys.exit. A script that leaves through os._exit records
-# nothing, and the shim fails the file. The harness's own atexit hook (exit 1
-# on a failed case) runs after this, at interpreter exit.
+# the script ends with sys.exit. A script that leaves through os._exit (as
+# test_rooms_post_concurrent.py and test_rooms_post_graph.py do, so lingering
+# MCP threads cannot hang the exit) skips the ``finally``, so os._exit is
+# wrapped to record the counter first. Only the script's own process records:
+# a forked child inherits the wrapper and must not overwrite the parent's
+# count. A script killed by a signal or os.abort records nothing, and the shim
+# fails the file. The harness's own atexit hook (exit 1 on a failed case) runs
+# after this, at interpreter exit.
 _COUNTED_RUN = r"""
 import json, os, runpy, sys
 path = sys.argv[1]
@@ -387,6 +392,21 @@ def _record():
             failed += int(counts.get("fail", 0))
     with open(out, "w") as f:
         json.dump({"harness": found, "passed": passed, "failed": failed}, f)
+
+_pid = os.getpid()
+_real_exit = os._exit
+
+def _exit_recording(code):
+    if os.getpid() == _pid:
+        try:
+            _record()
+        except Exception as e:
+            # Exit anyway: no count file means the shim fails the file.
+            print(f"exec_proof: could not record the harness count: {e}",
+                  file=sys.stderr, flush=True)
+    _real_exit(code)
+
+os._exit = _exit_recording
 
 try:
     runpy.run_path(path, run_name="__main__")
@@ -471,8 +491,9 @@ def run_counted(test_path, *, cwd=None, env=None, provides="", timeout=None) -> 
     counter, with the R12 checks that still apply (T177).
 
     Not a clean, counted run (``why`` set) when: the script would execute
-    none of its test_* functions; no counter was recorded (the script left
-    through os._exit, or no harness module was loaded); it exited non-zero
+    none of its test_* functions; no counter was recorded (the script was
+    killed before its end, or no harness module was loaded; a script that
+    leaves through os._exit is still counted); it exited non-zero
     with no failed case counted; it printed a SKIP: on a precondition
     this lane provides; or it ran past ``timeout`` seconds and was killed.
     A counter of 0 is returned as is: the count gate reports the loss
