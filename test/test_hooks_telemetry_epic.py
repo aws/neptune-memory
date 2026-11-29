@@ -184,7 +184,11 @@ def _run_child(tmp: str, code: str) -> subprocess.CompletedProcess:
     # Prepend (never replace) so the dry-run's pytest path survives and this
     # tree's neptune_memory wins over any installed copy.
     env["PYTHONPATH"] = str(HOOKS.parent) + os.pathsep + env.get("PYTHONPATH", "")
-    return subprocess.run([sys.executable, "-c", code], capture_output=True,
+    # urllib3 warns on import when Python's ssl is not OpenSSL (AWS-LC on the
+    # trusted lane's AL2023 base, LibreSSL on macOS). That line is not
+    # telemetry; any other stderr text still fails the stderr checks.
+    return subprocess.run([sys.executable, "-W", "ignore:urllib3 v2 only supports OpenSSL",
+                           "-c", code], capture_output=True,
                           text=True, env=env, cwd=str(HOOKS.parent), timeout=60)
 
 
