@@ -189,6 +189,13 @@ def _stream_child(cmd, env, cwd, timeout):
     with output = kept stdout, then kept stderr; raises
     subprocess.TimeoutExpired after killing the child, like subprocess.run.
     """
+    returncode, out, err = _stream_child_parts(cmd, env, cwd, timeout)
+    return returncode, out + err
+
+
+def _stream_child_parts(cmd, env, cwd, timeout):
+    """``_stream_child``, with the kept stdout and stderr apart:
+    (returncode, stdout, stderr)."""
     import threading
     proc = subprocess.Popen(cmd, env=env, cwd=cwd,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -228,8 +235,9 @@ def _stream_child(cmd, env, cwd, timeout):
         # A grandchild still holding a pipe must not hang the shard.
         for r in readers:
             r.join(timeout=5)
-    text = b"".join(bytes(h) + bytes(t) for h, t in (kept[1], kept[2]))
-    return rc, text.decode("utf-8", errors="replace")
+    out, err = ((bytes(h) + bytes(t)).decode("utf-8", errors="replace")
+                for h, t in (kept[1], kept[2]))
+    return rc, out, err
 
 
 def uses_pytest_runner(content: str) -> bool:
@@ -460,12 +468,16 @@ def harness_counted(content: str) -> bool:
 
 class ScriptCount(NamedTuple):
     """Outcome of ``run_counted``. ``why`` is "" only when the run is a
-    clean, counted run; ``passed`` and ``failed`` are the harness counter."""
+    clean, counted run; ``passed`` and ``failed`` are the harness counter.
+    ``output`` is the kept stdout then the kept stderr; ``stdout`` and
+    ``stderr`` are the same two apart."""
     returncode: int | None
     why: str
     passed: int
     failed: int
     output: str
+    stdout: str = ""
+    stderr: str = ""
 
 
 def _read_count_file(path):
@@ -517,8 +529,10 @@ def run_counted(test_path, *, cwd=None, env=None, provides="", timeout=None) -> 
     env[_COUNT_FILE_ENV] = count_path
     try:
         try:
-            returncode, output = _stream_child([sys.executable, "-u", "-c", _COUNTED_RUN, path],
-                                               env=env, cwd=cwd, timeout=timeout)
+            returncode, stdout, stderr = _stream_child_parts(
+                [sys.executable, "-u", "-c", _COUNTED_RUN, path],
+                env=env, cwd=cwd, timeout=timeout)
+            output = stdout + stderr
         except subprocess.TimeoutExpired:
             # _stream_child killed the script; a hung script is a loss, and
             # the shim run goes on to the next file (I1).
@@ -532,7 +546,8 @@ def run_counted(test_path, *, cwd=None, env=None, provides="", timeout=None) -> 
             pass
     if counted is None:
         return ScriptCount(returncode, "no harness count was recorded (the script left "
-                                       "before its end, or loaded no harness)", 0, 0, output)
+                                       "before its end, or loaded no harness)", 0, 0, output,
+                           stdout, stderr)
     passed, failed = counted
     why = ""
     if returncode != 0 and failed == 0:
@@ -542,7 +557,7 @@ def run_counted(test_path, *, cwd=None, env=None, provides="", timeout=None) -> 
         if hits:
             tok, block = hits[0]
             why = f"printed SKIP: on {tok!r}, a precondition this lane provides ({block})"
-    return ScriptCount(returncode, why, passed, failed, output)
+    return ScriptCount(returncode, why, passed, failed, output, stdout, stderr)
 
 
 def _shim_dir_problem(environ=None) -> str:
@@ -649,34 +664,106 @@ _HARNESS_FAIL_MARK = "\u2717"
 #: The start of a telemetry record line (CloudWatch EMF JSON), which the
 #: server writes to stderr after every tool call.
 _TELEMETRY_PREFIX = '{"_aws":'
+#: A harness case's result line as test/harness.py ``test`` prints it:
+#: ``  ✓ <name>`` for a pass, ``  ✗ <name>: <error>`` for a failure. These
+#: lines name the shim's cases and give a failed case its own line in its
+#: report; they never count anything (the counts are the harness counter's).
+_CASE_LINE_RE = re.compile("^  (\u2713|\u2717) (.*)$", re.MULTILINE)
+#: Longest case name the shim gives pytest, and longest result line it
+#: puts at the head of a failed case's report (the head's share of
+#: :data:`_SHIM_OUTPUT_TAIL`).
+_MAX_CASE_NAME = 200
+_MAX_CASE_LINE = _SHIM_OUTPUT_TAIL // 2
 
 
-def _failure_text(output: str) -> str:
+def _failure_text(output: str, own_line: str | None = None) -> str:
     """A failed script run's report text: the harness's failure lines first,
     then the output's tail without telemetry records, within
     :data:`_SHIM_OUTPUT_TAIL` characters. Telemetry lines are dropped
-    because they fill the tail and push the failure lines out of it. A
-    failure line the head shows whole is left out of the tail, so it is not
-    printed twice; one the head cuts short stays in the tail."""
+    because they fill the tail and push the failure lines out of it.
+
+    Given ``own_line`` (a failed case's own result line, from
+    :func:`_harness_cases`), that line comes first instead of every failure
+    line of the script. A head line the head shows whole is left out of the
+    tail, so it is not printed twice; one the head cuts short stays in the
+    tail."""
     lines = output.splitlines()
-    fail_idx = [i for i, ln in enumerate(lines) if ln.lstrip().startswith(_HARNESS_FAIL_MARK)]
-    head = "\n".join(lines[i] for i in fail_idx)[: _SHIM_OUTPUT_TAIL // 2]
-    # The failure lines that end inside the (possibly cut) head.
-    shown, end = set(), 0
-    for i in fail_idx:
-        end += len(lines[i])
-        if end > len(head):
-            break
-        shown.add(i)
-        end += 1  # the newline that joins it to the next failure line
+    if own_line is None:
+        fail_idx = [i for i, ln in enumerate(lines) if ln.lstrip().startswith(_HARNESS_FAIL_MARK)]
+        label = "the harness's failure lines"
+        head = "\n".join(lines[i] for i in fail_idx)[: _SHIM_OUTPUT_TAIL // 2]
+        # The failure lines that end inside the (possibly cut) head.
+        shown, end = set(), 0
+        for i in fail_idx:
+            end += len(lines[i])
+            if end > len(head):
+                break
+            shown.add(i)
+            end += 1  # the newline that joins it to the next failure line
+    else:
+        label = "this case's failure line"
+        head = own_line[: _SHIM_OUTPUT_TAIL // 2]
+        # The output line the head shows whole (own_line is that line without
+        # its indent, possibly cut to _MAX_CASE_LINE: a cut one stays).
+        shown = {i for i, ln in enumerate(lines) if ln.lstrip() == head}
+        shown = set(sorted(shown)[:1])
     rest = "\n".join(ln for i, ln in enumerate(lines)
                      if i not in shown and not ln.lstrip().startswith(_TELEMETRY_PREFIX))
     room = _SHIM_OUTPUT_TAIL - len(head)
     parts = []
     if head:
-        parts.append(f"the harness's failure lines:\n{head}")
+        parts.append(f"{label}:\n{head}")
     parts.append(f"the script's output (telemetry lines dropped) ends:\n{rest[-room:]}")
     return "\n".join(parts)
+
+
+def _case_name(text: str) -> str:
+    """A pytest item name for a harness case: ``harness:<name>``, without
+    control characters or "::" (pytest's node id separator), capped."""
+    text = re.sub(r":{2,}", ":", "".join(c for c in text if c.isprintable()).strip())
+    if len(text) > _MAX_CASE_NAME:
+        text = text[:_MAX_CASE_NAME - 3] + "..."
+    return f"harness:{text}"
+
+
+def _harness_cases(stdout: str, passed: int, failed: int):
+    """``(pass names, [(fail name, result line)])`` for a counted run.
+
+    The script's ``✓``/``✗`` lines name its cases when there are exactly
+    ``passed`` and ``failed`` of them (a nested script's lines on the same
+    stdout, or a case that printed its own mark, make the numbers differ).
+    Otherwise the cases are numbered (``harness-case-N``, passes first), each
+    failed case's result line is None (its report then lists every failure
+    line, :func:`_failure_text`). A failure line's name is the text before its first ": " (a
+    name that holds ": " itself is cut there; the report keeps the whole
+    line).
+    """
+    marks = [(m.group(1), m.group(2)) for m in _CASE_LINE_RE.finditer(stdout)]
+    oks = [text for mark, text in marks if mark == "\u2713"]
+    bad = [text for mark, text in marks if mark == "\u2717"]
+    if len(oks) != passed or len(bad) != failed:
+        return ([f"harness-case-{i + 1}" for i in range(passed)],
+                [(f"harness-case-{passed + i + 1}", None) for i in range(failed)])
+    lines = [f"\u2717 {text}"[:_MAX_CASE_LINE] for text in bad]
+    emitted = set()
+    last_suffix = {}
+
+    def unique(name):
+        # Two cases of one file can share a name; their items must not. The
+        # check is against every name already given out, so a suffixed name
+        # cannot collide with a case whose own name is "<name> #<n>".
+        candidate, n = name, last_suffix.get(name, 1)
+        while candidate in emitted:
+            n += 1
+            candidate = f"{name} #{n}"
+        last_suffix[name] = n
+        emitted.add(candidate)
+        return candidate
+
+    pass_names = [unique(_case_name(text)) for text in oks]
+    fails = [(unique(_case_name(text.partition(": ")[0].rstrip(":"))), line)
+             for text, line in zip(bad, lines)]
+    return pass_names, fails
 
 
 def _shim_classes():
@@ -717,17 +804,27 @@ def _shim_classes():
             if run.why:
                 # A collection error: the file is a loss, never a pass.
                 raise self.CollectError(f"{self.path.name}: {run.why}")
-            tail = _failure_text(run.output)
-            for i in range(run.passed):
-                yield ScriptCase.from_parent(self, name=f"harness-case-{i + 1}", ok=True)
-            for i in range(run.failed):
-                yield ScriptCase.from_parent(
-                    self, name=f"harness-case-{run.passed + i + 1}", ok=False,
-                    detail=f"the harness counted a failed case; {tail}")
+            # Names and the head of a failed case's report come from the
+            # script's own result lines (stdout); how many cases pass or fail
+            # is the harness counter's alone.
+            pass_names, fails = _harness_cases(run.stdout, run.passed, run.failed)
+            for name in pass_names:
+                yield ScriptCase.from_parent(self, name=name, ok=True)
+            for name, line in fails:
+                if line is None:
+                    detail = f"the harness counted a failed case; {_failure_text(run.output)}"
+                else:
+                    detail = ("the harness counted this case failed; "
+                              f"{_failure_text(run.output, line)}")
+                yield ScriptCase.from_parent(self, name=name, ok=False, detail=detail)
 
         def _replay(self, replay):
             # The outcome of the isolated shim run, as the entrypoint read it
-            # from that run's report; the script is not run again.
+            # from that run's report; the script is not run again. The cases
+            # stay numbered with a fixed message here: this run's short
+            # summary is what the scanner reads and the poster publishes, so
+            # the script's case names and errors (shown in the isolated run)
+            # do not enter it.
             doc = _read_replay(replay)
             entry = (doc or {}).get(os.path.normpath(str(self.path)))
             if entry is None:

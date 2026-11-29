@@ -630,6 +630,196 @@ def test_n2_several_nonzero_summaries_pass(run_fixture, tmp_path):
                        tmp_path) is True
 
 
+# ── T177 script shim: case names and failure messages ──────────────────────
+# Manual smoke 4: a failed shim case's message was the last 4000 characters
+# of stdout followed by stderr, which on a real shard were stderr log lines
+# only, and the cases were numbered with passes first, so neither said which
+# case failed or why.
+
+_OK, _BAD = "\u2713", "\u2717"
+
+
+def test_shim_cases_are_named_from_the_scripts_result_lines():
+    stdout = (f"setup\n  {_OK} creates a resource\n  {_BAD} reads it back: not found: R-1\n"
+              f"  {_OK} lists it\n\n  Results: 2 passed, 1 failed\n")
+    passes, fails = exec_proof._harness_cases(stdout, 2, 1)
+    assert passes == ["harness:creates a resource", "harness:lists it"]
+    assert fails == [("harness:reads it back", f"{_BAD} reads it back: not found: R-1")]
+
+
+def test_shim_case_name_suffix_never_collides_with_a_real_name():
+    stdout = f"  {_OK} same\n  {_OK} same\n  {_OK} same #2\n  {_OK} same\n"
+    passes, fails = exec_proof._harness_cases(stdout, 4, 0)
+    assert passes == ["harness:same", "harness:same #2", "harness:same #2 #2", "harness:same #3"]
+    assert len(set(passes)) == len(passes) and fails == []
+
+
+def test_shim_case_names_are_unique_and_safe_for_pytest():
+    stdout = (f"  {_OK} same\n  {_OK} same\n  {_OK} a::b\x07\n  {_OK} c:::d\n"
+              f"  {_BAD} {'x' * 300}: boom\n  {_BAD} empty error: \n")
+    passes, fails = exec_proof._harness_cases(stdout, 4, 2)
+    assert passes == ["harness:same", "harness:same #2", "harness:a:b", "harness:c:d"]
+    assert len(fails[0][0]) == len("harness:") + exec_proof._MAX_CASE_NAME
+    assert fails[0][0].endswith("...")
+    assert fails[1] == ("harness:empty error", f"{_BAD} empty error: ")
+
+
+@pytest.mark.parametrize("stdout", [
+    f"  {_OK} a\n  {_BAD} b: e1\n  {_BAD} nested: e2\n",   # a nested script's line too
+    f"  {_OK} a\n",                                         # a case that printed no mark
+], ids=["extra-line", "missing-line"])
+def test_shim_cases_are_numbered_when_the_lines_do_not_match_the_counter(stdout):
+    # The counter decides how many cases pass and fail; lines that do not
+    # match it one to one name nothing (the report then lists every failure
+    # line: test_an_unmatched_failure_lists_the_scripts_failure_lines).
+    passes, fails = exec_proof._harness_cases(stdout, 1, 1)
+    assert passes == ["harness-case-1"]
+    assert fails == [("harness-case-2", None)]
+
+
+def test_a_failed_shim_cases_report_starts_with_its_own_line():
+    # The case's own result line heads its report, not every failure line of
+    # the script; the tail is still the output without telemetry lines.
+    out = "\n".join([f"  {_OK} a", f"  {_BAD} b: e1", f"  {_BAD} c: e2"]
+                    + ['{"_aws":{"Timestamp":1}}'] * 500 + ["last line"])
+    text = exec_proof._failure_text(out, f"{_BAD} c: e2")
+    head, tail = text.split("\nthe script's output (telemetry lines dropped) ends:\n")
+    assert head == f"this case's failure line:\n{_BAD} c: e2"
+    assert '{"_aws"' not in tail and tail.endswith("last line")
+    assert len(text) <= exec_proof._SHIM_OUTPUT_TAIL + 200
+    # A long line is cut to its share of the report.
+    long = exec_proof._failure_text("x", _BAD + " " + "y" * 9000)
+    assert len(long) <= exec_proof._SHIM_OUTPUT_TAIL + 200
+
+
+def test_a_failed_shim_cases_own_line_is_printed_once():
+    # The case's own line heads its report and is not repeated in the tail;
+    # the script's other failure lines stay in the tail.
+    out = "\n".join(["== suite ==", f"  {_OK} a", f"  {_BAD} b: e1", f"  {_BAD} c: e2", "last line"])
+    text = exec_proof._failure_text(out, f"{_BAD} c: e2")
+    assert text.count("c: e2") == 1
+    tail = text.split("the script's output (telemetry lines dropped) ends:\n", 1)[1]
+    assert tail == f"== suite ==\n  {_OK} a\n  {_BAD} b: e1\nlast line"
+
+
+def test_a_cut_own_line_stays_in_the_tail():
+    # An own line cut to its share of the report is not the output's line,
+    # so the output's whole line stays in the tail.
+    line = f"{_BAD} c: " + "y" * exec_proof._SHIM_OUTPUT_TAIL
+    out = "\n".join([f"  {line}", "last line"])
+    text = exec_proof._failure_text(out, line)
+    tail = text.split("the script's output (telemetry lines dropped) ends:\n", 1)[1]
+    assert tail.endswith("y" * 100 + "\nlast line")
+
+
+def test_an_unmatched_failure_lists_the_scripts_failure_lines():
+    # Numbered cases (the lines did not match the counter) get the report
+    # without an own line: every failure line of the script, then the tail.
+    out = "\n".join(f"  {_BAD} case {i}: e" for i in range(3))
+    text = exec_proof._failure_text(out)
+    assert text.startswith("the harness's failure lines:\n" + "\n".join(
+        f"  {_BAD} case {i}: e" for i in range(3)))
+    assert "this case's failure line" not in text
+    _passes, fails = exec_proof._harness_cases(out, 0, 2)
+    assert [line for _n, line in fails] == [None, None]
+
+
+_FAKE_HARNESS = (
+    "_counts = {'pass': 0, 'fail': 0}\n"
+    "def test(name, preamble=True):\n"
+    "    def decorator(fn):\n"
+    "        try:\n"
+    "            fn()\n"
+    f"            print('  {_OK} ' + name)\n"
+    "            _counts['pass'] += 1\n"
+    "        except Exception as e:\n"
+    f"            print(f'  {_BAD} {{name}}: {{e}}')\n"
+    "            _counts['fail'] += 1\n"
+    "    return decorator\n")
+
+
+def _shim_junit(tmp_path, body):
+    """Run a harness script through the shim plugin in its own pytest
+    process, as the entrypoint's isolated shim run does (-p no:python), and
+    return ``{case name: failure message or None}`` from its junit report."""
+    import xml.etree.ElementTree as ET
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    (shim / "nm_exec_proof.py").write_bytes((ROOT / "tests" / "exec_proof.py").read_bytes())
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "harness.py").write_text(_FAKE_HARNESS)
+    # The import is split across two literals (see the test below).
+    (tree / "test_s.py").write_text("import sys\nfrom " "harness import *\n\n" + body)
+    junit = tmp_path / "junit.xml"
+    env = {**os.environ, exec_proof.SHIM_DIR_ENV: str(shim),
+           exec_proof.SHIM_FILES_ENV: str(tree / "test_s.py"),
+           "PYTHONPATH": os.pathsep.join([str(shim), os.environ.get("PYTHONPATH", "")])}
+    env.pop(exec_proof.SHIM_REPLAY_ENV, None)
+    proc = subprocess.run([sys.executable, "-m", "pytest", "-p", "nm_exec_proof", "-p",
+                           "no:python", "-p", "no:cacheprovider", "-q", f"--junitxml={junit}",
+                           str(tree / "test_s.py")], cwd=tree, env=env,
+                          capture_output=True, text=True, timeout=120)
+    assert junit.exists(), proc.stdout[-2000:] + proc.stderr[-2000:]
+    cases = {}
+    for tc in ET.parse(junit).getroot().iter("testcase"):
+        f = tc.find("failure")
+        cases[tc.get("name")] = None if f is None else (f.get("message") or "") + (f.text or "")
+    return cases
+
+
+def test_shim_junit_names_cases_and_heads_a_failure_with_its_line(tmp_path):
+    cases = _shim_junit(tmp_path, (
+        "@test('creates it')\ndef _a():\n    print('{\"_aws\":1}', file=sys.stderr)\n\n"
+        "@test('reads it back')\ndef _b():\n    assert False, 'not found: R-1'\n"))
+    assert set(cases) == {"harness:creates it", "harness:reads it back"}
+    assert cases["harness:creates it"] is None
+    msg = cases["harness:reads it back"]
+    assert ("the harness counted this case failed; this case's failure line:\n"
+            f"{_BAD} reads it back: not found: R-1") in msg
+    assert '{"_aws"' not in msg
+
+
+def test_shim_junit_numbers_cases_when_the_lines_do_not_match(tmp_path):
+    # A failure mark the harness did not count (a nested script's line):
+    # the cases are numbered and the failed one lists every failure line.
+    cases = _shim_junit(tmp_path, (
+        f"print('  {_BAD} nested: e')\n\n"
+        "@test('fails')\ndef _b():\n    assert False, 'boom'\n"))
+    assert set(cases) == {"harness-case-1"}
+    assert (f"the harness counted a failed case; the harness's failure lines:\n"
+            f"  {_BAD} nested: e\n  {_BAD} fails: boom") in cases["harness-case-1"]
+
+
+def test_run_counted_keeps_stdout_and_stderr_apart(tmp_path):
+    (tmp_path / "harness.py").write_text(
+        "_counts = {'pass': 0, 'fail': 0}\n"
+        "def test(name, preamble=True):\n"
+        "    def decorator(fn):\n"
+        "        try:\n"
+        "            fn()\n"
+        f"            print('  {_OK} ' + name)\n"
+        "            _counts['pass'] += 1\n"
+        "        except Exception as e:\n"
+        f"            print(f'  {_BAD} {{name}}: {{e}}')\n"
+        "            _counts['fail'] += 1\n"
+        "    return decorator\n")
+    script = tmp_path / "test_s.py"
+    # The import is split across two literals: exec_proof.uses_pytest_runner
+    # reads a source that spells the harness import in one piece as a harness
+    # script, which would take this pytest file's count source away.
+    script.write_text("import sys\nfrom " "harness import *\n\n"
+                      "@test('passes')\ndef _p():\n    print('on stderr', file=sys.stderr)\n\n"
+                      "@test('fails')\ndef _f():\n    assert False, 'boom'\n")
+    run = _held(exec_proof.run_counted, script, cwd=str(tmp_path), timeout=60)
+    assert (run.why, run.passed, run.failed) == ("", 1, 1)
+    assert run.stdout == f"  {_OK} passes\n  {_BAD} fails: boom\n"
+    assert run.stderr == "on stderr\n"
+    assert run.output == run.stdout + run.stderr
+    assert exec_proof._harness_cases(run.stdout, run.passed, run.failed) == (
+        ["harness:passes"], [("harness:fails", f"{_BAD} fails: boom")])
+
+
 # ── T137: the proof suites pass on their own Fargate lane (nm-shard-14) ────
 # Driven through run-shard.run_test, so it is in
 # edition/test/test_execution_proof_fargate.py.
