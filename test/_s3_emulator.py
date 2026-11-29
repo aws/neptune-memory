@@ -65,6 +65,27 @@ def _bypass_proxy(host: str) -> None:
     os.environ["no_proxy"] = merged
 
 
+def _start_with_signals_blocked(server) -> None:
+    """Start the server with SIGINT, SIGTERM and SIGHUP blocked in its threads.
+
+    Threads take the creating thread's signal mask, so the server thread and
+    the request threads it starts never receive a process-directed signal;
+    the main thread does, as it would with no emulator. Code under test that
+    holds signals with a per-thread mask (bin/setup's _signals_held) relies on
+    being the only thread that can take them."""
+    import signal
+    held = {getattr(signal, n) for n in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, n)}
+    try:
+        old = signal.pthread_sigmask(signal.SIG_BLOCK, held)
+    except (AttributeError, OSError, ValueError):
+        old = None
+    try:
+        server.start()
+    finally:
+        if old is not None:
+            signal.pthread_sigmask(signal.SIG_SETMASK, old)
+
+
 def install() -> None:
     global _server
     if os.environ.get(_ENV_ON) != "1":
@@ -81,7 +102,7 @@ def install() -> None:
     # One request line per call on stderr would bury the test output.
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     _server = ThreadedMotoServer(ip_address=_HOST, port=0, verbose=False)
-    _server.start()
+    _start_with_signals_blocked(_server)
     atexit.register(_server.stop)
     host, port = _server.get_host_and_port()
     url = f"http://{host}:{port}"
