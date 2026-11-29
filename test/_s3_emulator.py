@@ -44,11 +44,25 @@ def _bucket() -> str:
 
 
 def _bypass_proxy(host: str) -> None:
-    """Keep loopback requests off any configured HTTP proxy."""
+    """Keep loopback requests off any configured HTTP proxy.
+
+    Adds ``host`` to the bypass list without dropping an entry: the two
+    spellings are merged and both set to the result. Python's proxy lookup
+    prefers ``no_proxy`` to ``NO_PROXY`` when both are set, so setting only
+    the lowercase one (to just ``host``) would hide every entry of an
+    uppercase-only list, such as a CI lane's ``.amazonaws.com``, and send
+    those requests through the proxy."""
+    entries = []
     for var in ("NO_PROXY", "no_proxy"):
-        cur = os.environ.get(var, "")
-        if host not in cur.split(","):
-            os.environ[var] = f"{cur},{host}" if cur else host
+        for e in os.environ.get(var, "").split(","):
+            e = e.strip()
+            if e and e not in entries:
+                entries.append(e)
+    if host not in entries:
+        entries.append(host)
+    merged = ",".join(entries)
+    os.environ["NO_PROXY"] = merged
+    os.environ["no_proxy"] = merged
 
 
 def install() -> None:

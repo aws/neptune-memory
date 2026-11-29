@@ -22,7 +22,10 @@ sys.path.insert(0, sys.argv[1])
 import _s3_emulator
 _s3_emulator.install()
 out = {k: os.environ.get(k) for k in ("AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL_S3VECTORS",
-                                       "NM_TEST_S3_EMULATOR_URL", "NO_PROXY")}
+                                       "NM_TEST_S3_EMULATOR_URL", "NO_PROXY", "no_proxy")}
+import urllib.request
+out["bypass_aws"] = bool(urllib.request.proxy_bypass_environment(
+    "bedrock-runtime.us-east-1.amazonaws.com", urllib.request.getproxies_environment()))
 if out["AWS_ENDPOINT_URL_S3"]:
     # A child process (as a worker subprocess is) writes and reads the bucket.
     child = subprocess.run([sys.executable, "-c",
@@ -66,6 +69,18 @@ def test_on_serves_loopback_s3_to_child_processes():
     assert out["NM_TEST_S3_EMULATOR_URL"] == url
     assert "127.0.0.1" in out["NO_PROXY"].split(",")
     assert out["child"] == "v", out["child"]
+
+
+def test_an_uppercase_only_no_proxy_list_keeps_its_entries():
+    # A CI lane sets only NO_PROXY (with .amazonaws.com) and an HTTPS proxy
+    # that refuses AWS hosts. Python prefers no_proxy when both are set, so
+    # the emulator must not set a lowercase list that drops those entries.
+    out = _run({"NM_TEST_S3_EMULATOR": "1", "HTTPS_PROXY": "http://proxy.invalid:1",
+                "NO_PROXY": "localhost,.amazonaws.com"})
+    for var in ("NO_PROXY", "no_proxy"):
+        entries = out[var].split(",")
+        assert {"localhost", ".amazonaws.com", "127.0.0.1"} <= set(entries), (var, entries)
+    assert out["bypass_aws"] is True
 
 
 def test_nested_run_reuses_the_outer_server():
