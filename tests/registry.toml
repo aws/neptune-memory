@@ -447,8 +447,6 @@ reason = "host-only: every case needs NM_KIROCREW_MIRROR, a KiroCrew checkout wi
 [[file]]
 path = "integrations/kirocrew/test/test_hook_swap_safety.py"
 lane = "H?"
-shard = "nm-shard-8b"
-via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
 supervisor = false
@@ -456,6 +454,10 @@ needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
 baseline = "static"
+
+[file.disposition]
+kind = "parked"
+reason = "host-only: its real-store case imports kiro_crew.hooks, and importing kiro_crew needs croniter, cron-descriptor, pytz and aiohttp, none of which is in the trusted lane's locked dependency set. Provisioning them is a separate lock change. Run it on a dev host with a KiroCrew checkout."
 
 [[file]]
 path = "integrations/kirocrew/test/test_kirocrew_app.py"
@@ -487,8 +489,6 @@ baseline = "static"
 [[file]]
 path = "integrations/kirocrew/test/test_manifest.py"
 lane = "H?"
-shard = "nm-shard-8b"
-via = "test/test_kirocrew_suite.py"
 harness = "kirocrew"
 kiro_auth = false
 supervisor = false
@@ -497,6 +497,10 @@ needs_kirocrew = true
 needs_neptune = true
 floor_reason = "24 project-bootstrap cases moved to the internal edition (E6)"
 baseline = "static"
+
+[file.disposition]
+kind = "parked"
+reason = "host-only: its gateway-validator case runs an interpreter that imports kiro_crew (NM_KIROCREW_PYTHON), and importing kiro_crew needs croniter, cron-descriptor, pytz and aiohttp, none of which is in the trusted lane's locked dependency set. Provisioning them is a separate lock change. Run it on a dev host with a KiroCrew checkout."
 
 [[file]]
 path = "integrations/kirocrew/test/test_public_install_path.py"
@@ -2224,7 +2228,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
-floor_reason = "the floor is the sum of the via members' floors; integrations/kirocrew/test/test_e2e_isolated.py is parked (it needs NM_KIROCREW_MIRROR, which the trusted lane lacks) and is no longer a via member, so the sum drops from 1192 (26 members) to 1156 (25 members): 1192 - 36 = 1156. The wrapper still runs the whole directory, where test_e2e_isolated skips and executes 0; no case was removed"
+floor_reason = "the floor is the sum of the via members' floors; three files are parked and are no longer via members: integrations/kirocrew/test/test_e2e_isolated.py (36; it needs NM_KIROCREW_MIRROR, which the trusted lane lacks), test_manifest.py (55) and test_hook_swap_safety.py (15) (each has a case that imports kiro_crew, whose dependencies croniter, cron-descriptor, pytz and aiohttp are not in the lane's locked set). The sum drops from 1192 (26 members) to 1086 (23 members): 1192 - 36 - 55 - 15 = 1086. The wrapper still runs the whole directory, where the parked files add their executed cases on top of the floor; no case was removed"
 baseline = "fargate"
 
 # Host requirement (T162): 10 cases need flock(1) from util-linux (the tmux

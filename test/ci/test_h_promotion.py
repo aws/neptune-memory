@@ -263,6 +263,8 @@ def run_promotion(path, root, tmp, environ=None):
 def pin_problems(public, committed):
     """Every ``H?`` entry, wrapped files included, runs on a trusted shard
     under ``nm-ci-test`` and never on the hosted unit-h lane.
+    An entry with a recorded ``disposition`` (parked or superseded) is exempt:
+    it runs on no lane by decision, and registry_lib rejects one with a shard.
 
     ``committed`` is the generated ``trusted_shards.json``; the role is also
     derived straight from the registry so a stale generated file cannot hide
@@ -273,7 +275,9 @@ def pin_problems(public, committed):
               for item in group}
     problems = []
     for e in registry_lib.entries(public):
-        if e["lane"] != "H?":
+        # A dispositioned (parked or superseded) entry is recorded as running
+        # nowhere on purpose; registry_lib rejects one that also names a shard.
+        if e["lane"] != "H?" or "disposition" in e:
             continue
         path, sid = e["path"], e.get("shard")
         if not sid:
@@ -584,7 +588,7 @@ def test_the_timeout_sum_check_catches_a_job_below_the_sum():
 def test_every_h_question_file_has_a_promotion_test():
     public = _public()
     direct = {e["path"] for e in registry_lib.entries(public)
-              if e["lane"] == "H?" and not e.get("via")}
+              if e["lane"] == "H?" and not e.get("via") and "disposition" not in e}
     # An H? file with no promotion test can never leave H?; a promotion test
     # for a file that is neither H? nor H was promoted wrongly or removed.
     assert direct <= set(PROMOTION), sorted(direct - set(PROMOTION))
