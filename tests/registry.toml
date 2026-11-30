@@ -533,6 +533,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
+floor_reason = "the floor (80) equals the collected count, but test_the_stderr_of_a_failed_start_is_reported (test_mcp_catalog_detect.py:467) carries an unconditional @pytest.mark.skip since ec90d0c8, so at most 79 execute on any host (trusted-lane run 2026-11-30.2 executed 79); no case was removed"
 baseline = "static"
 
 [[file]]
@@ -559,6 +560,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
+floor_reason = "the floor (115) equals the collected count, but test_a_server_that_exits_at_once_is_reported_not_started (test_mcp_servers.py:1224) carries an unconditional @pytest.mark.skip since ec90d0c8, so at most 114 execute on any host (trusted-lane run 2026-11-30.2 executed 114); no case was removed"
 baseline = "static"
 
 [[file]]
@@ -2219,6 +2221,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
+floor_reason = "the Fargate-baseline floor (1383) is above what the wrapper can execute: it runs only its 26 via members, whose floors sum to 1194 at 05d789f2, and 1192 after test_mcp_servers (115 -> 114) and test_mcp_catalog_detect (80 -> 79) are lowered here for their unconditional skips (1194 - 1 - 1 = 1192); trusted-lane run 2026-11-30.2 executed 1148 = 1194 - 36 (test_e2e_isolated) - 1 (test_manifest) - 1 (test_hook_swap_safety) - 1 - 1 (the two skips) - 6 (test_ui_page); no case was removed by this change"
 baseline = "fargate"
 
 # Host requirement (T162): 10 cases need flock(1) from util-linux (the tmux
