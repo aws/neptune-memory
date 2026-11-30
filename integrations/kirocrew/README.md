@@ -656,6 +656,38 @@ accepted pattern to app-contributed servers, not to build a new one.
 
 ---
 
+## Test files parked in CI
+
+Three files under `integrations/kirocrew/test/` are parked: they are registered in
+`tests/registry.toml` with a `parked` disposition and are no longer members of the
+KiroCrew suite wrapper (`test/test_kirocrew_suite.py`), so CI does not hold them to
+a floor.
+
+| File | Floor | Why it cannot run in CI yet |
+|---|---|---|
+| `test_e2e_isolated.py` | 36 | Needs `NM_KIROCREW_MIRROR`, a KiroCrew checkout with a built `.venv` and `src/`. Without it every case skips. |
+| `test_manifest.py` | 55 | One case imports `kiro_crew`, whose dependencies (`croniter`, `cron-descriptor`, `pytz`, `aiohttp`) are not in the locked dependency set. |
+| `test_hook_swap_safety.py` | 15 | Same `kiro_crew` import as `test_manifest.py`. |
+
+Run them on a development host that has a KiroCrew checkout. The suite wrapper
+still runs the whole directory, so whatever they execute there counts on top of
+its floor.
+
+To re-enable them once CI can provide a KiroCrew environment:
+
+1. Provide a KiroCrew checkout and set `NM_KIROCREW_MIRROR` to it, and add
+   KiroCrew's dependencies to the locked set.
+2. In `tests/registry.toml`, remove each file's `[file.disposition]` table and give
+   it back `shard` and `via = "test/test_kirocrew_suite.py"`.
+3. Remove the three files from the recorded dispositions in
+   `test/ci/test_inventory.py` and `test/ci/test_registry_schema.py`.
+4. Raise the wrapper's floor by the files' floors (1086 + 36 + 55 + 15 = 1192) and
+   update its `floor_reason`.
+5. Run `python tests/registry_gen.py --write` and check the result with
+   `python tests/registry_gen.py --check`.
+
+---
+
 ## Limitations
 
 - **Folder identity is learned from the dashboard, not the gateway.** A chat's
