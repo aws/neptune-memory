@@ -150,11 +150,19 @@ def kiro_session():
 
     ws_path = os.path.join(TMPDIR, ".neptune-memory", "workspace.json")
     os.makedirs(os.path.dirname(ws_path), exist_ok=True)
+    # The tasks are assigned to this agent, so the supervisor's named-agent
+    # path (USI v10 3b, bin/worker-supervisor _lookup_named_session) needs the
+    # entry's own session_id; without one it blocks the task with "has no
+    # session_id in workspace.json". bin/setup fills it in on a real fleet;
+    # here it is a fresh id in the launcher form (session_identity.
+    # mint_session_id), as test_game_day_live_dispatch's _write_workspace_json.
+    from neptune_memory.session_identity import mint_session_id
     with open(ws_path, "w") as f:
         json.dump({"windows": [{
             "label": AGENT_LABEL,
             "directory": AGENT_DIR,
             "agent_iri": AGENT_IRI,
+            "session_id": mint_session_id(),
         }]}, f)
 
     # Environment for supervisor/worker
@@ -250,6 +258,84 @@ def kiro_session():
     print(f"  {'='*50}\n")
 
 
+def _start_supervisor(tag):
+    """Start bin/worker-supervisor; its stdout and stderr go to a file.
+
+    --allow-local: the endpoint is a local container by rule (the module
+    guard above), and without the flag the supervisor refuses to start
+    (exit 2, bin/worker-supervisor _refuse_local_endpoint), as every other
+    live dispatch test passes it. The output goes to a file, not a pipe
+    nobody reads: a full pipe would stall the supervisor, and a startup
+    refusal must reach the shard log (_supervisor_diag).
+    """
+    out_path = os.path.join(TMPDIR, f"supervisor-{tag}.out")
+    out = open(out_path, "wb")
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, os.path.join(PROJECT_DIR, "bin", "worker-supervisor"),
+             "--max-workers", "2", "--worker-agent", "NeptuneMemory",
+             "--worker-options=--trust-all-tools", "--allow-local"],
+            env=sup_env, stdout=out, stderr=subprocess.STDOUT,
+            preexec_fn=os.setsid)
+    finally:
+        out.close()  # the child holds its own descriptor
+    return proc, out_path
+
+
+def _is_telemetry(line):
+    """True for an EMF telemetry record (a JSON object with "_aws")."""
+    line = line.strip()
+    if not line.startswith("{"):
+        return False
+    try:
+        return "_aws" in json.loads(line)
+    except ValueError:
+        return False
+
+
+def _supervisor_diag(proc, out_path, limit=60):
+    """Print the supervisor's exit code, output and decision log tail.
+
+    Called when a case fails, so the cause (a startup refusal, a blocked
+    named dispatch, a launch error) is in the failure output instead of
+    only "status stays backlog". EMF telemetry lines are dropped.
+    """
+    print(f"  [supervisor] returncode={proc.poll()}")
+    try:
+        with open(out_path, errors="replace") as f:
+            lines = [l.rstrip() for l in f if l.strip() and not _is_telemetry(l)]
+    except OSError as e:
+        lines = [f"(output unreadable: {e})"]
+    print(f"  [supervisor] output ({len(lines)} lines, last {limit}):")
+    for l in lines[-limit:]:
+        print(f"    {l}")
+    # The supervisor's structured log: its override, else under its HOME
+    # (TMPDIR), as bin/worker-supervisor _SUPERVISOR_LOG resolves it.
+    log = (sup_env.get("NEPTUNE_MEMORY_SUPERVISOR_LOG")
+           or os.path.join(TMPDIR, ".local", "share", "neptune-memory", "supervisor.jsonl"))
+    try:
+        with open(log, errors="replace") as f:
+            events = [l.rstrip() for l in f if l.strip()]
+    except OSError:
+        events = []
+    print(f"  [supervisor] {log} (last {min(limit, len(events))} of {len(events)}):")
+    for l in events[-limit:]:
+        print(f"    {l[:400]}")
+
+
+def _stop_supervisor(proc):
+    """SIGTERM the supervisor's process group; SIGKILL it after 10 s."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(os.getpgid(proc.pid), sig)
+        except (ProcessLookupError, PermissionError): pass
+        try:
+            proc.wait(timeout=10)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
 def _failures_during(case):
     """Run ``case`` and return how many check() failures it added."""
     before = FAIL
@@ -263,6 +349,7 @@ def test_kld_happy_path():
         global FAIL
         # ── KLD-01: Happy path — dispatch → kiro executes → done ───────────
         print("Happy path:")
+        sup_proc = sup_out = None
         try:
             result = json.loads(TaskCreate(
                 title="KLD-01: report current date",
@@ -274,12 +361,8 @@ def test_kld_happy_path():
             _submit_to_test_queue(task_id)
 
             # Launch supervisor for one tick
-            sup_proc = subprocess.Popen(
-                [sys.executable, os.path.join(PROJECT_DIR, "bin", "worker-supervisor"),
-                 "--max-workers", "2", "--worker-agent", "NeptuneMemory",
-                 "--worker-options=--trust-all-tools"],
-                env=sup_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                preexec_fn=os.setsid)
+            failed_before = FAIL
+            sup_proc, sup_out = _start_supervisor("kld01")
 
             # Poll for completion (up to 120s — kiro needs time to think)
             done = False
@@ -305,15 +388,17 @@ def test_kld_happy_path():
                   pane_session == SESSION,
                   f"pane session={pane_session}")
 
+            if FAIL > failed_before:
+                _supervisor_diag(sup_proc, sup_out)
             # Kill supervisor
-            try:
-                os.killpg(os.getpgid(sup_proc.pid), signal.SIGTERM)
-            except (ProcessLookupError, PermissionError): pass
-            sup_proc.wait(timeout=10)
+            _stop_supervisor(sup_proc)
 
         except Exception as e:
             print(f"  ✗ KLD-01/02: exception: {e}")
             FAIL += 2
+            if sup_proc is not None:
+                _supervisor_diag(sup_proc, sup_out)
+                _stop_supervisor(sup_proc)
 
     assert _failures_during(case) == 0
 
@@ -324,6 +409,7 @@ def test_kld_esc_cancel():
         global FAIL
         # ── KLD-03: ESC cancel — dispatch → ESC → blocked ──────────────────
         print("\nESC cancel:")
+        sup_proc = sup_out = None
         try:
             result = json.loads(TaskCreate(
                 title="KLD-03: sleep 60 (ESC cancel test)",
@@ -332,12 +418,8 @@ def test_kld_esc_cancel():
             task_id_cancel = result["id"].split("/")[-1]
 
             # Restart supervisor
-            sup_proc = subprocess.Popen(
-                [sys.executable, os.path.join(PROJECT_DIR, "bin", "worker-supervisor"),
-                 "--max-workers", "2", "--worker-agent", "NeptuneMemory",
-                 "--worker-options=--trust-all-tools"],
-                env=sup_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                preexec_fn=os.setsid)
+            failed_before = FAIL
+            sup_proc, sup_out = _start_supervisor("kld03")
 
             _submit_to_test_queue(task_id_cancel)
 
@@ -388,15 +470,17 @@ def test_kld_esc_cancel():
                 print(f"  ✗ KLD-04: (skipped — dispatch failed)")
                 FAIL += 2
 
+            if FAIL > failed_before:
+                _supervisor_diag(sup_proc, sup_out)
             # Kill supervisor
-            try:
-                os.killpg(os.getpgid(sup_proc.pid), signal.SIGTERM)
-            except (ProcessLookupError, PermissionError): pass
-            sup_proc.wait(timeout=10)
+            _stop_supervisor(sup_proc)
 
         except Exception as e:
             print(f"  ✗ KLD-03/04: exception: {e}")
             FAIL += 2
+            if sup_proc is not None:
+                _supervisor_diag(sup_proc, sup_out)
+                _stop_supervisor(sup_proc)
 
     assert _failures_during(case) == 0
 

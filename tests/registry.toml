@@ -2195,6 +2195,7 @@ needs_kirocrew = false
 needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
+floor_reason = "the Fargate-baseline floor (4) counted the KLD-01..04 checks; the pytest form collects 2 cases (test_kld_happy_path: KLD-01/02, test_kld_esc_cancel: KLD-03/04), as test/ci/test_execution_proof_shard.py HOLE_FILE_CASES records; the old floor never matched this tree and no case was removed: the file has had these 2 cases since ec90d0c8"
 baseline = "fargate"
 
 [[file]]
