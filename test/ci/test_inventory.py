@@ -79,6 +79,7 @@ RECORDED_DISPOSITIONS = {
     "test/test_procedure_run_integ.py": "superseded",
     "test/test_worker_contract_kiro_v3.py": "parked",
     "bin/tmux/test-workspace-trust-live.sh": "parked",
+    "integrations/kirocrew/test/test_e2e_isolated.py": "parked",
 }
 
 
