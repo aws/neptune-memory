@@ -669,6 +669,9 @@ a floor.
 | `test_manifest.py` | 55 | One case imports `kiro_crew`, whose dependencies (`croniter`, `cron-descriptor`, `pytz`, `aiohttp`) are not in the locked dependency set. |
 | `test_hook_swap_safety.py` | 15 | Same `kiro_crew` import as `test_manifest.py`. |
 
+The floors above are copied from the wrapper's `floor_reason` in
+`tests/registry.toml`. If the two ever differ, the registry is the source of truth.
+
 Run them on a development host that has a KiroCrew checkout. The suite wrapper
 still runs the whole directory, so whatever they execute there counts on top of
 its floor.
