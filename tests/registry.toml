@@ -2220,7 +2220,7 @@ baseline = "fargate"
 
 [[file]]
 path = "test/test_kirocrew_suite.py"
-lane = "H?"
+lane = "H"
 shard = "nm-shard-8b"
 harness = "kirocrew"
 kiro_auth = false
