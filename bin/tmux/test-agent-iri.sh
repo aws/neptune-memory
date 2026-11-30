@@ -249,8 +249,16 @@ tmux kill-window -t "work:=$L15" 2>/dev/null
 
 echo "=== AI08: the INSTALLED tmux-window-create registers too (symlink to the checkout) ==="
 FAKE_HOME="$TMPDIR_TEST/home"; mkdir -p "$FAKE_HOME"
-HOME="$FAKE_HOME" bash "$SCRIPT_DIR/install" --no-cron >/dev/null 2>&1
+# Point install at a session that does not exist: with the shared mock "work"
+# session live, install runs tmux-tag-windows, which tags work:0 with
+# @nm_id W0 from this suite's workspace.json (window "dashboard"). The tag
+# outlives this suite, and tmux-bell-check then keys work:0's state by W0, so
+# a later test-bell-check.sh (the trusted lane runs suites in sorted order)
+# finds working-W0 where it expects working-0.
+_ai08_before=$(tmux show-option -wqv -t work:0 @nm_id 2>/dev/null)
+HOME="$FAKE_HOME" TMUX_BELL_SESSION="ai08-no-session-$RUN" bash "$SCRIPT_DIR/install" --no-cron >/dev/null 2>&1
 check "installed create is a link into the runtime" "$([ -L "$FAKE_HOME/.neptune-memory/bin/tmux-window-create" ] && echo 1 || echo 0)"
+check "install left the shared session's work:0 @nm_id as it was" "$([ "$(tmux show-option -wqv -t work:0 @nm_id 2>/dev/null)" = "$_ai08_before" ] && echo 1 || echo 0)"
 write_ws ""
 L8="AiInstalled$RUN"
 "$FAKE_HOME/.neptune-memory/bin/tmux-window-create" --label "$L8" --dir "$TMPDIR_TEST/p8" --parked >/dev/null 2>&1

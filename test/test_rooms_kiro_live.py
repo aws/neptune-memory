@@ -759,18 +759,82 @@ def _k6_submit(p):
     check("K6 Submit accepted", "error" not in sub, sub)
 
 
-def _tail_file(path, limit=6000):
-    """Print the end of ``path`` for a failure report."""
+def _is_telemetry_line(line):
+    """An EMF telemetry record (neptune_memory/telemetry.py), one JSON object
+    per line starting with its "_aws" block."""
+    return line.lstrip().startswith('{"_aws"')
+
+
+def _tail_file(path, limit=6000, drop_telemetry=False):
+    """Print the end of ``path`` for a failure report.
+
+    ``drop_telemetry`` leaves out EMF telemetry lines first: in the
+    supervisor's log they fill the whole tail and hide its own messages
+    (12b run 2026-11-30.2, K6 blocked)."""
     try:
         with open(path, errors="replace") as f:
             text = f.read()
     except OSError as e:
         text = f"({type(e).__name__}: {e})"
+    else:
+        if drop_telemetry:
+            lines = text.splitlines(keepends=True)
+            kept = [ln for ln in lines if not _is_telemetry_line(ln)]
+            text = "".join(kept)
+            path = f"{path}, {len(lines) - len(kept)} telemetry lines left out"
     print(f"--- {path} (last {limit} chars) ---\n{text[-limit:]}")
 
 
+def _staging_capture(label):
+    """The screen of ``label``'s staging pane, or None when there is none.
+
+    A parked dispatch (tmux-dispatch-task) starts kiro-cli in window
+    ``parked-<label>`` of a ``<session>-staging-N`` session and waits for its
+    prompt. On a timeout (rc 5, task blocked) its rollback kills that window,
+    and the worker's stderr goes nowhere (worker-supervisor starts it with
+    DEVNULL), so the only record of why kiro-cli was not ready is a capture
+    taken during the wait. Diagnostics only: a tmux error returns None (an
+    exception here would stop the run as a harness failure)."""
+    try:
+        r = tmux("list-windows", "-a", "-F", "#{session_name}\t#{window_name}\t#{pane_id}")
+        for line in r.stdout.splitlines():
+            sess, _, rest = line.partition("\t")
+            name, _, pane = rest.partition("\t")
+            if name == f"parked-{label}" and pane:
+                cap = tmux("capture-pane", "-J", "-p", "-t", pane, "-S", "-60").stdout
+                return f"{sess}:{name} ({pane}) at {time.strftime('%H:%M:%SZ', time.gmtime())}", cap
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def _k6_failure_report(p, lb, last_staging):
+    """Why K6's named task did not finish: the task, the supervisor's own log
+    lines, the staging pane's last screen and the named worker's logs."""
+    print(_j(S.TaskGet(task_id=p["tid"], mode="brief")))
+    # Printed here, in the case's own output: the module teardown's
+    # dump is swallowed, and it is the only record of why the
+    # supervisor did not dispatch.
+    _tail_file(os.path.join(ROOT, "supervisor.log"), drop_telemetry=True)
+    if last_staging:
+        where, cap = last_staging
+        print(f"--- last staging pane capture, {where} ---\n{cap[-4000:]}")
+    else:
+        print("--- no staging pane parked-%s was seen during the wait ---" % lb.label)
+    try:
+        print("--- tmux windows now ---\n"
+              + tmux("list-windows", "-a", "-F", "#{session_name}:#{window_index}:#{window_name}").stdout)
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"--- tmux windows now: {type(e).__name__}: {e} ---")
+    # worker-loop's per-task log for a named worker (.worker-logs/).
+    for log in sorted(glob.glob(os.path.join(lb.dir, ".worker-logs", "*.log")))[-2:]:
+        _tail_file(log, limit=3000, drop_telemetry=True)
+
+
 def _k6_done(p):
+    _, lb = _agents(p)
     tid = p["tid"]
+    last_staging = None
     try:
         status = ""
         for _ in range(60):
@@ -778,12 +842,10 @@ def _k6_done(p):
             status = (_j(S.TaskGet(task_id=tid, mode="status")).get("task") or {}).get("status", "")
             if status in ("done", "failed", "blocked"):
                 break
+            # Keep the newest screen: a blocked dispatch removes the pane.
+            last_staging = _staging_capture(lb.label) or last_staging
         if not check("K6 named task done", status == "done", status):
-            print(_j(S.TaskGet(task_id=tid, mode="brief")))
-            # Printed here, in the case's own output: the module teardown's
-            # dump is swallowed, and it is the only record of why the
-            # supervisor did not dispatch.
-            _tail_file(os.path.join(ROOT, "supervisor.log"))
+            _k6_failure_report(p, lb, last_staging)
     finally:
         _stop_supervisor()
 
