@@ -812,6 +812,14 @@ def _k6_failure_report(p, lb, last_staging):
     """Why K6's named task did not finish: the task, the supervisor's own log
     lines, the staging pane's last screen and the named worker's logs."""
     print(_j(S.TaskGet(task_id=p["tid"], mode="brief")))
+    # A blocked parked dispatch (rc 5) carries the dispatch script's
+    # timeout diagnostics in its outcome: the pane's screen at the timeout,
+    # its processes and kiro-cli's log tails. Printed as text, not JSON.
+    try:
+        outcome = (_j(S.TaskGet(task_id=p["tid"], mode="status")).get("task") or {}).get("outcome")
+    except Exception as e:  # noqa: BLE001 — diagnostics only
+        outcome = f"({type(e).__name__}: {e})"
+    print(f"--- task outcome ---\n{outcome or '(none)'}")
     # Printed here, in the case's own output: the module teardown's
     # dump is swallowed, and it is the only record of why the
     # supervisor did not dispatch.

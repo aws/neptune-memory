@@ -258,6 +258,29 @@ def _emit_attempt(task_id: str, outcome: str,
         pass
 
 
+#: Most of the dispatch script's stderr kept in an rc 5 outcome (chars).
+_RC5_STDERR_CAP = 16384
+
+
+def _rc5_outcome(label: str, stderr: str | None) -> str:
+    """The blocked outcome for rc 5, followed by the dispatch script's stderr.
+
+    On a parked agent's prompt timeout the script prints the staging pane's
+    screen, its processes and kiro-cli's log tails before its rollback kills
+    the pane, and the worker keeps no stderr of its own, so the outcome is
+    the one place that record survives. Diagnostics only: the status and the
+    first line are unchanged. The stderr's end is kept (the "Error:" line is
+    last), cut to ``_RC5_STDERR_CAP`` chars; TaskUpdate redacts secrets."""
+    out = f"Agent '{label}' starting — MCP not ready yet, retry shortly"
+    err = (stderr or "").strip()
+    if not err:
+        return out
+    if len(err) > _RC5_STDERR_CAP:
+        err = (f"[first {len(err) - _RC5_STDERR_CAP} chars left out]\n"
+               + err[-_RC5_STDERR_CAP:])
+    return f"{out}\n--- dispatch stderr ---\n{err}"
+
+
 def _handle_dispatch_exit_code(dr: "subprocess.CompletedProcess",
                                task_id: str, label: str) -> bool:
     """Map dispatch script exit codes to task status updates.
@@ -296,7 +319,7 @@ def _handle_dispatch_exit_code(dr: "subprocess.CompletedProcess",
         print(f"[worker] live dispatch to '{label}': agent starting (MCP not ready)",
               file=sys.stderr)
         TaskUpdate(task_id=task_id, status="blocked",
-                   outcome=f"Agent '{label}' starting — MCP not ready yet, retry shortly")
+                   outcome=_rc5_outcome(label, dr.stderr))
         return False
     elif dr.returncode == 6:
         # EBUSY has several causes (human text on the prompt, a human turn,

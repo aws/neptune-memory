@@ -217,6 +217,120 @@ def _():
         assert args[1]['status'] == 'failed'
 
 
+@test("LIVE08: dispatch returns exit 5 → blocked, outcome carries the script's stderr")
+def _():
+    calls = []
+    err = ("[dispatch] waiting for parked agent prompt...\n"
+           "--- pane %7 screen (last 200 lines) ---\n"
+           "⠧ Launching...\n"
+           "Error: parked agent not ready after 60s — MCP startup timeout\n")
+    dr = subprocess.CompletedProcess(["tmux-dispatch-task"], 5, "", err)
+    with patch.object(_ld, "TaskUpdate", lambda **kw: calls.append(kw)):
+        assert _ld._handle_dispatch_exit_code(dr, "T-00000005", "LB") is False
+    assert len(calls) == 1 and calls[0]["status"] == "blocked", calls
+    out = calls[0]["outcome"]
+    first, _, rest = out.partition("\n")
+    assert first == "Agent 'LB' starting — MCP not ready yet, retry shortly", out
+    assert rest.startswith("--- dispatch stderr ---\n"), out
+    assert "⠧ Launching..." in rest and rest.endswith("MCP startup timeout"), out
+    # No stderr: the outcome is the one line it always was.
+    calls.clear()
+    dr = subprocess.CompletedProcess(["tmux-dispatch-task"], 5, "", "")
+    with patch.object(_ld, "TaskUpdate", lambda **kw: calls.append(kw)):
+        _ld._handle_dispatch_exit_code(dr, "T-00000005", "LB")
+    assert calls[0]["outcome"] == "Agent 'LB' starting — MCP not ready yet, retry shortly"
+
+
+@test("LIVE09: exit 5 outcome keeps the end of a long stderr, capped")
+def _():
+    err = "x" * 40000 + "\nError: parked agent not ready after 60s — MCP startup timeout"
+    out = _ld._rc5_outcome("LB", err)
+    body = out.split("\n--- dispatch stderr ---\n", 1)[1]
+    note, _, kept = body.partition("\n")
+    assert len(kept) == _ld._RC5_STDERR_CAP, len(kept)
+    assert note == f"[first {len(err) - _ld._RC5_STDERR_CAP} chars left out]", note
+    assert kept.endswith("MCP startup timeout")
+
+
+def _diag_harness(tmp, pane_alive):
+    """Run the dispatch script's ready-timeout-diag block (sourced alone)
+    against a fake tmux on PATH and a fake kiro-cli process whose HOME holds
+    a kiro-cli 3 log directory. Returns (stdout, the process's pid)."""
+    src = (_BIN / "tmux" / "tmux-dispatch-task").read_text()
+    block = (src.split("# >>> ready-timeout-diag", 1)[1].split("\n", 1)[1]
+             .split("# <<< ready-timeout-diag", 1)[0])
+    tmp = Path(tmp)
+    home = tmp / "home"
+    fakebin = tmp / "bin"
+    fakebin.mkdir()
+    screen = "\n".join([f"line {i}" for i in range(300)] + ["é" * 600, "⠧ Launching..."])
+    (tmp / "screen.txt").write_text(screen + "\n")
+    alive = "1" if pane_alive else "0"
+    (fakebin / "tmux").write_text(f"""#!/bin/bash
+case "$*" in
+  *capture-pane*) cat {tmp}/screen.txt ;;
+  *display-message*)
+    [ "{alive}" = 1 ] || {{ echo "can't find pane" >&2; exit 1; }}
+    case "$*" in *pane_dead*) echo "dead=0 dead_status= cmd=kiro-cli" ;; *) echo "%7" ;; esac ;;
+  *) exit 1 ;;
+esac
+""")
+    (fakebin / "tmux").chmod(0o755)
+    # The fake kiro-cli: a shell with one child, started with the fake HOME.
+    proc = subprocess.Popen(["bash", "-c", "sleep 30 & wait"],
+                            env={**os.environ, "HOME": str(home),
+                                 "XDG_RUNTIME_DIR": str(tmp / "xdg")})
+    try:
+        logdir = home / ".kiro" / "logs" / f"20261130T000000000-{proc.pid}"
+        logdir.mkdir(parents=True)
+        (logdir / "kiro.log").write_text("".join(f'{{"n":{i}}}\n' for i in range(100)))
+        (logdir / "mcp.log").write_text('{"message":"mcp.connect.pending"}\n')
+        since = int(time.time()) - 5
+        time.sleep(0.2)  # let bash start its child
+        pid = str(proc.pid) if pane_alive else ""
+        sh = (f"set -euo pipefail\nLABEL=LB\n{block}\n"
+              f'ready_timeout_diag %7 "{pid}" {since}\n')
+        # The script's own HOME differs from the pane's when the pane is
+        # alive: the log root must come from the pane's environment.
+        r = subprocess.run(["bash", "-c", sh], capture_output=True, timeout=30,
+                           env={**os.environ, "PATH": f"{fakebin}:{os.environ['PATH']}",
+                                "HOME": str(tmp / "otherhome") if pane_alive else str(home)})
+    finally:
+        proc.kill()
+        proc.wait()
+    assert r.returncode == 0, r.stderr
+    return r.stdout.decode("utf-8"), proc.pid  # strict decode, as the worker does
+
+
+@test("LIVE10: ready-timeout diagnostics dump the pane, processes and kiro-cli logs, capped")
+def _():
+    with tempfile.TemporaryDirectory() as tmp:
+        out, pid = _diag_harness(tmp, pane_alive=True)
+    assert "--- ready-timeout diagnostics for 'LB': pane %7" in out, out
+    assert "pane state: dead=0" in out, out
+    screen = out.split("screen (last 200 lines) ---\n", 1)[1].split("\nprocesses", 1)[0]
+    assert "⠧ Launching..." in screen and "line 299" in screen, screen
+    assert "line 50\n" not in screen, screen          # only the last 200 lines
+    assert len(screen) <= 7001, len(screen)           # char cap (+ newline)
+    assert "é" * 400 in screen and "é" * 401 not in screen  # lines cut to 400 chars
+    assert f"{pid} " in out.split("processes", 1)[1].split("\n", 1)[0], out
+    # The log dir is found under the pane's HOME (its environment), by pid.
+    assert f"20261130T000000000-{pid}/kiro.log (last 40 lines)" in out, out
+    assert '{"n":99}' in out and '{"n":59}' not in out, out
+    assert "mcp.connect.pending" in out, out
+    assert out.rstrip().endswith("--- end of ready-timeout diagnostics ---"), out
+
+
+@test("LIVE11: ready-timeout diagnostics when the pane is already gone")
+def _():
+    with tempfile.TemporaryDirectory() as tmp:
+        out, pid = _diag_harness(tmp, pane_alive=False)
+    assert "pane %7 no longer exists" in out, out
+    assert "processes" not in out, out
+    # No pid: the newest log directory changed since the launch.
+    assert f"20261130T000000000-{pid}/kiro.log (last 40 lines)" in out, out
+
+
 print("\nAck timeout:")
 
 print("\nSIGTERM handling:")
