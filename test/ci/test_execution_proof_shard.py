@@ -318,7 +318,9 @@ _STUB_HARNESS = (
 def _counted(tmp_path, body):
     (tmp_path / "harness.py").write_text(_STUB_HARNESS)
     script = tmp_path / "os_exit_test.py"
-    script.write_text("import os\nfrom harness import test, _counts\n\n\n" + body)
+    # Split so this file's source never holds the import text: the shim's
+    # uses_pytest_runner() would read this pytest file as a harness script.
+    script.write_text("import os\nfrom " "harness import test, _counts\n\n\n" + body)
     return _held(exec_proof.run_counted, script, cwd=str(tmp_path), timeout=120)
 
 

@@ -49,6 +49,10 @@ agent_ready = False
 TOKEN = None
 DISPATCH_SCRIPT = SWAP_BACK_SCRIPT = None
 dispatch_env = None
+#: The module's own tmux socket directory: test/conftest.py gives every test
+#: a fresh TMUX_TMPDIR, so a server the fixture starts is not the one a later
+#: test's tmux calls (or the dispatch scripts) would reach.
+TMUX_DIR = None
 status1 = outcome1 = status2 = outcome2 = None
 _failures = []
 
@@ -75,12 +79,17 @@ def _require_agent_ready():
         pytest.fail("SC-00 failed: mini agent not ready, cannot continue", pytrace=False)
 
 
+def _tmux_env():
+    """os.environ with the module's tmux socket directory."""
+    return {**os.environ, "TMUX_TMPDIR": TMUX_DIR} if TMUX_DIR else dict(os.environ)
+
+
 def _cleanup():
     subprocess.run(["tmux", "kill-session", "-t", SESSION],
-                   capture_output=True, timeout=10)
+                   capture_output=True, timeout=10, env=_tmux_env())
     for i in range(8):
         subprocess.run(["tmux", "kill-session", "-t", f"{SESSION}-staging-{i}"],
-                       capture_output=True, timeout=5)
+                       capture_output=True, timeout=5, env=_tmux_env())
 
 # ── Write the token-holding mini agent ───────────────────────────────
 # This agent holds a token in memory across sequential task dispatches.
@@ -183,7 +192,7 @@ def graph_env():
     """
     global _graph_id, _endpoint, TaskCreate, TaskGet, TaskUpdate, ActorCreate
     global ScopeCreate, Claim, SCOPE_ID, AGENT_IRI, TMPDIR, AGENT_DIR
-    global pane_content, agent_ready, TOKEN
+    global pane_content, agent_ready, TOKEN, TMUX_DIR
     _endpoint = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
     if not _endpoint or not any(h in _endpoint for h in _LOCAL_HOSTS):
         pytest.fail(f"test_session_continuity.py requires a local endpoint; got {_endpoint!r}",
@@ -208,6 +217,7 @@ def graph_env():
         TaskCreate, TaskGet, TaskUpdate = _s.TaskCreate, _s.TaskGet, _s.TaskUpdate
         ActorCreate, ScopeCreate, Claim = _s.ActorCreate, _s.ScopeCreate, _s.Claim
 
+        TMUX_DIR = tempfile.mkdtemp(prefix="sc-integ-tmux-")
         _cleanup()
 
         # ── Setup ────────────────────────────────────────────────────
@@ -245,7 +255,7 @@ def graph_env():
 
         # Create tmux session
         subprocess.run(["tmux", "new-session", "-d", "-s", SESSION, "-x", "200", "-y", "50"],
-                       capture_output=True, timeout=10)
+                       capture_output=True, timeout=10, env=_tmux_env())
 
         # Create a window with the mini agent running (simulating a live agent)
         agent_cmd = f"exec -a kiro-cli python3 {agent_script}"
@@ -255,13 +265,13 @@ def graph_env():
              f"NEPTUNE_ANALYTICS_ENDPOINT_URL={_endpoint} "
              f"NEPTUNE_PROJECT_ROOT={PROJECT_DIR} "
              f"{agent_cmd}"],
-            capture_output=True, timeout=10)
+            capture_output=True, timeout=10, env=_tmux_env())
 
         # Wait for agent to be ready
         time.sleep(2)
         pane_content = subprocess.run(
             ["tmux", "capture-pane", "-t", f"{SESSION}:=sc-agent", "-p"],
-            capture_output=True, text=True, timeout=5).stdout
+            capture_output=True, text=True, timeout=5, env=_tmux_env()).stdout
         agent_ready = "›" in pane_content or "ready" in pane_content
 
         TOKEN = f"SCT-{secrets.token_hex(8)}"
@@ -273,6 +283,8 @@ def graph_env():
         _cleanup()
         if TMPDIR:
             shutil.rmtree(TMPDIR, ignore_errors=True)
+        if TMUX_DIR:
+            shutil.rmtree(TMUX_DIR, ignore_errors=True)
         os.environ.clear()
         os.environ.update(saved_env)
         sys.path[:] = saved_path
@@ -286,7 +298,7 @@ def _dispatch_and_await(task_id, label, instruction_hint):
     if dispatch_env is None:
         DISPATCH_SCRIPT = os.path.join(PROJECT_DIR, "bin", "tmux", "tmux-dispatch-task")
         SWAP_BACK_SCRIPT = os.path.join(PROJECT_DIR, "bin", "tmux", "tmux-swap-back")
-        dispatch_env = os.environ.copy()
+        dispatch_env = _tmux_env()
         dispatch_env.update({
             "NEPTUNE_GRAPH_ID": _graph_id,
             "NEPTUNE_ANALYTICS_ENDPOINT_URL": _endpoint,
@@ -332,7 +344,7 @@ def _dispatch_and_await(task_id, label, instruction_hint):
              "--staging-session", staging_session or f"{SESSION}-staging-0",
              ] + (["--slot", staging_slot] if staging_slot else [])
               + (["--mirror-fifo", mirror_fifo] if mirror_fifo else []),
-            capture_output=True, text=True, timeout=15)
+            capture_output=True, text=True, timeout=15, env=dispatch_env)
 
     outcome = (info.get("task") or {}).get("outcome", "")
     return status, outcome

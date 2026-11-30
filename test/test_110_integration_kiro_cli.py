@@ -199,7 +199,10 @@ ECHO_MARKER = f"echo-{MARKER}"
 def test_kiro_cli_hooks_capture_episode_with_prompt_and_response():
     """kiro-cli: hooks capture episode with prompt and response"""
     # 1. Sandbox deploy — run bin/setup with test graph env
-    setup_env = {**os.environ, "NEPTUNE_GRAPH_ID": GRAPH_ID}
+    # The episode is read from the graph below, so the hooks must store it
+    # there: the stop hook's default storage is local JSONL only.
+    setup_env = {**os.environ, "NEPTUNE_GRAPH_ID": GRAPH_ID,
+                 "NEPTUNE_MEMORY_EPISODE_STORAGE": "both"}
     r = subprocess.run(
         ["python3", os.path.join(PROJECT_DIR, "bin", "setup"), "--target", SANDBOX, "--no-supervisor"],
         capture_output=True, text=True, env=setup_env)
@@ -221,7 +224,7 @@ def test_kiro_cli_hooks_capture_episode_with_prompt_and_response():
         ["kiro-cli", "chat", "--agent", "NeptuneMemory", "--no-interactive",
          "--trust-tools=", "--require-mcp-startup", prompt],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        cwd=SANDBOX, preexec_fn=os.setsid)
+        cwd=SANDBOX, env=setup_env, preexec_fn=os.setsid)
     print(f"    PID={proc.pid}")
     try:
         stdout_bytes, stderr_bytes = proc.communicate(timeout=KIRO_STARTUP_TIMEOUT)

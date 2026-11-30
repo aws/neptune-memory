@@ -751,6 +751,16 @@ def _k6_submit(p):
     check("K6 Submit accepted", "error" not in sub, sub)
 
 
+def _tail_file(path, limit=6000):
+    """Print the end of ``path`` for a failure report."""
+    try:
+        with open(path, errors="replace") as f:
+            text = f.read()
+    except OSError as e:
+        text = f"({type(e).__name__}: {e})"
+    print(f"--- {path} (last {limit} chars) ---\n{text[-limit:]}")
+
+
 def _k6_done(p):
     tid = p["tid"]
     try:
@@ -762,6 +772,10 @@ def _k6_done(p):
                 break
         if not check("K6 named task done", status == "done", status):
             print(_j(S.TaskGet(task_id=tid, mode="brief")))
+            # Printed here, in the case's own output: the module teardown's
+            # dump is swallowed, and it is the only record of why the
+            # supervisor did not dispatch.
+            _tail_file(os.path.join(ROOT, "supervisor.log"))
     finally:
         _stop_supervisor()
 

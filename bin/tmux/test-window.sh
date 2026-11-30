@@ -101,12 +101,10 @@ tmux set-option -w -t "work:PI" @nm_id "W3"
 "$SCRIPT_DIR/tmux-bell" --now PI 2>/dev/null || true
 sleep 0.5
 HEAT_LOG="$TMPDIR_TEST/tmux-bell/heat.log"
-if [ -f "$HEAT_LOG" ]; then
-  logged_id=$(tail -1 "$HEAT_LOG" | awk '{print $2}')
-  check "heat.log entry uses @nm_id (W3)" "$([ "$logged_id" = "W3" ] && echo 1 || echo 0)"
-else
-  check "heat.log exists" "0"
-fi
+# Both checks run every time (the static floor counts both).
+check "heat.log exists" "$([ -f "$HEAT_LOG" ] && echo 1 || echo 0)"
+logged_id=$([ -f "$HEAT_LOG" ] && tail -1 "$HEAT_LOG" | awk '{print $2}')
+check "heat.log entry uses @nm_id (W3)" "$([ "$logged_id" = "W3" ] && echo 1 || echo 0)"
 
 echo ""
 echo "=== Test 5: tmux-bell fallback to label when @nm_id missing ==="
@@ -126,12 +124,9 @@ with open(ws_path, 'w') as f:
 # Fire bell
 "$SCRIPT_DIR/tmux-bell" --now NoTag 2>/dev/null || true
 sleep 0.5
-if [ -f "$HEAT_LOG" ]; then
-  last_id=$(tail -1 "$HEAT_LOG" | awk '{print $2}')
-  check "fallback resolves label NoTag → WNT" "$([ "$last_id" = "WNT" ] && echo 1 || echo 0)"
-else
-  check "heat.log exists for fallback test" "0"
-fi
+check "heat.log exists for fallback test" "$([ -f "$HEAT_LOG" ] && echo 1 || echo 0)"
+last_id=$([ -f "$HEAT_LOG" ] && tail -1 "$HEAT_LOG" | awk '{print $2}')
+check "fallback resolves label NoTag → WNT" "$([ "$last_id" = "WNT" ] && echo 1 || echo 0)"
 
 echo ""
 echo "=== Test 6: tmux-window-remove ==="

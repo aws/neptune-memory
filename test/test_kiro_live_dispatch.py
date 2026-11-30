@@ -83,9 +83,22 @@ def check(name, condition, detail=""):
     else:
         print(f"  ✗ {name}: {detail}"); FAIL += 1
 
+#: The module's own tmux socket directory: test/conftest.py gives every test
+#: a fresh TMUX_TMPDIR, so the server the fixture starts (with kiro-cli in it)
+#: would not be the one a case's tmux calls or the supervisor reach.
+TMUX_DIR = tempfile.mkdtemp(prefix="kiro-live-tmux-")
+#: Seconds kiro-cli may take to reach its prompt (Fargate cold start is 50-60s).
+KIRO_READY_TIMEOUT = 120
+
+
+def _tmux_env():
+    """os.environ with the module's tmux socket directory."""
+    return {**os.environ, "TMUX_TMPDIR": TMUX_DIR}
+
+
 def _cleanup():
     subprocess.run(["tmux", "kill-session", "-t", SESSION],
-                   capture_output=True, timeout=10)
+                   capture_output=True, timeout=10, env=_tmux_env())
 
 def _submit_to_test_queue(task_id):
     """Write pending file to test dispatch queue (HOME=TMPDIR)."""
@@ -105,7 +118,7 @@ def _submit_to_test_queue(task_id):
     # Clean staging sessions
     for i in range(8):
         subprocess.run(["tmux", "kill-session", "-t", f"{SESSION}-staging-{i}"],
-                       capture_output=True, timeout=5)
+                       capture_output=True, timeout=5, env=_tmux_env())
 
 @pytest.fixture(scope="module", autouse=True)
 def kiro_session():
@@ -128,7 +141,7 @@ def kiro_session():
 
     # Create tmux session and agent window
     subprocess.run(["tmux", "new-session", "-d", "-s", SESSION, "-x", "200", "-y", "50"],
-                   capture_output=True, timeout=10)
+                   capture_output=True, timeout=10, env=_tmux_env())
 
     # Create workspace.json for supervisor
     TMPDIR = tempfile.mkdtemp(prefix="kiro-integ-")
@@ -145,7 +158,7 @@ def kiro_session():
         }]}, f)
 
     # Environment for supervisor/worker
-    ENV = os.environ.copy()
+    ENV = _tmux_env()
     ENV["HOME"] = TMPDIR
     ENV["NEPTUNE_TMUX_SESSION"] = SESSION
     ENV["NEPTUNE_WORKER_MAX"] = "2"
@@ -153,34 +166,45 @@ def kiro_session():
     # Launch kiro-cli in the agent pane
     # Use --agent NeptuneMemory --trust-all-tools --require-mcp-startup
     # The agent will sit at a prompt, receive dispatched tasks via paste
+    # Like every fleet launch, grant kiro's workspace trust to the run
+    # directory first (features/v3-workspace-trust.md): without the record
+    # kiro-cli V3 stops at "Trust this workspace?". Writer and kiro see the
+    # same HOME, with KIRO_HOME unset on both sides (as test_110 does).
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    wenv = {k: v for k, v in os.environ.items() if k != "KIRO_HOME"}
+    tr = subprocess.run([sys.executable, os.path.join(PROJECT_DIR, "bin", "tmux", "nm-run-state"),
+                         "workspace-trust", "--dir", AGENT_DIR],
+                        capture_output=True, text=True, timeout=30, env=wenv)
+    assert tr.returncode == 0, f"workspace-trust rc={tr.returncode}: {tr.stderr[-500:]}"
     subprocess.run(["tmux", "new-window", "-d", "-t", f"{SESSION}:", "-n", AGENT_LABEL,
-                    f"cd {AGENT_DIR} && exec kiro-cli chat --agent NeptuneMemory "
+                    "-e", f"HOME={home}",
+                    f"cd {AGENT_DIR} && exec env -u KIRO_HOME kiro-cli chat --agent NeptuneMemory "
                     f"--trust-all-tools --require-mcp-startup"],
-                   capture_output=True, timeout=10)
+                   capture_output=True, timeout=10, env=_tmux_env())
 
     # Wait for kiro-cli to start (MCP server init)
     print("  Waiting for kiro-cli MCP startup...")
     kiro_ready = False
-    for i in range(30):  # Up to 30s
+    cap_out = ""
+    for i in range(KIRO_READY_TIMEOUT):
         time.sleep(1)
         r = subprocess.run(["tmux", "display-message", "-t", f"{SESSION}:={AGENT_LABEL}",
                             "-p", "#{pane_current_command}"],
-                           capture_output=True, text=True, timeout=5)
+                           capture_output=True, text=True, timeout=5, env=_tmux_env())
         cmd = r.stdout.strip()
-        if cmd == "kiro-cli":
-            # Check if prompt visible (MCP started)
-            cap = subprocess.run(["tmux", "capture-pane", "-t", f"{SESSION}:={AGENT_LABEL}",
-                                  "-p", "-S", "-5"],
-                                 capture_output=True, text=True, timeout=5)
-            if "›" in cap.stdout or "ask a question" in cap.stdout:
-                kiro_ready = True
-                print(f"  kiro-cli ready ({i+1}s)")
-                break
+        cap = subprocess.run(["tmux", "capture-pane", "-t", f"{SESSION}:={AGENT_LABEL}",
+                              "-p", "-S", "-30"],
+                             capture_output=True, text=True, timeout=5, env=_tmux_env())
+        cap_out = cap.stdout
+        if cmd == "kiro-cli" and ("›" in cap_out or "ask a question" in cap_out):
+            kiro_ready = True
+            print(f"  kiro-cli ready ({i+1}s)")
+            break
     if not kiro_ready:
-        print("  SKIP: kiro-cli did not start within 30s")
+        print(f"  SKIP: kiro-cli did not start within {KIRO_READY_TIMEOUT}s; pane:\n{cap_out[-1500:]}")
         _cleanup()
         shutil.rmtree(TMPDIR, ignore_errors=True)
-        pytest.skip("kiro-cli did not start within 30s")
+        pytest.skip(f"kiro-cli did not start within {KIRO_READY_TIMEOUT}s")
 
     # Environment for the supervisor, shared by both cases
     sup_env = ENV.copy()
@@ -194,6 +218,7 @@ def kiro_session():
     # ── Cleanup ─────────────────────────────────────────────────────────
     _cleanup()
     shutil.rmtree(TMPDIR, ignore_errors=True)
+    shutil.rmtree(TMUX_DIR, ignore_errors=True)
 
     print(f"\n  {'='*50}")
     print(f"  Results: {PASS} passed, {FAIL} failed")
@@ -250,7 +275,7 @@ def test_kld_happy_path():
             pane_session = subprocess.run(
                 ["tmux", "display-message", "-t", f"{SESSION}:={AGENT_LABEL}",
                  "-p", "#{session_name}"],
-                capture_output=True, text=True, timeout=5).stdout.strip()
+                capture_output=True, text=True, timeout=5, env=_tmux_env()).stdout.strip()
             check("KLD-02: pane returned to work session after completion",
                   pane_session == SESSION,
                   f"pane session={pane_session}")
@@ -298,14 +323,14 @@ def test_kld_esc_cancel():
                 ps = subprocess.run(
                     ["tmux", "display-message", "-t", f"{SESSION}:={AGENT_LABEL}",
                      "-p", "#{session_name}"],
-                    capture_output=True, text=True, timeout=5)
+                    capture_output=True, text=True, timeout=5, env=_tmux_env())
                 if ps.returncode == 0 and ps.stdout.strip() != SESSION:
                     dispatched = True
                     break
                 # Check if placeholder appeared (same label in work session)
                 cap = subprocess.run(
                     ["tmux", "capture-pane", "-t", f"{SESSION}:={AGENT_LABEL}", "-p"],
-                    capture_output=True, text=True, timeout=5)
+                    capture_output=True, text=True, timeout=5, env=_tmux_env())
                 if "[dispatch]" in cap.stdout:
                     dispatched = True
                     break
@@ -314,7 +339,7 @@ def test_kld_esc_cancel():
                 # Wait a moment for agent to start working, then send ESC
                 time.sleep(3)
                 subprocess.run(["tmux", "send-keys", "-t", f"{SESSION}:={AGENT_LABEL}", "Escape"],
-                               capture_output=True, timeout=5)
+                               capture_output=True, timeout=5, env=_tmux_env())
 
                 # Poll for blocked status
                 cancelled = False

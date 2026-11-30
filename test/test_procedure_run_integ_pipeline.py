@@ -46,6 +46,52 @@ def _make_procedure(scope_id, title="NM-test ProcRun", body=None):
     return proc['id'].split('/')[-1]
 
 
+def _supervisor_report():
+    """What the dispatch queue and supervisor show, for a decompose that no
+    worker claimed: the graph id and HOME this process uses, whether the
+    supervisor holds its lock, the queue, and the supervisor and worker logs."""
+    import fcntl
+    graph = os.environ.get("NEPTUNE_GRAPH_ID", "")
+    base = os.path.join(os.path.expanduser("~"), ".local", "share", "neptune-memory")
+    lines = [f"NEPTUNE_GRAPH_ID={graph!r} HOME={os.path.expanduser('~')!r}"]
+    dispatch = os.path.join(base, "dispatch")
+    try:
+        roots = sorted(os.listdir(dispatch))
+    except OSError as e:
+        roots = []
+        lines.append(f"{dispatch}: {type(e).__name__}")
+    for name in roots:
+        root = os.path.join(dispatch, name)
+        lock = os.path.join(root, "supervisor.lock")
+        held = "absent"
+        if os.path.exists(lock):
+            try:
+                with open(lock) as fh:
+                    try:
+                        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        held = "not held (no supervisor)"
+                        fcntl.flock(fh, fcntl.LOCK_UN)
+                    except OSError:
+                        held = "held"
+            except OSError as e:
+                held = type(e).__name__
+        lines.append(f"{root}: supervisor.lock {held}")
+        for q in ("pending", "active"):
+            try:
+                lines.append(f"  {q}: {sorted(os.listdir(os.path.join(root, q)))}")
+            except OSError:
+                lines.append(f"  {q}: (none)")
+    for log, var in (("supervisor.jsonl", "NEPTUNE_MEMORY_SUPERVISOR_LOG"),
+                     ("worker-metrics.jsonl", "NEPTUNE_MEMORY_WORKER_METRICS")):
+        path = os.environ.get(var) or os.path.join(base, log)
+        try:
+            with open(path, errors="replace") as fh:
+                lines.append(f"--- {path} (tail) ---\n" + "".join(fh.readlines()[-20:]))
+        except OSError as e:
+            lines.append(f"{path}: {type(e).__name__}")
+    return "\n".join(lines)
+
+
 # ── Tests ──────────────────────────────────────────────────────────────────────
 
 
@@ -62,6 +108,8 @@ def _():
     assert 'error' not in result, \
         f"ProcedureRun failed (supervisor running?): {result}"
     root_tasks = result.get('root_tasks') or result.get('dag_root_tasks', [])
+    if not root_tasks and result.get('decompose_in_progress'):
+        print(_supervisor_report())
     assert len(root_tasks) >= 1, \
         f"Expected at least 1 root task from 2-step procedure: {result}"
     print(f"  PR01 PASS: decompose succeeded, {len(root_tasks)} root task(s) submitted")

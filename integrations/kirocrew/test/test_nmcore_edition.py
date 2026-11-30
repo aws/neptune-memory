@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import sys
+import pytest  # noqa: F401  (the trusted lane runs a wrapped file directly only when it imports pytest)
 import textwrap
 from pathlib import Path
 

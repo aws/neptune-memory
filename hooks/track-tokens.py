@@ -101,6 +101,21 @@ def _rotate(log: Path, state_dir: Path):
         os.close(fd)
 
 
+def _v3_turn_text(cwd, session_id):
+    """The current kiro-cli V3 turn's assistant text, or None. Silent: this
+    hook writes nothing to stderr (kiro-cli puts hook stderr in the model's
+    context), so the reader's own messages are discarded."""
+    import contextlib
+    import io
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        from neptune_memory import kiro_v3_turn
+        with contextlib.redirect_stderr(io.StringIO()):
+            return kiro_v3_turn.turn_response(cwd, session_id)
+    except Exception:  # noqa: BLE001  (hook must never fail the turn)
+        return None
+
+
 def main():
     raw = sys.stdin.read(_MAX_STDIN)
     try:
@@ -137,6 +152,11 @@ def main():
     elif hook == "stop":
         cat = "response"
         text = event.get("assistant_response") or event.get("last_assistant_message")
+        # kiro-cli V3's Stop carries neither key: the turn's text is in its
+        # session log, which hooks/stop reads the same way (_v3_turn_response).
+        if ("assistant_response" not in event and "last_assistant_message" not in event
+                and os.environ.get("NEPTUNE_MEMORY_CLIENT") != "claude-code"):
+            text = _v3_turn_text(event.get("cwd", "") or os.getcwd(), event.get("session_id"))
         tokens = len(text) // 4 if isinstance(text, str) else 0
 
     else:

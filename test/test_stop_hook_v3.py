@@ -401,3 +401,39 @@ def test_v2_empty_response_does_not_read_v3_log(home, tmp_path):
                               "assistant_response": ""})
     assert r.returncode == 0, r.stderr
     assert _episodes(home) == [], r.stderr
+
+
+# ── hooks/track-tokens.py reads the V3 turn too ───────────────────────
+TRACK_TOKENS = os.path.join(PROJECT, "hooks", "track-tokens.py")
+
+
+def _track_tokens(tmp_path, home, event, **extra):
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("AWS_", "NEPTUNE_", "KIRO_", "CLAUDE_", "TMUX"))}
+    env.update({"HOME": home, "XDG_STATE_HOME": str(tmp_path / "state"),
+                "TMUX_TMPDIR": str(tmp_path / "tmux")}, **extra)
+    (tmp_path / "tmux").mkdir(exist_ok=True)
+    r = subprocess.run([sys.executable, TRACK_TOKENS], input=json.dumps(event),
+                       capture_output=True, text=True, env=env, timeout=60)
+    log = tmp_path / "state" / "neptune-memory" / "tokens.log"
+    rows = [l.split("\t") for l in log.read_text().splitlines()[1:]] if log.is_file() else []
+    return r, rows
+
+
+def test_track_tokens_records_a_v3_stop_from_the_session_log(home, tmp_path):
+    # kiro-cli V3's Stop has no assistant_response: the response row comes
+    # from the turn's text in the session log, as hooks/stop reads it.
+    cwd = str(tmp_path / "proj")
+    _write_log(home, cwd, _turn("a", "p", ["r" * 40]))
+    r, rows = _track_tokens(tmp_path, home, {"hook_event_name": "Stop", "cwd": cwd,
+                                             "session_id": SID, "running_jobs": []})
+    assert r.returncode == 0 and r.stderr == "", r.stderr
+    assert [row[6] for row in rows] == ["response"]
+
+
+def test_track_tokens_v3_stop_without_a_log_writes_nothing_and_stays_silent(home, tmp_path):
+    cwd = str(tmp_path / "proj")
+    r, rows = _track_tokens(tmp_path, home, {"hook_event_name": "Stop", "cwd": cwd,
+                                             "session_id": SID})
+    assert r.returncode == 0 and r.stderr == "", r.stderr
+    assert rows == []

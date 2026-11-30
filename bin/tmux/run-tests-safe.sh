@@ -49,6 +49,12 @@ done
 
 # --- Cleanup trap (covers EXIT, INT, TERM) ---
 cleanup() {
+    # Mock windows that died or were closed during the run (hooks set below):
+    # the bell suites need work:1-4, and a lost one fails them all at once.
+    if [ -s "${WINDOW_EVENTS:-}" ]; then
+        echo "=== mock window events ==="
+        tail -n 200 "$WINDOW_EVENTS"
+    fi
     "$REAL_TMUX" -L "$SOCK" kill-server 2>/dev/null || true
     rm -rf "$TMPDIR_SAFE"
     rm -f "$ISOLATION_DIR/$$"
@@ -125,6 +131,17 @@ fi
 "$REAL_TMUX" -L "$SOCK" new-window -t work -n trident
 "$REAL_TMUX" -L "$SOCK" new-window -t work -n PI
 "$REAL_TMUX" -L "$SOCK" new-window -t work -n vss
+# Each time a window closes, record the windows still open (cleanup prints
+# the record): the bell suites need work:1-4, and losing one fails them all.
+# A hook's own format fields name the current window, not the closed one, so
+# the record is the surviving list.
+WINDOW_EVENTS="$TMPDIR_SAFE/mock-window-events.log"
+: > "$WINDOW_EVENTS"
+_WINDOW_SNAP="$TMPDIR_SAFE/window-snapshot.sh"
+printf '#!/bin/sh\nprintf "%%s window closed; open: %%s\\n" "$(date +%%T)" "$("%s" -L "%s" list-windows -a -F "#{session_name}:#{window_index}:#{window_name}" | tr "\\n" " ")" >> "%s"\n' \
+    "$REAL_TMUX" "$SOCK" "$WINDOW_EVENTS" > "$_WINDOW_SNAP"
+chmod 700 "$_WINDOW_SNAP"
+"$REAL_TMUX" -L "$SOCK" set-hook -g window-unlinked "run-shell '$_WINDOW_SNAP'"
 
 # Populate panes with content the conductor expects to see. PS1='' so the
 # TUI input line is the bottom line, as in kiro (lib-pane-idle.sh treats any

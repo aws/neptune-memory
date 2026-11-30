@@ -97,11 +97,9 @@ check "no ws.json entry" "$([ -z "$tm02_entry" ] && echo 1 || echo 0)"
 
 echo ""
 echo "=== TM03: --template with default param uses default ==="
-if [ -f "$AGENT_DIR/AGENTS.md" ]; then
-  check "default COLOR=blue substituted" "$(grep -q 'blue' "$AGENT_DIR/AGENTS.md" && echo 1 || echo 0)"
-else
-  check "default COLOR=blue substituted (AGENTS.md missing)" "0"
-fi
+# Both checks run every time (the static floor counts both).
+check "AGENTS.md written" "$([ -f "$AGENT_DIR/AGENTS.md" ] && echo 1 || echo 0)"
+check "default COLOR=blue substituted" "$([ -f "$AGENT_DIR/AGENTS.md" ] && grep -q 'blue' "$AGENT_DIR/AGENTS.md" && echo 1 || echo 0)"
 
 echo ""
 echo "=== TM04: --template derives --dir from template directory field ==="

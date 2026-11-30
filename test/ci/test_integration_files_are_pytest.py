@@ -377,3 +377,22 @@ def test_the_real_registries_name_the_test_dir():
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__]))
+
+
+def test_every_wrapped_python_file_is_run_directly_by_the_trusted_shard():
+    """The trusted shard runs a pytest wrapper's files directly only when
+    every one of them satisfies exec_proof.uses_pytest_runner (it imports
+    pytest and imports no harness); one file that does not leaves the whole
+    wrapper as a script, and none of its files is counted (run 2026-11-29.5
+    lost the KiroCrew suite that way)."""
+    sys.path.insert(0, str(ROOT))
+    from tests import exec_proof
+
+    doc = json.loads(TRUSTED_SHARDS.read_text())
+    shards = doc["shards"] if isinstance(doc, dict) and "shards" in doc else doc
+    wrapped = sorted({f for s in shards for f in s.get("wrapped", []) if f.endswith(".py")})
+    assert wrapped, "trusted_shards.json lists no wrapped Python file"
+    bad = [f for f in wrapped
+           if not exec_proof.uses_pytest_runner((ROOT / f).read_text(encoding="utf-8"))]
+    assert bad == [], ("wrapped files the trusted shard would not run as pytest "
+                       f"(add `import pytest`): {bad}")
