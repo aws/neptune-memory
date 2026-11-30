@@ -4,11 +4,19 @@
 """Integration tests for ProcedureRun() — core pipeline & input validation.
 
 PR01-PR05: decompose, dict/string inputs, validation rejection, no-param.
-Requires local container + running supervisor.
+Requires a local container. PR01 needs a worker to claim its decompose
+task: it starts a supervisor for its own run when none holds this graph's
+dispatch lock (the internal Fargate lane starts one for supervisor shards; the
+trusted lane does not), and stops the one it started.
 Split from test_procedure_run_integ.py for Fargate parallelism.
 """
 
 import sys, os, json, time
+import contextlib
+import fcntl
+import signal
+import subprocess
+import tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from test.harness import _preamble, test, _exit_on_failure
@@ -44,6 +52,72 @@ def _make_procedure(scope_id, title="NM-test ProcRun", body=None):
     )
     proc = json.loads(ProcedureCreate(title=title, body=body, scope_id=scope_id))
     return proc['id'].split('/')[-1]
+
+
+#: Seconds a started supervisor may take to take its lock.
+_SUPERVISOR_START_TIMEOUT = 30
+
+
+def _supervisor_lock_held(lock_path):
+    """True when a process holds the supervisor's exclusive lock."""
+    if not os.path.exists(lock_path):
+        return False
+    with open(lock_path) as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(fh, fcntl.LOCK_UN)
+    return False
+
+
+@contextlib.contextmanager
+def _worker_supervisor():
+    """A worker supervisor for this graph's dispatch partition while the block
+    runs: the one already running, or one started here and stopped after.
+
+    Started as the internal lane starts it (ci/fargate/run-shard.py): two
+    workers, the NeptuneMemory agent, --trust-all-tools, and --allow-local
+    for the local container this file requires."""
+    from neptune_memory.dispatch import _dispatch_root
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    lock_path = os.path.join(str(_dispatch_root()), "supervisor.lock")
+    if _supervisor_lock_held(lock_path):
+        print("  supervisor: already running for this partition")
+        yield
+        return
+    log = tempfile.NamedTemporaryFile(prefix="pr01-supervisor-", suffix=".log", delete=False)
+    env = {**os.environ, "PYTHONPATH": repo + os.pathsep + os.environ.get("PYTHONPATH", "")}
+    proc = subprocess.Popen(
+        [sys.executable, "-u", os.path.join(repo, "bin", "worker-supervisor"),
+         "--max-workers", "2", "--worker-agent", "NeptuneMemory",
+         "--worker-options=--trust-all-tools", "--allow-local"],
+        cwd=repo, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        deadline = time.time() + _SUPERVISOR_START_TIMEOUT
+        while time.time() < deadline and proc.poll() is None and not _supervisor_lock_held(lock_path):
+            time.sleep(0.5)
+        if proc.poll() is not None or not _supervisor_lock_held(lock_path):
+            log.flush()
+            with open(log.name, errors="replace") as fh:
+                out = fh.read()[-3000:]
+            raise AssertionError(f"supervisor did not start (rc={proc.poll()}): {out}")
+        print(f"  supervisor: started (pid {proc.pid})")
+        yield
+    finally:
+        if proc.poll() is None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=10)
+        log.close()
+        with open(log.name, errors="replace") as fh:
+            print(f"--- supervisor log (last 3000 chars) ---\n{fh.read()[-3000:]}")
+        os.unlink(log.name)
 
 
 def _supervisor_report():
@@ -100,16 +174,17 @@ def _():
     """Full pipeline: ProcedureRun → decompose → tasks created → submitted."""
     scope_id = _make_scope()
     proc_id = _make_procedure(scope_id)
-    result = json.loads(ProcedureRun(
-        procedure_id=proc_id,
-        scope_id=scope_id,
-        inputs={'cwd': '/tmp/test'}
-    ))
+    with _worker_supervisor():
+        result = json.loads(ProcedureRun(
+            procedure_id=proc_id,
+            scope_id=scope_id,
+            inputs={'cwd': '/tmp/test'}
+        ))
+        root_tasks = result.get('root_tasks') or result.get('dag_root_tasks', [])
+        if not root_tasks and result.get('decompose_in_progress'):
+            print(_supervisor_report())
     assert 'error' not in result, \
         f"ProcedureRun failed (supervisor running?): {result}"
-    root_tasks = result.get('root_tasks') or result.get('dag_root_tasks', [])
-    if not root_tasks and result.get('decompose_in_progress'):
-        print(_supervisor_report())
     assert len(root_tasks) >= 1, \
         f"Expected at least 1 root task from 2-step procedure: {result}"
     print(f"  PR01 PASS: decompose succeeded, {len(root_tasks)} root task(s) submitted")
