@@ -63,13 +63,26 @@ def ci_image_reason(environ=None) -> str:
     return ""
 
 
+def _in_this_suite(item, here=Path(__file__).resolve().parent) -> bool:
+    """True for an item collected from this directory. The hook below sees
+    every item of the session: in a shard that also runs other files, those
+    are not this suite's to skip (and a marker skip crashes pytest on the
+    exec_proof shim's harness items, which have no line number)."""
+    try:
+        path = Path(str(item.path)).resolve()
+    except (AttributeError, OSError):
+        return False
+    return path == here or here in path.parents
+
+
 def pytest_collection_modifyitems(config, items):
     reason = ci_image_reason()
     if not reason:
         return
     marker = pytest.mark.skip(reason=reason)
     for item in items:
-        item.add_marker(marker)
+        if _in_this_suite(item):
+            item.add_marker(marker)
 
 
 def pytest_configure(config):

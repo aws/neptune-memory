@@ -176,6 +176,15 @@ def kiro_session():
                          "workspace-trust", "--dir", AGENT_DIR],
                         capture_output=True, text=True, timeout=30, env=wenv)
     assert tr.returncode == 0, f"workspace-trust rc={tr.returncode}: {tr.stderr[-500:]}"
+    # Deploy the NeptuneMemory agent into the run directory, as every fleet
+    # launch does (test_rooms_kiro_live's KIRO_CMD): without it `--agent
+    # NeptuneMemory` has no config or MCP server to start.
+    st = subprocess.run([sys.executable, os.path.join(PROJECT_DIR, "bin", "setup"),
+                         "--graph-id", "local", "--no-slack-bridge", "--no-supervisor"],
+                        cwd=AGENT_DIR, capture_output=True, text=True, timeout=300,
+                        env={**wenv, "NEPTUNE_GRAPH_ID": _graph_id,
+                             "NEPTUNE_ANALYTICS_ENDPOINT_URL": _endpoint})
+    assert st.returncode == 0, f"bin/setup rc={st.returncode}: {(st.stderr or st.stdout)[-1500:]}"
     subprocess.run(["tmux", "new-window", "-d", "-t", f"{SESSION}:", "-n", AGENT_LABEL,
                     "-e", f"HOME={home}",
                     f"cd {AGENT_DIR} && exec env -u KIRO_HOME kiro-cli chat --agent NeptuneMemory "
@@ -196,6 +205,19 @@ def kiro_session():
                               "-p", "-S", "-30"],
                              capture_output=True, text=True, timeout=5, env=_tmux_env())
         cap_out = cap.stdout
+        full = subprocess.run(["tmux", "capture-pane", "-t", f"{SESSION}:={AGENT_LABEL}", "-p"],
+                              capture_output=True, text=True, timeout=5, env=_tmux_env()).stdout
+        # First launch in a fresh HOME: kiro-cli V2's V3 ease-in prompt and its
+        # --trust-all-tools confirmation block the start until answered (as
+        # test_rooms_kiro_live's wait_ready does: "Don't ask again" / "Yes,
+        # and don't ask again", the third option, persist in HOME).
+        if "Switch to V3 today" in full or "Yes, and don't ask again" in full:
+            for k in ("Down", "Down", "Enter"):
+                subprocess.run(["tmux", "send-keys", "-t", f"{SESSION}:={AGENT_LABEL}", k],
+                               capture_output=True, timeout=5, env=_tmux_env())
+                time.sleep(0.5)
+            time.sleep(3)
+            continue
         if cmd == "kiro-cli" and ("›" in cap_out or "ask a question" in cap_out):
             kiro_ready = True
             print(f"  kiro-cli ready ({i+1}s)")
@@ -204,7 +226,10 @@ def kiro_session():
         print(f"  SKIP: kiro-cli did not start within {KIRO_READY_TIMEOUT}s; pane:\n{cap_out[-1500:]}")
         _cleanup()
         shutil.rmtree(TMPDIR, ignore_errors=True)
-        pytest.skip(f"kiro-cli did not start within {KIRO_READY_TIMEOUT}s")
+        # The pane goes in the skip reason: pytest drops a skipped test's
+        # captured output, so a print here never reaches the shard log.
+        pytest.skip(f"kiro-cli did not start within {KIRO_READY_TIMEOUT}s; pane: "
+                    + " | ".join(l for l in cap_out.splitlines() if l.strip())[-1200:])
 
     # Environment for the supervisor, shared by both cases
     sup_env = ENV.copy()

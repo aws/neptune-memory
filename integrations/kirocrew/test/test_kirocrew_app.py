@@ -3076,6 +3076,21 @@ class TestTheSuiteSkipsWholesaleInTheCiImage:
         c = self._conftest()
         assert c.ci_image_reason({"NM_SHARD_ID": "nm-shard-8", "NM_KIROCREW_SUITE_FORCE": "1"}) == ""
 
+    def test_the_skip_marks_only_this_suites_items(self, tmp_path):
+        # The collection hook sees the whole session: a shard that also runs
+        # other files must not have them skipped by this suite's conftest.
+        c = self._conftest()
+        here = Path(c.__file__).resolve().parent
+
+        class _Item:
+            def __init__(self, path):
+                self.path = path
+
+        assert c._in_this_suite(_Item(here / "test_x.py"))
+        assert c._in_this_suite(_Item(here / "sub" / "test_y.py"))
+        assert not c._in_this_suite(_Item(tmp_path / "test" / "test_150_telemetry_unit.py"))
+        assert not c._in_this_suite(_Item(here.parent / "nmcore" / "x.py"))
+
     @staticmethod
     def _tree_edition(root: Path) -> str:
         """The edition of the tree at ``root``, as its own core reads it

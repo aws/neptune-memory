@@ -213,6 +213,9 @@ check "graph SoftwareAgent named $L6" "$([ "$(graph_agent_name "$iri6")" = "$(qn
 check "parked cleared" "$([ -z "$(ws_field "$L6" parked)" ] && echo 1 || echo 0)"
 check "resume wrote run-dir agent-iri" "$([ "$(cat "$TMPDIR_TEST/p6/neptune-memory-state/agent-iri" 2>/dev/null)" = "$iri6" ] && echo 1 || echo 0)"
 tmux kill-window -t "work:=$L6" 2>/dev/null
+# Renumber, as tmux-window-remove does: resume inserted the window after
+# dashboard, shifting the mock windows up; later suites address work:1-4.
+tmux move-window -r -t work 2>/dev/null
 
 echo "=== AI07: resume leaves an existing agent_iri untouched (no graph call) ==="
 L7="AiKeep$RUN"
@@ -231,6 +234,7 @@ tmux send-keys -t "work:=$L7" "PS1='\$ '; clear" Enter; sleep 1  # agent-start r
 check "agent-start rewrote agent-iri" "$([ "$(cat "$STATE7")" = "actor/AG-0123abcd" ] && echo 1 || echo 0)"
 check "agent-iri is 0600" "$([ "$(stat -c %a "$STATE7")" = 600 ] && echo 1 || echo 0)"
 tmux kill-window -t "work:=$L7" 2>/dev/null
+tmux move-window -r -t work 2>/dev/null  # renumber (see AI06)
 
 echo "=== AI14: an unsafe state dir refuses the launch (no session file, USI Layer 1) ==="
 L15="AiUnsafe$RUN"; mkdir -p "$TMPDIR_TEST/p15" "$TMPDIR_TEST/elsewhere15"

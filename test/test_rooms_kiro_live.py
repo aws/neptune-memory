@@ -57,6 +57,12 @@ KIRO_MODEL = "claude-haiku-4.5"
 ENDPOINT = S = session_identity = None
 MEMORY_CHAIN_HEAD = PROV = MEMORY_EPISODE = MEMORY_ROOM = AS_AUDIENCE = None
 ROOT = HOME = WS = NMHOME = ENV = DAEMON_SOCK = KIRO_CMD = None
+#: The module's HOME, which pin_module_home (test/conftest.py) puts back for
+#: every test: _isolated_home gives each test its own, and Submit() writes the
+#: dispatch queue under HOME, where the supervisor (started with this HOME)
+#: must find it.
+TMP_HOME = None
+pytestmark = pytest.mark.usefixtures("pin_module_home")
 
 #: Failed checks; any failure makes teardown print the setup, supervisor
 #: and daemon logs, as the script did.
@@ -73,6 +79,7 @@ def rooms_env():
     pytest process."""
     global ENDPOINT, S, session_identity, MEMORY_CHAIN_HEAD, PROV, MEMORY_EPISODE
     global MEMORY_ROOM, AS_AUDIENCE, ROOT, HOME, WS, NMHOME, ENV, DAEMON_SOCK, KIRO_CMD
+    global TMP_HOME
     if os.environ.get("NEPTUNE_GRAPH_ID") != "local":
         pytest.fail("FATAL: NEPTUNE_GRAPH_ID must be 'local'", pytrace=False)
     ENDPOINT = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
@@ -94,6 +101,7 @@ def rooms_env():
         ROOT = tempfile.mkdtemp(prefix="rooms-live-")
         os.environ["HOME"] = os.path.join(ROOT, "home")
         os.makedirs(os.environ["HOME"])
+        TMP_HOME = os.environ["HOME"]
         import neptune_memory.graph as _g
         # Saved before the server import, so what that import sets is undone too.
         saved_caches = {k: getattr(_g, k) for k in _GRAPH_CACHES if hasattr(_g, k)}
@@ -735,7 +743,7 @@ def _k6_submit(p):
         assigned_to=lb.iri, scope_id=short(scope), priority="low"))
     tid = p["tid"] = short(task["id"])
     _SUP = subprocess.Popen(
-        [sys.executable, os.path.join(PROJECT_DIR, "bin", "worker-supervisor"),
+        [sys.executable, "-u", os.path.join(PROJECT_DIR, "bin", "worker-supervisor"),
          "--max-workers", "2", "--worker-agent", "NeptuneMemory",
          f"--worker-options=--trust-all-tools --model {KIRO_MODEL}", "--allow-local"],
         # No NEPTUNE_MEMORY_EPISODE_STORAGE: fleet workers set none (local).
