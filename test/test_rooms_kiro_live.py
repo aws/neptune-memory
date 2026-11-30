@@ -128,6 +128,29 @@ def rooms_env():
             f.write(f"#!/bin/sh\nexec {shutil.which('python3')} \"$@\"\n")
         os.chmod(_py, 0o755)
 
+        # Parked dispatch (K6) relaunches a named agent with config.yaml
+        # supervisor.named_agent_engine (design G8, default v2). The agents here
+        # run kiro-cli's V3 engine (fresh HOME + --trust-all-tools; #57), and a
+        # resume cannot cross engines (neptune_memory/config.py:56), so pin v3
+        # before K1's bin/setup writes the published default (setup never
+        # overwrites a present key). Without it LB is relaunched as
+        # `--agent-engine v2 --resume-id <v3 id>` and never shows a prompt:
+        # tmux-dispatch-task exits 5 after 60 s, "MCP not ready".
+        # Written directly, not via neptune_memory.config: its CONFIG_DIR was
+        # fixed at import, before NEPTUNE_MEMORY_HOME points here. Merged into
+        # any existing file so other keys survive; mode 0600 as save_config.
+        import yaml
+        _cfg_path = os.path.join(NMHOME, "config.yaml")
+        _cfg = {}
+        if os.path.exists(_cfg_path):
+            with open(_cfg_path) as f:
+                _cfg = yaml.safe_load(f) or {}
+        _cfg.setdefault("supervisor", {})["named_agent_engine"] = "v3"
+        _fd = os.open(_cfg_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.fchmod(_fd, 0o600)
+        with os.fdopen(_fd, "w") as f:
+            yaml.dump(_cfg, f, default_flow_style=False, sort_keys=False)
+
         ENV = {**os.environ, "HOME": HOME, "TMUX_TMPDIR": os.path.join(ROOT, "tmux"),
                "TMUX_BELL_SESSION": SESSION, "NEPTUNE_TMUX_SESSION": SESSION,
                "NEPTUNE_MEMORY_WORKSPACE": WS, "NEPTUNE_MEMORY_HOME": NMHOME,
