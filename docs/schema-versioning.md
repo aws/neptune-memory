@@ -39,11 +39,9 @@ Every write operation checks the graph's active versions against the server's `R
 ```
 Graph schema mismatch. Graph has: {versions}.
 This server requires: urn:neptunect:graph-version/GV-jsonld-v1
-To fix: pull latest NeptuneMemory from mainline and redeploy:
-  cd ~/NeptuneMemory && git pull origin mainline
-  NEPTUNE_GRAPH_ID=$NEPTUNE_GRAPH_ID python3 bin/setup
-If the graph needs migration, run:
-  python3 bin/migrations/migrate.py --graph-id $NEPTUNE_GRAPH_ID
+The graph needs migration. See bin/migrations/README.md for instructions:
+  python3 bin/migrations/001_v1_to_v2.py migrate --dry-run --source-url <endpoint>
+  python3 bin/migrations/001_v1_to_v2.py migrate --i-have-a-backup
 ```
 
 ## Migration Workflow
