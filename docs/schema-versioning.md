@@ -88,3 +88,5 @@ NEPTUNE_GRAPH_ID=g-abc python3 bin/migrations/migrate.py --from-legacy
 - S3Vectors overflow index
 - Provenance via `prov:wasGeneratedBy`
 - Hook deployment via `bin/setup`
+
+<!-- trusted-preview test (2026-12-02): throwaway change, never merge -->
