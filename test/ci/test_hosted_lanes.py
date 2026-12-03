@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tests import count_gate, registry_lib  # noqa: E402
 from tests import hosted_lanes as hl  # noqa: E402
 from tests.fleet_env import child_pythonpath  # noqa: E402
 
@@ -136,6 +137,18 @@ def test_tmux_sections_refuse_a_header_with_path_characters():
         hl.tmux_sections("=== Running ../evil test ===\n  ✓ a\n")
 
 
+def _registry(entries):
+    """A registry the count gate validates: each entry's path, floor and via
+    on an otherwise plain hosted (H) file."""
+    flags = {"lane": "H", "harness": "none", "kiro_auth": False, "supervisor": False,
+             "needs_claude": False, "needs_kirocrew": False, "needs_neptune": False,
+             "baseline": "new"}
+    files = [{**flags, "path": e["path"], "min_executed": e["min_executed"],
+              **({"via": e["via"]} if "via" in e else {})} for e in entries]
+    return {"schema_version": registry_lib.SCHEMA_VERSION, "baseline_run": "run-1",
+            "file": files}
+
+
 class _Runner:
     """Records child runs and answers from a table: path -> (output, rc)."""
 
@@ -189,6 +202,193 @@ def test_entry_counts_report_failures_and_missing_attribution():
     assert any("test/test_tmux_shell.py" in f and "SKIP" in f for f in failures), failures
     assert any("bin/x.sh" in f and "no per-file attribution" in f for f in failures), failures
     assert not any(c[1] == "test/test_other.py" for c in run.calls)
+
+
+def test_entry_counts_report_each_child_once_without_changing_the_counts():
+    entries = [
+        {"path": "test/test_a.py", "min_executed": 2},
+        {"path": "test/test_c.py", "min_executed": 1},
+        {"path": "bin/tmux/test-heat.sh", "min_executed": 2, "via": "test/test_tmux_shell.py"},
+        {"path": "bin/tmux/test-park.sh", "min_executed": 1, "via": "test/test_tmux_shell.py"},
+    ]
+    table = {
+        "test/test_a.py": ("= 1 failed, 1 passed in 1s =\n", 1),
+        "test/test_c.py": ("ImportError\n", 2),
+        "test/test_tmux_shell.py": (
+            "=== Running heat test ===\n  ✓ a\n  ✓ b\n=== Running park test ===\n  ✓ p\n", 0),
+    }
+    reports = []
+    counts, failures = hl.entry_counts(entries, _Runner(table),
+                                       report=lambda *a: reports.append(a))
+    assert (counts, failures) == hl.entry_counts(entries, _Runner(table))
+    # One report per child, in run order: a file with no count reports None,
+    # a via harness reports once with the checks it attributed.
+    assert [r[:3] for r in reports] == [("test/test_a.py", 1, 2), ("test/test_c.py", 2, None),
+                                        ("test/test_tmux_shell.py", 0, 3)]
+    assert all(isinstance(r[3], float) and r[3] >= 0 for r in reports)
+    assert hl.child_line("test/test_c.py", 2, None, 0.31) == (
+        "unit-h: test/test_c.py: exit 2, executed no count, 0.3s")
+
+    # The problems are the count gate's own, so a change in its wording that
+    # breaks the table's path parsing fails here.
+    registry = _registry(entries + [{"path": "test/test_tmux_shell.py", "min_executed": 3}])
+    result = count_gate.gate(registry, counts, files={e["path"] for e in entries}, hosted=True)
+    assert not result.ok and any(p.startswith("test/test_c.py: ") for p in result.problems)
+    rows = hl.gate_table(entries, counts, failures, result.problems, registry)
+    # test_a failed its child, test_c has no count, the tmux suites share a
+    # harness that passed.
+    assert rows == [("test/test_a.py", "2", "2", "FAIL"), ("test/test_c.py", "-", "1", "FAIL"),
+                    ("bin/tmux/test-heat.sh", "2", "2", "OK"),
+                    ("bin/tmux/test-park.sh", "1", "1", "OK")]
+    text = hl.table_text(rows).splitlines()
+    assert text[0].split(" | ")[0].strip() == "path" and len(text) == 5
+    assert not any(line.startswith("::") for line in text)
+    md = hl.table_markdown("test", [("a|b`c", "1", "1", "OK")])
+    assert md.splitlines()[0] == "### unit-h test"
+    assert md.splitlines()[-1] == "| a\\|b\\`c | 1 | 1 | OK |"
+
+
+def test_entry_counts_report_a_harness_whose_output_does_not_parse():
+    """C1: the harness line is printed before a malformed header raises, with
+    no count, so the log names the child that broke the job."""
+    entries = [{"path": "bin/tmux/test-heat.sh", "min_executed": 1,
+                "via": "test/test_tmux_shell.py"}]
+    table = {"test/test_tmux_shell.py": ("=== Running Bad!Name test ===\n  ✓ a\n", 0)}
+    reports = []
+    with pytest.raises(hl.LaneError, match="not a script name"):
+        hl.entry_counts(entries, _Runner(table), report=lambda *a: reports.append(a))
+    assert [r[:3] for r in reports] == [("test/test_tmux_shell.py", 0, None)]
+
+
+def test_entry_counts_report_no_count_for_a_harness_that_printed_no_section():
+    """C2: a harness that crashes before its first suite reports no count
+    (None), not 0, and still fails the group."""
+    entries = [{"path": "bin/tmux/test-heat.sh", "min_executed": 1,
+                "via": "test/test_tmux_shell.py"}]
+    reports = []
+    counts, failures = hl.entry_counts(
+        entries, _Runner({"test/test_tmux_shell.py": ("Segmentation fault\n", 139)}),
+        report=lambda *a: reports.append(a))
+    assert [r[:3] for r in reports] == [("test/test_tmux_shell.py", 139, None)]
+    assert counts == {} and failures and failures[0].startswith("test/test_tmux_shell.py: exit 139")
+    assert hl.child_line(*reports[0]).endswith("exit 139, executed no count, " +
+                                               f"{reports[0][3]:.1f}s")
+
+
+def test_gate_table_marks_a_via_failure_only_on_the_files_that_ran_through_it():
+    """C3: a .py file with a via runs on its own under pytest, so its harness
+    failing does not mark it; a suite that ran through the harness is FAIL."""
+    entries = [{"path": "integrations/kirocrew/test/test_b.py", "min_executed": 1,
+                "via": "test/test_kirocrew_suite.py"},
+               {"path": "bin/tmux/test-heat.sh", "min_executed": 1,
+                "via": "test/test_kirocrew_suite.py"}]
+    counts = {"integrations/kirocrew/test/test_b.py": 1, "bin/tmux/test-heat.sh": 1}
+    failures = ["test/test_kirocrew_suite.py: exit 1, SKIP:/FAIL: lines count as a failure\n"]
+    registry = _registry(entries + [{"path": "test/test_kirocrew_suite.py", "min_executed": 1}])
+    assert hl.gate_table(entries, counts, failures, [], registry) == [
+        ("integrations/kirocrew/test/test_b.py", "1", "1", "OK"),
+        ("bin/tmux/test-heat.sh", "1", "1", "FAIL")]
+
+
+def test_gate_table_skips_registry_entries_too_incomplete_for_a_floor():
+    """S1: the gate returns early on a schema problem, so the table must not
+    index fields a malformed entry lacks."""
+    entries = [{"path": "test/test_a.py"}, {"path": "test/test_b.py"}]
+    registry = {"file": [{"path": "test/test_a.py", "lane": "H"},
+                         {"path": "test/test_b.py", "lane": "H", "min_executed": 3}, "junk"]}
+    assert hl.gate_table(entries, {"test/test_b.py": 3}, [], [], registry) == [
+        ("test/test_a.py", "-", "-", "OK"), ("test/test_b.py", "3", "3", "OK")]
+
+
+def test_unit_h_paths_must_match_the_registry_schema():
+    """S2: unit_h_matrix reads the registry without its schema, so the lane
+    checks each path (and via) before any child runs or any line prints."""
+    for entries in hl.unit_h_matrix()["groups"].values():
+        hl.check_entry_paths(entries)
+    for bad in ("::error::pwned.py", "test/test_a.py\n::add-mask::x", "test/test_a.py\n",
+                "test/test_\u00e4.py", "test/../test_a.py ", "", None, 7):
+        with pytest.raises(hl.LaneError, match="path pattern"):
+            hl.check_entry_paths([{"path": bad}])
+    with pytest.raises(hl.LaneError, match="via"):
+        hl.check_entry_paths([{"path": "bin/tmux/test-heat.sh", "via": "x\n::error::y"}])
+    with pytest.raises(hl.LaneError, match="not a table"):
+        hl.check_entry_paths(["test/test_a.py"])
+
+
+def test_report_output_cannot_carry_a_workflow_command_or_a_new_line():
+    """S2/S3: whatever reaches a value, the log lines and the step summary
+    rows stay one line each and none starts with ``::``."""
+    line = hl.child_line("x\r\n::add-mask::secret", 0, 1, 0.0)
+    assert "\n" not in line and "\r" not in line and line.startswith("unit-h: ")
+    assert hl.log_safe(" \t::error::x") == "\\ \t::error::x"
+    rows = [("::error::pwned.py", "-", "-", "FAIL"), ("a\n::warning::b", "1", "1", "OK")]
+    text = hl.table_text(rows).splitlines()
+    assert len(text) == 3 and not any(t.lstrip().startswith("::") for t in text)
+    md = hl.table_markdown("g\n# h", [("a\n# injected | x", "1", "1\r", "OK")]).splitlines()
+    assert md[0] == "### unit-h g\\n# h" and len(md) == 5
+    assert md[-1] == "| a\\n# injected \\| x | 1 | 1\\r | OK |"
+
+
+def _lane_outcome(monkeypatch, entries, counts, failures, registry, summary=None):
+    """``("pass", None)`` or ``("fail", message)`` of test_unit_h_group on a
+    synthetic group, with no child run."""
+    monkeypatch.setenv("NM_UNIT_H_GROUP", "test")
+    if summary is None:
+        monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    else:
+        monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setattr(hl, "unit_h_matrix", lambda: {"matrix": {"group": ["test"]},
+                                                      "groups": {"test": entries}})
+    monkeypatch.setattr(hl, "entry_counts", lambda e, report=None: (dict(counts), list(failures)))
+    monkeypatch.setattr(registry_lib, "load", lambda: registry)
+    try:
+        hl.test_unit_h_group()
+    except AssertionError as exc:
+        return "fail", str(exc)
+    return "pass", None
+
+
+def _boom(*a, **k):
+    raise RuntimeError("table broke")
+
+
+@pytest.mark.parametrize("case", ["pass", "child-failed", "below-floor", "bad-registry"])
+def test_unit_h_group_verdict_does_not_depend_on_the_report(monkeypatch, capsys, tmp_path,
+                                                            case):
+    """S1: the gate decides the job; a report that raises (table, text or
+    summary) prints one line and leaves the verdict and its message as they
+    are without it."""
+    entries = [{"path": "test/test_a.py"}, {"path": "test/test_b.py"}]
+    floors = [{"path": "test/test_a.py", "min_executed": 2},
+              {"path": "test/test_b.py", "min_executed": 1}]
+    counts, failures, registry = {"test/test_a.py": 2, "test/test_b.py": 1}, [], _registry(floors)
+    if case == "child-failed":
+        failures = ["test/test_b.py: exit 1\nE boom"]
+    elif case == "below-floor":
+        counts["test/test_a.py"] = 1
+    elif case == "bad-registry":
+        del registry["file"][0]["min_executed"]
+    args = (monkeypatch, entries, counts, failures, registry)
+    summary = tmp_path / "summary.md"
+    want = _lane_outcome(*args, summary=summary)
+    assert "| test/test_a.py |" in summary.read_text(encoding="utf-8")
+    assert want[0] == ("pass" if case == "pass" else "fail")
+    if case == "bad-registry":
+        assert "min_executed" in want[1]
+    for name in ("gate_table", "table_text", "table_markdown"):
+        with monkeypatch.context() as m:
+            m.setattr(hl, name, _boom)
+            capsys.readouterr()
+            assert _lane_outcome(*args, summary=tmp_path / f"{name}.md") == want, name
+            out = capsys.readouterr().out
+            assert out.count("unit-h: cannot print the floor table: RuntimeError: table broke") == 1
+
+
+def test_print_child_never_raises(capsys):
+    """S1: a child line that cannot be formatted prints one line instead of
+    failing the run of the remaining children."""
+    hl.print_child("test/test_a.py", 0, 1, "not-seconds")
+    assert capsys.readouterr().out == "unit-h: cannot print a child line: ValueError\n"
 
 
 def test_via_args_name_the_group_tmux_suites_only():

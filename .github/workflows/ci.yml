@@ -110,7 +110,10 @@ jobs:
     # are literals equal to the matrix's only os and python values (the
     # allowlist takes literal runner labels and inputs). Each file runs in
     # its own child, then the per-file count gate checks the group's floors
-    # (tests/floors-baseline.toml merged with the registry).
+    # (tests/floors-baseline.toml merged with the registry). pytest runs with
+    # -s so each child's line (exit, executed, time) streams to the log, then
+    # a path | executed | floor | status table, also written to the step
+    # summary.
     strategy:
       fail-fast: false
       matrix:
@@ -142,7 +145,7 @@ jobs:
           NM_UNIT_H_GROUP: ${{ matrix.group }}
         run: |
           umask 022
-          python -P -m pytest -q -p no:cacheprovider tests/hosted_lanes.py::test_unit_h_group
+          python -P -m pytest -q -s -p no:cacheprovider tests/hosted_lanes.py::test_unit_h_group
 
   install-smoke:
     # A non-editable install of the project; the installed package (not the

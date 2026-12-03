@@ -41,7 +41,10 @@ Lanes:
   the unit-h matrix, generated here from ``tests/registry.toml``; it is never
   committed), each in its own child, then the per-file count gate
   (``tests/count_gate.py``) over that group's hosted floors from the merged
-  registry and floors baseline (an H/T file's ``hosted_min_executed``).
+  registry and floors baseline (an H/T file's ``hosted_min_executed``). It
+  prints one line per child (exit code, executed count, seconds) as it
+  finishes and, after the gate, a path | executed | floor | status table,
+  also appended to ``$GITHUB_STEP_SUMMARY`` when set.
 - ``test_install_smoke``: the installed (not the checkout's) package starts
   with ``NEPTUNE_GRAPH_ID=local`` and no AWS identity, and registers tools.
 - ``test_kirocrew_install_path``: the KiroCrew app's public install path test
@@ -57,6 +60,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -308,7 +312,7 @@ def runs_as_script(path, root=ROOT):
     return not exec_proof.uses_pytest_runner(src)
 
 
-def entry_counts(entries, run=child_run, root=ROOT):
+def entry_counts(entries, run=child_run, root=ROOT, report=None):
     """``(counts, failures)`` for registry *entries* of the unit-h matrix.
 
     A script-mode file (``runs_as_script``) runs as a script, as the trusted
@@ -319,21 +323,39 @@ def entry_counts(entries, run=child_run, root=ROOT):
     Any other file runs through its ``via`` harness, once per harness, given
     the group's files of that harness (``via_args``), and its count is attributed from the harness's output by ``VIA_PARSERS``; a
     harness with no parser gives no count. A file with no count is left out
-    of *counts*, which the count gate reads as a loss."""
+    of *counts*, which the count gate reads as a loss.
+
+    *report*, when set, is called once per child as it finishes, with
+    ``(path, returncode, executed, seconds)``: the file (or, for a via
+    harness, the harness), its exit code, its count (None when it has none;
+    for a harness the checks it attributed to the group's files, None when
+    it printed no section or its output does not parse) and its wall time.
+    A harness is reported before a parse error propagates. It changes
+    nothing the function returns."""
     counts, failures, via_out = {}, [], {}
+
+    def timed(kind, path, *args):
+        t = time.monotonic()
+        out, rc = run(kind, path, *args)
+        return out, rc, time.monotonic() - t
+
     for e in entries:
         path = e["path"]
         if path.endswith(".py") and runs_as_script(path, root):
-            out, rc = run("pyscript", path)
+            out, rc, secs = timed("pyscript", path)
             n = script_executed(out)
+            if report:
+                report(path, rc, n, secs)
             if n is not None:
                 counts[path] = n
             if rc != 0:
                 failures.append(f"{path}: exit {rc}\n{out[-3000:]}")
             continue
         if path.endswith(".py"):
-            out, rc = run("pytest", path)
+            out, rc, secs = timed("pytest", path)
             n = pytest_executed(out, rc)
+            if report:
+                report(path, rc, n, secs)
             if n is not None:
                 counts[path] = n
             if rc != 0:
@@ -345,10 +367,18 @@ def entry_counts(entries, run=child_run, root=ROOT):
             failures.append(f"{path}: via {via!r} has no per-file attribution on unit-h")
             continue
         if via not in via_out:
-            out, rc = run("script", via, via_args(
+            out, rc, secs = timed("script", via, via_args(
                 parser, [x["path"] for x in entries if x.get("via") == via
                          and not x["path"].endswith(".py")]))
-            via_out[via] = tmux_sections(out)
+            try:
+                via_out[via] = tmux_sections(out)
+            finally:
+                # Reported even when the output does not parse (tmux_sections
+                # raises), and with no count (None) when the harness printed
+                # no section, as a crash before its first suite does.
+                if report:
+                    sections = via_out.get(via)
+                    report(via, rc, sum(sections.values()) if sections else None, secs)
             if rc != 0 or re.search(r"(?m)^\s*(?:SKIP|FAIL):", out):
                 failures.append(f"{via}: exit {rc}, SKIP:/FAIL: lines count as a failure\n"
                                 f"{out[-3000:]}")
@@ -506,16 +536,148 @@ def test_generated_up_to_date():
     assert check_generated.main(["--mode", "hosted", "--root", str(ROOT)]) == 0
 
 
+def log_safe(text):
+    """*text* as one log line the Actions runner cannot read as a workflow
+    command: CR and LF are shown escaped (``\\r``, ``\\n``), so a value cannot
+    start a line of its own, and a ``::`` at the start (after any blanks,
+    which the runner trims) gets a backslash in front."""
+    text = str(text).replace("\r", "\\r").replace("\n", "\\n")
+    return "\\" + text if text.lstrip().startswith("::") else text
+
+
+def check_entry_paths(entries, schema=None):
+    """Raise LaneError unless each unit-h entry's ``path`` (and ``via``, a
+    registered file's path) matches the registry schema's path pattern.
+
+    ``unit_h_matrix`` reads tests/registry.toml without the schema (the count
+    gate applies it later), and these paths reach the child argv, the job log
+    and the step summary, so a path with a line break or a ``::`` stops the
+    job before any child runs."""
+    from tests import registry_lib
+
+    schema = registry_lib.load_schema() if schema is None else schema
+    pattern = re.compile(schema["$defs"]["entry"]["properties"]["path"]["pattern"], re.ASCII)
+    for e in entries:
+        if not isinstance(e, dict):
+            raise LaneError(f"unit-h entry {e!r} is not a table")
+        for key in ("path", "via"):
+            if key == "via" and key not in e:
+                continue
+            value = e.get(key)
+            if not (isinstance(value, str) and pattern.fullmatch(value)):
+                raise LaneError(f"unit-h entry {key} {value!r} does not match the registry "
+                                "schema's path pattern")
+
+
+def child_line(path, rc, n, secs):
+    """The log line unit-h prints as each child finishes. Only our own
+    fields: no child output is echoed, and the line passes ``log_safe``, so
+    neither a child nor a path can emit a workflow command (a ``::`` line)
+    through it."""
+    return log_safe(
+        f"unit-h: {path}: exit {rc}, executed {'no count' if n is None else n}, {secs:.1f}s")
+
+
+def gate_table(entries, counts, failures, problems, registry):
+    """``(path, executed, floor, status)`` per entry of one unit-h group,
+    after the count gate: FAIL when the file failed, a non-.py file's via
+    harness failed (a .py file runs on its own, never through its via), or
+    the gate names it in a problem, else OK. ``executed`` is ``-`` for a
+    file with no count; ``floor`` is its hosted floor, ``-`` for an entry
+    too incomplete to have one (the gate reports those itself)."""
+    from tests import registry_lib
+
+    floors = {e["path"]: registry_lib.hosted_floor(e) for e in registry_lib.entries(registry)
+              if isinstance(e, dict) and isinstance(e.get("path"), str)
+              and "lane" in e and "min_executed" in e}
+    # Failures and gate problems start with "<path>: " (a via failure with
+    # the harness's path); a problem with no path prefix names no row.
+    named = {line.split(": ", 1)[0] for line in [*failures, *problems]}
+    rows = []
+    for e in entries:
+        path = e["path"]
+        bad = path in named or (not path.endswith(".py") and e.get("via") in named)
+        n = counts.get(path)
+        floor = floors.get(path)
+        rows.append((path, "-" if n is None else str(n), "-" if floor is None else str(floor),
+                     "FAIL" if bad else "OK"))
+    return rows
+
+
+def table_text(rows):
+    """*rows* as a plain-text table for the job log, each cell and line
+    through ``log_safe``."""
+    head = ("path", "executed", "floor", "status")
+    rows = [tuple(log_safe(v) for v in r) for r in [head, *rows]]
+    width = max(len(r[0]) for r in rows)
+    return "\n".join(log_safe(f"{r[0]:<{width}} | {r[1]:>8} | {r[2]:>5} | {r[3]}") for r in rows)
+
+
+def table_markdown(group, rows):
+    """*rows* as a markdown table for the job's step summary (``|`` and
+    backticks in a value are escaped and CR/LF shown as ``\\r``/``\\n``, so a
+    value stays one cell)."""
+    def cell(v):
+        return (v.replace("\\", "\\\\").replace("|", "\\|").replace("`", "\\`")
+                .replace("\r", "\\r").replace("\n", "\\n"))
+
+    lines = [f"### unit-h {cell(group)}", "", "| path | executed | floor | status |",
+             "|---|---:|---:|---|"]
+    lines += [f"| {' | '.join(cell(v) for v in r)} |" for r in rows]
+    return "\n".join(lines) + "\n"
+
+
+def print_child(*args):
+    """``entry_counts``'s report callback for the job: one ``child_line``.
+    Reporting only, so an error here prints one line and never fails a
+    child."""
+    try:
+        print(child_line(*args), flush=True)
+    except Exception as exc:
+        print(f"unit-h: cannot print a child line: {type(exc).__name__}", flush=True)
+
+
+def report_group(group, entries, counts, failures, result, registry):
+    """Print the count gate's problems and the floor table, and append the
+    table to ``$GITHUB_STEP_SUMMARY`` when set. Reporting only: any error
+    here prints one line and returns, so the asserts that follow decide the
+    job exactly as they would without it."""
+    try:
+        # Problems with no path prefix (schema, quarantine caps) mark no row,
+        # so they are printed above the table, which could otherwise read OK.
+        for p in result.problems:
+            print(log_safe(f"count gate problem: {p}"))
+        rows = gate_table(entries, counts, failures, result.problems, registry)
+        # The blank line after keeps pytest's progress dot (-q -s) out of
+        # the table.
+        print(f"{table_text(rows)}\n", flush=True)
+        summary = os.environ.get("GITHUB_STEP_SUMMARY", "")
+        if summary:
+            try:
+                with open(summary, "a", encoding="utf-8") as fh:
+                    fh.write(table_markdown(group, rows))
+            except OSError as exc:
+                print(log_safe(f"unit-h: cannot write the step summary: {exc}"))
+    except Exception as exc:
+        print(log_safe(f"unit-h: cannot print the floor table: {type(exc).__name__}: {exc}"),
+              flush=True)
+
+
 def test_unit_h_group():
     from tests import count_gate, registry_lib
 
     group = os.environ.get("NM_UNIT_H_GROUP", "")
     entries = group_entries(group, unit_h_matrix())
-    counts, failures = entry_counts(entries)
-    result = count_gate.gate(registry_lib.load(), counts, files={e["path"] for e in entries},
+    check_entry_paths(entries)
+    # One line per child as it finishes. The job runs pytest with -s, so the
+    # lines stream: a hung file is the next entry after the last line printed.
+    counts, failures = entry_counts(entries, report=print_child)
+    registry = registry_lib.load()
+    result = count_gate.gate(registry, counts, files={e["path"] for e in entries},
                              hosted=True)
     for w in result.warnings:
-        print(f"count gate: {w}")
+        print(log_safe(f"count gate: {w}"))
+    report_group(group, entries, counts, failures, result, registry)
     assert not failures, "\n\n".join(failures)
     assert result.ok, "\n".join(result.problems)
 
