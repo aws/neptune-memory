@@ -295,6 +295,11 @@ SUITES = [
     ("test_mca_output_steering.py",        "MCA output-matched steering", "PYTEST"),
     ("test_steering_hook_wiring.py",       "Steering hook wiring",      "PYTEST"),
     ("test_run_scope.py",                  "Run-dir scope-id",          "PYTEST"),
+    # Control center (neptune-memory CLI + daemon) — temp HOMEs, no graph
+    ("test_control_core.py",            "Control center: registry, bindings, launch contract", "PYTEST"),
+    ("test_control_status.py",          "Control center: status + logs",      "PYTEST"),
+    ("test_control_services.py",        "Control center: service wrappers",   "PYTEST"),
+    ("test_control_core_hardening.py", "Control center: review hardening (registry, bindings, launch, CLI)", "PYTEST"),
     ("test_showcase_unit.py",              "Showcase UI (in-process)",  "PYTEST"),
     ("test_human_active_heat_reset.py",    "Human-active heat reset",   "PYTEST"),
     ("test_steering_hook_subprocess.py",   "Steering hook subprocess",  None),

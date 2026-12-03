@@ -1667,6 +1667,60 @@ engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
 baseline = "fargate"
 
+[[file]]
+path = "test/test_control_core.py"
+lane = "H"
+unscheduled = "No trusted shard yet: it needs no graph, harness or cloud resource (temp HOMEs, fake harness CLIs), and the hosted unit-h job runs it."
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 104
+baseline = "new"
+
+[[file]]
+path = "test/test_control_core_hardening.py"
+lane = "H/T"
+unscheduled = "No trusted shard yet. Its macOS-only cases (shared-root spellings, a case-insensitive filesystem) and the cases that need a checkout with its own .venv skip on the hosted Linux runner; the hosted unit-h job runs the rest, held to hosted_min_executed."
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 179
+hosted_min_executed = 170
+baseline = "new"
+
+[[file]]
+path = "test/test_control_services.py"
+lane = "H/T"
+unscheduled = "No trusted shard yet. Its macOS-only case (the launchd unit path) skips on the hosted Linux runner; the hosted unit-h job runs the rest, held to hosted_min_executed."
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 53
+hosted_min_executed = 52
+baseline = "new"
+
+[[file]]
+path = "test/test_control_status.py"
+lane = "H"
+unscheduled = "No trusted shard yet: it needs no graph, harness or cloud resource (temp HOMEs, fake harness CLIs), and the hosted unit-h job runs it."
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 14
+baseline = "new"
+
 # Host requirements (T162): two cases (isolation after _invalidate_clients,
 # _invalidate_clients preserves _graph_id) query the local engine on
 # localhost:9876 with AWS credentials the SDK can find (needs_neptune); they

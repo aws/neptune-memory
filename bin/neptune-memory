@@ -1,0 +1,85 @@
+#!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# neptune-memory — the NeptuneMemory control center.
+#
+# Self-locating launcher, designed to be symlinked onto PATH (~/.local/bin) by
+# bin/install-launchers. Harness bindings register its ABSOLUTE path:
+#     <root>/bin/neptune-memory mcp serve --harness <h>
+#     <root>/bin/neptune-memory hook prompt|stop --harness <h>
+#
+# The install root is derived ONLY from this script's own physical location.
+# Unlike the bin/neptune-memory-* launchers it never honors NEPTUNE_MEMORY_HOME
+# (which already means the config.yaml dir in neptune_memory/config.py): no
+# environment variable chooses which code runs on every turn.
+#
+# Interpreter: the checkout's venv; otherwise any python3 >= 3.10 on PATH, which
+# is enough for the stdlib-only control core (`doctor` and `setup` must work
+# before, or without, a healthy venv). Always `-I` (isolated: no PYTHONPATH, no
+# user site, no cwd on sys.path) and a script file, never `-m`/`-c` from cwd.
+set -euo pipefail
+
+# A hook never fails a turn: with `set -e`, a failing top-level step before
+# the exec below would exit non-zero and fail the harness's turn, so `hook`
+# exits 0 on any such error (-E: functions too), and a failed exec as well
+# (execfail keeps the shell alive to take the `|| exit 0`).
+if [ "${1:-}" = "hook" ]; then
+  set -E
+  trap 'exit 0' ERR
+  shopt -s execfail
+fi
+
+resolve_path() {
+  local target="$1"
+  while [ -L "$target" ]; do
+    local dir
+    dir="$(cd "$(dirname "$target")" && pwd -P)"
+    target="$(readlink "$target")"
+    case "$target" in /*) ;; *) target="$dir/$target" ;; esac
+  done
+  echo "$(cd "$(dirname "$target")" && pwd -P)/$(basename "$target")"
+}
+
+SCRIPT="$(resolve_path "${BASH_SOURCE[0]}")"
+ROOT="$(cd "$(dirname "$(dirname "$SCRIPT")")" && pwd -P)"
+ENTRY="$ROOT/bin/nm-control"
+
+PYTHON="$ROOT/.venv/bin/python3"
+# The venv is used as-is (setup creates it from a supported interpreter and
+# `doctor` reports one that is not): a version probe here would cost an extra
+# interpreter start on every turn's hook.
+if [ ! -x "$PYTHON" ]; then
+  PYTHON=""
+  for cand in python3.13 python3.12 python3.11 python3.10 python3; do
+    if command -v "$cand" >/dev/null 2>&1 \
+       && "$cand" -I -c 'import sys; sys.exit(0 if (3, 10) <= sys.version_info[:2] < (3, 14) else 1)' 2>/dev/null; then
+      PYTHON="$(command -v "$cand")"
+      break
+    fi
+  done
+fi
+
+if [ -z "$PYTHON" ]; then
+  case "${1:-}" in
+    hook) exit 0 ;;  # a hook never fails a turn
+  esac
+  echo "neptune-memory: no Python 3.10-3.13 found (and no venv at $ROOT/.venv)" >&2
+  exit 78
+fi
+
+# A missing/unreadable entry point (a half-removed or damaged checkout) gets
+# the same treatment as a missing interpreter: the exec below
+# would otherwise fail and fail the turn.
+if [ ! -r "$ENTRY" ]; then
+  case "${1:-}" in
+    hook) exit 0 ;;  # a hook never fails a turn
+  esac
+  echo "neptune-memory: entry point not found or unreadable at $ENTRY" >&2
+  exit 78
+fi
+
+if [ "${1:-}" = "hook" ]; then
+  exec "$PYTHON" -I "$ENTRY" "$@" || exit 0
+fi
+exec "$PYTHON" -I "$ENTRY" "$@"

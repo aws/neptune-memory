@@ -79,6 +79,15 @@ def _docstring_lines(p: Path) -> set:
     return set(range(doc.lineno, doc.end_lineno + 1))
 
 
+def _assign_lines(p: Path, name: str) -> set:
+    """Lines of the module-level assignment to *name*."""
+    tree = ast.parse(p.read_text())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
+            return set(range(node.lineno, node.end_lineno + 1))
+    return set()
+
+
 def _function_lines(p: Path, name: str) -> set:
     tree = ast.parse(p.read_text())
     for node in ast.walk(tree):
@@ -104,6 +113,12 @@ class TestNoSessionEnvVar:
                 _docstring_lines(REPO / "neptune_memory" / "session_identity.py"),
             REPO / "bin" / "setup":
                 _function_lines(REPO / "bin" / "setup", "_strip_session_from_config"),
+            # The control center's launcher drops the variable from every
+            # child's environment (it never reads it): its docstring and the
+            # one constant that names it.
+            REPO / "neptune_memory" / "control" / "envbuild.py":
+                _docstring_lines(REPO / "neptune_memory" / "control" / "envbuild.py")
+                | _assign_lines(REPO / "neptune_memory" / "control" / "envbuild.py", "SESSION_ENV"),
         }
         hits = []
         for p in _code_files():

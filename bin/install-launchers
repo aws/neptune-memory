@@ -9,6 +9,7 @@ Symlinks the bare-name launchers into --bin-dir (default ~/.local/bin):
     neptune-memory-mcp       — MCP server (stdio)
     neptune-memory-capture   — stateless episode capture (stdin JSON)
     neptune-memory-context   — context block for a scope (stdin JSON)
+    neptune-memory           — the control center (doctor, setup, harness, ...)
 
 and any other ``neptune-memory-*`` launcher the tree ships.
 
@@ -17,8 +18,17 @@ the same compare-then-rewrite pattern as bin/setup). Hosts (KiRoom
 external-memory provider, workspace mcp.json) reference the bare names only —
 no machine-specific interpreter paths ever leave this repo.
 
+--keep-foreign (the control center passes it) never relinks a symlink whose
+target lives in a DIFFERENT NeptuneMemory checkout, e.g. the KiroCrew app's
+store clone: it reports the link and leaves it. --repoint moves such links to
+this checkout anyway. Without either flag every drifted link is relinked, as
+legacy bin/setup expects, except the control center's own `neptune-memory`:
+it always keeps another checkout's link unless --repoint is given, so a plain
+run from another checkout (the KiroCrew app's Update code job, for one) never
+moves harness bindings onto that checkout.
+
 Usage:
-    python3 bin/install-launchers [--bin-dir DIR] [--check]
+    python3 bin/install-launchers [--bin-dir DIR] [--check] [--keep-foreign | --repoint]
 """
 import argparse
 import os
@@ -27,7 +37,7 @@ import sys
 SELF_DIR = os.path.dirname(os.path.abspath(__file__))
 #: Every tree ships these; a missing one is an error.
 REQUIRED = ("neptune-memory-mcp", "neptune-memory-capture",
-            "neptune-memory-context")
+            "neptune-memory-context", "neptune-memory")
 #: Launchers are named neptune-memory-*; an edition's tree may ship more
 #: (they are linked too, in name order).
 PREFIX = "neptune-memory-"
@@ -45,6 +55,23 @@ def launchers(bin_dir=SELF_DIR):
 
 
 LAUNCHERS = launchers()
+#: Launchers that keep another checkout's link even without --keep-foreign.
+#: Harness configs run this one, so moving it moves every bound agent.
+KEEP_FOREIGN_BY_DEFAULT = ("neptune-memory",)
+
+
+def _checkout_of(path: str):
+    """The NeptuneMemory checkout (a dir holding bin/setup and neptune_memory/)
+    that *path* resolves into, or None."""
+    d = os.path.dirname(os.path.realpath(path))
+    while True:
+        if os.path.isfile(os.path.join(d, "bin", "setup")) and \
+                os.path.isdir(os.path.join(d, "neptune_memory")):
+            return d
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
 
 
 def main() -> int:
@@ -52,7 +79,15 @@ def main() -> int:
     ap.add_argument("--bin-dir", default=os.path.expanduser("~/.local/bin"))
     ap.add_argument("--check", action="store_true",
                     help="report status without changing anything")
+    # One or the other: with both, --repoint silently won and moved links
+    # another install owns.
+    foreign = ap.add_mutually_exclusive_group()
+    foreign.add_argument("--keep-foreign", action="store_true",
+                         help="leave links that point into another NeptuneMemory checkout")
+    foreign.add_argument("--repoint", action="store_true",
+                         help="relink even links that point into another checkout")
     args = ap.parse_args()
+    this_checkout = os.path.realpath(os.path.dirname(SELF_DIR))
 
     bin_dir = os.path.abspath(os.path.expanduser(args.bin_dir))
     ok = True
@@ -71,6 +106,19 @@ def main() -> int:
         current = os.readlink(dst) if os.path.islink(dst) else None
         if current == src:
             print(f"  ok      {dst} -> {src}")
+            continue
+        # A broken link into another checkout is still that checkout's link:
+        # os.path.exists() follows it and said "no checkout", so it was taken
+        # over even with --keep-foreign.
+        other = _checkout_of(dst) if current else None
+        keep = args.keep_foreign or (name in KEEP_FOREIGN_BY_DEFAULT and not args.repoint)
+        if keep and other and os.path.realpath(other) != this_checkout:
+            # Another install owns this link (e.g. the KiroCrew app's clone):
+            # taking it over would move every host using the bare name onto
+            # this checkout. --check reports what an install with the same
+            # flags would do, so it is not drift there either.
+            broken = "" if os.path.exists(dst) else ", target missing"
+            print(f"  kept    {dst} -> {current} (another checkout{broken}; --repoint to move it)")
             continue
         if args.check:
             state = "drifted" if current else \

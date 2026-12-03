@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Entry script for bin/neptune-memory (run as ``python -I bin/nm-control``).
+
+``-I`` keeps PYTHONPATH, the user site dir and the current directory off
+sys.path; this file then adds exactly one directory — the checkout root it
+lives in, resolved from its own path — so a repository the user happens to be
+standing in can never shadow ``neptune_memory``.
+"""
+import os
+import sys
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+# -I (3.4+) already keeps the script's dir off sys.path; this is a defensive
+# no-op unless an interpreter adds it anyway.
+if sys.path and os.path.realpath(sys.path[0]) == os.path.dirname(os.path.realpath(__file__)):
+    sys.path.pop(0)
+sys.path.insert(0, _ROOT)
+
+# A hook never fails a turn. cli._hook_main guards everything
+# inside main; this guards what runs before it: an import failure anywhere in
+# the CLI's module chain (a damaged or half-updated checkout) would otherwise
+# exit non-zero with a traceback on stderr, after bin/neptune-memory has exec'd
+# and its own `|| exit 0` no longer applies.
+_HOOK = sys.argv[1:2] == ["hook"]
+
+try:
+    from neptune_memory.control.cli import main  # noqa: E402
+except BaseException:  # noqa: BLE001 — the hook contract outranks any error
+    if _HOOK:
+        sys.exit(0)
+    raise
+
+if __name__ == "__main__":
+    if _HOOK:
+        try:
+            main()
+        except BaseException:  # noqa: BLE001
+            pass
+        sys.exit(0)
+    sys.exit(main())
