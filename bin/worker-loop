@@ -447,6 +447,14 @@ def _stage_agent_config(agent: str, run_dir: Path, install_dir: Path | None = No
     server = (cfg.get("mcpServers") or {}).get("neptune-memory") or {}
     args = server.get("args") or []
     launcher_form = _is_launcher_entry(server)
+    from neptune_memory.control.adapters.base import launcher_shaped
+    if not launcher_form and launcher_shaped(server):
+        # `<…>/neptune-memory mcp serve`: its args are subcommands, so the
+        # script message below would name "mcp". Say
+        # what is wrong with the launcher instead.
+        raise AgentConfigError(
+            f"agent config {src}: neptune-memory MCP launcher {server.get('command')!r} is not an "
+            f"executable NeptuneMemory checkout launcher; run neptune-memory setup from {install_dir}")
     if not launcher_form and (not args or not os.path.isfile(str(args[0]))):
         raise AgentConfigError(
             f"agent config {src}: neptune-memory MCP server script {args[:1]} not found; "

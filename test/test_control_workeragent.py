@@ -435,3 +435,25 @@ def test_the_supervisor_launches_workers_under_the_config_name(cc_env, tmp_path,
     assert sup_mod._default_worker_agent("MyWorker") == "MyWorker"
     _cfg(root).write_text(json.dumps(_bin_setup_config(root)))
     assert sup_mod._default_worker_agent("NeptuneMemory") == "NeptuneMemory"
+
+
+@pytest.mark.parametrize("how", ["not-executable", "gone"])
+def test_staging_names_the_launcher_when_it_cannot_run(cc_env, tmp_path, wl, how):
+    """A launcher-form entry whose launcher is not
+    executable (or gone, which the strict launcher check now reads as not
+    ours) fell into the script check and said "MCP server script ['mcp'] not
+    found". The error names the launcher instead."""
+    root = _checkout(tmp_path)
+    workeragent.ensure(root, agent="NeptuneMemory")
+    launcher = root / "bin" / "neptune-memory"
+    if how == "not-executable":
+        launcher.chmod(0o644)
+    else:
+        doc = json.loads(_cfg(root).read_text())
+        doc["mcpServers"]["neptune-memory"]["command"] = str(tmp_path / "moved" / "bin" / "neptune-memory")
+        _cfg(root).write_text(json.dumps(doc))
+    run = tmp_path / "run"
+    run.mkdir()
+    with pytest.raises(wl.AgentConfigError) as exc:
+        wl._stage_agent_config("NeptuneMemory", run, install_dir=root)
+    assert "MCP launcher" in str(exc.value) and "['mcp']" not in str(exc.value), exc.value

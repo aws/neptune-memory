@@ -1946,7 +1946,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 28
+min_executed = 30
 baseline = "new"
 
 # Host requirements (T162): two cases (isolation after _invalidate_clients,
