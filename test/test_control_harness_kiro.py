@@ -341,6 +341,18 @@ def test_zero_agents_creates_one_and_uninstall_deletes_it(env):
     assert not p.exists()
 
 
+def test_a_fresh_install_forwards_only_the_aws_file_variables(env):
+    """A fresh public install writes ``${VAR}`` self-references for the two
+    AWS file variables only: no sandbox broker variable reaches a user's
+    agent file (they are the edition's data, and the public edition has none)."""
+    kiro_cli.ADAPTER.install(_opts())
+    text = (env.agents / "neptune-memory.json").read_text()
+    env_block = json.loads(text)["mcpServers"]["neptune-memory"]["env"]
+    forwarded = {k for k, v in env_block.items() if v == "${" + k + "}"}
+    assert forwarded == {"AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE"}
+    assert text.count("${") == 2
+
+
 def test_dry_run_writes_nothing(env):
     p = env.agents / "dr.json"
     text = _write(p, {"name": "dr"})

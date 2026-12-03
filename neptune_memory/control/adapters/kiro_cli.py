@@ -206,7 +206,7 @@ def _agent_files(agents_dir: Path) -> list:
 
 
 def _desired_entry(stem: str, graph: str) -> dict:
-    env = {k: "${" + k + "}" for k in envbuild.SANDBOX_PASSTHROUGH_ENV}
+    env = {k: "${" + k + "}" for k in envbuild.passthrough_env()}
     env.update(base.control_dir_env())
     return {"command": base.launcher_path(), "args": base.mcp_args(NAME, agent=stem, graph=graph),
             "env": env, "disabled": False}

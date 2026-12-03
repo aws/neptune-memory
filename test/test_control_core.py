@@ -251,15 +251,69 @@ def test_registry_env_is_authoritative():
     assert env["PATH"] == "/bin"
 
 
-def test_sandbox_drops_profile_and_unexpanded_passthrough():
+#: An example credential session in the shape of
+#: ``EditionContext.credential_session``: which variables a sandbox broker
+#: needs is the edition's data, so the public tests name made-up ones.
+EXAMPLE_SESSION = {"path_part": ".example-session", "child_env": ("EXAMPLE_BROKER_URL",),
+                   "refresh_needs": "x"}
+
+
+def _use_session(monkeypatch, session):
+    """Make envbuild see an edition whose credential session is *session*."""
+    monkeypatch.setattr(envbuild, "_credential_session", lambda: dict(session or {}))
+
+
+def test_sandbox_drops_profile_and_unexpanded_passthrough(monkeypatch):
+    _use_session(monkeypatch, EXAMPLE_SESSION)
     entry = registry.validate_entry({"graph_id": "g-abc123", "aws_profile": "nm"})
-    base = {"AWS_SHARED_CREDENTIALS_FILE": "/Users/x/.sbox-session/u/credentials",
-            "AWS_CONFIG_FILE": "${AWS_CONFIG_FILE}", "AIM_CREDS_AGENT_URL": "", "AWS_PROFILE": "x"}
+    base = {"AWS_SHARED_CREDENTIALS_FILE": "/Users/x/.example-session/u/credentials",
+            "AWS_CONFIG_FILE": "${AWS_CONFIG_FILE}", "EXAMPLE_BROKER_URL": "", "AWS_PROFILE": "x"}
     env = envbuild.build(entry, base=base)
     assert "AWS_PROFILE" not in env and "NEPTUNE_MEMORY_AWS_PROFILE" not in env
-    assert "AWS_CONFIG_FILE" not in env and "AIM_CREDS_AGENT_URL" not in env
+    assert "AWS_CONFIG_FILE" not in env and "EXAMPLE_BROKER_URL" not in env
     assert env["AWS_SHARED_CREDENTIALS_FILE"].endswith("/credentials")
     assert env["AWS_EC2_METADATA_DISABLED"] == "true"
+
+
+def test_the_public_edition_has_no_sandbox_and_no_broker_variable():
+    """The public build forwards only the two AWS file variables and never
+    sees a credential sandbox, whatever the credentials file path is."""
+    assert envbuild.SANDBOX_PASSTHROUGH_ENV == ("AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE")
+    assert envbuild.passthrough_env() == envbuild.SANDBOX_PASSTHROUGH_ENV
+    assert envbuild.in_credential_sandbox(
+        {"AWS_SHARED_CREDENTIALS_FILE": "/Users/x/.example-session/u/credentials"}) is False
+
+
+def test_an_edition_that_cannot_load_adds_nothing_and_never_raises(monkeypatch):
+    from neptune_memory import plugins
+
+    def boom():
+        raise RuntimeError("broken companion")
+
+    monkeypatch.setattr(plugins, "edition_context", boom)
+    assert envbuild.passthrough_env() == envbuild.SANDBOX_PASSTHROUGH_ENV
+    assert envbuild.in_credential_sandbox({"AWS_SHARED_CREDENTIALS_FILE": "/x/credentials"}) is False
+
+
+def test_the_kiro_entry_and_worker_config_forward_the_editions_variables(monkeypatch, tmp_path):
+    """Both config writers take their ``${VAR}`` block from passthrough_env:
+    the public edition writes the two AWS file variables only."""
+    from neptune_memory.control import workeragent
+    from neptune_memory.control.adapters import kiro_cli
+
+    def forwarded(env):
+        return {k for k, v in env.items() if v == "${" + k + "}"}
+
+    public = set(envbuild.SANDBOX_PASSTHROUGH_ENV)
+    assert forwarded(kiro_cli._desired_entry("NeptuneMemory", "default")["env"]) == public
+    root = tmp_path / "co"
+    (root / "bin").mkdir(parents=True)
+    (root / "bin" / "neptune-memory").write_text("#!/bin/sh\n")
+    (root / "bin" / "neptune-memory").chmod(0o755)
+    worker_env = workeragent.desired(root, "NeptuneMemoryWorker")["mcpServers"]["neptune-memory"]["env"]
+    assert forwarded(worker_env) == public
+    _use_session(monkeypatch, EXAMPLE_SESSION)
+    assert forwarded(kiro_cli._desired_entry("NeptuneMemory", "default")["env"]) == public | {"EXAMPLE_BROKER_URL"}
 
 
 def test_imds_rules_without_profile():
@@ -273,9 +327,9 @@ def test_user_storage_choice_wins_and_passthrough_untouched():
     entry = registry.validate_entry({"graph_id": "g-abc123", "episode_storage": "both"})
     assert envbuild.build(entry, base={"NEPTUNE_MEMORY_EPISODE_STORAGE": "local"})[
         "NEPTUNE_MEMORY_EPISODE_STORAGE"] == "local"
-    base = {"NEPTUNE_GRAPH_ID": "g-x", "AWS_DEFAULT_REGION": "us-west-2", "AIM_CREDS_AGENT_URL": "${X}"}
+    base = {"NEPTUNE_GRAPH_ID": "g-x", "AWS_DEFAULT_REGION": "us-west-2", "AWS_CONFIG_FILE": "${X}"}
     env = envbuild.build({"graph_id": "g-x", "passthrough": True}, base=base)
-    assert env["AWS_DEFAULT_REGION"] == "us-west-2" and "AIM_CREDS_AGENT_URL" not in env
+    assert env["AWS_DEFAULT_REGION"] == "us-west-2" and "AWS_CONFIG_FILE" not in env
 
 
 # -------------------------------------------------------------- launch contract
@@ -858,8 +912,8 @@ def test_parse_json_stdout_skips_a_bad_brace_log_line_before_multiline_answer():
 #: probe and endpoint drop) — a developer's shell must not reach a test.
 _AMBIENT_AWS = {
     "AWS_PROFILE": "dev-team", "AWS_DEFAULT_PROFILE": "dev-default", "AWS_REGION": "eu-west-1",
-    "AWS_DEFAULT_REGION": "us-east-1", "AWS_SHARED_CREDENTIALS_FILE": "/Users/x/.sbox-session/u/credentials",
-    "AWS_CONFIG_FILE": "/Users/x/.sbox-session/u/config", "AIM_CREDS_AGENT_URL": "http://127.0.0.1:1/creds",
+    "AWS_DEFAULT_REGION": "us-east-1", "AWS_SHARED_CREDENTIALS_FILE": "/Users/x/.example-session/u/credentials",
+    "AWS_CONFIG_FILE": "/Users/x/.example-session/u/config",
     "AWS_ENDPOINT_URL": "http://localstack:4566", "AWS_ENDPOINT_URL_S3": "http://localstack:4566",
 }
 

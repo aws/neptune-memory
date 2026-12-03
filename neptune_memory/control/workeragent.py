@@ -140,7 +140,7 @@ def desired(root: Path, agent: str) -> dict:
     # a caller with another environment. The worker's server reads
     # the supervisor's registry because worker-loop copies the supervisor's
     # NEPTUNE_MEMORY_CONTROL_DIR into the staged copy (services._PASS_PATH_ENV).
-    env = {k: "${" + k + "}" for k in envbuild.SANDBOX_PASSTHROUGH_ENV}
+    env = {k: "${" + k + "}" for k in envbuild.passthrough_env()}
     hooks = {}
     for kiro_event, event in HOOK_EVENTS.items():
         h = {"command": _hook_command(str(launcher), event, agent), "timeout_ms": HOOK_TIMEOUT_MS,

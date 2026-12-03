@@ -68,13 +68,12 @@ _SCRUB = (
     # importers.ambient_region and doctor's region row (AWS_DEFAULT_REGION/
     # AWS_REGION), and envbuild's credential-sandbox probe
     # (SANDBOX_PASSTHROUGH_ENV). The CI image exports AWS_DEFAULT_REGION, and a
-    # sandboxed developer shell exports the sandbox trio: either changes what a
-    # test sees. A test that needs one sets it with monkeypatch.
+    # sandboxed developer shell exports the AWS file variables: either changes
+    # what a test sees. A test that needs one sets it with monkeypatch.
     "AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION",
-    "AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "AIM_CREDS_AGENT_URL",
+    "AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE",
     # services.index_socket_path prefers it over XDG_RUNTIME_DIR: a set one
-    # would point a test at the developer's real episode-index socket
-    #.
+    # would point a test at the developer's real episode-index socket.
     "NEPTUNE_MEMORY_EPISODE_INDEX_SOCK",
 )
 
@@ -124,6 +123,11 @@ class CcEnv:
 
 def isolate(monkeypatch, tmp_path: Path, *, real_home: bool = False) -> CcEnv:
     for var in _SCRUB:
+        monkeypatch.delenv(var, raising=False)
+    # The edition's broker variables (none in the public edition).
+    from neptune_memory.control import envbuild
+
+    for var in envbuild.passthrough_env():
         monkeypatch.delenv(var, raising=False)
     for var in [k for k in os.environ if k.startswith(_SCRUB_PREFIXES)]:
         monkeypatch.delenv(var, raising=False)

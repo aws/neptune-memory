@@ -6,9 +6,10 @@
 One function, :func:`build`, applies every rule the existing launch paths
 learned the hard way, so a harness binding never has to:
 
-* **Sandbox pass-through.** ``AWS_SHARED_CREDENTIALS_FILE``,
-  ``AWS_CONFIG_FILE`` and ``AIM_CREDS_AGENT_URL`` reach MCP children as
-  ``${VAR}`` self-references. Outside a sandbox those expand to
+* **Sandbox pass-through.** ``AWS_SHARED_CREDENTIALS_FILE`` and
+  ``AWS_CONFIG_FILE``, plus the edition's ``credential_session["child_env"]``
+  (:func:`passthrough_env`; the public edition adds none), reach MCP children
+  as ``${VAR}`` self-references. Outside a sandbox those expand to
   ``""`` or stay literal, and an empty ``AWS_SHARED_CREDENTIALS_FILE`` hides
   ``~/.aws/credentials`` from botocore — so they are dropped first
   (same rule as ``nmcore.drop_unexpanded_sandbox_env``).
@@ -29,7 +30,7 @@ learned the hard way, so a harness binding never has to:
   identity: ``AWS_EC2_METADATA_DISABLED=true``.
   Without a profile, MCP children keep what the harness set and hooks get the
   empty value ``bin/setup`` gives them (re-enables IMDS on instance-role-only
-  hosts, 0706f2ed).
+  hosts).
 * **Region.** ``graph.py`` builds its client with ``AWS_DEFAULT_REGION``
   (default us-east-1), so a graph outside us-east-1 is only reachable when
   that variable names the graph's own region. The registry's region is the
@@ -68,8 +69,10 @@ from __future__ import annotations
 import os
 import re
 
-#: The credential sandbox's variables (``nmcore.SANDBOX_PASSTHROUGH_ENV``).
-SANDBOX_PASSTHROUGH_ENV = ("AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "AIM_CREDS_AGENT_URL")
+#: The credential sandbox's AWS file variables (``nmcore.SANDBOX_PASSTHROUGH_ENV``).
+#: A sandbox broker's own variables are the edition's data, added by
+#: :func:`passthrough_env`.
+SANDBOX_PASSTHROUGH_ENV = ("AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE")
 
 #: Graph-identity variables owned by the registry entry in registry mode.
 _IDENTITY_VARS = (
@@ -88,10 +91,37 @@ SESSION_ENV = ("NEPTUNE_MEMORY_SESSION_ID",)
 _AGENT_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
+def _credential_session() -> dict:
+    """This build's credential session description
+    (``plugins.credential_session(plugins.edition_context())``), or ``{}``.
+
+    ``neptune_memory.plugins`` is stdlib-only, so the control core's import
+    contract holds. Never raises: an edition that cannot load describes no
+    session (the server's own startup check is what refuses to serve).
+    """
+    try:
+        from neptune_memory import plugins  # noqa: PLC0415
+
+        return plugins.credential_session(plugins.edition_context()) or {}
+    except Exception:  # noqa: BLE001 - an env build must never fail
+        return {}
+
+
+def passthrough_env() -> tuple:
+    """:data:`SANDBOX_PASSTHROUGH_ENV` plus the edition's
+    ``credential_session["child_env"]``, in that order, without duplicates
+    (same rule as ``nmcore.passthrough_env``)."""
+    keys = list(SANDBOX_PASSTHROUGH_ENV)
+    for key in _credential_session().get("child_env") or ():
+        if isinstance(key, str) and key not in keys:
+            keys.append(key)
+    return tuple(keys)
+
+
 def drop_unexpanded_sandbox_env(env: dict) -> list:
     """Remove pass-through vars that carry no real value, in place."""
     dropped = []
-    for key in SANDBOX_PASSTHROUGH_ENV:
+    for key in passthrough_env():
         val = env.get(key)
         if val is not None and (not val.strip() or "${" in val):
             del env[key]
@@ -100,8 +130,16 @@ def drop_unexpanded_sandbox_env(env: dict) -> list:
 
 
 def in_credential_sandbox(env: dict) -> bool:
-    """Same probe as ``graph._in_credential_sandbox`` / ``nmcore``."""
-    return ".sbox-session" in env.get("AWS_SHARED_CREDENTIALS_FILE", "")
+    """Whether *env* points at the edition's credential session file (same
+    probe as ``graph._credential_session_in_use``, through
+    ``plugins.session_file_in_use``). False for the public edition and when
+    the edition cannot load."""
+    try:
+        from neptune_memory import plugins  # noqa: PLC0415
+
+        return bool(plugins.session_file_in_use(env, _credential_session()))
+    except Exception:  # noqa: BLE001 - an env build must never fail
+        return False
 
 
 def _passthrough_hygiene(env: dict, reg_entry: dict) -> None:
@@ -186,8 +224,8 @@ def build(entry: dict, *, base: dict | None = None, purpose: str = "mcp",
         elif purpose == "hook":
             env["AWS_EC2_METADATA_DISABLED"] = ""
         if str(entry.get("graph_id") or "") == "local" and not entry.get("endpoint_url"):
-            # The `local` test graph is the repo's Neptune sidecar (ci/fargate:
-            # http://localhost:8192). Without an endpoint graph.py would ask AWS
+            # The `local` test graph is the CI Neptune sidecar at
+            # http://localhost:8192. Without an endpoint graph.py would ask AWS
             # GetGraph("local") with the ambient credentials.
             env["NEPTUNE_ANALYTICS_ENDPOINT_URL"] = LOCAL_GRAPH_ENDPOINT
             env["AWS_EC2_METADATA_DISABLED"] = "true"

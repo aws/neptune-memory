@@ -1368,12 +1368,14 @@ def test_launch_log_never_hangs_on_a_planted_fifo(cc_env):
         _release_fifo(ld / "launch.log", os.O_RDONLY)
 
 
-def test_aws_default_profile_never_overrides_the_pinned_profile():
+def test_aws_default_profile_never_overrides_the_pinned_profile(monkeypatch):
     """Botocore reads AWS_DEFAULT_PROFILE before AWS_PROFILE."""
     pinned = registry.validate_entry({"graph_id": "g-abc123", "aws_profile": "nm"})
     env = envbuild.build(pinned, base={"PATH": "/bin", "AWS_DEFAULT_PROFILE": "stale"})
     assert env["AWS_PROFILE"] == "nm" and "AWS_DEFAULT_PROFILE" not in env
-    sandbox = {"AWS_SHARED_CREDENTIALS_FILE": "/Users/x/.sbox-session/u/credentials",
+    monkeypatch.setattr(envbuild, "_credential_session",
+                        lambda: {"path_part": ".example-session", "child_env": ()})
+    sandbox = {"AWS_SHARED_CREDENTIALS_FILE": "/Users/x/.example-session/u/credentials",
                "AWS_DEFAULT_PROFILE": "stale", "AWS_PROFILE": "x"}
     env = envbuild.build(pinned, base=sandbox)
     assert "AWS_DEFAULT_PROFILE" not in env and "AWS_PROFILE" not in env
