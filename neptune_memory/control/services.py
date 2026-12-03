@@ -30,6 +30,7 @@ import calendar
 import json
 import os
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -867,6 +868,14 @@ def _socket_healthy(sock_path: str, timeout: float = 2.0) -> bool:
         return False
 
 
+def _index_keepalive_possible() -> bool:
+    """Whether this host can keep the index alive (launchd, or a systemd
+    with user units), as bin/setup's ``_ensure_daemon`` would."""
+    if sys.platform == "darwin":
+        return not _render_only("launchd")
+    return not _render_only("systemd") and shutil.which("systemctl") is not None
+
+
 def index_status() -> dict:
     """``{running, socket, pid, unit}``. Never raises."""
     st = {"running": False, "socket": "", "pid": None, "unit": {}, "error": ""}
@@ -1376,13 +1385,23 @@ def doctor_rows() -> list:
         rows.append(workeragent.doctor_row())
     ix = index_status()
     unit = ix.get("unit") or {}
-    if ix["running"]:
+    # `neptune-memory setup` installs the keep-alive unit (bin/setup
+    # --bootstrap-only runs _ensure_daemon); without one the daemon stops at
+    # the next reboot and GraphSearch silently loses its keyword half.
+    keepalive = _index_keepalive_possible()
+    if ix["running"] and (unit or not keepalive):
         rows.append(output.check("episode index", output.OK, f"socket alive ({ix['socket']})"
-                                 + (f", {unit['kind']} unit" if unit else ""), "", sec))
+                                 + (f", {unit['kind']} unit" if unit else ", no keep-alive on this host"), "", sec))
+    elif ix["running"]:
+        rows.append(output.check("episode index", output.WARN,
+                                 f"socket alive ({ix['socket']}) but no keep-alive unit: it stops at the next reboot",
+                                 "neptune-memory setup", sec))
     else:
         rows.append(output.check("episode index", output.WARN,
-                                 f"not answering on {ix['socket']}" + (f" ({ix['error']})" if ix["error"] else ""),
-                                 "neptune-memory index start", sec))
+                                 f"not answering on {ix['socket']}" + (f" ({ix['error']})" if ix["error"] else "")
+                                 + (f"; {unit['kind']} unit {unit['label']} installed" if unit else ""),
+                                 "neptune-memory index start" if unit or not keepalive else "neptune-memory setup",
+                                 sec))
     keep = legacy_keepalives()
     for kind, label in (("supervisor", "supervisor keep-alive"), ("telemetry", "telemetry keep-alive"),
                         ("episode_index", "episode-index keep-alive")):

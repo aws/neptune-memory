@@ -127,7 +127,8 @@ cd ~/my-project && neptune-memory scope bind S-00008005
 `setup` creates the clone's venv, puts `neptune-memory` in `~/.local/bin`,
 checks and bootstraps the graph, binds kiro-cli and Claude Code (and binds
 them again when you install one later), and installs a small background
-daemon. Claude Code: a plain `claude` session gets the NeptuneMemory MCP
+daemon and the episode-index service (the local keyword index `GraphSearch`
+combines with vector search). Claude Code: a plain `claude` session gets the NeptuneMemory MCP
 server and hooks. kiro-cli: every agent file in `~/.kiro/agents/` gets them;
 if you have none, setup creates one named `neptune-memory`, so run
 `kiro-cli chat --agent neptune-memory`. Memory is captured and injected only

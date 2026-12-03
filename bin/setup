@@ -5090,8 +5090,9 @@ if __name__ == "__main__":
     p.add_argument("--bootstrap-only", action="store_true",
                    help="Only the harness-neutral half: verify + bootstrap the graph (schema, S3 "
                         "bucket, S3Vectors index, CloudWatch log groups), the global MCA "
-                        "procedures, local dirs and config.yaml. Writes no agent config, hook, "
-                        "skill, deploy copy, daemon or supervisor. Used by `neptune-memory setup`, "
+                        "procedures, local dirs, the episode-index daemon and config.yaml. Writes "
+                        "no agent config, hook, skill, deploy copy or supervisor. Used by "
+                        "`neptune-memory setup`, "
                         "which binds harnesses itself. Unlike a full install it never exits "
                         "early: it finishes, then exits 1 if anything failed")
     p.add_argument("--target-type", action="append", choices=TARGET_TYPES,
@@ -5160,6 +5161,11 @@ if __name__ == "__main__":
         _install_global_procedures()
         _ensure_cloudwatch_logs(region=args.region)
         _ensure_local_dirs(graph_id)
+        # The episode-index daemon (the keyword half of GraphSearch's hybrid
+        # ranking) is harness-neutral: install and start it as a full install
+        # does (systemd --user unit / launchd agent, so it survives a reboot).
+        # A failure only warns, as there.
+        _ensure_daemon()
         # The control-center launcher writes {cwd}/neptune-memory-state/session-id
         # in every directory a server starts in: keep it out of git, as a full
         # install does.

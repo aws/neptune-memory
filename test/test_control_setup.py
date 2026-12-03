@@ -421,7 +421,8 @@ def _run_bin_setup_main(monkeypatch, argv, **stubs):
     globals, then exec just the ``if __name__ == "__main__":`` block in the
     same namespace, so fail's counter and the branch read one dict. Steps
     that write outside a test's temp dirs (the global git excludes, the
-    global procedures, CloudWatch) are stubbed unless a test passes its own.
+    global procedures, CloudWatch, the episode-index unit) are stubbed unless
+    a test passes its own.
     """
     import importlib.machinery
     import importlib.util
@@ -432,7 +433,8 @@ def _run_bin_setup_main(monkeypatch, argv, **stubs):
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     noop = lambda m: lambda *a, **k: None  # noqa: E731
-    for name in ("_ensure_state_gitignore", "_install_global_procedures", "_ensure_cloudwatch_logs"):
+    for name in ("_ensure_state_gitignore", "_install_global_procedures", "_ensure_cloudwatch_logs",
+                 "_ensure_daemon"):
         stubs.setdefault(name, noop)
     for name, fn in stubs.items():
         if fn is not None:
@@ -475,6 +477,24 @@ def test_bin_setup_bootstrap_only_still_exits_zero_on_success(monkeypatch, capsy
         _bootstrap_graph_and_s3=lambda m: lambda *a, **k: None, **_NO_LOCAL)
     assert rc == 0
     assert "Graph g-example014 ready" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("daemon_ok", [True, False])
+def test_bin_setup_bootstrap_only_installs_the_episode_index_daemon(monkeypatch, capsys, daemon_ok):
+    """`neptune-memory setup` runs
+    `bin/setup --bootstrap-only`, which never started the episode-index
+    daemon, so GraphSearch lost its keyword half on every control-center
+    install. It runs _ensure_daemon (the supervised unit a full install
+    writes) after the local dirs; a daemon failure only warns, as there."""
+    ran = []
+    rc, _ = _run_bin_setup_main(
+        monkeypatch, ["--bootstrap-only", "--graph-id", "g-example016"],
+        _bootstrap_graph_and_s3=lambda m: lambda *a, **k: None,
+        _ensure_local_dirs=lambda m: lambda *a, **k: ran.append("local_dirs"),
+        _ensure_daemon=lambda m: lambda: ran.append("daemon") or daemon_ok,
+        _ensure_config=lambda m: lambda: ran.append("config"))
+    assert ran == ["local_dirs", "daemon", "config"]
+    assert rc == 0 and "Graph g-example016 ready" in capsys.readouterr().out
 
 
 class _DeniedSession:
@@ -1006,3 +1026,24 @@ def test_r28_setup_yes_honours_no_auto_bind_env(cc_env, monkeypatch, capsys):
     monkeypatch.delenv(autobind.ENV_OFF)
     setup_cmd.step_harnesses(_setup_args(no_harness=False, yes=True, no_auto_bind=True), "loc")
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("running,unit,keepalive,status,remedy", [
+    (True, {"kind": "systemd", "label": "u", "path": "/p"}, True, "ok", ""),
+    (True, {}, True, "warn", "neptune-memory setup"),        # unsupervised: gone at reboot
+    (True, {}, False, "ok", ""),                             # nothing can keep it alive here
+    (False, {}, True, "warn", "neptune-memory setup"),       # setup installs the unit
+    (False, {"kind": "systemd", "label": "u", "path": "/p"}, True, "warn", "neptune-memory index start"),
+])
+def test_doctor_reports_whether_the_episode_index_is_kept_alive(cc_env, monkeypatch, running, unit, keepalive,
+                                                               status, remedy):
+    """Doctor said "ok" for
+    an index started by hand with no unit (it stops at the next reboot) and
+    sent a down index to `index start`, which also installs no unit."""
+    from neptune_memory.control import services
+
+    monkeypatch.setattr(services, "index_status", lambda: {"running": running, "socket": "/s", "pid": None,
+                                                           "unit": unit, "error": ""})
+    monkeypatch.setattr(services, "_index_keepalive_possible", lambda: keepalive)
+    row = {r["name"]: r for r in services.doctor_rows()}["episode index"]
+    assert (row["status"], row.get("remedy") or "") == (status, remedy), row
