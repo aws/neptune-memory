@@ -367,6 +367,44 @@ def _():
     assert r["id"].startswith(IRI_BASE), f"Bad IRI: {r['id']}"
 
 
+def _resolved_chain(text):
+    iss = json.loads(IBISCreateIssue(text=text))
+    pos = json.loads(IBISAddPosition(text="Chosen option", addresses=iss["id"]))
+    ev = json.loads(IBISAddEvidence(summary=f"Evidence for {text}"))
+    IBISAddArgument(claim="Chosen", supports=pos["id"], warrant="It is", grounds=[ev["id"]])
+    IBISResolveIssue(issue_id=iss["id"], adopted_position=pos["id"])
+    return iss["id"]
+
+
+@test("DecisionCreate: attributed_to writes prov:wasAttributedTo to an existing person")
+def _():
+    iid = _resolved_chain("Attribution test?")
+    person = json.loads(ActorCreate(kind="person", name="Attr Tester", login="attrtest096"))
+    r = json.loads(DecisionCreate(question="Attributed?", answer="Yes", rationale_issue=iid,
+                                  attributed_to=person["id"]))
+    assert "error" not in r, f"Unexpected error: {r}"
+    rows = _raw_query(
+        f"MATCH (d {{id: $did}})-[:`{PROV_ATTRIBUTED_TO}`]->(p) RETURN p.id AS id",
+        {"did": r["id"]})
+    assert [x["id"] for x in rows] == [person["id"]], rows
+
+
+@test("DecisionCreate: attributed_to must name an existing actor")
+def _():
+    iid = _resolved_chain("Attribution refusal test?")
+    r = json.loads(DecisionCreate(question="Attributed?", answer="Yes", rationale_issue=iid,
+                                  attributed_to="actor/U-00000000"))
+    assert r["error"] == "not_found", r
+    # An existing node that is not an actor is refused too, and no Decision
+    # is created for the issue.
+    r = json.loads(DecisionCreate(question="Attributed?", answer="Yes", rationale_issue=iid,
+                                  attributed_to=iid))
+    assert r["error"] == "not_found", r
+    rows = _raw_query(f"MATCH (d)-[:`{MEMORY_RATIONALE_IN}`]->(i {{id: $iid}}) RETURN d.id AS id",
+                      {"iid": iid})
+    assert rows == [], rows
+
+
 @test("DecisionCreate: succeeds with complete IBIS chain")
 def _():
     # Build complete chain: Issue -> Position -> Argument (with warrant) -> Evidence (via grounds)

@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""neptune-memory-project: the backfill bootstrap's host-neutral mechanical reads.
+
+Three subcommands, one JSON document on stdin, exactly one JSON object on
+stdout. Same envelope as neptune-memory-context and neptune-memory-capture, so
+every host that already drives those drives this one too.
+
+These are the reads that must stay MECHANICAL for unattended runs — the
+fail-closed registry validation, the sanitized report, and a preflight that
+answers when the graph itself is down. Everything else the retired v1
+subcommands did lives in the memory server's existing tools now:
+scope creation is ScopeCreate(ensure=true), a project's procedure is pinned
+through ProcedureCreate + a DecisionRecord, and discovery is the attended
+interview's own work.
+
+    neptune-memory-project preflight
+        in  {contract_version, scope_id?, caller?, project_key?, project_name?}
+        out {ok, checks:[{name, ok, detail}],
+             human_steps:[{tool, command, why}],
+             project:{scope_id, bootstrapped, ...}}
+
+    neptune-memory-project registry-list
+        in  {contract_version, scope_id}
+        out {ok, sources:[{source_key, adapter, root_id, enabled,
+             watermark, watermark_kind, checked_at, fetch?, fetch_command?}],
+             malformed:[{id, problems}]}
+
+    neptune-memory-project report-emit
+        in  {contract_version, scope_id, window_days?}
+        out {ok, markdown, blocks, deliverables}
+
+Failure always answers with one object too — {"ok": false, "error": "..."} —
+so a caller that parses stdout learns why, and a caller that only reads the
+exit code still sees the failure.
+
+Exit codes:
+    0 — the subcommand succeeded (ok true)
+    1 — operational failure (graph unreachable, write missed, CAS lost)
+    2 — invalid input (bad JSON, failed validation, missing NEPTUNE_GRAPH_ID)
+
+preflight is the exception to "0 means ok": it exits 0 whenever the probe
+itself ran, and reports readiness in `ok`. A host needs the check list far
+more than it needs a non-zero exit. The one other exit is the backfill v2
+project lookup (a request marked "caller": "backfill-v2" with project_key and
+project_name): verdict `tv8` or `nested` exits 2 and `choose` exits 3, with the reply on
+stdout as always. A marked request takes the graph id and region from the
+NeptuneMemory app's config.json when NEPTUNE_GRAPH_ID / AWS_REGION are not
+exported (the backfill CLI's resolution; an exported value wins), and with no
+graph id from either place it exits 2 with one owner line in `error`.
+"""
+import argparse
+import json
+import os
+import sys
+
+# Self-locate: when invoked via a PATH symlink (~/.local/bin) under a bare
+# system python, re-exec under the install root's venv so imports resolve.
+# NEPTUNE_MEMORY_HOME overrides the root (a developer checkout).
+# Guarded by __main__ so test imports via exec_module don't trigger the
+# re-exec (an unguarded os.execv would replace the pytest process).
+_REAL = os.path.realpath(__file__)
+_ROOT = os.environ.get("NEPTUNE_MEMORY_HOME") or os.path.dirname(os.path.dirname(_REAL))
+if __name__ == "__main__":
+    _VENV_PY = os.path.join(_ROOT, ".venv", "bin", "python3")
+    # Re-exec into the venv unless we are ALREADY running from it. Compare
+    # sys.prefix (the active environment), NOT realpath(sys.executable): a venv's
+    # python3 is a symlink to the base interpreter, so their realpaths are
+    # identical even though only the venv has the project's site-packages. The
+    # old realpath check saw them equal and skipped the re-exec whenever the
+    # caller's python happened to be the same base (e.g. a Homebrew python first
+    # on PATH), leaving the body under a boto3-less interpreter — the measured
+    # "No module named 'boto3'" / 0-scopes failure.
+    #
+    # _NEPTUNE_MEMORY_REEXEC is a loop breaker: a damaged venv (no pyvenv.cfg)
+    # makes .venv/bin/python3 report the BASE prefix, so the comparison would
+    # fire again after the exec — forever. Exec at most once; if we still are
+    # not in the venv afterwards, run in place and let the import error speak.
+    if (os.path.exists(_VENV_PY)
+            and os.path.realpath(sys.prefix) != os.path.realpath(os.path.join(_ROOT, ".venv"))
+            and not os.environ.get("_NEPTUNE_MEMORY_REEXEC")):
+        os.environ["_NEPTUNE_MEMORY_REEXEC"] = "1"
+        os.execv(_VENV_PY, [_VENV_PY, _REAL] + sys.argv[1:])
+
+# An installed package's copy of bin/ (neptune_memory/_files/bin/, setup.py)
+# imports the installed package: its _files/ and _files/bin/ never go on
+# sys.path, so nothing outside the hashed package is imported.
+if not (os.path.basename(_ROOT) == "_files"
+        and os.path.isfile(os.path.join(os.path.dirname(_ROOT), "__init__.py"))):
+    sys.path.insert(0, _ROOT)
+
+CONTRACT_VERSION = 2
+
+SUBCOMMANDS = ("preflight", "registry-list", "report-emit")
+
+
+def _handler(subcommand: str):
+    """Resolve a subcommand to its engine entry point (imported on demand).
+
+    Three mechanical reads only. The ensures are gone: scope creation is
+    ScopeCreate(ensure=true) on the memory server, and a project's procedure
+    is pinned through ProcedureCreate + a DecisionRecord by the attended
+    interview. Discovery is the interview's own work (the auth state it
+    needs is in preflight's checks).
+    """
+    if subcommand == "preflight":
+        from neptune_memory.bootstrap_engine.preflight import run
+        return run
+    if subcommand == "registry-list":
+        from neptune_memory.bootstrap_engine.sources import registry_list
+        return registry_list
+    if subcommand == "report-emit":
+        from neptune_memory.bootstrap_engine.report import run
+        return run
+    raise SystemExit(f"unknown subcommand: {subcommand}")
+
+
+def _emit(payload: dict, code: int) -> None:
+    print(json.dumps(payload))
+    sys.exit(code)
+
+
+def _fail(code: int, message: str) -> None:
+    print(f"[neptune-memory-project] {message}", file=sys.stderr)
+    _emit({"ok": False, "error": message}, code)
+
+
+def _read_payload() -> dict:
+    """Parse the stdin document. Empty stdin is an empty request, not an error.
+
+    preflight legitimately takes nothing but a contract version, and a host
+    that pipes /dev/null must not get a JSON error back.
+    """
+    raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+    if not raw.strip():
+        return {}
+    try:
+        payload = json.loads(raw)
+    except ValueError as exc:
+        _fail(2, f"invalid JSON on stdin: {exc}")
+    if not isinstance(payload, dict):
+        _fail(2, "stdin payload must be a JSON object")
+    return payload
+
+
+def main(argv: "list[str] | None" = None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="neptune-memory-project",
+        description="Host-neutral project bootstrap engine (JSON on stdin).")
+    sub = parser.add_subparsers(dest="subcommand", required=True)
+    for name in SUBCOMMANDS:
+        sub.add_parser(name, help=f"{name} — see module docstring")
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+
+    payload = _read_payload()
+    version = payload.get("contract_version", CONTRACT_VERSION)
+    if version != CONTRACT_VERSION:
+        print(f"[neptune-memory-project] warning: contract_version {version} "
+              f"(this build implements {CONTRACT_VERSION}); best-effort parse",
+              file=sys.stderr)
+
+    from neptune_memory.bootstrap_engine import BootstrapError
+
+    try:
+        result = _handler(args.subcommand)(payload)
+    except SystemExit:
+        raise
+    except BootstrapError as exc:
+        # InvalidRequest sets 2, the base class 1 — the engine decides which of
+        # the two documented failure modes this was.
+        _fail(exc.exit_code, f"{args.subcommand}: {exc}")
+    except Exception as exc:
+        _fail(1, f"{args.subcommand}: {type(exc).__name__}: {exc}")
+    code = 0
+    if args.subcommand == "preflight":
+        # 0 unless a backfill v2 project-lookup verdict says otherwise (tv8 and
+        # nested 2, choose 3); only a request marked "caller": "backfill-v2" gets one.
+        from neptune_memory.bootstrap_engine.preflight import exit_code
+        code = exit_code(result)
+        # A project lookup prints no scope id: the agent reads it all.
+        from neptune_memory.backfill.preflight_v2 import agent_view
+        result = agent_view(result)
+    _emit(result, code)
+
+
+if __name__ == "__main__":
+    main()

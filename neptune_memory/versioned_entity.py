@@ -45,6 +45,7 @@ from neptune_memory.graph import (
 from neptune_memory.vocab import (
     DCTERMS_CREATED,
     DCTERMS_MODIFIED,
+    DCTERMS_REFERENCES,
     DCTERMS_SUBJECT,
     DCTERMS_TITLE,
     IANA_LATEST_VER,
@@ -221,6 +222,11 @@ class MetadataUpdateRequest:
 
     # Format update on version node (optional, copy-on-write)
     version_properties: dict | None = None
+
+    # Optional reference edges to add (pre-resolved, existing target IRIs):
+    # one ``dcterms:references`` MERGE per target, guard-chained like tags.
+    # Additive only: existing edges are never removed.
+    references: list[str] | None = None
 
     # MANDATORY: this call's Interaction id. Txn 1 stamps the concept with
     # (p)-[:prov:wasInfluencedBy]->(iact) atomically with the SET; the
@@ -817,11 +823,16 @@ def _metadata_update(request: MetadataUpdateRequest) -> MetadataResult:
     since read (detects concurrent body update).
 
     Raises:
-        VersionedEntityError: if expected_version is None.
+        VersionedEntityError: if expected_version is None, or tags and
+            references are sent together.
         VersionConflict: if the CAS guard fails (concurrent update).
     """
     if request.expected_version is None:
         raise VersionedEntityError("expected_version is required")
+    if request.tags is not None and request.references:
+        # See Phase 4: a zero-row tag phase would skip Phase 5 silently.
+        raise VersionedEntityError(
+            "references and tags cannot be sent in one metadata update")
     if not request.interaction_id:
         raise VersionedEntityError(
             "interaction_id is required for metadata_update ("
@@ -935,13 +946,27 @@ def _metadata_update(request: MetadataUpdateRequest) -> MetadataResult:
             vp_params,
         )
 
-    # ── Phase 4: Tag replacement (optional) — LAST ─────────
+    # ── Phase 4: Tag replacement (optional) — last of the phases a request
+    # may combine ─────────────────────────────────────────────
     # A zero-row UNWIND...MATCH here (tag concepts gone) propagates through
-    # `WITH 1 AS _` and would silently skip any LATER phase, so tags must be
-    # the final phase, as in _normal_swap/_first_version.
+    # `WITH 1 AS _` and would silently skip any LATER phase, so no phase that
+    # can share a request with tags follows it, as in _normal_swap/
+    # _first_version. Phase 5 (references) does follow it, so a request may
+    # not carry both: refused on entry, before anything is read or sent (and
+    # by ResourceUpdate before that), so a vanished tag concept can never skip
+    # references silently.
     if request.tags is not None:
         _append_tag_replacement(batch, request.entity_id, request.tags,
                                 guard_version_id=guard_vid)
+
+    # ── Phase 5: Reference edges (optional) — the final phase; never with
+    # tags (Phase 4 above) ─────────────────────────────────────────────────
+    # A target removed between the caller's existence read and this write
+    # zero-rows the UNWIND...MATCH; nothing follows it, and the caller reads
+    # the edges back (ResourceUpdate) and reports any that are missing.
+    if request.references:
+        _append_references(batch, request.entity_id, request.references,
+                           guard_version_id=guard_vid)
 
     # ── Execute (write-only batch — no RETURN) ───────────────────────
     # See _normal_swap for full rationale.
@@ -1282,6 +1307,37 @@ def _append_tag_replacement(
                 f"OPTIONAL MATCH (e)-[old:`{DCTERMS_SUBJECT}`]->() DELETE old",
                 {"eid": entity_id},
             )
+
+
+def _append_references(
+    batch: CypherBatch,
+    entity_id: str,
+    target_ids: list[str],
+    guard_version_id: str | None = None,
+) -> None:
+    """Append ``dcterms:references`` MERGEs from the entity to each target.
+
+    Guard-chained as :func:`_append_tag_replacement` is: with
+    ``guard_version_id`` the entity must still point at that version node;
+    without it (an unversioned entity, expected_version 0) it must still
+    have no latest version, so a CAS miss in Phase 1 writes no edge. MERGE
+    makes a rerun add nothing; no edge is ever deleted. A self reference is
+    skipped.
+    """
+    if guard_version_id:
+        guard = (f"MATCH (e {{id: $eid}})-[:`{IANA_LATEST_VER}`]->(gv {{id: $gvid}}) ")
+        params: dict = {"eid": entity_id, "gvid": guard_version_id, "ref_ids": target_ids}
+    else:
+        guard = (f"MATCH (e {{id: $eid}}) WHERE NOT (e)-[:`{IANA_LATEST_VER}`]->() ")
+        params = {"eid": entity_id, "ref_ids": target_ids}
+    batch.add(
+        guard +
+        f"WITH DISTINCT e "
+        f"UNWIND $ref_ids AS rid "
+        f"MATCH (t {{id: rid}}) WHERE t.id <> e.id "
+        f"MERGE (e)-[:`{DCTERMS_REFERENCES}`]->(t)",
+        params,
+    )
 
 
 def _raise_swap_failure(request: VersionSwapRequest) -> None:

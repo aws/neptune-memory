@@ -173,3 +173,14 @@ value S-e0000000  # synthetic entity id in the IBIS scope placement test fixture
 value S-e1111111  # synthetic entity id in the IBIS scope placement test fixtures
 value S-e2222222  # synthetic entity id in the IBIS scope placement test fixtures
 value S-e3333333  # synthetic entity id in the IBIS scope placement test fixtures
+# Backfill v2 (neptune-memory-backfill)
+email github.com  # git's ssh user in GitHub ssh remotes (ssh://git@github.com/<owner>/<repo>.git)
+host gitlab.com  # a public code host the backfill's code-root hint recognises and refuses
+email gitlab.com  # git's ssh user in a refused gitlab remote in the code fetcher tests
+host bitbucket.org  # a public code host the backfill's code-root hint recognises and refuses
+host *.slack.com  # Slack workspace permalinks in the weekly report tests
+host 10.0.0.7  # RFC 1918 address in a backfill test of a non-loopback endpoint
+host request.app  # Python attribute path (Starlette request.app), not a host
+host self.me  # Python attribute path in a backfill test, not a host
+host ast.in  # Python text (ast.In) matched case-insensitively in the procedure lint, not a host
+host x.y  # placeholder dotted name in a procedure lint fixture, not a host

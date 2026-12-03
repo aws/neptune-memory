@@ -36,8 +36,10 @@ from pathlib import Path
 # would rebind the previous generation after a reload without restart.
 if __package__:
     from ._nm import extensions, nmcore, wiring  # noqa: E402
+    from . import backfill_notify  # noqa: E402
 else:  # run as a script: ``python3 backend/hooks.py unwire``
     from _nm import extensions, nmcore, wiring  # type: ignore[no-redef]  # noqa: E402
+    import backfill_notify  # type: ignore[no-redef]  # noqa: E402
 
 APP_ROOT = Path(__file__).resolve().parent.parent
 
@@ -373,6 +375,13 @@ def on_startup(ctx) -> bool:
     # install). ``checkout`` needs no credentials and defers bin/setup until a
     # graph is configured; a host that already has a checkout is a no-op.
     install_note = _kick_checkout_job(cfg)
+
+    # Backfill v2 owner notices: a tick on this loop pushes the
+    # outbox to the bell on ``neptune-memory.backfill``. No job, no HTTP; a
+    # gateway that hands over no ``http_app`` starts it from the status route.
+    notify_tick = backfill_notify.ensure(
+        backfill_notify.state_of(getattr(ctx, "http_app", None)), data_dir,
+        stopped=lambda: bool(stop_requested()), log=nmcore.log)
     if install_note:
         nmcore.log(f"on_startup: install incomplete — {install_note}")
 
@@ -382,7 +391,8 @@ def on_startup(ctx) -> bool:
         f"core_mcp={len(core['added'])} "
         f"selection={len(selection.get('wired') or [])} wired/"
         f"{selection.get('configs', 0)} configs "
-        f"disable_hook={disable_hook} unmet={','.join(missing) or 'none'} "
+        f"disable_hook={disable_hook} notify_tick={notify_tick} "
+        f"unmet={','.join(missing) or 'none'} "
         f"edition_commands={len(ext_cmds.get('added') or [])} "
         f"edition_skills={len(ext_skills.get('linked') or [])}"
     )
@@ -598,6 +608,7 @@ def on_shutdown(ctx) -> bool:
     async plane down. Uninstall and both CLI paths never get here, which is why
     ``unwire`` is also a subcommand; it stops every host sidecar.
     """
+    backfill_notify.stop()
     res = unwire()
     reason = _switching_off()
     supervisor = _stop_app_supervisor(reason) if reason else {}

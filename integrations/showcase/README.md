@@ -2,8 +2,9 @@
 
 A local, read-only web UI over a **live** NeptuneMemory graph: learning
 cards with provenance audit trails, a wiki view of every Constraint,
-Procedure, Decision and Issue, a graph explorer, and scope runs (which
-scopes each session worked on, in order). Everything shown comes from the
+Procedure, Decision and Issue, a graph explorer, scope runs (which
+scopes each session worked on, in order) and backfill v2 projects with their
+newest run. Everything shown comes from the
 graph, except the Cost tab, which reads this machine's usage telemetry;
 nothing is generated or estimated.
 
@@ -90,7 +91,7 @@ use system fonts.
 
 | Path | What it shows |
 |------|---------------|
-| `/` | Analytics, scope runs, moments, reuse, task types, cards, wiki, graph explorer (`/v2` redirects here) |
+| `/` | Analytics, scope runs, moments, reuse, task types, cards, wiki, graph explorer, backfill (`/v2` redirects here) |
 | `/wiki` | Every Constraint, Procedure, Decision and Issue as a page; typed edges as links |
 | `/graph` | Scoped subgraph explorer, animated over creation time |
 | `/onboarding` | Not available in this build (see below) |
@@ -136,6 +137,26 @@ Limits:
 - Turns with no scope form scope runs of their own, shown as "(no scope)".
 - The agent is the session's agent, which is found by
   `NEPTUNE_MEMORY_AGENT_NAME`; agents left on the default name share one.
+
+**Backfill.** Every backfill v2 project in the graph, grouped in progress,
+needs attention and completed, newest run first in each group. It is the
+backfill's own project list (`neptune-memory-backfill status --list-projects`),
+so the section and the CLI agree on a project's state. Selecting a project
+shows its newest run's steps (each source's work and gate step, its state,
+attempt and outcome) and its sources: whether each is on, how far it has read
+(its progress marker) and when it was last checked, plus any registration the
+backfill cannot use and why. The section loads when it is first opened, and
+again on Refresh.
+
+Limits:
+- **Read-only.** It cannot start, stop or retry a backfill: use the Kiro Crew
+  app or `neptune-memory-backfill`.
+- It reads only the graph, not this computer's backfill files. A stopped
+  step that the backfill starts again on its own (its requeue file says so)
+  can show as needing attention here, as in `status --list-projects` run
+  without that file.
+- A scope pinned under two project keys is left out of the list, as the
+  CLI leaves it out; its own page names both keys.
 
 **Task types** counts Tasks and Bugs by their task-type tags (`dcterms:subject`
 Concepts in the task-type facet). Tasks with no task-type tag count as
@@ -193,6 +214,8 @@ is hidden.
 | `GET /api/scopes/{scope}/runs` | `{ scope_id, runs[], sample_size, note }` |
 | `GET /api/task-types?scope_id=…` | `{ scope_id, total_tasks, classified_tasks, coverage, totals, by_scope, note }` |
 | `GET /api/cost?window=today\|7d\|30d\|all&scope_id=…` | `{ window, scope_id, available, note, source, as_of, dimensions[], metrics[], rows[] }` |
+| `GET /api/backfill/projects` | `{ projects[], groups[], counts, truncated }`: each project's scope_id, name, project_key, run_key, run_started, group, reason |
+| `GET /api/backfill/projects/{scope}` | `{ scope_id, name, project_key, project_keys[], run, steps[], sources[], unusable[], needs_migration, error }`; 404 for a scope that is not a backfill project |
 | `GET /api/wiki/index`, `GET /api/wiki/page/{kind}/{local}` | Wiki sections; one page with links and backlinks |
 | `GET /healthz` | `{ ok, graph }` |
 

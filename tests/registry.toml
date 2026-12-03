@@ -4487,6 +4487,756 @@ baseline = "new"
 
 # Removed files: a registered file that left this registry, with the reason.
 
+
+
+# Backfill v2 (neptune-memory-backfill). Unit-tier files run on the hosted lane;
+
+# graph-tier files need the local Neptune Analytics container (trusted lane).
+
+[[file]]
+path = "test/test_bf2_auth.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 83
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_backfill_cli.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 81
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_c_idempotency.py"
+lane = "T"
+shard = "nm-shard-16"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 14
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_construal.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 116
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_construer_select.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 61
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_core.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 22
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_e2e_operator.py"
+lane = "T"
+shard = "nm-shard-16"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 2
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_enrich.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 73
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_exec.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 320
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_fault_proxy.py"
+lane = "T"
+shard = "nm-shard-16"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 81
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_fetch_code_github.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 25
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_fetch_code.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 47
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_fetch_github.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 183
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_g_backfill_cli.py"
+lane = "T"
+shard = "nm-shard-16"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 4
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_g_body.py"
+lane = "T"
+shard = "nm-shard-16"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 4
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_g_cancel_await.py"
+lane = "T"
+shard = "nm-shard-16"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 9
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_g_construal.py"
+lane = "T"
+shard = "nm-shard-16"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 2
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_g_exec.py"
+lane = "T"
+shard = "nm-shard-16"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 6
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_g_multisource.py"
+lane = "T"
+shard = "nm-shard-16"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 23
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_g_pin.py"
+lane = "T"
+shard = "nm-shard-16"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 11
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_g_planner.py"
+lane = "T"
+shard = "nm-shard-16"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 14
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_g_preflight.py"
+lane = "T"
+shard = "nm-shard-16"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 14
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_g_redaction.py"
+lane = "T"
+shard = "nm-shard-16"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 2
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_g_registry.py"
+lane = "T"
+shard = "nm-shard-16"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 8
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_g_resources.py"
+lane = "T"
+shard = "nm-shard-16"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 18
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_g_scope_fixture.py"
+lane = "T"
+shard = "nm-shard-16"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 17
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_g_status.py"
+lane = "T"
+shard = "nm-shard-16"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 14
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_g_submit.py"
+lane = "T"
+shard = "nm-shard-16"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 6
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_g_tags.py"
+lane = "T"
+shard = "nm-shard-16"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 7
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_g_watermark_cas.py"
+lane = "T"
+shard = "nm-shard-16"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 4
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_interview.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 122
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_link.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 45
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_nm_lines.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 25
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_notify.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 204
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_owner_text.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 57
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_pin_unit.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 35
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_planner.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 77
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_procedure_lint.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 117
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_redaction.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 35
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_registry.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 181
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_server_fixes.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 100
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_session_flag.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 27
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_status_consumers.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 258
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_status_fast.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 34
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_status_panel.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 55
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_step.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 94
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_units.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 7
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_verdict.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 84
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_watermark.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 31
+baseline = "new"
+
+[[file]]
+path = "test/test_bf2_writer.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 180
+baseline = "new"
+
+[[file]]
+path = "test/test_bootstrap_engine.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 172
+baseline = "new"
+
+[[file]]
+path = "test/test_kirocrew_app_refresh.py"
+lane = "H"
+shard = "nm-shard-15"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 10
+baseline = "new"
+
+[[file]]
+path = "integrations/kirocrew/test/test_bf2_app.py"
+lane = "H"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 56
+baseline = "new"
+
+[[file]]
+path = "integrations/kirocrew/test/test_settings_construer.py"
+lane = "H"
+shard = "nm-shard-8b"
+via = "test/test_kirocrew_suite.py"
+harness = "kirocrew"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+min_executed = 23
+baseline = "new"
+
 [[removed]]
 path = "test/test_starter_kit_summaries.py"
 reason = "moved to the internal edition (needs content the public export does not ship)"

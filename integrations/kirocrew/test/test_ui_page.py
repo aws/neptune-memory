@@ -64,6 +64,13 @@ CONTRACT_ROUTES = frozenset({
     # The custom form. The ONE route in this app that takes a command, and the
     # only one this page may send one to.
     "/mcp/servers/custom",
+    # The Backfill panel (the project list and the confirmed
+    # Retry). The page reads the list when it opens.
+    "/backfill/status",
+    "/backfill/start",
+    "/backfill/diagnose",
+    "/backfill/settle-retry",
+    "/backfill/projects",
 })
 
 #: Paths this UI used to call, deleted with the wizard and with the app-local
@@ -337,7 +344,9 @@ globalThis.fetch = async (url, init) => {
   requests.push({ path: `${method} ${bare}`, body });
   let payload = { ok: false, error: `unrouted ${method} ${bare}` };
   if (method === 'GET' && bare === '/status') {
-    payload = { ok: true, config: { aws_profile: 'p', account_id: '123456789012', iam_role: 'Admin' },
+    payload = { ok: true, config: { aws_profile: 'p', account_id: '123456789012', iam_role: 'Admin',
+                                    construer_model_id: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
+                                    construer_account: '111122223333', construal_concurrency: 2 },
                 doctor: { ok: true, checks: [{ name: 'graph_id', ok: true, detail: 'g-x' }] },
                 checkout_version: { state: 'behind', local: 'aaaaaaaaaaaa', remote: 'bbbbbbbbbbbb',
                                     detail: 'the remote moved past this checkout — run Update code in Maintenance',
@@ -365,6 +374,11 @@ globalThis.fetch = async (url, init) => {
                 effect: { plane: 'kirocrew', kind: 'mcp-entry', id: body.name, recorded: true },
                 rejected: [], env_keys: body.env_keys || [], read_tools: [],
                 selected: ['example-chat-mcp', body.name], settings_url: SERVERS.settings_url, error: '' };
+  } else if (method === 'PUT' && bare === '/settings') {
+    payload = { ok: true, config: { aws_profile: 'p', account_id: '123456789012', iam_role: 'Admin',
+                                    construer_model_id: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
+                                    construer_account: '111122223333', construal_concurrency: 2,
+                                    ...body } };
   }
   const text = JSON.stringify(payload);
   return { ok: true, status: 200, text: async () => text };
@@ -550,6 +564,42 @@ if (toggle) {
   }
 }
 
+// 3b — the backfill language model card: shows the saved values, and a Save
+// sends only the field that was edited (an unchanged one is left as it is).
+await pass();
+need(prose().includes('Backfill language model'), 'no backfill language model card');
+const modelField = byLabel(/^Backfill model id$/, 'input');
+const acctField = byLabel(/^Backfill Bedrock account$/, 'input');
+const regionField = byLabel(/^Backfill Bedrock region$/, 'input');
+const concField = byLabel(/^Backfill model calls at once$/, 'input');
+need(!!modelField && !!acctField && !!regionField && !!concField,
+  'the backfill model card is missing a field');
+if (modelField && acctField && regionField && concField) {
+  need(modelField.props.value === 'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
+    'the model field does not show the saved model id');
+  need(acctField.props.value === '111122223333', 'the account field does not show the saved account');
+  need(regionField.props.value === '', 'an unset region is not shown empty');
+  need(String(concField.props.value) === '2', 'the concurrency field does not show the saved value');
+  need(!prose().includes('every backfill on this computer stops'),
+    'the not-set-up warning shows although a model and an account are set');
+  regionField.props.onChange({ target: { value: 'us-east-1' } });
+  await pass();
+  const saveModel = byTitle(/^Persist the backfill language model settings$/, 'button');
+  need(!!saveModel, 'no Save on the backfill model card');
+  if (saveModel) {
+    await saveModel.props.onClick();
+    await settle();
+    const put = requests.find((r) => r.path === 'PUT /settings');
+    need(!!put, 'Save on the backfill model card never sent PUT /settings');
+    if (put) {
+      need(put.body.construer_region === 'us-east-1', 'the edited region is not in the save');
+      for (const k of ['construer_model_id', 'construer_account', 'construal_concurrency']) {
+        need(!(k in put.body), `the unchanged ${k} was sent, so a save could re-validate or clear it`);
+      }
+    }
+  }
+}
+
 // 4 — accessibility floor: every button has a title, every checkbox a label.
 s = scan();
 for (const n of s.nodes) {
@@ -640,3 +690,164 @@ class TestRender:
         """The harness clicked Apply and Register; both writes must have fired."""
         assert "POST /mcp/servers" in rendered["paths"]
         assert "POST /mcp/servers/custom" in rendered["paths"]
+
+
+# ---------------------------------------------------------------------------
+# The Backfill panel: the project list and the confirmed Retry
+# ---------------------------------------------------------------------------
+
+_BACKFILL_RUNNER = r"""
+import { __h } from 'react';
+
+const fails = [];
+const fail = (m) => fails.push(m);
+const need = (cond, why) => { if (!cond) fail(why); };
+
+const OFFER = { source: 'code:stop', status: 'blocked', cause: 'waiting-on-blocked',
+  outcome: '[config] 1 of 9 items need a person before they can be saved; the first is code:stop:abc: cut off.',
+  item: 'code:stop:abc', reason: 'cut off' };
+let mode = 'ok';
+const requests = [];
+globalThis.fetch = async (url, init) => {
+  const method = (init && init.method) || 'GET';
+  const body = init && init.body ? JSON.parse(init.body) : null;
+  const bare = String(url).replace('/api/apps/neptune-memory', '').split('?')[0];
+  requests.push({ path: `${method} ${bare}`, body, url: String(url) });
+  let payload = { ok: true };
+  if (bare === '/backfill/projects') {
+    payload = mode === 'ok' ? { ok: true, local: ['pkg', 'done1', 'run1', 'norun'], unlisted: ['norun'], projects: [
+      { project_key: 'run1', run_key: 'inc-2026-11-26-1', group: 'in progress', reason: null },
+      { project_key: 'pkg', run_key: 'initial', group: 'needs attention', reason: 'code:stop blocked: 1 of 9 items need a person ...' },
+      { project_key: 'done1', run_key: 'initial', group: 'completed', reason: null }] }
+      : mode === 'empty' ? { ok: true, projects: [], local: [], unlisted: [] }
+        : { ok: false, error: 'the project list could not be read: TimeoutExpired', projects: [], local: ['pkg'] };
+  } else if (bare === '/backfill/status') {
+    payload = { ok: true, exit: 3, output: 'code:stop: paused, cut off.\n', tasks: [], lines: [],
+                sources: ['code:stop', 'code:run'], retry: [OFFER] };
+  } else if (bare === '/backfill/settle-retry') {
+    payload = { ok: true, exit: 3, output: 'code:stop: 0 of 9 items read (not yet checked).\n', tasks: [],
+                lines: [], sources: ['code:stop', 'code:run'], retry: [],
+                retried: { source: 'code:stop', ok: true, exit: 0, line: 'code:stop will be read again: 2 of its steps were started again.' } };
+  } else if (bare === '/mcp/servers') {
+    payload = { ok: true, tiers: { builtin: [], catalog: [], detected: [] }, selected: [], target_agents: 0,
+                blocking: [], advisory: [], degraded: [] };
+  } else if (bare === '/scopes') payload = { ok: true, supported: true, scopes: [] };
+  else if (bare === '/job') payload = { ok: true, job: null, running: false };
+  else if (bare === '/status') payload = { ok: true, config: { graph_id: 'g-x' }, doctor: { ok: true, checks: [] }, bindings: { folders: {}, sessions: {} } };
+  const text = JSON.stringify(payload);
+  return { ok: true, status: 200, text: async () => text };
+};
+globalThis.window = { location: { search: '' }, localStorage: { getItem: () => '0', setItem: () => {} },
+  matchMedia: () => ({ matches: false }), history: { replaceState: () => {} } };
+globalThis.document = { getElementById: () => null, createElement: () => ({}), head: { appendChild: () => {} }, hidden: false };
+globalThis.setInterval = () => 0;
+globalThis.clearInterval = () => {};
+
+const Page = (await import('./page.mjs')).default;
+let tree = null;
+function walk(node, out) {
+  if (node === null || node === undefined) return out;
+  if (Array.isArray(node)) { node.forEach((n) => walk(n, out)); return out; }
+  if (typeof node !== 'object') { if (typeof node === 'string') out.text.push(node); return out; }
+  out.nodes.push(node);
+  (node.children || []).forEach((c) => walk(c, out));
+  return out;
+}
+const scan = () => walk(tree, { text: [], nodes: [] });
+const prose = () => scan().text.join(' ');
+const btn = (label) => scan().nodes.find((n) => n.type === 'button' && n.children.join('') === label);
+const settle = () => new Promise((r) => setTimeout(r, 0));
+async function pass() {
+  __h.i = 0; __h.effects = []; __h.keyless = []; __h.dupes = [];
+  tree = Page();
+  if (__h.keyless.length) fail(`keyless array child: ${[...new Set(__h.keyless)].join(' | ')}`);
+  if (__h.dupes.length) fail(`duplicate sibling keys: ${[...new Set(__h.dupes)].join(' | ')}`);
+  for (const fn of __h.effects) await fn();
+  await settle(); await settle();
+}
+const select = () => scan().nodes.find((n) => n.type === 'select' && n.props['aria-label'] === 'Project key');
+
+await pass(); await pass();
+need(requests.filter((r) => r.path === 'GET /backfill/projects').length === 1, 'the project list is not read exactly once on open');
+let sel = select();
+need(!!sel, 'no Project key dropdown');
+need(!scan().nodes.some((n) => n.type === 'input' && n.props['aria-label'] === 'my-project'), 'the free-form project field is still there');
+const groups = scan().nodes.filter((n) => n.type === 'optgroup').map((n) => n.props.label);
+need(JSON.stringify(groups) === JSON.stringify(['In progress', 'Needs attention', 'Completed', 'No run found']), `groups: ${groups}`);
+need(prose().includes('pkg \u2014 run initial, needs attention: code:stop blocked: 1 of 9 items need a person ...'), 'the needs-attention reason is not shown');
+need(prose().includes('run1 \u2014 run inc-2026-11-26-1, in progress'), 'the in-progress run key is not shown');
+need(!!btn('Status') && btn('Status').props.disabled, 'Status is live before a project is chosen');
+
+sel.props.onChange({ target: { value: 'pkg' } });
+await pass();
+need(!btn('Retry code:stop'), 'a Retry is shown before status offered it');
+await btn('Status').props.onClick();
+await pass();
+const st = requests.find((r) => r.path === 'GET /backfill/status');
+need(!!st && st.url.endsWith('?project=pkg'), 'Status did not read the chosen project');
+need(!!btn('Retry code:stop'), 'no Retry for the offered source');
+need(!btn('Retry code:run'), 'a Retry for a source status did not offer');
+
+btn('Retry code:stop').props.onClick();
+await pass();
+need(!requests.some((r) => r.path === 'POST /backfill/settle-retry'), 'Retry ran before the confirm step');
+const box = scan().nodes.find((n) => n.props && n.props.role === 'alertdialog');
+need(!!box, 'no confirm step');
+need(prose().includes('Held item: code:stop:abc') && prose().includes('Why it stopped: cut off'), 'the confirm step does not show the held item and reason');
+need(prose().includes('Retrying without a fix fails the same way.'), 'the SOP warning is missing');
+btn('Cancel').props.onClick();
+await pass();
+need(!scan().nodes.some((n) => n.props && n.props.role === 'alertdialog'), 'Cancel did not close the confirm step');
+
+btn('Retry code:stop').props.onClick();
+await pass();
+await btn('Confirm retry').props.onClick();
+await pass();
+const posts = requests.filter((r) => r.path === 'POST /backfill/settle-retry');
+need(posts.length === 1 && JSON.stringify(posts[0].body) === JSON.stringify({ project: 'pkg', source: 'code:stop' }), `settle-retry posts: ${JSON.stringify(posts)}`);
+need(prose().includes('Retry code:stop: code:stop will be read again: 2 of its steps were started again.'), 'the decisive line is not shown');
+need(prose().includes('0 of 9 items read (not yet checked)'), 'the fresh status is not shown');
+need(!btn('Retry code:stop'), 'the Retry stays after status stopped offering it');
+
+mode = 'failed';
+await btn('Refresh list').props.onClick();
+await pass();
+need(prose().includes('the project list could not be read: TimeoutExpired'), 'a failed read shows no error');
+need(scan().nodes.some((n) => n.type === 'optgroup' && n.props.label === 'On this computer (state not read)'), 'a failed read hides this computer\'s keys');
+need(!select().props.disabled, 'a failed read disables the dropdown');
+// A refresh keeps a choice it still lists (the failed read's local keys).
+need(select().props.value === 'pkg' && !btn('Status').props.disabled, 'a refresh dropped a key it still lists');
+
+mode = 'empty';
+await btn('Refresh list').props.onClick();
+await pass();
+need(select().props.disabled && prose().includes('No backfill project on this computer yet.'), 'the empty list is not said');
+// A refresh that no longer lists the chosen key clears
+// the choice, so the buttons cannot act on a project the list dropped.
+need(select().props.value === '', `the dropped key stays chosen: ${select().props.value}`);
+for (const b of ['Status', 'Start', 'Why is my backfill stuck?']) need(btn(b).props.disabled, `${b} is live for a dropped project`);
+
+for (const n of scan().nodes) if (n.type === 'button' && !n.props.title) fail('a button carries no title');
+console.log(JSON.stringify({ fails, paths: [...new Set(requests.map((r) => r.path))] }));
+"""
+
+
+@pytest.fixture(scope="module")
+def backfill_panel(tmp_path_factory):
+    """Render the page and drive the Backfill panel: the list, Status, Retry."""
+    return _node_run(tmp_path_factory, "nm-backfill", _BACKFILL_RUNNER,
+                     ("page.mjs", "scope-tree.mjs"))
+
+
+class TestBackfillPanel:
+    """The project list (grouped, failure and empty cases) and the Retry
+    that runs only after status offered it and the owner confirmed."""
+
+    def test_every_assertion_in_the_backfill_harness_holds(self, backfill_panel):
+        assert backfill_panel["fails"] == []
+
+    def test_it_reached_only_contract_routes(self, backfill_panel):
+        for entry in backfill_panel["paths"]:
+            assert entry.split(" ", 1)[1] in CONTRACT_ROUTES, entry
+        assert {"GET /backfill/projects", "GET /backfill/status",
+                "POST /backfill/settle-retry"} <= set(backfill_panel["paths"])

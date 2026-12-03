@@ -1028,6 +1028,301 @@ def _save_worker_prompt(run_dir: Path, agent: str, prompt: str, task_id: str,
     return hook_dir
 
 
+# ── Backfill v2 executor branch (design §4.7, C19) ─────────────
+# A task titled "backfill-v2 <role>: <source>" is a script task: no agent,
+# no kiro-cli, no RETRY prompt. worker-loop runs the committed executor from
+# this checkout with the task iri alone (nothing from the description reaches
+# its argv, F9), cwd = the run dir (the session file is there) and
+# NEPTUNE_TASK_ID set. The executor writes its own verdict (fenced);
+# worker-loop only classifies an attempt that ended without one (R18), and it
+# owns the idle deadline: it kills its own child when no progress was
+# recorded for the role's idle timeout, then the verdict is [timeout] or
+# [timeout-progress] (R36).
+BF2_RESULT_PREFIX = "NM-EXEC-RESULT "
+BF2_PROGRESS = Path("neptune-memory-state") / "bf2-progress"
+BF2_KILL_GRACE_S = 10
+
+
+def _bf2_read_progress(path: Path) -> str:
+    """The first bytes of the progress file, never through a symlink (the
+    executor refuses to write through one)."""
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        return os.read(fd, 200).decode("utf-8", "replace")
+    finally:
+        os.close(fd)
+
+
+# Below _bf2_read_progress on purpose: test_claude_parity execs the text from
+# "def _save_worker_prompt(" to the next "def " in a namespace without re.
+_BF2_COUNT = re.compile(r"(\d+)/(\d+)\s*\Z")
+
+
+def _bf2_progress_k(text: str):
+    """The covered count ``k`` of the executor's progress line
+    (``"<time> k/N"``, ``executor._touch_progress``), ``None`` for a line
+    being written (empty), ``-1`` for any other text (counted as progress, as
+    every touch was before)."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    m = _BF2_COUNT.search(text)
+    return int(m.group(1)) if m else -1
+
+
+def _bf2_root() -> Path:
+    """This checkout (worker-loop's own; read at call time: some tests exec
+    this file's functions without a ``__file__``)."""
+    return Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def _bf2_task(task_data: dict) -> bool:
+    from neptune_memory.backfill.verdict import deadline_for
+    return deadline_for((task_data or {}).get("title") or "") is not None
+
+
+def _bf2_named(task_data: dict) -> bool:
+    """A title in the backfill v2 namespace (``backfill-v2 ``), whatever its
+    role: such a task is never an assistant prompt."""
+    from neptune_memory.backfill.verdict import TITLE_PREFIX
+    return ((task_data or {}).get("title") or "").startswith(TITLE_PREFIX)
+
+
+def _bf2_unrunnable(task_data: dict, assigned: bool) -> str | None:
+    """Why this worker-loop cannot run a backfill v2 task, or None when it can
+    Checked before any agent
+    or named-agent dispatch: a ``backfill-v2 `` task this worker cannot run
+    is refused, never sent to an assistant as a prompt."""
+    if not _bf2_named(task_data):
+        return None
+    if assigned:
+        return ("a backfill step runs without an assistant, so it cannot be "
+                "assigned to a named agent; remove the assignment, then retry it")
+    if not _bf2_task(task_data):
+        return ("this worker does not know this kind of backfill step; update "
+                "NeptuneMemory on this computer, then retry it")
+    launcher = Path(_bf2_executor_argv("")[1])
+    if not launcher.is_file():
+        return ("this worker's NeptuneMemory has no backfill launcher; update "
+                "NeptuneMemory on this computer, then retry it")
+    return None
+
+
+def _refuse_bf2(task_id: str, why: str) -> None:
+    """Block a backfill v2 task this worker cannot run: ``[config]`` (the
+    requeue sweep leaves it for a person), plain words, no prompt."""
+    from neptune_memory.backfill import verdict as _V
+    v = _V.Verdict("blocked", _V.CONFIG, why)
+    print(f"[worker] refusing backfill task {task_id}: {why}")
+    _require_update_ok(TaskUpdate(task_id=task_id, **_V.task_update_args(v, 0)),
+                       "mark an unrunnable backfill task blocked")
+
+
+def _bf2_local_override(name: str):
+    raw = os.environ.get(name)
+    if not raw:
+        return None
+    try:
+        from neptune_memory.graph import _is_local_endpoint
+        if _is_local_endpoint():
+            return max(1.0, float(raw))
+    except Exception:
+        pass
+    return None
+
+
+def _bf2_deadlines(title: str) -> tuple:
+    """(idle, wall) seconds for a v2 task; NM_TEST_IDLE_TIMEOUT_S and
+    NM_TEST_WALL_TIMEOUT_S apply on a local endpoint only."""
+    from neptune_memory.backfill import verdict as _V
+    idle = _bf2_local_override("NM_TEST_IDLE_TIMEOUT_S") or float(_V.deadline_for(title))
+    wall = _bf2_local_override("NM_TEST_WALL_TIMEOUT_S") or float(_V.WALL_CAP_S)
+    return idle, wall
+
+
+def _bf2_executor_argv(task_id: str) -> list:
+    """The executor's argv: this checkout's launcher and the task iri only."""
+    return [sys.executable, str(_bf2_root() / "bin" / "neptune-memory-backfill"),
+            "exec", "--task", task_id]
+
+
+def _bf2_result(log_path: Path):
+    """The executor's result line (the last NM-EXEC-RESULT line), or None."""
+    try:
+        with open(log_path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - 16384))
+            tail = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    for line in reversed(tail.splitlines()):
+        if line.startswith(BF2_RESULT_PREFIX):
+            try:
+                return json.loads(line[len(BF2_RESULT_PREFIX):])
+            except ValueError:
+                return None
+    return None
+
+
+def _bf2_verdict(rc, timed_out: bool, progressed: bool, shutdown: bool):
+    """The verdict of an attempt that ended without its own (R18)."""
+    from neptune_memory.backfill import verdict as _V
+    if timed_out:
+        return _V.classify(_V.Observation(_V.OBSERVED_TIMEOUT, "idle-timeout",
+                                          progressed=progressed))
+    if rc == 0:
+        # Exit 0 with no verdict: the step lost its result, never "done".
+        return _V.Verdict("blocked", _V.LOST,
+                          "the backfill step stopped without recording a result")
+    return _V.classify(_V.Observation(_V.CHILD_EXIT, "child-nonzero",
+                                      exit_code=rc if isinstance(rc, int) else -9,
+                                      shutdown=shutdown))
+
+
+def _write_bf2_outcome(task_id: str, rc, duration_s: float, timed_out: bool,
+                       result) -> None:
+    """outcome.json for the executor branch: the agent
+    path's keys, so "finished" (``.alive`` free and outcome.json present,
+    module docstring) and the per-attempt duration read the same for a
+    backfill task. One executor attempt per worker-loop: ``attempt`` is 1 and
+    ``dispatch_gen`` names the attempt across processes. Never raises."""
+    gen = (os.environ.get("NEPTUNE_DISPATCH_GEN") or "0").strip()
+    outcome = {
+        "task_id": task_id,
+        "agent": "bf2-executor",
+        "pid": os.getpid(),
+        "attempt": 1,
+        "exit_code": rc,
+        "duration_s": duration_s,
+        "cwd": str(_run_dir),
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "cli_options": "",
+        "branch": "bf2-executor",
+        "dispatch_gen": int(gen) if gen.isdigit() else 0,
+        "timed_out": bool(timed_out),
+        "lease_lost": bool(isinstance(result, dict) and result.get("lease_lost")),
+    }
+    try:
+        with open(_run_dir / "outcome.json", "w") as f:
+            json.dump(outcome, f, indent=2)
+    except OSError as e:
+        print(f"[worker] could not write outcome.json: {e}", file=sys.stderr)
+
+
+def _run_bf2_executor(task_id: str, task_data: dict) -> None:
+    global _child_proc, _dispatch_result
+    title = (task_data or {}).get("title") or ""
+    print(f"[worker] executor-branch selected: {task_id}")
+    _log_metric("bf2_executor_start", task_id)
+    idle_s, wall_s = _bf2_deadlines(title)
+    env = {**os.environ, "NEPTUNE_TASK_ID": task_id, "NEPTUNE_WORKER_MODE": "1",
+           "NEPTUNE_TASK_TITLE": title}
+    for k in ("NEPTUNE_MEMORY_AGENT", "NEPTUNE_WORKER_CMD"):
+        env.pop(k, None)
+    log_path = _run_dir / "output.log"
+    progress = _run_dir / BF2_PROGRESS
+    log_fd = open(log_path, "w")
+    start = time.time()
+    last = start
+    # Deadlines run on the monotonic clock, which does not advance while the
+    # host sleeps, so a sleep never reads as idleness; file
+    # mtimes and the metric stay on time.time().
+    start_m = last_m = time.monotonic()
+    progressed = False
+    # The k of the last progress line read: every touch restarts the idle
+    # deadline (alive() keeps k), but only a k above the last one is progress
+    # for the timeout's class, so the executor's 0/0 touches (listing, or a
+    # list of nothing) do not make a stop [timeout-progress].
+    last_k = 0
+    # The mtime of the last touch that restarted the idle deadline. An empty
+    # read leaves ``last`` behind so the line is read again, but its touch
+    # restarts the deadline once only: a file touched and left empty must
+    # not hold the idle deadline off forever.
+    touched = last
+    timed_out = False
+    _child_proc = subprocess.Popen(_bf2_executor_argv(task_id), stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   start_new_session=True, cwd=str(_run_dir), env=env)
+    pump = _start_redacting_pump(_child_proc.stdout, log_fd)
+    if _term_deadline is not None:
+        _signal_child(signal.SIGTERM)
+    try:
+        while _child_proc.poll() is None:
+            try:
+                mtime = progress.stat().st_mtime
+                if mtime > last:
+                    if mtime > touched:
+                        touched, last_m = mtime, time.monotonic()
+                    k = _bf2_progress_k(_bf2_read_progress(progress))
+                    # k is None: an empty line is being written. ``last`` stays
+                    # behind so it is read again on the next poll (its mtime
+                    # may not move again).
+                    if k is not None:
+                        last = mtime
+                        if k == -1 or k > last_k:
+                            progressed = True
+                        if k >= 0:
+                            last_k = k
+            except OSError:
+                pass
+            now = time.monotonic()
+            if not _shutdown and (now - last_m > idle_s or now - start_m > wall_s):
+                timed_out = True
+                print(f"[worker] executor idle/wall deadline passed; stopping it: {task_id}",
+                      file=sys.stderr)
+                _signal_child(signal.SIGTERM)
+                deadline = time.time() + BF2_KILL_GRACE_S
+                while _child_proc.poll() is None and time.time() < deadline:
+                    time.sleep(0.2)
+                if _child_proc.poll() is None:
+                    _signal_child(signal.SIGKILL)
+                    # Bounded: a child stuck in uninterruptible sleep must not
+                    # hold worker-loop (_wait_child only gives up after a
+                    # shutdown's SIGTERM).
+                    try:
+                        _child_proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        print("[worker] executor did not die 5 s after SIGKILL", file=sys.stderr)
+                break
+            time.sleep(0.5)
+        if not timed_out:
+            _wait_child()
+    finally:
+        # Longer than the agent path's 3 s: the result line is read next.
+        pump.join(timeout=10)
+        if not pump.is_alive():
+            log_fd.close()
+    rc = _child_proc.returncode if _child_proc.returncode is not None else -9
+    _child_proc = None
+    result = _bf2_result(log_path)
+    duration_s = round(time.time() - start, 1)
+    _log_metric("bf2_executor_end", task_id, exit_code=rc, timed_out=timed_out,
+                duration_s=duration_s)
+    _write_bf2_outcome(task_id, rc, duration_s, timed_out, result)
+    if _is_task_terminal(task_id):
+        return
+    if (result and result.get("lease_lost")) or (rc == 3 and not timed_out):
+        # Exit 3 from the executor means it wrote its verdict or lost its
+        # lease; a task still not terminal is another attempt's now, so a
+        # result line the pump did not drain must not let worker-loop write
+        # over it.
+        print(f"[worker] executor lost its lease; nothing written: {task_id}")
+        _dispatch_result = "lease-lost"
+        return
+    if rc == 4 and not timed_out:
+        # R40 F8: exit 4 means the graph sign-in expired; do not write the graph.
+        print(f"[worker] executor paused on sign-in; the task is left for the supervisor: "
+              f"{task_id}")
+        _dispatch_result = "auth"
+        return
+    from neptune_memory.backfill import verdict as _V
+    v = _bf2_verdict(rc, timed_out, progressed, _shutdown)
+    try:
+        TaskUpdate(task_id=task_id, **_V.task_update_args(v, 1))
+    except Exception as e:
+        print(f"[worker] could not record the executor's verdict: {e}", file=sys.stderr)
+
+
 def execute_task(task_id: str, agent: str, cli_options: str = "", task_data: dict = None,
                  session_id: str | None = None):
     """Spawn kiro-cli to execute the task. Retries up to MAX_ATTEMPTS if agent doesn't complete.
@@ -1141,6 +1436,17 @@ def execute_task(task_id: str, agent: str, cli_options: str = "", task_data: dic
     # wrap the attempt loop in try/finally so WorkerEnd fires
     # even if an unexpected exception escapes the loop body (PC#4 balance).
     try:
+      if _bf2_named(task_data):
+          # A backfill v2 task never takes the agent path below (§4.7). The
+          # old `and not _nw_worker_cwd` sent one with a named-worker dir to
+          # the agent path, against this rule.
+          _bf2_why = _bf2_unrunnable(task_data, bool(_nw_worker_cwd))
+          if _bf2_why:
+              _refuse_bf2(task_id, _bf2_why)
+              _dispatch_result = "blocked"
+              return
+          _run_bf2_executor(task_id, task_data)
+          return
       for attempt in range(1, MAX_ATTEMPTS + 1):
         if _shutdown:
             print(f"[worker] shutdown requested — skipping attempt {attempt}",
@@ -1433,8 +1739,8 @@ def execute_task(task_id: str, agent: str, cli_options: str = "", task_data: dic
             # them where something can alert or look: the CaptureFailures
             # metric (alarmable), the shared worker metrics log (survives the
             # run dir, which a clean exit removes), outcome.json, and
-            # worker-loop's stdout (seen when run directly; the supervisor
-            # discards it).
+            # worker-loop's stdout (seen when run directly; under the
+            # supervisor it goes to the per-task worker log).
             result = _worker_result(log_path)
             if result is not None and "capture_failures" in result:
                 failures = result["capture_failures"]
@@ -1727,6 +2033,15 @@ def main():
         assigned_iri = assigned[0].get("id") if assigned else None
         assigned_name = assigned[0].get("name") if assigned else None
 
+        # A backfill v2 task never reaches an assistant (§4.7): before any assignee is resolved or dispatched, one
+        # this worker cannot run (assigned to a named agent, an unknown
+        # role, no launcher) is blocked [config]. A crash inside the check
+        # is caught below and blocks the task too; neither path prompts.
+        _bf2_why = _bf2_unrunnable(task_data, bool(assigned_iri or assigned_name))
+        if _bf2_why:
+            _refuse_bf2(args.task, _bf2_why)
+            return
+
         label, entry, unresolved = _resolve_assignment(assigned_iri, assigned_name)
         if unresolved:
             # an assignee that does not resolve must never fall
@@ -1778,6 +2093,13 @@ def main():
         # After execute_task, the task MUST be terminal (done/blocked/failed)
         if _is_task_terminal(args.task):
             _failed = _finalize_task(args.task, _run_session_id)
+        elif _dispatch_result in ("lease-lost", "auth"):
+            # The backfill v2 executor branch left the task on purpose: its
+            # lease moved to another attempt, or the sign-in expired and the
+            # supervisor owns it. A blocked write here would be unfenced and
+            # land on someone else's task.
+            _failed = True
+            print(f"[worker] task left as is ({_dispatch_result}): {args.task}")
         else:
             # e.g. a shutdown between attempts returns before any TaskUpdate:
             # never leave the claimed task active forever (lifecycle review).

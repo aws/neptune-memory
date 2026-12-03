@@ -13,8 +13,8 @@ MCP API guide.
   It does no `dcterms:source` lookup; it mints a fresh ID and blind-`CREATE`s.
   The same holds for the other create tools — there is no *race-free*
   idempotent create variant (`ActorCreate`/`TagCreate` return existing matches
-  but are check-then-create; `write_task_dag_atomic` is *atomic*, not
-  idempotent) — so dedup is
+  but are check-then-create; `write_task_dag_atomic` is *atomic*, and
+  idempotent only when the caller passes its own task ids) — so dedup is
   always the caller's job, and search-then-create
   (GraphSearch → ResourceCreate) has a TOCTOU window — two workers can both
   miss and create. For a URI that belongs to several scopes — e.g. a single

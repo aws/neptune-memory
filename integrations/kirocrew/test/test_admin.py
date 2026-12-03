@@ -462,6 +462,55 @@ class TestUpdateCodeRestartsTheSupervisor:
         assert [p.name for p in (repo / ".venv").iterdir()] == [admin.INSTALLED_HEAD_STAMP]
 
 
+class TestUpdateCodeRefreshesAppCopy:
+    """The gateway kept running the installed app COPY."""
+
+    def _world(self, tmp_path, monkeypatch, perms=("/api/apps/neptune-memory",)):
+        base = Path(os.path.realpath(tmp_path))
+        root, app = base / "co", base / "apps" / "neptune-memory"
+        for d, api in ((root / "integrations" / "kirocrew", list(perms)), (app, ["/api/apps/neptune-memory"])):
+            (d / "backend").mkdir(parents=True)
+            (d / "app.json").write_text(json.dumps({"name": "neptune-memory", "permissions": {"api": api}}))
+            (d / "backend" / "hooks.py").write_text("new" if d != app else "old")
+        for f in (root / "bin" / "setup", root / ".venv" / "bin" / "python3", app / "data" / "config.json"):
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("{}")
+        for keep in ("installed.json", ".app_secret", "approved-grants.json"):
+            (app / keep).write_text("{}")
+        lines = []
+        monkeypatch.setattr(admin, "_run", lambda argv, cwd=None, env_extra=None, **kw: (0, ""))
+        monkeypatch.setattr(admin, "_which", lambda n: f"/usr/bin/{n}")
+        monkeypatch.setattr(admin, "_step", lambda label: lines.append(f"▶ {label}") or True)
+        monkeypatch.setattr(admin, "_say", lines.append)
+        monkeypatch.setattr(admin, "_installed_app_root", lambda: app)
+        from nmcore import wiring
+        monkeypatch.setattr(wiring, "install_skills", lambda r, crew_dir=None: {"linked": [], "skipped": []})
+        return root, app, lines
+
+    def test_update_code_syncs_the_app_copy_and_keeps_gateway_files(self, tmp_path, monkeypatch):
+        root, app, lines = self._world(tmp_path, monkeypatch)
+        assert admin._update_code({"install_path": str(root)}) is True
+        assert "▶ refresh installed app copy" in lines
+        assert (app / "backend" / "hooks.py").read_text() == "new"
+        for keep in ("installed.json", ".app_secret", "approved-grants.json", "data/config.json"):
+            assert (app / keep).read_text() == "{}", keep
+        assert any(line.startswith("✓ app copy") and "refreshed" in line for line in lines), lines
+
+    def test_widened_permissions_are_left_to_the_owner(self, tmp_path, monkeypatch):
+        root, app, lines = self._world(tmp_path, monkeypatch, perms=("/api/apps/neptune-memory", "/api/x"))
+        assert admin._update_code({"install_path": str(root)}) is True
+        assert (app / "backend" / "hooks.py").read_text() == "old"
+        assert any(line.startswith("⚠ app copy") and "not refreshed: app.json changes permissions" in line
+                   and "kirocrew app update" in line for line in lines), lines
+
+    def test_a_failed_sync_fails_the_job(self, tmp_path, monkeypatch):
+        root, _app, lines = self._world(tmp_path, monkeypatch)
+        from nmcore import app_refresh
+        monkeypatch.setattr(app_refresh, "refresh", lambda s, d: (_ for _ in ()).throw(OSError("disk full")))
+        assert admin._update_code({"install_path": str(root)}) is False
+        assert any("stopped part way" in line for line in lines), lines
+
+
 class TestUpdateCodeRewiresAgentMcp:
     """bin/setup --global-agents overwrites the app's shim entry in every
     NeptuneMemory* config with its own direct mcp-server form. Only on_startup
@@ -1017,7 +1066,12 @@ class TestLauncherSetsAreDistinct:
         assert src.count("\nRUNTIME_LAUNCHERS = (") == 1
 
     def test_runtime_is_the_teardown_set_minus_bootstrap(self):
-        assert set(nmcore.RUNTIME_LAUNCHERS) == set(nmcore.LAUNCHER_NAMES) - {"neptune-memory-bootstrap"}
+        # Backfill v2: neptune-memory-project (only an interactive SOP runs it)
+        # and neptune-memory-fetch (run from its own checkout) are launchers
+        # but not runtime commands, so they are excluded as well.
+        assert set(nmcore.RUNTIME_LAUNCHERS) == \
+            set(nmcore.LAUNCHER_NAMES) - {"neptune-memory-bootstrap", "neptune-memory-project",
+                                          "neptune-memory-fetch"}
 
     def test_doctor_and_install_gap_do_not_require_bootstrap(self, tmp_path, monkeypatch):
         root = tmp_path / "co"
@@ -1029,6 +1083,113 @@ class TestLauncherSetsAreDistinct:
         assert nmcore.install_gap({"install_path": str(root)}) == ("", "")
         names = [c["name"] for c in nmcore.doctor({"install_path": str(root), "graph_id": "g-1"})["checks"]]
         assert "neptune-memory-bootstrap" not in names
+
+
+#: The two backfill v2 launchers (design F17). Every v2 prompt and
+#: the R15 directive call ``~/.local/bin/neptune-memory-backfill``.
+BF2_LAUNCHERS = ("neptune-memory-backfill", "neptune-memory-fetch")
+REPO_ROOT = APP_ROOT.parents[1]
+
+
+def _install_launchers_tuple() -> tuple:
+    """``LAUNCHERS`` as bin/install-launchers computes it (the required
+    launchers, then every other ``neptune-memory-*`` file in bin/)."""
+    import importlib.machinery
+    import importlib.util
+
+    loader = importlib.machinery.SourceFileLoader(
+        "nm_install_launchers", str(REPO_ROOT / "bin" / "install-launchers"))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return tuple(mod.launchers(str(REPO_ROOT / "bin")))
+
+
+class TestBackfillV2Launchers:
+    """Backfill v2: the v2 commands are on PATH the way the other launchers
+    are, and torn down with them."""
+
+    def test_new_launchers_installed_and_torn_down(self, tmp_path, monkeypatch):
+        """bin/install-launchers --bin-dir links both; teardown removes both."""
+        bindir = tmp_path / "bin"
+        r = subprocess.run([sys.executable, str(REPO_ROOT / "bin" / "install-launchers"),
+                            "--bin-dir", str(bindir)], capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, r.stdout + r.stderr
+        for name in BF2_LAUNCHERS:
+            link = bindir / name
+            assert link.is_symlink(), f"{name} not linked: {r.stdout}"
+            assert os.path.realpath(link) == os.path.realpath(REPO_ROOT / "bin" / name)
+            assert name in nmcore.LAUNCHER_NAMES
+        monkeypatch.setattr(nmcore, "stop_supervisor", lambda gid: {"ok": True, "stopped": False, "detail": "x"})
+        monkeypatch.setattr(nmcore, "stop_episode_index_daemon", lambda: {"ok": True, "stopped": False, "detail": "x"})
+
+        class R:
+            returncode = 1
+
+        res = nmcore.teardown_host_sidecars({}, launchers_dir=str(bindir),
+                                            systemd_user_dir=str(tmp_path / "units"), run=lambda argv: R())
+        for name in BF2_LAUNCHERS:
+            assert name in res["launchers_removed"]
+            assert not os.path.lexists(bindir / name)
+
+    def test_app_commands_subset_of_launchers(self):
+        """Every declared command is a launcher bin/install-launchers writes and
+        one the doctor requires, except the installed-but-not-runtime ones
+        (project: only an interactive SOP uses it; fetch: the executor runs
+        it from its own checkout, never through PATH)."""
+        declared = _declared_commands()
+        launchers = set(_install_launchers_tuple())
+        not_runtime = {"neptune-memory-bootstrap", "neptune-memory-project", "neptune-memory-fetch"}
+        assert set(BF2_LAUNCHERS) <= declared
+        for name in declared:
+            assert name in launchers, f"{name} is declared but bin/install-launchers does not link it"
+            assert (REPO_ROOT / "bin" / name).is_file(), f"{name} has no bin/ script"
+            if name not in not_runtime:
+                assert name in nmcore.RUNTIME_LAUNCHERS, f"the doctor does not require {name}"
+        # The internal edition's neptune-memory-bootstrap is torn down too, but
+        # the public tree does not ship it.
+        assert set(nmcore.LAUNCHER_NAMES) - {"neptune-memory-bootstrap"} <= launchers, \
+            "teardown removes a link install never makes"
+
+    def test_fetch_launcher_not_runtime(self, tmp_path, monkeypatch):
+        """neptune-memory-fetch is a launcher (torn down) but never a missing
+        runtime dependency: its absence is not an install gap or a doctor row."""
+        assert "neptune-memory-fetch" in nmcore.LAUNCHER_NAMES
+        assert "neptune-memory-fetch" not in nmcore.RUNTIME_LAUNCHERS
+        assert "neptune-memory-backfill" in nmcore.RUNTIME_LAUNCHERS
+        root = tmp_path / "co"
+        (root / "bin").mkdir(parents=True)
+        (root / "bin" / "setup").write_text("", encoding="utf-8")
+        (root / ".venv" / "bin").mkdir(parents=True)
+        (root / ".venv" / "bin" / "python3").write_text("", encoding="utf-8")
+        monkeypatch.setattr(nmcore, "which_cli", lambda n: "" if n == "neptune-memory-fetch" else f"/bin/{n}")
+        assert nmcore.install_gap({"install_path": str(root)}) == ("", "")
+        names = [c["name"] for c in nmcore.doctor({"install_path": str(root), "graph_id": "g-1"})["checks"]]
+        assert "neptune-memory-fetch" not in names
+
+    def test_missing_backfill_launcher_is_an_update_gap(self, tmp_path, monkeypatch):
+        """A host updated to this code but not yet relinked: Update code (which
+        runs bin/install-launchers) is the remedy."""
+        root = tmp_path / "co"
+        (root / "bin").mkdir(parents=True)
+        (root / "bin" / "setup").write_text("", encoding="utf-8")
+        (root / ".venv" / "bin").mkdir(parents=True)
+        (root / ".venv" / "bin" / "python3").write_text("", encoding="utf-8")
+        monkeypatch.setattr(nmcore, "which_cli", lambda n: "" if n == "neptune-memory-backfill" else f"/bin/{n}")
+        mode, reason = nmcore.install_gap({"install_path": str(root)})
+        assert mode == "update" and "neptune-memory-backfill" in reason
+
+    def test_app_json_dependencies_commands_no_agents(self):
+        """The dependencies.commands half of the lint row (test plan R15, G11):
+        both launchers declared, the app ships no agent, one skill."""
+        manifest = json.loads((APP_ROOT / "app.json").read_text(encoding="utf-8"))
+        assert set(BF2_LAUNCHERS) <= set(manifest["dependencies"]["commands"])
+        assert "agents" not in manifest
+        assert manifest["skills"] == ["skills/neptune-memory-bootstrap"]
+
+
+def _declared_commands() -> set:
+    manifest = json.loads((APP_ROOT / "app.json").read_text(encoding="utf-8"))
+    return set(manifest["dependencies"]["commands"])
 
 
 # ============================================================================

@@ -53,6 +53,11 @@ DCTERMS_ABSTRACT   = f"{DCTERMS}abstract"
 DCTERMS_CREATOR    = f"{DCTERMS}creator"
 DCTERMS_IS_PART_OF = f"{DCTERMS}isPartOf"
 DCTERMS_REQUIRES   = f"{DCTERMS}requires"
+#: The subject cites or points to the object (DCMI): e.g. a Slack message
+#: Resource -> the ticket it names, a Task -> the Resource it needs, and
+#: Backfill v2's cross-source links between units (a pull request -> its merge
+#: commit, a commit -> its pull request, a pull request -> the issues it closes).
+DCTERMS_REFERENCES = f"{DCTERMS}references"
 DCTERMS_SUBJECT    = f"{DCTERMS}subject"
 
 # ── RDFS ────────────────────────────────────────────────────────────────

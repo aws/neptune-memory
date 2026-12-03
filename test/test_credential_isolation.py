@@ -311,6 +311,62 @@ def test_embed_retry_failure_raises():
             assert "Credential retry failed" in str(e)
     _invalidate_clients()  # cleanup
 
+# --- Transient Bedrock errors (ModelErrorException) ---
+
+def _embed_with(side_effect):
+    """Run _embed against a stub client; return (result or exception, calls, sleeps)."""
+    from unittest.mock import patch, MagicMock
+    import neptune_memory.graph as _g
+    from neptune_memory.graph import _embed, _invalidate_clients
+    _invalidate_clients()
+    mock_bedrock = MagicMock()
+    mock_bedrock.invoke_model.side_effect = side_effect
+    sleeps = []
+    try:
+        with patch.object(_g, "_get_bedrock", return_value=mock_bedrock), \
+             patch.object(_g.time, "sleep", side_effect=sleeps.append):
+            try:
+                out = _embed("test text")
+            except Exception as e:  # noqa: BLE001 - the test inspects it
+                out = e
+    finally:
+        _invalidate_clients()
+    return out, mock_bedrock.invoke_model.call_count, sleeps
+
+def _bedrock_err(code):
+    from botocore.exceptions import ClientError
+    return ClientError({"Error": {"Code": code, "Message": "The system encountered an "
+                                  "unexpected error during processing. Try your request again."}},
+                       "InvokeModel")
+
+def _ok_body():
+    import json as _json, io
+    return {"body": io.BytesIO(_json.dumps({"embedding": [0.1, 0.2]}).encode())}
+
+def test_embed_transient_retry_then_success():
+    """ModelErrorException and ThrottlingException are retried with backoff."""
+    out, calls, sleeps = _embed_with(
+        [_bedrock_err("ModelErrorException"), _bedrock_err("ThrottlingException"), _ok_body()])
+    assert out == [0.1, 0.2], f"expected the embedding, got {out!r}"
+    assert calls == 3, f"expected 3 calls, got {calls}"
+    assert len(sleeps) == 2 and sleeps[0] < sleeps[1], f"expected growing backoff, got {sleeps}"
+
+def test_embed_transient_gives_up_after_max():
+    """After 3 retries the original ClientError surfaces unchanged."""
+    from botocore.exceptions import ClientError
+    out, calls, sleeps = _embed_with([_bedrock_err("ModelErrorException")] * 10)
+    assert isinstance(out, ClientError), f"expected ClientError, got {out!r}"
+    assert out.response["Error"]["Code"] == "ModelErrorException"
+    assert calls == 4, f"expected 1 try + 3 retries, got {calls}"
+    assert sum(sleeps) <= 3.0, f"backoff budget exceeded: {sleeps}"
+
+def test_embed_non_transient_not_retried():
+    """ValidationException is raised on the first call, with no sleep."""
+    from botocore.exceptions import ClientError
+    out, calls, sleeps = _embed_with([_bedrock_err("ValidationException"), _ok_body()])
+    assert isinstance(out, ClientError), f"expected ClientError, got {out!r}"
+    assert calls == 1 and sleeps == [], f"calls={calls} sleeps={sleeps}"
+
 def test_invalidate_preserves_graph_id():
     """_invalidate_clients preserves _graph_id and _endpoint."""
     from neptune_memory import graph

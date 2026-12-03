@@ -1626,6 +1626,434 @@ def test_tick_oldest_age_covers_files_the_scan_did_not_see(monkeypatch):
         f.unlink()
 
 
+# ── Backfill v2 requeue sweep launcher ───────────────────────────
+
+class _FakeProc:
+    def __init__(self):
+        self.pid, self.done = 4242, False
+
+    def poll(self):
+        return 0 if self.done else None
+
+
+def _sweep_reset():
+    sup._bf2_sweep_state.update(proc=None, next=None, started=None, termed=False)
+
+
+@_with_test_env
+def test_bf2_sweep_launches_on_schedule_one_at_a_time():
+    """The supervisor launches ``neptune-memory-backfill settle
+    --sweep`` a minute after start and then every 300 s, never a second one
+    while the last still runs. Fail-first: on 8306fe22 the supervisor had no
+    sweep (bf2_sweep_maybe absent), so nothing started a stopped backfill
+    task again."""
+    _sweep_reset()
+    sup._ensure_dirs()
+    launched = []
+
+    def popen(argv, **kw):
+        launched.append((argv, kw))
+        return _FakeProc()
+
+    assert sup.bf2_sweep_maybe(now=1000.0, popen=popen) is False      # arms the timer
+    assert sup.bf2_sweep_maybe(now=1000.0 + sup.BF2_SWEEP_FIRST_S - 1, popen=popen) is False
+    assert sup.bf2_sweep_maybe(now=1000.0 + sup.BF2_SWEEP_FIRST_S, popen=popen) is True
+    argv, kw = launched[0]
+    assert argv[-3:] == [str(_ROOT / "bin" / "neptune-memory-backfill"), "settle", "--sweep"]
+    assert kw["start_new_session"] is True and kw["stdin"] == subprocess.DEVNULL
+    t1 = 1000.0 + sup.BF2_SWEEP_FIRST_S + sup.BF2_SWEEP_S
+    assert sup.bf2_sweep_maybe(now=t1, popen=popen) is False          # previous still running
+    sup._bf2_sweep_state["proc"].done = True
+    assert sup.bf2_sweep_maybe(now=t1, popen=popen) is True
+    assert len(launched) == 2
+    log = sup._dispatch_root() / "bf2-sweep.log"
+    assert log.exists() and (log.stat().st_mode & 0o777) == 0o600
+    _sweep_reset()
+
+
+@_with_test_env
+def test_bf2_sweep_off_switch_and_launch_failure_never_raise(monkeypatch):
+    _sweep_reset()
+    sup._ensure_dirs()
+    monkeypatch.setenv("NM_BF2_SWEEP", "0")
+    assert sup.bf2_sweep_maybe(now=0.0) is False and sup._bf2_sweep_state["next"] is None
+    monkeypatch.delenv("NM_BF2_SWEEP")
+
+    def boom(argv, **kw):
+        raise OSError("no such file")
+
+    assert sup.bf2_sweep_maybe(now=0.0, popen=boom) is False
+    assert sup.bf2_sweep_maybe(now=sup.BF2_SWEEP_FIRST_S, popen=boom) is False
+    assert sup._bf2_sweep_state["proc"] is None
+    _sweep_reset()
+
+
+@_with_test_env
+def test_bf2_sweep_unreadable_dispatch_root_never_raises(monkeypatch):
+    """A dispatch root that raises is a logged
+    launch failure, never an exception into the tick."""
+    _sweep_reset()
+
+    def boom():
+        raise OSError("no home")
+
+    monkeypatch.setattr(sup, "_dispatch_root", boom)
+    assert sup.bf2_sweep_maybe(now=0.0, popen=lambda *a, **k: _FakeProc()) is False
+    assert sup.bf2_sweep_maybe(now=sup.BF2_SWEEP_FIRST_S,
+                               popen=lambda *a, **k: _FakeProc()) is False
+    _sweep_reset()
+
+
+@_with_test_env
+def test_bf2_sweep_overdue_is_stopped_and_a_new_one_follows():
+    """A sweep that hangs (a graph read that never
+    returns) is sent SIGTERM past BF2_SWEEP_MAX_S, then SIGKILL, so requeue
+    is not switched off for good; once it is gone the next one starts."""
+    _sweep_reset()
+    sup._ensure_dirs()
+    kills, procs = [], []
+
+    def popen(argv, **kw):
+        procs.append(_FakeProc())
+        return procs[-1]
+
+    sup.bf2_sweep_maybe(now=0.0, popen=popen)
+    t = sup.BF2_SWEEP_FIRST_S
+    assert sup.bf2_sweep_maybe(now=t, popen=popen, kill=lambda *a: kills.append(a)) is True
+    t += sup.BF2_SWEEP_MAX_S + 1
+    assert sup.bf2_sweep_maybe(now=t, popen=popen, kill=lambda *a: kills.append(a)) is False
+    assert kills == [(4242, signal.SIGTERM)]
+    t += sup.BF2_SWEEP_S
+    sup.bf2_sweep_maybe(now=t, popen=popen, kill=lambda *a: kills.append(a))
+    assert kills[-1] == (4242, signal.SIGKILL)
+    procs[-1].done = True
+    t += sup.BF2_SWEEP_S
+    assert sup.bf2_sweep_maybe(now=t, popen=popen, kill=lambda *a: kills.append(a)) is True
+    assert len(procs) == 2
+    _sweep_reset()
+
+
+# ── Worker log, exit detail, sign-in marker ─
+
+_KEEP: list = []
+_REAL_POPEN = subprocess.Popen
+
+
+def _spawn_launch(script):
+    """Run the real _launch_worker with worker-loop replaced by ``script``;
+    returns the child's pid once it has exited (not yet reaped)."""
+    def popen(cmd, **kw):
+        proc = _REAL_POPEN([sys.executable, "-c", script], **kw)
+        # Held so Popen.__del__ never queues it for subprocess's own reaping:
+        # the supervisor's waitpid must be the one that sees the status.
+        _KEEP.append(proc)
+        return proc
+
+    # sup.subprocess IS the subprocess module: patch only around the launch.
+    sup.subprocess.Popen = popen
+    try:
+        pid = sup._launch_worker("https://g.example/task/T-0000e001", "x", "", "kiro", 3)
+    finally:
+        sup.subprocess.Popen = _REAL_POPEN
+    deadline = time.time() + 15
+    while time.time() < deadline:   # until it has exited (a zombie, not reaped)
+        if hasattr(os, "waitid"):   # Linux: look without reaping
+            if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is not None:
+                break
+        else:                       # macOS has no waitid in Python
+            st = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
+                                capture_output=True, text=True).stdout.strip()
+            if not st or st.startswith("Z"):
+                break
+        time.sleep(0.05)
+    return pid
+
+
+@_with_test_env
+def test_worker_output_goes_to_a_0600_log_named_from_the_task(monkeypatch):
+    """: worker-loop's stdout and stderr went to /dev/null, so a
+    worker-loop death left nothing. Fail-first: on 3f68fb8d there is no
+    worker_log_path and the launch passes DEVNULL."""
+    sup._ensure_dirs()
+    pid = _spawn_launch("import sys; print('to stdout'); "
+                                     "print('to stderr', file=sys.stderr)")
+    sup._try_waitpid(pid)
+    log = sup.worker_log_path("https://g.example/task/T-0000e001", 3)
+    assert log.name == "T-0000e001.g3.log" and log.parent.name == "worker-logs"
+    text = log.read_text()
+    assert "launch task=https://g.example/task/T-0000e001 gen=3" in text
+    assert "to stdout" in text and "to stderr" in text
+    assert (log.stat().st_mode & 0o777) == 0o600
+    assert (log.parent.stat().st_mode & 0o777) == 0o700
+    log.unlink()
+
+
+@_with_test_env
+def test_worker_log_is_cut_at_the_cap_and_old_logs_are_pruned(monkeypatch):
+    sup._ensure_dirs()
+    monkeypatch.setattr(sup, "WORKER_LOG_MAX", 100)
+    monkeypatch.setattr(sup, "WORKER_LOG_TAIL", 40)
+    log = sup.worker_log_path("task/T-0000e002", 1)
+    log.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    log.write_text("x" * 460 + "Traceback: the-end-" + "y" * 21)
+    os.chmod(log, 0o644)
+    sup._trim_worker_log(log)                 # a live worker's log over the cap
+    text = log.read_text()
+    assert text.startswith("[supervisor] ") and "log cut" in text
+    assert text.endswith("Traceback: the-end-" + "y" * 21) and "x" * 20 not in text
+    assert (log.stat().st_mode & 0o777) == 0o600
+    # A dead worker's log is never cut: the reap line only appends
+    # .
+    log.write_text("z" * 500)
+    sup._worker_log_line(log, "worker pid=1 ended: exit 1; task marked failed")
+    text = log.read_text()
+    assert text.startswith("z" * 500) and text.rstrip().endswith("task marked failed")
+    old = log.with_name("T-0000e003.g1.log")
+    old.write_text("old")
+    os.utime(old, (time.time() - sup.WORKER_LOG_KEEP_S - 60,) * 2)
+    sup._prune_worker_logs()
+    assert not old.exists() and log.exists()
+    link = log.with_name("T-0000e004.g1.log")
+    link.symlink_to(log)
+    try:
+        sup._open_worker_log(link)            # O_NOFOLLOW: never through a link
+        raise AssertionError("opened a symlink")
+    except OSError:
+        pass
+    link.unlink()
+    log.unlink()
+
+
+@_with_test_env
+def test_reap_records_exit_code_and_signal_and_keeps_the_crash_class(monkeypatch):
+    """The reap outcome names how the worker ended and where its log is, and
+    stays a crash for every reader (7k requeue.kind, verdict.parse_outcome).
+    Fail-first: on 3f68fb8d the outcome is the bare "worker_crashed"."""
+    from neptune_memory.backfill import requeue, verdict
+    root = sup._dispatch_root()
+    sup._ensure_dirs()
+    outcomes = []
+    for script, want in (("import sys; sys.exit(7)", "exit 7"),
+                         ("import os, signal; os.kill(os.getpid(), signal.SIGKILL)",
+                          "signal 9 (SIGKILL)")):
+        iri = "https://g.example/task/T-0000e001"
+        pid = _spawn_launch(script)
+        (root / "active" / _entry_name(iri, 3)).touch()
+        monkeypatch.setattr(sup, "_get_task_state", lambda i: (sup.STATUS_ACTIVE, 3))
+        monkeypatch.setattr(sup, "find_pid", lambda i, _p=pid: (_p, "/nonexistent"))
+        monkeypatch.setattr(sup, "process_alive_with_pid_file", lambda *a: False)
+        monkeypatch.setattr(sup, "unlink_pid", lambda *a, **k: True)
+        monkeypatch.setattr(sup, "TaskUpdate", lambda **kw: outcomes.append(kw) or "{}")
+        sup.phase_reap()
+        (root / "active" / _entry_name(iri, 3)).unlink(missing_ok=True)
+        got = outcomes[-1]
+        assert got["status"] == "failed"
+        assert got["outcome"] == f"worker_crashed ({want}; worker log worker-logs/T-0000e001.g3.log)"
+        assert requeue.kind("failed", got["outcome"]) == ("crash", None)
+        assert verdict.parse_outcome(got["outcome"])[0] is None
+        log = sup.worker_log_path(iri, 3)
+        assert f"ended: {want}" in log.read_text()
+        assert pid not in sup._exit_status
+        log.unlink()
+
+
+@_with_test_env
+def test_reap_of_a_worker_this_supervisor_did_not_start_says_unknown(monkeypatch):
+    root = sup._dispatch_root()
+    sup._ensure_dirs()
+    iri = "task/T-0000e005"
+    (root / "active" / _entry_name(iri, 1)).touch()
+    out = []
+    monkeypatch.setattr(sup, "_get_task_state", lambda i: (sup.STATUS_ACTIVE, 1))
+    monkeypatch.setattr(sup, "find_pid", lambda i: (424299, "/nonexistent"))
+    monkeypatch.setattr(sup, "process_alive_with_pid_file", lambda *a: False)
+    monkeypatch.setattr(sup, "unlink_pid", lambda *a, **k: True)
+    monkeypatch.setattr(sup, "TaskUpdate", lambda **kw: out.append(kw) or "{}")
+    try:
+        sup.phase_reap()
+    finally:
+        (root / "active" / _entry_name(iri, 1)).unlink(missing_ok=True)
+    assert out[0]["outcome"].startswith("worker_crashed (exit status unknown")
+
+
+_CRED = "Credential retry failed: Unable to locate credentials\nRun:\n  hint"
+
+
+def _auth_clean():
+    sup._auth.update(streak=0, fail=None, ok=False, marked=False, probe_at=0.0)
+    try:
+        (sup._dispatch_root() / sup.AUTH_MARKER).unlink()
+    except FileNotFoundError:
+        pass
+
+
+@_with_test_env
+def test_sign_in_marker_after_three_failed_ticks_cleared_on_success(monkeypatch):
+    """: a supervisor whose every graph call failed on sign-in still
+    touched its heartbeat and kept consecutive_errors at 0 (the phases catch
+    per-file errors). Fail-first: on 3f68fb8d nothing writes auth-failed."""
+    from neptune_memory import dispatch as D
+    sup._ensure_dirs()
+    _auth_clean()
+    assert sup.AUTH_MARKER == D.AUTH_FAILED_MARKER
+    state = {"fail": True}
+
+    def graph(cypher, params=None):
+        if state["fail"]:
+            raise RuntimeError(_CRED)
+        return [{"ok": 1}]
+
+    monkeypatch.setattr(sup, "_graph_raw_query", graph)
+    n = {"i": 0}
+
+    def tick(*a):
+        n["i"] += 1
+        try:
+            sup._raw_query("MATCH (t) RETURN t LIMIT 1")   # a per-file read, caught
+        except RuntimeError:
+            pass
+        if n["i"] == 2:
+            assert D.supervisor_auth_failed() is None      # not yet: 2 of 3
+        if n["i"] == 4:
+            sup._shutdown_requested = True
+        return _stats()
+
+    _run_loop_with(tick, run_once=False)
+    rec = D.supervisor_auth_failed()
+    assert rec["error"] == "RuntimeError" and rec["ticks"] == 3 and rec["since"]
+    marker = sup._dispatch_root() / sup.AUTH_MARKER
+    assert (marker.stat().st_mode & 0o777) == 0o600
+    state["fail"] = False
+    sup._raw_query("RETURN 1")                              # the next good call
+    assert D.supervisor_auth_failed() is None and sup._auth["streak"] == 0
+    _auth_clean()
+
+
+@_with_test_env
+def test_sign_in_count_ignores_other_errors_and_idle_ticks(monkeypatch):
+    sup._ensure_dirs()
+    _auth_clean()
+    for _ in range(5):                       # not a sign-in failure
+        sup._auth_note(RuntimeError("ThrottlingException"))
+        sup._auth_tick_end()
+    denied = RuntimeError("Credential retry failed: AccessDeniedException: no permission")
+    for _ in range(5):                       # a missing permission is not a sign-in
+        sup._auth_note(denied)
+        sup._auth_tick_end()
+    assert sup._auth["streak"] == 0
+    for _ in range(2):
+        sup._auth_note(RuntimeError(_CRED))
+        sup._auth_tick_end()
+    for _ in range(3):
+        sup._auth_tick_end()                 # idle ticks: no evidence, count kept
+    sup._auth_note(RuntimeError(_CRED))
+    sup._auth_ok()                           # same tick, a call succeeded
+    sup._auth_tick_end()
+    assert sup._auth["streak"] == 0 and not sup._auth["marked"]
+    for _ in range(3):
+        sup._auth_note(RuntimeError(_CRED))
+        sup._auth_tick_end()
+    assert sup._auth["marked"]
+    _auth_clean()
+
+
+#: Dogfood run 4 row 12: what every graph call of a supervisor
+#: signing with keys Neptune Analytics does not accept raised, verbatim from
+#: supervisor.jsonl. A read with made-up keys returns the same
+#: AccessDeniedException "Authentication Failed" (cr7o handoff, step 1).
+_AUTHN = ("Credential retry failed: An error occurred (AccessDeniedException) "
+          "when calling the ExecuteQuery operation (reached max retries: 0): "
+          "Authentication Failed\nRun:\n  hint")
+
+
+def _client_error(code, message):
+    from botocore.exceptions import ClientError
+    return ClientError({"Error": {"Code": code, "Message": message}}, "ExecuteQuery")
+
+
+@_with_test_env
+def test_sign_in_marker_counts_authentication_failed_access_denied(monkeypatch):
+    """: keys the service rejects ("Authentication Failed") are a
+    sign-in failure, though the code is AccessDeniedException. Fail-first: on
+    0303549923df 224 such dep polls over 6 min wrote no marker. A missing
+    IAM permission stays uncounted."""
+    from neptune_memory import dispatch as D
+    sup._ensure_dirs()
+    _auth_clean()
+    authz = _client_error(
+        "AccessDeniedException",
+        "User: arn:aws:sts::123456789012:assumed-role/R/s is not authorized to "
+        "perform: neptune-graph:ReadDataViaQuery on resource: arn:aws:neptune-graph:"
+        "us-west-2:123456789012:graph/g-x")
+    for _ in range(5):                       # a missing permission is not a sign-in
+        sup._auth_note(RuntimeError(f"Credential retry failed: {authz}"))
+        sup._auth_tick_end()
+    assert sup._auth["streak"] == 0 and D.supervisor_auth_failed() is None
+    wrapped = RuntimeError(_AUTHN)
+    wrapped.__cause__ = _client_error("AccessDeniedException", "Authentication Failed")
+    for _ in range(sup.AUTH_FAIL_TICKS):     # the dep poll's caught failure
+        sup._auth_note(wrapped)
+        sup._auth_tick_end()
+    rec = D.supervisor_auth_failed()
+    assert rec is not None and rec["ticks"] == sup.AUTH_FAIL_TICKS
+    assert rec["error"] == "RuntimeError"
+    _auth_clean()
+    raw = _client_error("AccessDeniedException", "Authentication Failed")
+    for _ in range(sup.AUTH_FAIL_TICKS):     # unwrapped, as raised by botocore
+        sup._auth_note(raw)
+        sup._auth_tick_end()
+    assert sup._auth["marked"] and D.supervisor_auth_failed()["error"] == "ClientError"
+    _auth_clean()
+
+
+def test_rejected_keys_predicate_is_one_shared_graph_helper(monkeypatch):
+    """7p: the supervisor, the executor and the CLI's owner line
+    read refused keys through one predicate, ``graph._is_rejected_keys``,
+    not three copies of the string match. One error line must say both
+    AccessDenied and "Authentication Failed"; a permission denial, or the two
+    words on different lines (two links of a chain), is not refused keys.
+    ``_is_credential_retry_exhausted`` is deliberately unchanged (it still
+    excludes every AccessDenied), so no other caller's behaviour moves.
+    Fail-first: on cc7e7adc ``graph`` has no ``_is_rejected_keys``."""
+    from neptune_memory import graph as g
+    assert g._is_rejected_keys(_AUTHN)
+    assert g._is_rejected_keys(str(_client_error("AccessDeniedException",
+                                                 "Authentication Failed")))
+    assert not g._is_rejected_keys("AccessDeniedException: User: x is not authorized to "
+                                   "perform: neptune-graph:ReadDataViaQuery")
+    assert not g._is_rejected_keys("AccessDeniedException: denied\n"
+                                   "git: Authentication Failed")
+    # The service's exact casing, as 7o matched it; git says "Authentication
+    # failed" (owner_text's git sign-in pattern), never with AccessDenied.
+    assert not g._is_rejected_keys("AccessDeniedException: Authentication failed")
+    assert not g._is_credential_retry_exhausted(RuntimeError(_AUTHN))
+    # The supervisor asks the shared helper; it has no copy of its own.
+    monkeypatch.setattr(g, "_is_rejected_keys", lambda text: False)
+    assert sup._auth_failure(RuntimeError(_AUTHN)) is None
+    monkeypatch.setattr(g, "_is_rejected_keys", lambda text: True)
+    assert sup._auth_failure(RuntimeError("anything")) == "RuntimeError"
+
+
+@_with_test_env
+def test_sign_in_marker_is_probed_while_idle_and_cleared_at_start(monkeypatch):
+    sup._ensure_dirs()
+    _auth_clean()
+    calls = []
+    monkeypatch.setattr(sup, "_graph_raw_query", lambda c, p=None: calls.append(c) or [])
+    for _ in range(3):
+        sup._auth_note(RuntimeError(_CRED))
+        sup._auth_tick_end(now=100.0)
+    assert sup._auth["marked"]
+    sup._auth_probe_maybe(now=100.0 + sup.AUTH_PROBE_S - 1)
+    assert calls == []
+    sup._auth_probe_maybe(now=100.0 + sup.AUTH_PROBE_S)
+    assert calls == ["RETURN 1 AS ok"] and not sup._auth["marked"]
+    assert not (sup._dispatch_root() / sup.AUTH_MARKER).exists()
+    (sup._dispatch_root() / sup.AUTH_MARKER).write_text("{}")
+    sup._auth_reset()
+    assert not (sup._dispatch_root() / sup.AUTH_MARKER).exists()
+
+
 if __name__ == "__main__":
     # A script run goes through pytest, so every lane runs and counts the
     # same cases (T190). The old hand loop sat mid-file and ran only the

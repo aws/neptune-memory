@@ -200,11 +200,18 @@ scope and whether it came from this chat or from the folder.
 
 ### 4. Upgrade
 
+KiroCrew runs a copy of this directory under `~/.kiro/crew/apps/neptune-memory`;
+`kirocrew app install` refuses an installed app. Run **Update code** (Maintenance):
+it pulls the checkout and syncs `integrations/kirocrew` over the copy, keeping
+`data/` and the gateway's files; hooks reload within ~15s, no restart. If the log
+says app.json changed a section KiroCrew registers on enable (skills, contributes,
+notifications, ...), turn the app off and on: `kirocrew app disable neptune-memory`,
+then `kirocrew app enable neptune-memory`. A permissions or grants change is never
+synced; it needs your consent:
+
 ```bash
-kirocrew app install /path/to/.../integrations/kirocrew   # same command, overwrites
-# No restart: the reinstall changes the app's hook signature, so within ~15s
-# KiroCrew tears down the old generation and reloads it. backend/_nm.py evicts
-# the cached nmcore on each load, so the new Python is what runs.
+kirocrew app update neptune-memory --source /path/to/.../integrations/kirocrew
+# If refused: uninstall, then install from the directory (data/ is kept without --purge-data).
 ```
 
 ### Repair agent MCP entries already on disk
@@ -429,7 +436,7 @@ asserting the registered entry does not carry it.
 
 ## The dashboard page
 
-**Apps → Neptune Memory**, seven cards top to bottom:
+**Apps → Neptune Memory**, eight cards top to bottom:
 
 1. **Status** — one row per dependency (three CLIs, graph id, profile, checkout,
    bindings) with `Re-wire` and `Refresh`.
@@ -455,7 +462,21 @@ asserting the registered entry does not carry it.
 6. **Maintenance** — account / role / install path, then **Update credentials**,
    **Update code**, **Fresh install**, each behind a confirmation that names
    every side effect, with a live job log and `Cancel`.
-7. **Activity log** — the tail of the app log, where hook failures land.
+7. **Backfill language model** — the Bedrock model the backfill reads with:
+   `construer_model_id` (a US regional inference profile id,
+   `us.<vendor>.<model>`), `construer_account` (the 12-digit account Bedrock
+   is approved in), `construer_region` (a US region; empty uses `aws_region`)
+   and `construal_concurrency` (model calls per task at once, 1 to 4; empty
+   means 1). The save refuses any value the backfill itself would refuse and
+   stores nothing from that request. An unchanged field is not sent, and an
+   emptied one is removed from `config.json`. Until a model id and an account
+   are set, every backfill stops with `[config]`. `construer_max_tokens` has
+   no field; set it in `config.json` by hand (see
+   `docs/backfill-v2/SOP.md`).
+8. **Activity log** — the tail of the app log, where hook failures land.
+
+Every save merges over `config.json`: a key the save does not carry, and any
+key the app does not manage, stays as it is in the file.
 
 ## The composer chip
 
@@ -494,7 +515,8 @@ Two deliberate differences from the KiRoom plugin's UI:
 
 ## Commands an edition adds
 
-The public app declares no Command Bar command and no skill. An edition adds
+The public app declares the backfill v2 commands and the bootstrap skill
+(see "Bootstrapping a project"). An edition adds
 its own through `EditionContext.app_extensions()` (contract 4): Command Bar
 records, skill directories relative to the app, and backend routes. On every
 enable `on_startup` merges the commands into KiroCrew's installed copy of the
@@ -534,6 +556,158 @@ Adapted from the developer notes on GitHub PR 4.
 - **Testing.** Core tests use the stub companion in `test/edition_contract/`
   (`stub_companion.installed()` makes it the current edition for a block).
   A companion carries its own tests.
+## Bootstrapping a project
+
+Everything above binds a chat to a scope that **already exists**. Bootstrap is how the
+scope, the sources behind it and the first fill of the graph come to exist. It runs
+**Backfill v2**: an agent interviews a person in a dashboard chat, records the answers,
+registers the sources, pins the project's procedure and hands the initial backfill to the
+background worker. The method itself is `BACKFILL-v2.md` (deployed by `bin/setup` as the
+`neptune-memory-backfill-v2` skill); every write goes through
+`~/.local/bin/neptune-memory-backfill`.
+
+One project is one NeptuneMemory **Scope** in a graph shared with every other project, so
+every read, every count and every write is scope-filtered or it is wrong. A project is
+partitioned by its `project_key` (`^[A-Za-z][A-Za-z0-9_-]{1,48}$`), one key per project
+forever.
+
+### The Ctrl+K commands
+
+| Command | SOP it follows | Outcome |
+|---|---|---|
+| “Bootstrap a project into NeptuneMemory” (`bootstrap-project-v2`) | `sops/backfill-v2/bootstrap-project.sop.md` | answers recorded, sources registered, the procedure pinned, the backfill handed to the background worker by `neptune-memory-backfill step --project <project_key>`; the chat ends with the status line and a short closing note, and creates no jobs |
+| “Enable scheduled sync for a project” (`enable-sync-v2`) | `sops/backfill-v2/enable-sync.sop.md` | the owner's old jobs removed, then the daily sync job `nm-<project_key>-sync` (made, or updated in place), and the `nm-<project_key>-weekly-report` job after the owner's yes in that chat and a named report channel |
+| “Create a memory graph” (`create-memory-graph`) | `sops/create-graph.sop.md` | the Neptune Analytics graph itself, created with consent, and this install pointed at it |
+
+The two backfill prompts read `sops/backfill-v2/INDEX.md` first. In a KiroCrew chat the
+shell has no session file, so each has the agent call `ServerVersion` once and pass
+`--session <session_id>` to its `register`, `pin` and `record-answers` commands:
+all three for the bootstrap, and every `record-answers` command for enable-sync.
+
+### The bootstrap
+
+1. **Name and preflight.** The agent asks the project's name, then runs
+   `neptune-memory-project preflight` (`"caller": "backfill-v2"`) with the key and that
+   name. It says whether the key or name is already in use (and asks which project the
+   owner means when it is), and lists the `human_steps[]` only a person can do (a
+   sign-in, an `aws sts get-caller-identity` check). Those are shown verbatim and never attempted.
+2. **Interview.** The agent asks only the questions in `resources/interview.json`, in their
+   written words, and records each answer with `record-answers`. Answered is final: a
+   changed answer is recorded with `--supersede`.
+3. **Register.** One `register` per source the owner confirmed. Code repositories are read
+   by the committed fetcher; code reviews, Slack channels and document folders through the
+   one connection on this computer the owner named for that family.
+4. **Start.** One start question shows the plan of what will be read. After the owner's yes,
+   `pin` renders and pins the project's procedure, and the directive
+   `neptune-memory-backfill step --project <project_key>` hands the run to the background
+   worker. Nothing more is asked; the chat ends with the status line and a note that
+   no daily job runs until “Enable scheduled sync for a project” makes one, and that
+   uninstalling the app leaves the graph untouched.
+
+`neptune-memory-backfill status --project <project_key>` says where the run stands, and
+`--diagnose` names what a paused source needs. It answers in seconds: the run, each source's
+step and the items read so far come first; it checks that every item was saved in full only
+when a source's reading step has finished and the run has not ended (`--coverage` checks
+now). The page's Status button shows the same, plus each step of the run with its state
+and outcome (why a step is blocked), and keeps what status printed if it runs out of time.
+The page's **Project key** is a list of this computer's backfill projects, read when the
+page opens (`status --list-projects --json`, two graph reads) and grouped by the newest
+run's steps: in progress (a step queued or running), needs attention (a step blocked or
+failed, with the first words of why, or the run stopped by hand) and completed (every step
+done). If the list cannot be read, the page says why and still lists this computer's keys.
+After Status, a **Retry** button appears for each source status says is paused on a step
+whose fix is `settle --retry` (not a torn node, a sign-in, or a running, done or
+stopped-by-hand source). It asks first, showing the held item, why it stopped and the
+SOP's warning that a retry without a fix fails the same way; then the app checks status
+again, runs `settle --retry <source>` for that source only, and shows its answer and the
+new status. The **backfill** notification channel
+(`neptune-memory.backfill`) posts when a run starts, when each source is done or paused,
+and when the run ends.
+
+**There is no bootstrap wizard.** What the page carries instead is the **MCP servers**
+card — the one thing the graph cannot hold, which servers this install's agents read
+through — plus a short guide pointing at the Ctrl+K commands. The wiring is GLOBAL, not
+per project: agent configs are host-global, so a per-project selection only ever pretended
+to scope, and two projects deselecting the same server once cost each other their wiring.
+The card writes exactly three: it wires the selection (`POST /mcp/servers`), it registers a
+server this host does not have yet (`POST /mcp/servers/custom`), and the autonomy consent
+goes in this install's config (`PUT /settings`).
+
+### Keeping a project current
+
+“Enable scheduled sync for a project” makes the **daily sync job**, `nm-<project_key>-sync`
+(design R43): a KiroCrew *command* job, so no assistant runs and no language
+model turn is spent. Every day at 03:00 UTC (plus KiroCrew's spread of up to an hour) it
+runs, with `timeout=1800` (room past the server's 600 s decomposition await):
+
+```bash
+~/.local/bin/neptune-memory-backfill step --project <project_key> --scheduled
+```
+
+KiroCrew counts a non-zero exit as a failed run and, by its default (the job passes no
+`auto_pause_after_failures`), pauses a job after five in a row. `--scheduled` therefore
+turns the outcomes that wait for a person into exit 0: exit 3 (the background worker down
+or too old, no source on, a run paused) and exit 4 (a sign-in failed) file one owner notice
+a day per cause on the **backfill** channel; for a worker that is down or too old the
+notice is the step's own line, since `status` names no next step for it. A project its
+owner paused exits 0 with no notice. A missing or expired go-ahead (exit 2) exits 0 with a
+daily `sync-consent` notice naming "Bootstrap a project into NeptuneMemory", so the job goes
+on by itself once it is given again. Exit 1 (an error) and every other exit 2 (a project
+still on the earlier backfill) stay failures, and the five-in-a-row pause is the alarm for
+them. The local status file's `last_scheduled_attempt` keeps the terminal exit, with verb
+`step --scheduled`; only the job writes it (`last_sync_attempt` records the last command
+that writes one, `status` included). The job needs the background worker on this computer; `step` never
+starts one. The SOP reads `status --project <project_key> --sync-job` first and, when this
+computer already has the job, updates its agent and timeout in place with `cron_update`
+(keeping the schedule the owner may have changed) instead of making a second one (KiroCrew
+lets a chat change only the jobs it made, and `cron_update` changes neither a job's command
+nor whether it is paused: a job made in another chat, one with another command, or one
+KiroCrew paused is left for the owner in the Schedule view). A project with no selection
+file on this computer is found through its pin in the graph; when that lookup itself fails
+on a sign-in, no scope is known, no notice can be filed, and the exit 4 stands, so the
+job's failure shows. `status --diagnose` says
+`sync-not-armed` while a v2 project has no enabled `nm-<project_key>-sync` here, and names a
+still-enabled `nm-<project_key>-daily-sync` of the earlier backfill.
+
+A command job gets the gateway's environment and runs in KiroCrew's `cc` sandbox, which
+hides the AWS directory except its `config` file, and other sign-in files;
+`step` fills the graph id, region and AWS profile from the app's `config.json` as in a
+terminal, so a `credential_process` profile resolves while its credential process can still
+vend without the hidden files. When it cannot, the run is a sign-in failure: exit 0 and the
+sign-in notice.
+
+A person can still sync now by running the directive (or asking the assistant to run
+`sops/backfill-v2/daily-sync.sop.md`, which runs it):
+
+```bash
+~/.local/bin/neptune-memory-backfill step --project <project_key>
+```
+
+The optional weekly report is the other job, made by “Enable scheduled sync for a project” in
+an attended chat with `cron_add` on KiroCrew's own `kirocrew-cron` server. Its message
+carries the project's `scope_id`, `project_key`, `graph_id` and report channel verbatim
+(a cron run holds no scope binding) and runs `sops/backfill-v2/weekly-report.sop.md` on
+the primary `NeptuneMemory` agent. The agent is named explicitly: an empty `agent` falls
+back to `~/.kiro/agents/kirocrew.json`, a config any user can edit.
+
+**Ownership:** `cron_add` sets no `created_by`, so each job is the PROJECT's, not the
+app's — uninstalling the app does not remove it; the Schedule view does. The owner
+switches on auto approval for it in the Schedule view, or each weekly run waits on every
+tool approval.
+
+### The skill folder
+
+`app.json`'s `skills[]` entry links `skills/neptune-memory-bootstrap` into the crew skills
+directory, so the SOPs land at a stable path a cron message can name
+(`~/.kiro/crew/skills/neptune-memory-bootstrap/`). The v2 SOPs are under
+`sops/backfill-v2/`, with the interview in `resources/interview.json`. The directory name
+*is* the runtime path — renaming it moves every file a cron message points at — so a test
+asserts every SOP path in every prompt is shipped.
+
+`_register_skills` makes two links per skill: the flat one above and a namespaced
+`skills/neptune-memory/neptune-memory-bootstrap/`. The flat one is the path to name — it is
+the only level the skill scanner reads, and it is what the cron messages use.
+
 
 ---
 

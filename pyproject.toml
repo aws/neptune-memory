@@ -62,6 +62,8 @@ include = ["neptune_memory", "neptune_memory.*"]
 # fails if any file under neptune_memory/ is left out.
 [tool.setuptools.package-data]
 neptune_memory = ["*.md"]
+# Backfill v2 nm-line registry: the backfill package's one data file.
+"neptune_memory.backfill" = ["nm_lines.json"]
 
 [project.optional-dependencies]
 web = ["fastapi>=0.100,<1", "uvicorn[standard]>=0.20,<1", "lxml>=5.0,<7"]

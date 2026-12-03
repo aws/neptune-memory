@@ -1,0 +1,23 @@
+{
+  "comment": "Procedure-lint exemptions by name (design C23, R34). 'rules': 'all' or a list of rule names. 'absent_files' names files of the earlier backfill flow that this tree must not ship. 'absent_prompts' names app.json commands that must stay out of Ctrl+K. Both are checked by test_earlier_flow_files_and_commands_are_absent.",
+  "files": {
+    "integrations/kirocrew/skills/neptune-memory-bootstrap/sops/backfill-v2/weekly-report.sop.md": {"rules": "all", "reason": "the weekly report job's own procedure, run by the scheduled agent; its shape is checked by test_v2_weekly_report_marks_its_requests_and_reads_index"},
+    "integrations/kirocrew/skills/neptune-memory-bootstrap/sops/backfill-v2/INDEX.md": {"rules": ["P1-size"], "reason": "index of tables, not a step procedure; P1 nesting still applies"}
+  },
+  "absent_files": {
+    "BACKFILL.md": "entry document of the earlier backfill flow; BACKFILL-v2.md replaces it",
+    "resources/procedures/project-backfill-template.md": "procedure template of the earlier flow; project-backfill-v2-template.md replaces it",
+    "integrations/kirocrew/skills/neptune-memory-bootstrap/resources/procedures/project-backfill-template.md": "skill copy of the earlier flow's template",
+    "integrations/kirocrew/skills/neptune-memory-bootstrap/sops/bootstrap-project.sop.md": "earlier flow's bootstrap SOP; sops/backfill-v2/bootstrap-project.sop.md replaces it",
+    "integrations/kirocrew/skills/neptune-memory-bootstrap/sops/enable-sync.sop.md": "earlier flow's enable-sync SOP; sops/backfill-v2/enable-sync.sop.md replaces it",
+    "integrations/kirocrew/skills/neptune-memory-bootstrap/sops/daily-sync.sop.md": "earlier flow's daily-sync SOP; sops/backfill-v2/daily-sync.sop.md replaces it",
+    "integrations/kirocrew/skills/neptune-memory-bootstrap/sops/weekly-report.sop.md": "earlier flow's weekly-report SOP; sops/backfill-v2/weekly-report.sop.md replaces it",
+    "integrations/kirocrew/skills/neptune-memory-bootstrap/sops/create-graph.sop.md": "graph creation SOP; the app has no create-memory-graph command",
+    "integrations/kirocrew/skills/neptune-memory-bootstrap/sops/evaluate.sop.md": "evaluation SOP, not a backfill procedure"
+  },
+  "absent_prompts": {
+    "bootstrap-project": "earlier flow's bootstrap command; bootstrap-project-v2 replaces it",
+    "enable-sync": "earlier flow's enable-sync command; enable-sync-v2 replaces it",
+    "create-memory-graph": "graph creation command; the app does not ship it"
+  }
+}

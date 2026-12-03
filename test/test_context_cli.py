@@ -349,7 +349,8 @@ class TestVenvReExecGuard:
 
     # The internal edition's third launcher (neptune-memory-bootstrap) has the
     # same cases in edition/test/test_bootstrap_launcher.py (E6).
-    LAUNCHERS = ("neptune-memory-context", "neptune-memory-capture")
+    LAUNCHERS = ("neptune-memory-context", "neptune-memory-capture",
+                 "neptune-memory-backfill", "neptune-memory-fetch")
 
     def _root(self, tmp_path, *, real_venv):
         base = os.path.realpath(sys.executable)

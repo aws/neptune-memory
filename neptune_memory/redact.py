@@ -8,9 +8,10 @@ passes through ``LineRedactor``) and by ci/fargate/worker_logs.py before
 worker logs leave the container. Covered: AWS key ids; Kiro API keys (ksk_);
 AWS secret, session and container-authorization values next to their names
 (plain, quoted, JSON-escaped or URL-encoded); Authorization / Bearer tokens; PEM private
-keys, as lines or inline; Slack and GitHub tokens; and exact values the
-caller names (``LineRedactor(extra_values=...)``: a key with no
-self-identifying shape, used by the trusted shard entrypoint). Also used by the Slack
+keys, as lines or inline; Slack and GitHub tokens; JSON Web Tokens;
+cookie-jar line values; and exact values the caller names
+(``LineRedactor(extra_values=...)``: a key with no self-identifying shape, used by
+the trusted shard entrypoint). Also used by the Slack
 bridge on every message it posts. Graph content is redacted separately at the upload
 boundary (graph._redact_secrets).
 """
@@ -29,8 +30,20 @@ _KIRO_KEY = re.compile(rb"ksk_[A-Za-z0-9]{8,}")
 # GitHub tokens (ghp_/gho_/ghu_/ghs_/ghr_, github_pat_): self-identifying, so
 # matched with no name. The Slack bridge posts agent text through this
 # redactor, and its own bot token lives in the environment of every hook.
+# JSON Web Tokens (header.payload.signature, both JSON parts base64url of
+# '{"' = eyJ) are self-identifying too.
 _TOKEN = re.compile(rb"\b(?:xox[a-z]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}"
-                    rb"|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")
+                    rb"|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
+                    rb"|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)")
+# A Netscape cookie-jar line (curl, browser cookie exports): domain, flag,
+# path, secure, expiry, name, value, tab-separated. The value is a live
+# session cookie; the six fields before it stay readable. The value has no
+# marker of its own, so a forced cut on an over-long cookie line drops the
+# rest of that line (LineRedactor._dropping_line) instead of cutting in it.
+_COOKIE_PREFIX = (rb"((?:#HttpOnly_)?[A-Za-z0-9.-]+\t(?:TRUE|FALSE)\t[^\t\n]*"
+                  rb"\t(?:TRUE|FALSE)\t\d+\t[^\t\n]+\t)")
+_COOKIE_JAR = re.compile(rb"(?m)^" + _COOKIE_PREFIX + rb"[^\t\r\n]+")
+_COOKIE_LINE_START = re.compile(_COOKIE_PREFIX)
 # Keys matched with no name: a forced cut must never land inside one.
 _SELF_ID = re.compile(_KIRO_KEY.pattern + rb"|" + _TOKEN.pattern)
 # Characters a secret value can contain — a cut is never made inside a run
@@ -90,6 +103,7 @@ def redact_line(line: bytes, exact: "re.Pattern[bytes] | None" = None) -> bytes:
     line = _KEY_ID.sub(_R, line)
     line = _KIRO_KEY.sub(_R, line)
     line = _TOKEN.sub(_R, line)
+    line = _COOKIE_JAR.sub(lambda m: m.group(1) + _R, line)
     line = _NAMED_SECRET.sub(lambda m: m.group(1) + m.group(2) + _R, line)
     return _BEARER.sub(lambda m: m.group(1) + _R, line)
 
@@ -120,6 +134,8 @@ class LineRedactor:
     def __init__(self, max_pending: int = 65536, extra_values=()):
         self._pending = b""
         self._dropping_value = False   # inside a named secret's value run
+        self._dropping_line = False    # inside an over-long cookie-jar line
+        self._at_line_start = True     # _pending begins at the start of a line
         self._in_pem = False
         self._pem_lines = 0
         self._pem_bytes = 0
@@ -175,6 +191,14 @@ class LineRedactor:
         return b"".join(out)
 
     def feed(self, data: bytes) -> bytes:
+        if self._dropping_line:
+            # Continue dropping the cookie-jar line cut off by the last flush;
+            # its newline is kept so the line structure stays.
+            i = data.find(b"\n")
+            if i < 0:
+                return b""
+            self._dropping_line = False
+            data = data[i:]
         if self._dropping_value:
             # Continue dropping the secret value cut off by the last flush.
             i = 0
@@ -189,13 +213,22 @@ class LineRedactor:
         i = self._pending.rfind(b"\n")
         if i >= 0:
             lines, self._pending = self._pending[:i + 1], self._pending[i + 1:]
+            self._at_line_start = True
             for line in lines.splitlines(keepends=True):
                 was_in_pem = self._in_pem
                 red = self._text(line)
                 if was_in_pem and not self._in_pem and not red.endswith(b"\n"):
                     red += b"\n"          # keep the line structure after a PEM end
                 out.append(red)
+        if len(self._pending) > self._max and self._at_line_start:
+            m = _COOKIE_LINE_START.match(self._pending)
+            if m:
+                out.append(self._text(m.group(1)) + _R)
+                self._pending = b""
+                self._dropping_line = True
+                return b"".join(out)
         if len(self._pending) > self._max:
+            self._at_line_start = False
             limit = len(self._pending) - min(_KEEP_TAIL, self._max // 2)
             cut = _safe_cut(self._pending, limit)
             if cut and self._exact_values:
@@ -269,6 +302,8 @@ class LineRedactor:
 
     def flush(self) -> bytes:
         self._dropping_value = False
+        self._dropping_line = False
+        self._at_line_start = True
         rest, self._pending = self._pending, b""
         return self._text(rest) if rest else b""
 

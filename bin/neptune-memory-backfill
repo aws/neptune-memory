@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""neptune-memory-backfill: the backfill v2 command (design §4.6, C15).
+
+    neptune-memory-backfill <verb> --scope <scope_id> [options]
+
+Verbs: step, status, exec, settle, register, pin, record-answers, revoke-run,
+pause, resume, disable, enable, reset-watermark, migrate-project. The skeleton (neptune_memory/backfill/cli.py)
+fills the env from the NeptuneMemory app's config.json, owns the exit table and
+the scope read; register, pin, status, record-answers and step run here
+(neptune_memory/backfill/verbs.py); the others land with their CRs.
+
+Exit codes: 0 handed off/done/nothing to do; 1 error; 2 refused; 3 needs a
+person or queued; 4 paused on sign-in; 5 owner declined; 6 progressed, run
+the same step again. A scheduled step returns only 0, 1, 2.
+"""
+import os
+import sys
+
+# Self-locate, as bin/neptune-memory-project does: when invoked through a
+# PATH symlink under a bare system python, re-exec once under the install
+# root's venv so imports resolve. NEPTUNE_MEMORY_HOME overrides the root.
+# Guarded by __main__ so a test import never replaces the pytest process.
+_REAL = os.path.realpath(__file__)
+_ROOT = os.environ.get("NEPTUNE_MEMORY_HOME") or os.path.dirname(os.path.dirname(_REAL))
+if __name__ == "__main__":
+    _VENV_PY = os.path.join(_ROOT, ".venv", "bin", "python3")
+    # Compare sys.prefix (the active environment), not realpath(sys.executable):
+    # a venv's python3 is a symlink to the base interpreter. The env flag is a
+    # loop breaker for a damaged venv whose prefix reads as the base.
+    if (os.path.exists(_VENV_PY)
+            and os.path.realpath(sys.prefix) != os.path.realpath(os.path.join(_ROOT, ".venv"))
+            and not os.environ.get("_NEPTUNE_MEMORY_REEXEC")):
+        os.environ["_NEPTUNE_MEMORY_REEXEC"] = "1"
+        os.execv(_VENV_PY, [_VENV_PY, _REAL] + sys.argv[1:])
+
+# An installed package's copy of bin/ (neptune_memory/_files/bin/, setup.py)
+# imports the installed package: its _files/ and _files/bin/ never go on
+# sys.path, so nothing outside the hashed package is imported.
+if not (os.path.basename(_ROOT) == "_files"
+        and os.path.isfile(os.path.join(os.path.dirname(_ROOT), "__init__.py"))):
+    sys.path.insert(0, _ROOT)
+
+if __name__ == "__main__":
+    # Telemetry records stay in their JSONL file, not on the operator's
+    # terminal; NEPTUNE_MEMORY_TELEMETRY_QUIET=0 shows them.
+    os.environ.setdefault("NEPTUNE_MEMORY_TELEMETRY_QUIET", "1")
+    from neptune_memory.backfill.verbs import main
+    sys.exit(main())

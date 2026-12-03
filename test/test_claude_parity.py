@@ -4512,6 +4512,7 @@ def test_a_ctrl_c_during_a_redeploy_waits_until_the_package_is_in_place(tmp_path
     in place: the package is not left half old and half new, and nothing
     else in the deploy folder moves."""
     import signal
+    import threading
     dst = _two_agents_deployed(tmp_path)
     (dst / "hooks" / "stop").write_text("the old copy")
     real_rename = os.rename
@@ -4541,6 +4542,7 @@ def test_every_signal_that_came_during_a_redeploy_is_acted_on(tmp_path, monkeypa
     """A SIGTERM and a Ctrl-C while setup renames the parts: once every part is
     in place, the SIGTERM handler runs and the Ctrl-C raises KeyboardInterrupt."""
     import signal
+    import threading
     dst = _two_agents_deployed(tmp_path)
     got = []
     old_term = signal.signal(signal.SIGTERM, lambda signum, frame: got.append(signum))

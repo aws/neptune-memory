@@ -1893,6 +1893,8 @@ class TestSupervisorNamedSessionLookup:
         dispatch_stub.find_pid = _mock.MagicMock(return_value=None)
         dispatch_stub.split_entry = _mock.MagicMock(side_effect=lambda f: (f, 0))
         dispatch_stub.list_active_entries = _mock.MagicMock(return_value=[])
+        # The supervisor writes this protocol number in supervisor.meta
+        dispatch_stub.BACKFILL_V2_RUNNER = 1
 
         graph_stub = types.ModuleType("neptune_memory.graph")
         graph_stub._raw_query = _mock.MagicMock(return_value=[])

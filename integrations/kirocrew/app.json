@@ -21,6 +21,9 @@
   ],
   "lifecycle": "gateway",
   "resources": "gateway",
+  "skills": [
+    "skills/neptune-memory-bootstrap"
+  ],
   "backend": {
     "hooks": {
       "routes": "backend.routes:register_routes",
@@ -43,7 +46,65 @@
       "order": 20
     }
   },
+  "notifications": {
+    "channels": [
+      {
+        "id": "backfill",
+        "name": "Backfills",
+        "icon": "Database"
+      }
+    ]
+  },
   "contributes": {
+    "commands": [
+      {
+        "id": "bootstrap-project-v2",
+        "title": "Bootstrap a project into NeptuneMemory",
+        "subtitle": "An agent interviews you, registers the sources and starts the first backfill",
+        "icon": "Bot",
+        "keywords": [
+          "neptune",
+          "memory",
+          "bootstrap",
+          "interview",
+          "onboard",
+          "project",
+          "scope",
+          "backfill",
+          "horizon",
+          "workspace"
+        ],
+        "argument": {
+          "kind": "text",
+          "placeholder": "project key, e.g. elasticache-version-currency",
+          "hint": "Letters, digits, underscores, dashes; starts with a letter. One project per key.",
+          "patternError": "Name the project this bootstrap is for."
+        },
+        "prompt": "Bootstrap NeptuneMemory project \"{argument}\".\n\nRead `~/.kiro/crew/skills/neptune-memory-bootstrap/sops/backfill-v2/INDEX.md` first.\n\nSOP: ~/.kiro/crew/skills/neptune-memory-bootstrap/sops/backfill-v2/bootstrap-project.sop.md\n\nFollow that SOP. If the project key above is empty or fails ^[A-Za-z][A-Za-z0-9_-]{1,48}$, ask for one; never repair it. This is a KiroCrew chat: call the NeptuneMemory `ServerVersion` tool once, read `session_id` from its reply, and add `--session <session_id>` to every `register`, `pin` and `record-answers` command. A null `session_id` means stop and show that. Ask only the questions the SOP prints from its interview file, and nothing after the start answer. The SOP ends with one command, `~/.local/bin/neptune-memory-backfill step --project <project_key>`, then one status sentence; the backfill continues on the background worker and this chat ends there. This SOP creates NO jobs."
+      },
+      {
+        "id": "enable-sync-v2",
+        "title": "Enable scheduled sync for a project",
+        "subtitle": "Create the daily sync and weekly report jobs for a bootstrapped project",
+        "icon": "Star",
+        "keywords": [
+          "neptune",
+          "memory",
+          "sync",
+          "schedule",
+          "weekly",
+          "report",
+          "moved project"
+        ],
+        "argument": {
+          "kind": "text",
+          "placeholder": "project key, e.g. elasticache-version-currency",
+          "hint": "The project must already be bootstrapped.",
+          "patternError": "Name the project to schedule."
+        },
+        "prompt": "Enable scheduled sync for NeptuneMemory project \"{argument}\".\n\nRead `~/.kiro/crew/skills/neptune-memory-bootstrap/sops/backfill-v2/INDEX.md` first.\n\nSOP: ~/.kiro/crew/skills/neptune-memory-bootstrap/sops/backfill-v2/enable-sync.sop.md\n\nFollow that SOP. If the project key above is empty or fails ^[A-Za-z][A-Za-z0-9_-]{1,48}$, ask for one; never repair it. This is a KiroCrew chat: call the NeptuneMemory `ServerVersion` tool once, read `session_id` from its reply, and add `--session <session_id>` to every `record-answers` command. A null `session_id` means stop and show that. The SOP first asks the owner to remove the project's old jobs, unless that answer is already recorded. It makes the weekly report job only after the owner's yes to the weekly report in this chat and a named report channel. It makes the daily sync job `nm-<project_key>-sync`, a command job that runs `~/.local/bin/neptune-memory-backfill step --project <project_key> --scheduled` every day with no assistant, or updates the one already there and never makes a second; a person can sync now with `~/.local/bin/neptune-memory-backfill step --project <project_key>`, with the project key the SOP's last line names."
+      }
+    ],
     "sessionControls": [
       {
         "id": "memory-scope",
@@ -65,7 +126,10 @@
     "commands": [
       "neptune-memory-context",
       "neptune-memory-capture",
-      "neptune-memory-mcp"
+      "neptune-memory-mcp",
+      "neptune-memory-project",
+      "neptune-memory-backfill",
+      "neptune-memory-fetch"
     ]
   },
   "setup": {

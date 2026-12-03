@@ -78,6 +78,26 @@ FLEET_UNSAFE_PYTEST = {
     "test_storage_mode_matrix.py": "TestGraphSearchDaemonGating calls Bedrock",
     "test_graphsearch_empty_query.py": "GraphSearch against the local graph",
     "test_kirocrew_shim_real_server.py": "Starts the real MCP server, which needs the mcp SDK the package build env lacks",
+    "test_bf2_g_scope_fixture.py": "backfill v2 G tier: local_graph/disposable_scope on the local graph",
+    "test_bf2_fault_proxy.py": "backfill v2 G tier: the fault proxy on the local graph",
+    "test_bf2_g_body.py": "backfill v2 G tier: R7 DECOMPOSE body on the local graph",
+    "test_bf2_g_submit.py": "backfill v2 G tier: R8 Submit surfaced on the local graph",
+    "test_bf2_g_cancel_await.py": "backfill v2 G tier: R22 cascade guard + R23 run await on the local graph",
+    "test_bf2_g_resources.py": "backfill v2 G tier: C18 explicit-@id MERGE guard on the local graph",
+    "test_bf2_g_backfill_cli.py": "backfill v2 G tier: backfill CLI scope read on the local graph",
+    "test_bf2_g_redaction.py": "backfill v2 G tier: row 31 redaction on the local graph",
+    "test_bf2_g_planner.py": "backfill v2 G tier: code planner and write_task_dag_atomic on the local graph",
+    "test_bf2_g_construal.py": "backfill v2 G tier: construal on the local graph, no writes",
+    "test_bf2_g_watermark_cas.py": "backfill v2 G tier: watermark CAS on the local graph",
+    "test_bf2_g_registry.py": "backfill v2 G tier: registry reader and shape 2 on the local graph",
+    "test_bf2_g_tags.py": "backfill v2 G tier: tag identity on the local graph",
+    "test_bf2_g_status.py": "backfill v2 G tier: status and record-answers on the local graph",
+    "test_bf2_g_pin.py": "backfill v2 G tier: pin on the local graph",
+    "test_bf2_g_preflight.py": "backfill v2 G tier: preflight v2 modes on the local graph",
+    "test_bf2_c_idempotency.py": "backfill v2 C tier: writer crash points and replay on the local graph",
+    "test_bf2_g_exec.py": "backfill v2 G tier: the executor end to end on the local graph",
+    "test_bf2_g_multisource.py": "backfill v2 G tier: two sources in one project on the local graph",
+    "test_bf2_e2e_operator.py": "backfill v2 E tier: the operator end to end on the local graph",
 }
 
 
@@ -339,6 +359,20 @@ def _real_global_git_config():
         return f"<error {exc}>"
     # rc 1 with no output: no global config file at all.
     return r.stdout if r.returncode in (0, 1) else f"<rc={r.returncode}>"
+
+
+def pytest_configure(config):
+    # Backfill v2 test markers.
+    for line in (
+        "oc(id): the owner complaint this test reproduces",
+        "repro(mode, observe, observe_import_ok=True, why=''): a fail-first reproduction: on the "
+        "code before its fix it fails BY ASSERTION with a message matching observe; an import "
+        "error is not a reproduction (mode='import' nodes declare observe_import_ok=False with "
+        "a why)",
+        "stub_worker(reason): a C-tier test that runs FX-STUB instead of the real executor",
+        "attested_team_graph(reason): attested on a team graph, not collected as a CI case",
+    ):
+        config.addinivalue_line("markers", line)
 
 
 def pytest_sessionstart(session):

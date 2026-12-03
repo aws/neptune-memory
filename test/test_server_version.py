@@ -681,3 +681,42 @@ def test_tools_list_count_unchanged():
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+# ── session_id ──────────────────────────────────
+
+def _session_state(monkeypatch, tmp_path, sid=None):
+    from neptune_memory import session_identity
+    monkeypatch.setattr(session_identity, "_pinned", None)
+    run = tmp_path / "run"
+    (run / "neptune-memory-state").mkdir(parents=True)
+    os.chmod(run / "neptune-memory-state", 0o700)
+    if sid:
+        f = run / "neptune-memory-state" / "session-id"
+        f.write_text(f"session/{sid}\n")
+        os.chmod(f, 0o600)
+    monkeypatch.chdir(run)
+    return session_identity
+
+
+def test_server_version_reports_run_dir_session(monkeypatch, tmp_path):
+    """The session file the launcher (or the KiroCrew shim) wrote in the
+    server's run directory, as the short id."""
+    _session_state(monkeypatch, tmp_path, "s-0123456789ab")
+    assert json.loads(ServerVersion())["session_id"] == "s-0123456789ab"
+
+
+def test_server_version_pinned_session_wins(monkeypatch, tmp_path):
+    """A host-pinned session (KiRoom) is the server's session."""
+    si = _session_state(monkeypatch, tmp_path, "s-0123456789ab")
+    monkeypatch.setattr(si, "_pinned", "s-fedcba987654")
+    assert json.loads(ServerVersion())["session_id"] == "s-fedcba987654"
+
+
+def test_server_version_session_null_without_one(monkeypatch, tmp_path):
+    """No session: the field is null and nothing is created."""
+    _session_state(monkeypatch, tmp_path)
+    data = json.loads(ServerVersion())
+    assert "session_id" in data and data["session_id"] is None
+    assert not (tmp_path / "run" / "neptune-memory-state" / "session-id").exists()
+    assert set(data) == {"server", "version", "identity", "session_id"}

@@ -1,0 +1,125 @@
+{
+  "comment": "Backfill v2 nm-* machine-line registry (design §4.3 C27, the working carrier; the carrier itself is the open point D13). One human sentence first, then one nm- line last in dcterms:description; the parser reads only the last nm- line.",
+  "limits": {"line_bytes": 512, "fields": 16, "description_bytes": 1024, "outcome_bytes": 512},
+  "kinds": {
+    "nm-unit": {
+      "version": 2,
+      "fields": [
+        {"name": "source_key", "type": "token", "required": true},
+        {"name": "unit_key", "type": "text", "max": 300, "required": true}
+      ],
+      "example": "nm-unit v2 | source_key=code:pkg | unit_key=code:pkg:0123456789abcdef0123456789abcdef01234567"
+    },
+    "nm-pass": {
+      "version": 2,
+      "fields": [
+        {"name": "unit", "type": "iri", "required": true},
+        {"name": "rev", "type": "cursor", "required": true},
+        {"name": "coverage", "type": "text", "max": 140, "required": true},
+        {"name": "sha256", "type": "sha256", "required": true},
+        {"name": "bytes", "type": "int", "required": true},
+        {"name": "parts", "type": "text", "max": 80, "required": true},
+        {"name": "headers", "type": "sha256", "required": false},
+        {"name": "complete", "type": "bool", "required": true},
+        {"name": "deleted", "type": "int", "required": false},
+        {"name": "gen", "type": "int", "required": true},
+        {"name": "unemb", "type": "int", "required": false},
+        {"name": "construed_bytes", "type": "int", "required": false}
+      ],
+      "example": "nm-pass v2 | unit=https://g.example/resource/R-00000000abcd | rev=1785322684000000 | coverage=0/1785322684000000 | sha256=0000000000000000000000000000000000000000000000000000000000000000 | bytes=42 | parts=1:1111111111111111111111111111111111111111111111111111111111111111 | complete=true | gen=0"
+    },
+    "nm-manifest": {
+      "version": 2,
+      "fields": [
+        {"name": "source_key", "type": "token", "required": true},
+        {"name": "origin", "type": "enum", "values": ["code", "agent"], "required": true},
+        {"name": "start", "type": "cursor", "required": false},
+        {"name": "until", "type": "cursor", "required": true},
+        {"name": "contiguous", "type": "bool", "required": true},
+        {"name": "exhausted", "type": "bool", "required": true},
+        {"name": "units", "type": "int", "required": true},
+        {"name": "sha256", "type": "sha256", "required": true},
+        {"name": "host", "type": "token", "required": false},
+        {"name": "adopted", "type": "enum", "values": ["complete", "partial"], "required": false},
+        {"name": "skipped_archived", "type": "int", "required": false},
+        {"name": "skipped_kind", "type": "int", "required": false},
+        {"name": "skipped_private", "type": "int", "required": false},
+        {"name": "skipped_unconfirmed", "type": "int", "required": false},
+        {"name": "skipped_unreadable", "type": "int", "required": false},
+        {"name": "skipped_unanswered", "type": "int", "required": false}
+      ],
+      "example": "nm-manifest v2 | source_key=code:pkg | origin=code | until=0123456789abcdef0123456789abcdef01234567 | contiguous=true | exhausted=true | units=5 | sha256=0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "nm-construal": {
+      "version": 1,
+      "fields": [
+        {"name": "pass", "type": "iri", "required": true},
+        {"name": "g", "type": "int", "required": true},
+        {"name": "claims", "type": "int", "required": true},
+        {"name": "sha256", "type": "sha256", "required": true},
+        {"name": "harness", "type": "text", "max": 80, "required": false},
+        {"name": "model", "type": "text", "max": 120, "required": false},
+        {"name": "provider", "type": "token", "required": false},
+        {"name": "calls", "type": "int", "required": false},
+        {"name": "tokens", "type": "int", "required": false},
+        {"name": "retried", "type": "int", "required": false},
+        {"name": "low_yield", "type": "int", "required": false},
+        {"name": "gaps", "type": "token", "required": false},
+        {"name": "fill", "type": "int", "required": false}
+      ],
+      "example": "nm-construal v1 | pass=https://g.example/resource/R-00000000abcd | g=0 | claims=2 | sha256=0000000000000000000000000000000000000000000000000000000000000000 | model=us.anthropic.claude-sonnet-5-5 | provider=bedrock"
+    },
+    "nm-reg": {
+      "version": 2,
+      "fields": [
+        {"name": "contract", "type": "enum", "values": ["2"], "required": true},
+        {"name": "disabled", "type": "enum", "values": ["decision", "server-unwired", "auth", "removed", "untrusted", "none"], "required": true},
+        {"name": "private", "type": "bool", "required": false},
+        {"name": "reader_tools_sha256", "type": "sha256", "required": false}
+      ],
+      "example": "nm-reg v2 | contract=2 | disabled=none"
+    },
+    "nm-mig": {
+      "version": 1,
+      "fields": [
+        {"name": "fetch", "type": "text", "max": 40, "required": false},
+        {"name": "fetch_command_sha256", "type": "sha256", "required": false},
+        {"name": "kind", "type": "text", "max": 120, "required": false},
+        {"name": "watermark", "type": "text", "max": 120, "required": false}
+      ],
+      "example": "nm-mig v1 | fetch=builtin | kind=commit-sha | watermark=0123456789abcdef0123456789abcdef01234567"
+    },
+    "nm-status": {
+      "version": 1,
+      "fields": [
+        {"name": "run", "type": "iri", "required": false},
+        {"name": "reported", "type": "text", "max": 120, "required": false},
+        {"name": "ledger_sha256", "type": "sha256", "required": false},
+        {"name": "last_sync_attempt", "type": "text", "max": 160, "required": false}
+      ],
+      "example": "nm-status v1 | run=https://g.example/scope/S-00000000abcd | reported=daily-2026-11-01"
+    }
+  },
+  "markers": {
+    "answer_prefix": {
+      "regex": "^\\[answer (?P<question_id>[a-z][a-z0-9_:-]{0,63})\\] ",
+      "example": "[answer report_channel] Which channel should the weekly report go to?"
+    },
+    "claim_marker": {
+      "regex": "^\\[pass (?P<pass>[0-9a-f]{8,64}) g(?P<g>[0-9]+) claim (?P<k>[0-9]+) node (?P<node>[a-z]+)\\] ",
+      "example": "[pass 0123abcd g0 claim 1 node evidence] We chose the partial mirror."
+    },
+    "outcome_verdict": {
+      "regex": "^\\[(?P<cls>[a-z][a-z-]*)(?: (?P<n>[0-9]+)/(?P<cap>[0-9]+))?\\] (?P<reason>.+)$",
+      "example": "[transient 1/3] the source did not answer"
+    },
+    "outcome_running": {
+      "regex": "^\\[running\\] host=(?P<host>\\S+) v=(?P<v>\\S+) list (?P<lk>[0-9]+)/(?P<ln>[0-9]+|\\?) \\| (?P<k>[0-9]+)/(?P<n>[0-9]+) t0=(?P<t0>\\S+) pg=(?P<pg>[0-9]+) try=(?P<cls>[a-z-]+):(?P<try>[0-9]+)$",
+      "example": "[running] host=h1 v=2.47.0 list 2/7 | 1/7 t0=2026-11-01T10:00:00Z pg=3 try=transient:1"
+    },
+    "brief_header": {
+      "regex": "^requires neptune-memory >= (?P<version>[0-9]+\\.[0-9]+\\.[0-9]+)$",
+      "example": "requires neptune-memory >= 2.47.0"
+    }
+  }
+}

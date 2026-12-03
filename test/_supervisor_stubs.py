@@ -51,6 +51,8 @@ def _build_stubs():
     dispatch_stub.signal_worker = mock.MagicMock(return_value=False)
     dispatch_stub.worker_dead = mock.MagicMock(return_value=True)
     dispatch_stub.unlink_kill_marker = mock.MagicMock()
+    # The supervisor writes this protocol number in supervisor.meta
+    dispatch_stub.BACKFILL_V2_RUNNER = 1
 
     graph_stub = types.ModuleType("neptune_memory.graph")
     graph_stub._raw_query = mock.MagicMock(return_value=[])

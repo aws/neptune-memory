@@ -7,7 +7,7 @@ Infrastructure (Neptune client, JSON-LD, S3, embeddings, secrets) lives
 in graph.py.  This module defines the FastMCP tools that agents call.
 """
 
-import errno, json, logging, os, re, time, tempfile
+import errno, hmac, json, logging, os, re, time, tempfile
 from pathlib import Path
 from typing import Literal, Optional, Union
 import neptune_memory.telemetry as telemetry
@@ -44,13 +44,16 @@ from neptune_memory.graph import (  # noqa: F401
     _new_interaction_id,
     _fetch_content, _upload_resource_to_s3, _upload_resource_from_file,
     _upload_resource_from_s3, _read_prefix, _MAX_FETCH_BYTES,
-    _MAX_CONTENT_BODY_BYTES, _embed_resource, _extract_pdf_text,
+    _MAX_CONTENT_BODY_BYTES, _MAX_REFERENCES, _embed_resource, _extract_pdf_text,
     CypherBatch,
     _store_jsonld_deferred, _store_edge_deferred,
     _set_status_deferred, _create_interaction_deferred,
     _create_task_deferred, write_task_dag_atomic,
     _timing,
 )
+# Backfill v2 test seam (design §7.2 fault points; a no-op unless NM_FAULT_AT
+# names the point on a local graph): the v2 planner's crash before its batch.
+from neptune_memory.backfill.faults import fault_point as _bf2_fault_point
 
 # ---------------------------------------------------------------------------
 # MCP Server
@@ -515,11 +518,14 @@ _TASK_ID_TOOLS = frozenset({"TaskAwait", "TaskGet", "Claim", "Submit",
                             "TaskUpdate", "TaskCancel", "TaskCreate"})
 
 
-_BARE_TASK_ID_RE = _tel_re.compile(r"T-[0-9a-f]{8}")
+# 8 hex (random TaskCreate ids) or 12 hex (deterministic planner/run ids,
+# backfill v2 R6). Nothing in between: a 9-11
+# hex tail is not a task id.
+_BARE_TASK_ID_RE = _tel_re.compile(r"T-[0-9a-f]{8}(?:[0-9a-f]{4})?")
 
 
 def _bare_task_id(value):
-    """Bare T-xxxxxxxx tail of a task id/IRI; None for anything else."""
+    """Bare T-xxxxxxxx[xxxx] tail of a task id/IRI; None for anything else."""
     # Syntactic only (no endpoint lookup, so test-order or config state
     # cannot change it): the forms _resolve_id accepts for a task — bare
     # "T-…", "task/T-…", or an http(s) IRI ending in "/task/T-…".
@@ -537,7 +543,7 @@ def _bare_task_id(value):
 
 
 def _extract_task_id(fn, args, kwargs, name, parsed):
-    """Bare T-xxxxxxxx for a task tool call, or None.
+    """Bare T-xxxxxxxx[xxxx] for a task tool call, or None.
 
     TaskCreate: the created id from the response.  Others: the bound
     ``task_id`` argument (positional or keyword).
@@ -758,8 +764,19 @@ def ServerVersion() -> str:
     # Prefer pyproject.toml (always current in source tree and deployed
     # copies) when it names this project; else the installed metadata.
     v = _package_version()
+    # session_id: this server's own session, ``s-`` plus hex, or null. The id
+    # a host pinned at startup, else the run directory's session file (the one
+    # the launcher or the KiroCrew shim wrote). A KiroCrew chat passes it to
+    # ``neptune-memory-backfill <verb> --session``, because the chat's shell
+    # does not run in the server's run directory. Read-only: the file read
+    # never creates anything and no graph call is made.
+    from neptune_memory import session_identity as _si
+    try:
+        sid = _si.pinned_session_id() or _si.read_session_id()
+    except Exception:  # noqa: BLE001 — a version check never fails on the session read
+        sid = None
     return json.dumps({"server": "neptune-memory", "version": v,
-                       "identity": _code_identity()})
+                       "identity": _code_identity(), "session_id": sid})
 
 
 # ── IBIS scope placement ──
@@ -3737,6 +3754,66 @@ def _task_done_out_of_band(task_id: str, outcome: str, ts: str) -> bool:
     return bool(rows)
 
 
+#: Statuses the v2 executor writes through the fence.
+_FENCED_TARGETS = {"done": STATUS_DONE, "blocked": STATUS_BLOCKED, "failed": STATUS_FAILED}
+
+
+@_audited
+def _task_update_fenced(task_id: str, *, gen: int, status: Optional[str] = None,
+                        outcome: str) -> list:
+    """A task update that lands only while the caller still holds its lease
+    (backfill v2 design R35 F5 option (b); sheet row 24 option 2).
+
+    Private and v2-only: the v2 executor (``neptune_memory.backfill.executor``)
+    is its one caller, for every heartbeat and its terminal update. It shares
+    only the audit wrapper with ``TaskUpdate``: the MCP tool's schema is
+    unchanged and mainline's hand-done branch (``_task_done_out_of_band``)
+    never runs fenced.
+
+    One statement, a compare-and-set on the lease: the task is ``active`` and
+    both ``memory:dispatch_gen`` and ``memory:claimed_gen`` equal ``gen``, the
+    generation the caller claimed under. ``status`` (``done`` | ``blocked`` |
+    ``failed``) moves the status edge in the same statement; without it only
+    ``memory:outcome`` and ``dcterms:modified`` change (a heartbeat). The
+    outcome is redacted like ``TaskUpdate``'s.
+
+    Returns the matched rows: empty means the lease was lost (the task was
+    reaped, requeued or finished by someone else) and nothing was written.
+    """
+    if status is not None and status not in _FENCED_TARGETS:
+        raise GraphError(f"fenced update cannot set status {status!r}")
+    if isinstance(gen, bool) or not isinstance(gen, int) or gen < 1:
+        raise GraphError("fenced update needs the claimed generation")
+    task_id = _resolve_id(task_id)
+    safe, _ = _redact_secrets(outcome or "")
+    if len(safe) > 65536:
+        raise GraphError("outcome exceeds maximum length (64KB)")
+    ts = _now()
+    guard = (f"MATCH (t {{id: $id}})-[cur:`{MEMORY_STATUS}`]->(cs {{id: $active}}) "
+             f"WHERE {_task_label_match()} "
+             f"AND coalesce(t.`{MEMORY_DISPATCH_GEN}`, 0) = $gen "
+             f"AND coalesce(t.`{MEMORY_CLAIMED_GEN}`, 0) = $gen ")
+    params = {"id": task_id, "active": STATUS_ACTIVE, "gen": gen, "ts": ts, "outcome": safe}
+    if status is None:
+        cypher = (guard + f"SET t.`{DCTERMS_MODIFIED}` = datetime($ts), "
+                  f"t.`{MEMORY_OUTCOME}` = $outcome RETURN t.id AS id")
+    else:
+        target = _FENCED_TARGETS[status]
+        params.update(sid=target, lbl=status)
+        cypher = (guard + "DELETE cur WITH DISTINCT t "
+                  f"MERGE (s:`{SKOS_CONCEPT}` {{id: $sid}}) "
+                  f"ON CREATE SET s.`{RDFS_LABEL}` = $lbl, s.`{SKOS_PREF_LABEL}` = $lbl "
+                  f"CREATE (t)-[:`{MEMORY_STATUS}`]->(s) "
+                  f"SET t.`{DCTERMS_MODIFIED}` = datetime($ts), t.`{MEMORY_OUTCOME}` = $outcome, "
+                  f"t.`{MEMORY_COMPLETED_AT}` = datetime($ts) RETURN t.id AS id")
+    # Not passed through the attempt fence (graph._raw_query, design R35):
+    # this statement is its own lease CAS, and its empty result is how the
+    # heartbeat learns the lease was lost.
+    from neptune_memory import graph as _g
+    with _g._fence_exempt():
+        return _query_write(cypher, params, retry_on_conflict=True) or []
+
+
 @mcp.tool()
 @_telemetry
 @_audited
@@ -4923,6 +5000,7 @@ def DecisionCreate(
     approved_by: Optional[str] = None,
     overrides: Optional[str] = None,
     scope_id: Optional[Union[str, list[str]]] = None,
+    attributed_to: Optional[str] = None,
                     echo: bool = False, validate: bool = True,
 ) -> str:
     """Record an agent decision backed by a resolved IBIS deliberation.
@@ -4947,6 +5025,12 @@ def DecisionCreate(
         overrides: Constraint ID that this decision overrides
         scope_id: Scope id or list. If omitted, the decision takes ALL scopes
             of rationale_issue (the agent's active scope if it has none).
+        attributed_to: Person, agent or organization ID the Decision is
+            attributed to (prov:wasAttributedTo); it must already exist.
+            As ARCHITECTURE.md defines the edge on a Decision, this is the
+            committer or last editor of the source the decision was read
+            from, not the decider named in its text (the backfill passes its
+            source's author, or a quoted comment's author)
         echo: If false, omit echo (graph operations) from response
         validate: If false, skip vocabulary validation
     """
@@ -4987,6 +5071,16 @@ def DecisionCreate(
         rows = _query_read(f"MATCH (n:`{MEMORY_CONSTRAINT}` {{id: $id}}) RETURN n.id AS id", {"id": o_iri})
         if not rows:
             return json.dumps({"error": "not_found", "message": f"Constraint not found: {overrides}"})
+    a_iri = None
+    if attributed_to:
+        # The prov:wasAttributedTo range (ia_schema.EDGE_SCHEMA): an existing
+        # Person, SoftwareAgent or Organization; never created here.
+        a_iri = _resolve_id(attributed_to)
+        rows = _query_read("MATCH (n {id: $id}) RETURN labels(n) AS labels", {"id": a_iri})
+        actor_types = {PROV_PERSON, PROV_SOFTWARE_AGENT, ORG_ORGANIZATION}
+        if not rows or not actor_types & set(rows[0].get("labels") or []):
+            return json.dumps({"error": "not_found",
+                               "message": f"Person, agent or organization not found: {attributed_to}"})
 
     # ── IBIS chain validation (6 steps) ───────────────────────────────
     ri_iri = _resolve_id(rationale_issue)
@@ -5094,6 +5188,8 @@ def DecisionCreate(
             _store_edge_deferred(batch, dec_id, MEMORY_PRECEDED_BY, p_iri)
         if overrides:
             _store_edge_deferred(batch, dec_id, MEMORY_OVERRIDES, o_iri)
+        if a_iri:
+            _store_edge_deferred(batch, dec_id, PROV_ATTRIBUTED_TO, a_iri)
         for _s in scope_iris:
             _store_edge_deferred(batch, dec_id, DCTERMS_IS_PART_OF, _s)
         # Status (atomic with node creation)
@@ -5917,6 +6013,266 @@ def _ext_for_type(ct: str) -> str:
     return _MIME_EXT.get(ct, "")
 
 
+# ── Submit outcome as a run reports it (R8) ──
+_NO_SUPERVISOR_WORDS = ("No worker supervisor is running: the task is queued but "
+                        "will not run until one is started.")
+
+
+def _submit_error_words(resp: dict) -> str:
+    """Plain words for a Submit error reply (no ids, no internal codes)."""
+    code = str(resp.get("error") or "")
+    if code == "queue_full":
+        return ("The task could not be queued because the dispatch queue is full; "
+                "run it again once the queue drains.")
+    if code == "terminal":
+        return "The task could not be queued because it has already finished."
+    if code == "not_ready":
+        return "The task could not be queued because it is not waiting to run."
+    if code == "worker_too_old":
+        # Same line as step and the retries.
+        from neptune_memory.backfill.step import WORKER_TOO_OLD
+        return WORKER_TOO_OLD
+    return "The task could not be queued; run it again to retry."
+
+
+#: Submit statuses a run counts as queued; every other status is a failure.
+#: "submitted" also needs its
+#: dispatch file (_submit_outcome).
+_SUBMIT_QUEUED = ("submitted", "already_submitted")
+
+
+def _submit_status_words(status: str, resp: dict) -> str:
+    """Plain words for a Submit reply whose status is neither queued nor an
+    error code (``timeout`` from an awaited Submit, or a status this server
+    does not know): the status and Submit's own reason, if it gave one."""
+    reason = next((str(resp[k]) for k in ("reason", "message", "note")
+                   if resp.get(k)), "")
+    words = f"The task was not confirmed as queued: Submit answered status '{status}'"
+    if reason:
+        words += f" ({reason[:200]})"
+    return words + "; run it again to retry."
+
+
+def _submit_error_entry(task_iri: str, status: str, words: str, resp: dict) -> dict:
+    """One ``submit_errors`` entry. A worker_too_old refusal names its code
+    (step reads it); a non-error status that is not queued names that status."""
+    entry = {"task_id": task_iri, "error": words}
+    if resp.get("error") == "worker_too_old":
+        entry["submit_error"] = "worker_too_old"
+    elif status != "error":
+        entry["submit_status"] = status
+    return entry
+
+
+def _dispatch_file_present(task_iri: str, gen) -> bool:
+    """A pending or active dispatch file exists for (task, dispatch_gen).
+
+    With a supervisor that does not read generations (supervisor_reads_gen()
+    false) Submit writes the bare legacy name, so that name counts too
+    (design R8 v3.2, F25 / RE2-M14)."""
+    from neptune_memory.dispatch import (list_active_entries, _entries,
+                                         supervisor_reads_gen)
+    gens = {g for _i, g, _n in _entries("pending", task_iri)}
+    gens |= {g for _i, g, _n in list_active_entries(task_iri)}
+    try:
+        gen = int(gen)
+    except (TypeError, ValueError):
+        return False
+    # A NEWER generation also counts: a concurrent keyed re-call
+    # may have queued g+1 and the supervisor dropped g, so the task is still
+    # queued under its current dispatch_gen. An older file never counts.
+    if gen and any(g and g >= gen for g in gens):
+        return True
+    return 0 in gens and not supervisor_reads_gen()
+
+
+def _dispatch_task_queued(task_iri: str) -> bool:
+    """Any pending or active dispatch file exists for the task (any gen)."""
+    from neptune_memory.dispatch import is_active, is_pending
+    return is_pending(task_iri) or is_active(task_iri)
+
+
+def _submit_outcome(task_iri: str, resp: dict,
+                    terminal_ok: bool = False) -> tuple[str, Optional[str]]:
+    """(status, error words) a run may report for one Submit reply.
+
+    "submitted" only when the dispatch file for this generation (or a newer
+    one) exists — or the task already left backlog (a supervisor claimed it
+    between the enqueue and this check). An error reply is never
+    "submitted". "already_submitted" (the task is active) is queued too;
+    any other status is returned with error words that name it.
+    With ``terminal_ok`` (a DAG task, not the DECOMPOSE task),
+    Submit's ``terminal`` answer — the task is already done or superseded —
+    is "already_terminal", not an error: there is nothing left to queue
+   ."""
+    if terminal_ok and resp.get("error") == "terminal":
+        return "already_terminal", None
+    if "error" in resp:
+        return "error", _submit_error_words(resp)
+    st = resp.get("status")
+    if st == "submitted":
+        if _dispatch_file_present(task_iri, resp.get("dispatch_gen")):
+            return "submitted", None
+        # Review L4: a transient graph error here must not abort a run whose
+        # earlier tasks were already queued; it is reported for this task.
+        try:
+            rows = _query_read(
+                f"MATCH (t {{id: $id}})-[:`{MEMORY_STATUS}`]->(s) RETURN s.id AS status",
+                {"id": task_iri})
+        except Exception as exc:  # noqa: BLE001 — reported, never raised
+            logger.warning("submit check: status read failed for %s: %s", task_iri, exc)
+            return "error", ("The task's queue state could not be confirmed; "
+                             "run it again to retry.")
+        # Submit answered "submitted", so the task WAS queued. Any later
+        # non-backlog status (active, done, blocked, failed, superseded)
+        # means a supervisor claimed it or it was cancelled after queueing;
+        # the supervisor drops the file in both cases. Only a task still in
+        # backlog with no file was never queued (reviewed and kept).
+        if rows and rows[0].get("status") != STATUS_BACKLOG:
+            return "submitted", None
+        return "error", "The task was not queued: no dispatch file was written for it."
+    if st == "already_submitted":
+        return st, None
+    # Any other status (``timeout`` from an awaited Submit, or one this server
+    # does not know) is a failure that names the status, never a silent pass:
+    # with no error, the run would neither count nor report the task.
+    status = str(st or "unknown")
+    return status, _submit_status_words(status, resp)
+
+
+# ── Backfill v2 planner branch (design R6, R42) ──
+# A pin is v2 iff its latest ProcedureVersion's memory:template_version is an
+# integer >= the first v2 template number, read from the committed template
+# ledger, never a constant: the smallest key whose entry has
+# "engine": "backfill-v2". No ledger, or no such entry (a checkout without the
+# v2 template), makes every pin legacy, so the branch is dark.
+# A string (the tv8 pins write "8") or a bool is never v2.
+_TEMPLATE_LEDGER = (Path(__file__).resolve().parents[1]
+                    / "resources" / "procedures" / "template-ledger.json")
+#: Most SourceRegistration nodes one plan reads (bounded read, R37). The read
+#: asks for one more: a project over the bound is refused, never planned from
+#: a partial list.
+# The registration read's bound lives with the registry reader.
+from neptune_memory.backfill.registry import LIMIT as _V2_SOURCE_LIMIT  # noqa: E402
+from neptune_memory.backfill.registry import MIGRATION_WORDS as _V2_MIGRATION_TEXT  # noqa: E402
+_V2_NO_SOURCE_WORDS = ("No source is switched on for this project, so nothing was "
+                       "planned. Switch a source on and run it again.")
+_V2_TOO_MANY_WORDS = (f"This project has too many sources to plan in one run (more "
+                      f"than {_V2_SOURCE_LIMIT}), so nothing was planned.")
+_V2_MIGRATION_WORDS = (f"{_V2_MIGRATION_TEXT[0].upper()}{_V2_MIGRATION_TEXT[1:]}: at least one "
+                       f"of its sources is still registered the old way, so nothing was planned.")
+#: R42: a v2 pin is planned only for the ``engine_key`` that
+#: ``neptune-memory-backfill step`` passes (``pin.engine_key``: the project's
+#: scope id and the pin's template digest). Anything else is refused.
+_V2_ENGINE_KEY_WORDS = ("This backfill can only be started with the backfill step command "
+                        "for this project, so nothing was planned.")
+
+def _first_v2_template_number() -> Optional[int]:
+    """Smallest template-ledger key with ``"engine": "backfill-v2"``, or None."""
+    try:
+        ledger = json.loads(_TEMPLATE_LEDGER.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(ledger, dict):
+        return None
+    nums = []
+    for key, entry in ledger.items():
+        if isinstance(entry, dict) and entry.get("engine") == "backfill-v2":
+            try:
+                nums.append(int(key))
+            except (TypeError, ValueError):
+                continue
+    return min(nums) if nums else None
+
+
+def _is_v2_pin(template_version) -> bool:
+    """True iff ``template_version`` is an integer >= the first v2 number."""
+    if isinstance(template_version, bool) or not isinstance(template_version, int):
+        return False
+    first = _first_v2_template_number()
+    return first is not None and template_version >= first
+
+
+def _decompose_v2(procedure_id: str, title: str, run_scope_iri: str,
+                  project_scope_iri: str, echo: bool, *, engine_key=None,
+                  template_digest: Optional[str] = None) -> str:
+    """Plan a v2 pin's run in code (design R6): no DECOMPOSE prompt, no model.
+
+    First (R42): ``engine_key`` must equal ``pin.engine_key(project
+    scope, the pin's template digest)``, the value ``step`` passes; otherwise
+    the run is refused with one plain line before any read, and nothing is
+    written (ProcedureRun releases its claim). Then a running
+    worker-supervisor whose supervisor.meta does not advertise backfill_v2
+    refuses the run the same way ("cause": "worker-too-old").
+
+    Reads the project's SourceRegistration nodes (one bounded read), plans one
+    work + one gate task per enabled source with deterministic ids, and writes
+    them together with a ``done`` bookkeeping task titled ``DECOMPOSE:
+    <title>`` in ONE batch (``write_task_dag_atomic`` with caller ids).
+    The reply has ProcedureRun's ``_decompose`` shape, with the bookkeeping
+    task as ``task_id``; it is already done, so ProcedureRun's await returns
+    at once and its Step 4 submits the planned tasks.
+    """
+    from neptune_memory.backfill import pin, planner, registry
+
+    expected_key = pin.engine_key(project_scope_iri, template_digest or "")
+    # Bytes, not str: compare_digest raises TypeError on a non-ASCII str
+    # , and a bad key must get the plain refusal.
+    if not isinstance(engine_key, str) or not hmac.compare_digest(
+            engine_key.encode("utf-8"), expected_key.encode("utf-8")):
+        return _jsonld({"error": _V2_ENGINE_KEY_WORDS, "cause": "engine-key",
+                        "procedure_id": procedure_id, "planner": "backfill-v2"}, echo=echo)
+    # A running worker-supervisor too old to run backfill tasks would hand
+    # every planned task to an assistant as a prompt: plan and write nothing, so ProcedureRun
+    # releases its claim and a later call plans the run.
+    if _bf2_supervisor_too_old():
+        return _jsonld({"error": _submit_error_words({"error": "worker_too_old"}),
+                        "cause": "worker-too-old",
+                        "procedure_id": procedure_id, "planner": "backfill-v2"}, echo=echo)
+
+    # The registry dual reader (design R11, R41). One bounded,
+    # ordered read; contract-2 registrations are read strictly, untagged ones
+    # as registry-list reads them today.
+    try:
+        reg = registry.read(project_scope_iri, query_fn=lambda c, p: _query_read(c, p) or [])
+    except registry.TooManySources:
+        return _jsonld({"error": _V2_TOO_MANY_WORDS, "procedure_id": procedure_id,
+                        "planner": "backfill-v2"}, echo=echo)
+    if registry.blocks_v2(reg):
+        # R41: the code planner runs only when every enabled registration is
+        # contract-2; nothing is written.
+        return _jsonld({"error": _V2_MIGRATION_WORDS, "cause": "needs-migration",
+                        "procedure_id": procedure_id, "planner": "backfill-v2"}, echo=echo)
+    try:
+        planned = planner.plan(registry.plannable(reg), run_scope_iri)
+    except planner.NoEnabledSources:
+        return _jsonld({"error": _V2_NO_SOURCE_WORDS, "procedure_id": procedure_id,
+                        "planner": "backfill-v2"}, echo=echo)
+
+    book_id = _resolve_id(planner.bookkeeping_id(run_scope_iri))
+    tasks = [{"ref": "bookkeeping", "id": book_id, "title": f"DECOMPOSE: {title}",
+              "description": (f"Planned in code by neptune-memory {_SERVER_VERSION} "
+                              f"(backfill v2): {len(planned)} tasks."),
+              "priority": "high", "status": "done"}]
+    for t in planned:
+        iri = _resolve_id(t.id)
+        tasks.append({"ref": t.ref, "id": iri, "title": t.title,
+                      "description": planner.brief(iri, _SERVER_VERSION),
+                      "depends_on": list(t.depends_on), "status": "backlog"})
+
+    _bf2_fault_point("planner_before_batch")
+    write_task_dag_atomic(tasks, run_scope_iri)
+    return _jsonld({
+        "task_id": book_id,
+        "title": f"DECOMPOSE: {title}",
+        "procedure_id": procedure_id,
+        "status": "done",
+        "planner": "backfill-v2",
+        "dag_tasks": len(planned),
+        "message": "Planned in code; the run's tasks are ready to submit.",
+    }, echo=echo)
+
+
 @_audited
 @_handle_graph_errors
 def _decompose(
@@ -5981,16 +6337,45 @@ def _decompose(
     # Load body from latest version
     ver_rows = _query_read(
         f"MATCH (p {{id: $pid}})-[:`{IANA_LATEST_VER}`]->(v) "
-        f"RETURN v.`{MEMORY_BODY}` AS body, v.`{DCTERMS_SOURCE}` AS source",
+        f"RETURN v.`{MEMORY_BODY}` AS body, v.`{DCTERMS_SOURCE}` AS source, "
+        f"v.`{MEMORY_TEMPLATE_VER}` AS template_version, "
+        f"v.`{MEMORY_TEMPLATE_DIG}` AS template_digest",
         {"pid": procedure_id})
     if not ver_rows:
         raise GraphError(f"No version found for procedure: {procedure_id}")
+    # Row 21 / 12.3: a v2 pin is planned in code, before any body, input or
+    # context read (the code DAG uses none of them); a legacy pin goes on.
+    if _is_v2_pin(ver_rows[0].get("template_version")):
+        ctx_iri = _resolve_id(context_scope_id) if context_scope_id else scope_iri
+        return _decompose_v2(procedure_id, title, scope_iri, ctx_iri, echo,
+                             engine_key=inputs_dict.get("engine_key"),
+                             template_digest=ver_rows[0].get("template_digest"))
     body = ver_rows[0].get("body", "")
-    # If body is tiered to S3, fetch it
-    if not body and ver_rows[0].get("source"):
+    # If body is tiered to S3, fetch it. A tiered version stores the Bedrock
+    # ABSTRACT in memory:body (graph._tier_to_s3), so a non-empty body is no
+    # sign the full text is local: fetch whenever the source is s3:// (R7). A failed fetch fails the run (below).
+    source = ver_rows[0].get("source") or ""
+    if source.startswith("s3://"):
+        # R7 fetch failure:
+        # the abstract is the alternative rejected, so a body
+        # that cannot be read FAILS the run instead of silently
+        # decomposing the summary. Checked before any task is
+        # written, so ProcedureRun releases its claim.
         body_holder = {}
-        _fetch_version_body(ver_rows[0]["source"], body_holder)
-        body = body_holder.get("body", "")
+        _fetch_version_body(source, body_holder)
+        # An empty object is treated as unreadable: only bodies over 4 KB are
+        # tiered, and an empty body would fall back to the abstract below.
+        if not body_holder.get("body"):
+            logger.warning("decompose: S3 body unreadable for %s: %s", procedure_id,
+                           body_holder.get("content_error") or "bucket not readable here")
+            return _jsonld({
+                "error": (f"The full procedure text could not be read from {source}, "
+                          f"so the run was not started. Check that the storage bucket "
+                          f"is reachable from this host and run it again."),
+                "body_source": source,
+                "procedure_id": procedure_id,
+            }, echo=echo)
+        body = body_holder["body"]
 
     # Validate inputs against declared parameters (signature is in body;
     # fall back to abstract for legacy procedures without body signature)
@@ -6058,13 +6443,33 @@ def _decompose(
     # Submit for execution via the dispatch queue
     submit_response = json.loads(Submit(task_id=task_id, echo=echo, validate=validate))
 
-    return _jsonld({
+    # R8: a Submit error is an error reply, never
+    # "submitted"; the task stays in backlog, so a keyed re-call can re-submit
+    # it (_resume_keyed_run). The no-supervisor warning reaches the caller.
+    submit_status, submit_err = _submit_outcome(task_id, submit_response)
+    if submit_err:
+        reply = {
+            "error": submit_err,
+            "submit_error": submit_response.get("error") or (
+                "no_dispatch_file" if submit_status == "error" else "unconfirmed_status"),
+            "task_id": task_id,
+            "title": task_title,
+            "procedure_id": procedure_id,
+        }
+        if submit_status != "error":
+            # A status that is not queued: named, never passed.
+            reply["submit_status"] = submit_status
+        return _jsonld(reply, echo=echo)
+    reply = {
         "task_id": task_id,
         "title": task_title,
         "procedure_id": procedure_id,
-        "status": submit_response.get("status", "submitted"),
+        "status": submit_status,
         "message": "Decomposition task submitted. Use TaskAwait() to wait for DAG creation.",
-    }, echo=echo)
+    }
+    if submit_response.get("warning"):
+        reply["warning"] = _NO_SUPERVISOR_WORDS
+    return _jsonld(reply, echo=echo)
 
 
 # Backward-compat alias for tests
@@ -6243,6 +6648,40 @@ def _resume_keyed_run(run_scope_iri: str, run_key: str, run_hex: str,
                              f"{dt_short}, TaskUpdate it to superseded "
                              f"and re-call with a new run_key",
                 }, echo=echo), None
+            if status == "backlog" and not _dispatch_task_queued(dtid):
+                # R8 recovery: the first call's Submit failed (queue full,
+                # enqueue error), so the task sits in backlog with no
+                # dispatch file and nothing will ever run it. Re-submit it
+                # now; a second failure is surfaced as an error again.
+                sub = json.loads(Submit(task_id=dt_short, echo=echo, validate=validate))
+                sub_status, sub_err = _submit_outcome(dtid, sub)
+                if sub_err:
+                    reply = {
+                        "resumed": True,
+                        "run_key": run_key,
+                        "run_scope_id": f"S-{run_hex}",
+                        "decompose_task_id": dtid,
+                        "error": sub_err,
+                        "submit_error": sub.get("error") or (
+                            "no_dispatch_file" if sub_status == "error"
+                            else "unconfirmed_status"),
+                    }
+                    if sub_status != "error":
+                        reply["submit_status"] = sub_status
+                    return _jsonld(reply, echo=echo), None
+                reply = {
+                    "resumed": True,
+                    "run_key": run_key,
+                    "run_scope_id": f"S-{run_hex}",
+                    "decompose_task_id": dtid,
+                    "decompose_in_progress": True,
+                    "resubmitted": 1,
+                    "note": "the decomposition task had not been queued; it "
+                            "is queued now — await and re-call",
+                }
+                if sub.get("warning"):
+                    reply["warning"] = _NO_SUPERVISOR_WORDS
+                return _jsonld(reply, echo=echo), None
             if status in ("backlog", "active"):
                 return _jsonld({
                     "resumed": True,
@@ -6450,6 +6889,9 @@ def _resume_keyed_run(run_scope_iri: str, run_key: str, run_hex: str,
          "done": STATUS_DONE,
          "superseded": STATUS_SUPERSEDED}) or []
     resubmitted = 0
+    submit_errors = []
+    already_terminal = []
+    run_warning = None
     for r in frontier:
         if r["id"] not in dag_ids:  # never the DECOMPOSE task
             continue
@@ -6457,17 +6899,35 @@ def _resume_keyed_run(run_scope_iri: str, run_key: str, run_hex: str,
             sub = json.loads(Submit(
                 task_id=r["id"].rsplit("/", 1)[-1],
                 echo=echo, validate=validate))
-            if sub.get("status") in ("submitted", "already_submitted"):
-                resubmitted += 1
-        except Exception:  # noqa: BLE001 — a task cancelled between query and Submit; fine
-            pass
+        except Exception as exc:  # noqa: BLE001 — reported, never raised
+            # A task cancelled meanwhile gets an error REPLY from Submit, not a
+            # raise; a raise is an enqueue/graph fault, so report it (R8) rather than drop the task silently.
+            logger.warning("ProcedureRun resume: Submit raised for %s: %s", r["id"], exc)
+            submit_errors.append({"task_id": r["id"], "error": _submit_error_words({})})
+            continue
+        # R8: only a queued task counts; an error is surfaced. A task that
+        # finished meanwhile is reported apart, never as an error (R-d).
+        sub_status, sub_err = _submit_outcome(r["id"], sub, terminal_ok=True)
+        if sub_err:
+            submit_errors.append(_submit_error_entry(r["id"], sub_status, sub_err, sub))
+        elif sub_status == "already_terminal":
+            already_terminal.append(r["id"])
+        elif sub_status in _SUBMIT_QUEUED:
+            resubmitted += 1
+        else:
+            # Every status has a branch: one with no error words
+            # and no known meaning is a failure, never a silent skip.
+            submit_errors.append(_submit_error_entry(
+                r["id"], sub_status, _submit_status_words(sub_status, sub), sub))
+        if sub.get("warning"):
+            run_warning = _NO_SUPERVISOR_WORDS
     root_rows = _query_read(
         f"MATCH (t:`{MEMORY_TASK}`)-[:`{DCTERMS_IS_PART_OF}`]->"
         f"(s {{id: $sid}}) "
         f"WHERE NOT (t)-[:`{DCTERMS_REQUIRES}`]->(:`{MEMORY_TASK}`) "
         f"RETURN t.id AS id, t.`{DCTERMS_TITLE}` AS title",
         {"sid": run_scope_iri}) or []
-    return _jsonld({
+    reply = {
         "resumed": True,
         "run_key": run_key,
         "run_scope_id": f"S-{run_hex}",
@@ -6478,7 +6938,26 @@ def _resume_keyed_run(run_scope_iri: str, run_key: str, run_hex: str,
         "note": "run_key matched an existing run — no new DAG was "
                 "created; its satisfied frontier was re-submitted "
                 "(idempotent), await the roots",
-    }, echo=echo), None
+    }
+    if submit_errors:
+        # Never a top-level "error" on a resume (SHOULD 3): the
+        # run exists and its other tasks may be running; the failures are
+        # listed in "submit_errors" and named in "submit_warning".
+        reply["submit_warning"] = (f"{len(submit_errors)} task(s) could not be queued: "
+                                   f"{submit_errors[0]['error']}")
+        reply["submit_errors"] = submit_errors
+        # A root listed in submit_errors is also in root_tasks but nothing
+        # will run it, so "await the roots" alone would wait forever
+        # : say to re-call first.
+        reply["note"] = ("run_key matched an existing run — no new DAG was "
+                         "created; the tasks in submit_errors were not queued: "
+                         "re-call with the same run_key to retry them, then "
+                         "await the roots")
+    if already_terminal:
+        reply["already_terminal"] = already_terminal
+    if run_warning:
+        reply["warning"] = run_warning
+    return _jsonld(reply, echo=echo), None
 
 
 def _procedure_run_keyed(procedure_id: str, scope_id: str, run_key: str,
@@ -6749,6 +7228,28 @@ def ProcedureRun(
     "Decomposition failed" — whose remediation discards the DAG and must
     never be reached by a run that is merely slow.
 
+    Submit failures are reported, never counted (R8): a task
+    counts as submitted only when its dispatch file exists or it has
+    already left backlog. If the DECOMPOSE task cannot be queued the reply
+    is an "error" with "submit_error", "decompose_task_id" and
+    "run_scope_id", and the run claim is kept so a keyed re-call
+    re-submits that task. DAG tasks that could not be queued are listed in
+    "submit_errors" and "submit_warning" names how many; a top-level
+    "error" is set only when no DAG task of a new run was queued (the call
+    started nothing), never when other tasks were queued and never on a
+    resume of a keyed run. DAG tasks that had already finished
+    are listed in "already_terminal", not as errors; a Submit that raised is
+    listed in "submit_errors" too, and so is a Submit that answered any
+    status other than submitted/already_submitted (e.g. "timeout"), with
+    that status in "submit_status". A backfill v2 run whose
+    running worker-supervisor is too old to run backfill tasks is refused
+    before any task is written ("cause": "worker-too-old"), and such a
+    task's Submit is listed with "submit_error": "worker_too_old".
+    "warning" carries the
+    no-worker-supervisor notice. A tiered procedure whose S3 body cannot
+    be read fails with an "error" naming the key before any task is
+    written (R7); the abstract is never decomposed.
+
     Use ProcedureGet(procedure_id, signature_only=True) to discover
     required parameters before calling this tool.
 
@@ -6847,6 +7348,14 @@ def ProcedureRun(
     ))
 
     if "error" in decompose_result:
+        if decompose_result.get("submit_error"):
+            # The DECOMPOSE task exists (backlog) but could not be queued
+            # (R8). Keep the claim: a keyed re-call resumes and re-submits
+            # that task instead of decomposing a twin (_resume_keyed_run);
+            # _run_claim_release is only for a failure BEFORE the task exists.
+            decompose_result["decompose_task_id"] = decompose_result.pop("task_id", None)
+            decompose_result["run_scope_id"] = run_scope_id
+            return _jsonld(decompose_result, echo=echo)
         # No DECOMPOSE task was created (validation failed before storage) —
         # release the claim or the run_key parks as decompose_in_progress
         # for the whole TTL while masking this hard error.
@@ -6854,6 +7363,13 @@ def ProcedureRun(
         return _jsonld(decompose_result, echo=echo)
 
     decompose_task_id = decompose_result["task_id"]
+    # R8: the no-supervisor warning reaches the caller on every reply below.
+    run_warning = decompose_result.get("warning")
+
+    def _with_warning(d: dict) -> dict:
+        if run_warning:
+            d["warning"] = run_warning
+        return d
 
     # Step 3: Await decomposition completion
     await_result = json.loads(TaskAwait(
@@ -6891,14 +7407,14 @@ def ProcedureRun(
             # concurrent re-call become the decompose winner and build a
             # SECOND DAG, which is what the claim exists to prevent. The
             # keyed-resume path answers this same reply on re-call.
-            return _jsonld({
+            return _jsonld(_with_warning({
                 "decompose_task_id": decompose_task_id,
                 "run_scope_id": run_scope_id,
                 "decompose_status": status_now,
                 "decompose_in_progress": True,
                 "note": _decompose_in_progress_note(
                     decompose_task_id, run_scope_id, run_key),
-            }, echo=echo)
+            }), echo=echo)
         elif status_now == "blocked":
             # Blocked is NOT failed: the supervisor and worker-loop mark a
             # crashed or retry-exhausted worker's task blocked precisely so
@@ -6907,16 +7423,16 @@ def ProcedureRun(
             # discards whatever DAG it already wrote — the BUG-12 remediation
             # mistake by another route. Hold the claim for the same reason
             # as the in-progress branch.
-            return _jsonld({
+            return _jsonld(_with_warning({
                 "decompose_task_id": decompose_task_id,
                 "run_scope_id": run_scope_id,
                 "decompose_status": status_now,
                 "decompose_blocked": True,
                 "outcome": outcome_now or await_outcome,
                 "note": _decompose_blocked_note(decompose_task_id, run_key),
-            }, echo=echo)
+            }), echo=echo)
         else:
-            return _jsonld({
+            return _jsonld(_with_warning({
                 "error": "Decomposition failed",
                 "decompose_task_id": decompose_task_id,
                 "run_scope_id": run_scope_id,
@@ -6924,7 +7440,7 @@ def ProcedureRun(
                 "outcome": outcome_now or await_outcome,
                 "remediation": "TaskUpdate the decompose task to "
                                "superseded and re-call with a new run_key",
-            }, echo=echo)
+            }), echo=echo)
 
     # Step 4: Find all tasks in the run scope (ONLY this run's tasks)
     run_scope_iri = _resolve_id(run_scope_id)
@@ -6935,13 +7451,13 @@ def ProcedureRun(
         {"sid": run_scope_iri, "dtid": decompose_task_id})
 
     if not dag_tasks:
-        return _jsonld({
+        return _jsonld(_with_warning({
             "error": "No tasks created by decomposition",
             "decompose_task_id": decompose_task_id,
             "run_scope_id": run_scope_id,
             "message": "Decomposer may have reported SPIRAL-BACK. Check task outcome.",
             "outcome": await_outcome,
-        }, echo=echo)
+        }), echo=echo)
 
     # Step 5: Submit all DAG tasks (frontier expansion handles ordering)
     # Tasks live in run_scope under __execution namespace.
@@ -6949,14 +7465,37 @@ def ProcedureRun(
     # scope_walk="down" from the target scope.
     task_ids = [r["id"] for r in dag_tasks]
     submitted = []
+    submit_errors = []
+    already_terminal = []
     for tid in task_ids:
         try:
             sub_result = json.loads(Submit(task_id=tid, echo=echo, validate=validate))
-            submitted.append({"task_id": tid, "status": sub_result.get("status", "unknown")})
-        except Exception:
-            # Task might have dependencies not yet satisfied — that's fine,
-            # the supervisor frontier expansion will pick them up
-            submitted.append({"task_id": tid, "status": "deferred"})
+        except Exception as exc:  # noqa: BLE001 — reported, never raised
+            # Dependencies are checked at Claim, not Submit, so a raise here
+            # is an enqueue/graph fault: the task was not queued. Report it
+            # (R8) instead of dropping it from the reply,
+            # or a caller would await a root nothing runs.
+            logger.warning("ProcedureRun: Submit raised for %s: %s", tid, exc)
+            submit_errors.append({"task_id": tid, "error": _submit_error_words({})})
+            continue
+        # R8: count a task as submitted only when its dispatch file exists;
+        # an error reply is surfaced, never counted.
+        # A DAG task the decomposer (or a fast worker) already finished is
+        # not a queue failure.
+        sub_status, sub_err = _submit_outcome(tid, sub_result, terminal_ok=True)
+        if sub_err:
+            submit_errors.append(_submit_error_entry(tid, sub_status, sub_err, sub_result))
+        elif sub_status == "already_terminal":
+            already_terminal.append(tid)
+        elif sub_status in _SUBMIT_QUEUED:
+            submitted.append({"task_id": tid, "status": sub_status})
+        else:
+            # Every status has a branch: one with no error words
+            # and no known meaning is a failure, never a silent skip.
+            submit_errors.append(_submit_error_entry(
+                tid, sub_status, _submit_status_words(sub_status, sub_result), sub_result))
+        if sub_result.get("warning") and not run_warning:
+            run_warning = _NO_SUPERVISOR_WORDS
 
     # Step 6: Find root tasks (no depends_on edges to other DAG tasks)
     root_tasks = _query_read(
@@ -6976,7 +7515,7 @@ def ProcedureRun(
     except Exception:
         pass  # best-effort, never block ProcedureRun
 
-    return _jsonld({
+    final = {
         "procedure_id": _resolve_id(procedure_id),
         "decompose_task_id": decompose_task_id,
         "run_scope_id": run_scope_id,
@@ -6985,7 +7524,31 @@ def ProcedureRun(
         "root_tasks": [{"id": r["id"], "title": r.get("title", "")} for r in root_tasks],
         "message": f"Procedure running. {len(task_ids)} tasks in run scope {run_scope_id}. "
                    f"Await root task(s) with TaskAwait(task_id, mode='all').",
-    }, echo=echo)
+    }
+    if submit_errors:
+        words = (f"{len(submit_errors)} of {len(task_ids)} tasks could not be "
+                 f"queued: {submit_errors[0]['error']}")
+        # A top-level "error" says this call started nothing: only when no DAG task was
+        # queued. A run with queued tasks is live, so its per-task failures
+        # are "submit_errors" plus "submit_warning", never an "error" that a
+        # caller would read as a dead run.
+        if submitted:
+            final["submit_warning"] = words
+        else:
+            final["error"] = words
+        final["submit_errors"] = submit_errors
+        # A root in submit_errors is also in root_tasks but nothing will run
+        # it, so "await the roots" alone would wait forever (same as _resume_keyed_run's note): say how to retry first.
+        retry = ("re-call ProcedureRun with the same run_key to retry them"
+                 if run_key is not None else
+                 "re-submit each with Submit(task_id)")
+        final["message"] = (f"Procedure running. {len(task_ids)} tasks in run scope "
+                            f"{run_scope_id}; the tasks in submit_errors were not "
+                            f"queued: {retry}, then await root task(s) with "
+                            f"TaskAwait(task_id, mode='all').")
+    if already_terminal:
+        final["already_terminal"] = already_terminal
+    return _jsonld(_with_warning(final), echo=echo)
 
 
 @mcp.tool()
@@ -7182,6 +7745,17 @@ def ResourceCreate(
     return _jsonld(result, echo=echo)
 
 
+#: Labels of engine bookkeeping a ``ResourceUpdate(references=...)`` edge must
+#: not point at: the tool adds edges and never
+#: removes one, so a link to these would stay for good. Backfill pass, stamp
+#: and record Resources carry no label of their own (only tags), so they are
+#: not refused here; the backfill links unit concepts only.
+_REFERENCE_INTERNAL_LABELS = frozenset({
+    MEMORY_INTERACTION, MEMORY_SESSION, MEMORY_TOOL_ACTION, MEMORY_GRAPH_VERSION,
+    MEMORY_PROC_VER, MEMORY_RESOURCE_VER, MEMORY_CONSTRAINT_VER, MEMORY_DECISION_VER,
+})
+
+
 @mcp.tool()
 @_telemetry
 @_audited
@@ -7198,6 +7772,7 @@ def ResourceUpdate(
     tags: Optional[list[str]] = None,
     status: Optional[str] = None,
     source_episode: Optional[str] = None,
+    references: Optional[list[str]] = None,
                     echo: bool = False, validate: bool = True,
 ) -> str:
     """Update a resource — creates a new version if content is provided.
@@ -7224,6 +7799,17 @@ def ResourceUpdate(
             deprecated entity are rejected with a clear reason — set
             status='active' first.
         source_episode: Episode ID for prov:wasDerivedFrom edge (only with content)
+        references: IDs of existing nodes this resource cites or points to:
+            one dcterms:references edge to each.
+            Additive: this tool never removes a references edge, so a wrong
+            one stays until removed by other means. A metadata write: no new
+            version, inside the expected_version check with this call's
+            Interaction. Not with content, source or tags. Every target must
+            exist and must not be engine bookkeeping (an Interaction,
+            Session, ToolAction or version node); edges already there are
+            skipped, so a call whose targets are all linked already writes
+            nothing (and returns no ``modified``). The response lists
+            ``references_added``.
         expected_version: REQUIRED (no blind writes). The entity's
             current version number — read it from current_version in
             ResourceGet or the previous *Update response;
@@ -7238,7 +7824,8 @@ def ResourceUpdate(
         on the next update.
         On a version-creating update: ``id``, ``version_id`` (plus tool-
         specific fields). On a metadata-only update (no content change, no
-        new version): ``{id, modified}``. If the post-swap vector upsert fails the version
+        new version): ``{id, modified}``; ``modified`` is left out when the
+        call wrote nothing (every reference already there). If the post-swap vector upsert fails the version
         is still created and ``warning: "embedding_failed"`` is returned (or
         ``"embedding_failed: credentials"`` plus ``credential_hint`` when the
         credential refresh/retry also failed) — the entity will not appear in
@@ -7260,7 +7847,8 @@ def ResourceUpdate(
         raise GraphError("copy_to_s3 requires source")
     if content_body and source:
         raise GraphError("Provide content_body or source, not both")
-    if not any([content_body, source, title, summary, status, format]) and tags is None:
+    if not any([content_body, source, title, summary, status, format]) and tags is None \
+            and references is None:
         raise GraphError("At least one parameter must be provided")
     if status is not None and _resolve_status(status) not in RESOURCE_STATES:
         # Domain-restricted like Constraint/Decision.
@@ -7268,6 +7856,20 @@ def ResourceUpdate(
             f"Invalid resource status '{status}'. Allowed: active, deprecated.")
     if content_body is not None and not content_body.strip():
         raise GraphError("content_body cannot be empty or whitespace-only")
+    ref_ids: list = []
+    if references is not None:
+        if not isinstance(references, list) or not all(
+                isinstance(r, str) and r.strip() for r in references):
+            raise GraphError("references must be a list of node IDs")
+        if content_body or source:
+            raise GraphError("references is a metadata update: send it without content "
+                             "or source")
+        if tags is not None:
+            # The tag phase zero-rows when a tag concept is gone, and every
+            # later phase of the batch with it: refs sent with tags could be
+            # skipped silently and then reported as a removed target.
+            raise GraphError("references is sent without tags: update tags in a "
+                             "separate call")
 
     # Check resource exists
     rows = _query_read(
@@ -7279,6 +7881,32 @@ def ResourceUpdate(
         {"rid": rid})
     if not rows or not rows[0].get("id"):
         raise GraphError(f"Resource not found: {resource_id}")
+
+    if references is not None:
+        # After the existence read, so an unknown resource_id is reported as
+        # such first.
+        ref_ids = list(dict.fromkeys(_resolve_id(r) for r in references))
+        if rid in ref_ids:
+            raise GraphError("a resource cannot reference itself")
+        if len(ref_ids) > _MAX_REFERENCES:
+            raise GraphError(f"at most {_MAX_REFERENCES} references per call")
+        found = {r["id"]: r.get("labels") or [] for r in _query_read(
+            "UNWIND $ids AS i MATCH (n {id: i}) RETURN n.id AS id, labels(n) AS labels",
+            {"ids": ref_ids}) or []}
+        missing = [r for r in ref_ids if r not in found]
+        if missing:
+            # Fail before any write, as source_episode does.
+            raise GraphError(f"Reference target not found: {missing[0]}")
+        internal = [r for r in ref_ids if set(found[r]) & _REFERENCE_INTERNAL_LABELS]
+        if internal:
+            # An edge cannot be removed through this tool: never let one
+            # point at engine bookkeeping.
+            raise GraphError(f"Reference target is engine-internal (an Interaction, "
+                             f"Session, ToolAction or version node): {internal[0]}")
+        have = {r["id"] for r in _query_read(
+            f"MATCH (r {{id: $rid}})-[:`{DCTERMS_REFERENCES}`]->(t) WHERE t.id IN $ids "
+            f"RETURN t.id AS id", {"rid": rid, "ids": ref_ids}) or []}
+        ref_ids = [r for r in ref_ids if r not in have]
 
     # Status identity is the concept IRI, not its label.
     r_status_iri = rows[0].get("status_iri")
@@ -7316,6 +7944,7 @@ def ResourceUpdate(
     redact_warnings = []
     embed_failed = False
     tag_resolved_info = []  # populated by whichever path resolves tags
+    meta_written = False  # set when the metadata engine write is sent
 
     if content_body or (source and copy_to_s3):
         # Determine format
@@ -7569,9 +8198,11 @@ def ResourceUpdate(
                              "are only valid for unversioned resources.")
 
     # ── Metadata-only updates (concept node) ────────────────────────
-    # Skip if version was just created (concept props already in engine batch)
-    if not new_vid and any([title, summary, status, tags is not None, format and not (content_body or (source and copy_to_s3))]):
-        # Delegate metadata update to shared engine (expected_version mandatory)
+    # Skip if version was just created (concept props already in engine batch).
+    # References whose edges all exist already add nothing: no write at all.
+    if not new_vid and any([title, summary, status, tags is not None, ref_ids,
+                            format and not (content_body or (source and copy_to_s3))]):
+        # Delegate metadata update to shared engine (expected_version mandatory per)
         concept_props = {}
         if title:
             concept_props[DCTERMS_TITLE] = title
@@ -7589,6 +8220,7 @@ def ResourceUpdate(
 
         # expected_version == current_ver (checked above), so the engine's
         # branch selection matches the version_node_id we pass.
+        meta_written = True
         try:
             _metadata_update(MetadataUpdateRequest(
                 entity_id=rid,
@@ -7598,6 +8230,7 @@ def ResourceUpdate(
                 new_status=status,
                 tags=meta_tag_iris,
                 version_properties=version_props,
+                references=ref_ids or None,
                 interaction_id=iid,
                 interaction_summary="ResourceUpdate",
             ))
@@ -7634,6 +8267,23 @@ def ResourceUpdate(
         return _jsonld(result, echo=echo)
     else:
         result = {"id": rid, "modified": ts, "current_version": expected_version}
+        if references is not None and not meta_written:
+            # Nothing was written: no fresh modified time to report.
+            del result["modified"]
+        if references is not None:
+            if ref_ids:
+                # Read the new edges back: a target removed between the
+                # existence read and the write is reported, not claimed.
+                got = {r["id"] for r in _query_read(
+                    f"MATCH (r {{id: $rid}})-[:`{DCTERMS_REFERENCES}`]->(t) "
+                    f"WHERE t.id IN $ids RETURN t.id AS id",
+                    {"rid": rid, "ids": ref_ids}) or []}
+                result["references_added"] = [r for r in ref_ids if r in got]
+                lost = [r for r in ref_ids if r not in got]
+                if lost:
+                    result["references_missing"] = lost
+            else:
+                result["references_added"] = []
         if resolved:
             result["tags_resolved"] = resolved
         if embed_failed:
@@ -8897,6 +9547,22 @@ def _write_dispatch_record(task_id: str, gen: int, on_behalf_of) -> Optional[str
     return None
 
 
+def _bf2_supervisor_too_old() -> bool:
+    """True when backfill v2 tasks must not be queued: a worker-supervisor is
+    running and its ``supervisor.meta`` does not advertise ``backfill_v2``
+    (``dispatch.running_supervisor_too_old_for_backfill_v2``, the rule of
+    ``step`` and ``settle.worker_too_old``)."""
+    from neptune_memory.dispatch import running_supervisor_too_old_for_backfill_v2
+    return running_supervisor_too_old_for_backfill_v2()
+
+
+def _bf2_titled(title) -> bool:
+    """A title in the backfill v2 namespace (``backfill-v2 ``), the rule
+    worker-loop's ``_bf2_named`` uses to keep such a task off an assistant."""
+    from neptune_memory.backfill.verdict import TITLE_PREFIX
+    return isinstance(title, str) and title.startswith(TITLE_PREFIX)
+
+
 def _submit_not_backlog(task_id: str, current_status: str, echo: bool) -> str:
     """Submit's answer for a task that is not in backlog. Idempotent for an
     active (claimed) task; an error for terminal and other states."""
@@ -8926,13 +9592,23 @@ def _submit(task_id: str, await_completion: bool = False, timeout: int = 300,
     # 1. Verify task exists and check status
     rows = _query_read(
         f"MATCH (t {{id: $id}})-[:`{MEMORY_STATUS}`]->(s) WHERE {_task_label_match()} "
-        f"RETURN t.id AS id, s.id AS status",
+        f"RETURN t.id AS id, s.id AS status, t.`{DCTERMS_TITLE}` AS title",
         {"id": task_id})
     if not rows:
         raise GraphError(f"Task not found: {task_id}")
     current_status = rows[0]["status"]
     if current_status != STATUS_BACKLOG:
         return _submit_not_backlog(task_id, current_status, echo)
+
+    # 1b. A backfill v2 task is never queued for a running worker-supervisor
+    #     too old to run it (its worker-loop would hand it to an assistant as
+    #     a prompt). Checked here,
+    #     before any write, so every path that queues one is covered: a direct
+    #     Submit, ProcedureRun, frontier expansion by a worker that outlived a
+    #     supervisor restart from an older checkout, the retries and the sweep.
+    if _bf2_titled(rows[0].get("title")) and _bf2_supervisor_too_old():
+        return json.dumps({"error": "worker_too_old",
+                           "message": _submit_error_words({"error": "worker_too_old"})})
 
 
     # 2. Capacity precheck (design 3c, Q7 (d)) — reject before any graph
@@ -9463,6 +10139,17 @@ def TaskAwait(task_id: str, mode: str = "self", timeout: int = 300,
         any  — Same subgraph discovery. Return as soon as ANY dependent
                reaches a completion state. Returns that task's id/status/outcome
                plus remaining count.
+        run  — Await the whole run: this task, its transitive dependents and,
+               when it is in a ProcedureRun run scope, every task of that
+               scope. ``status`` is the run verdict: ``done`` only when every
+               task is done or superseded; ``incomplete`` at once when any
+               task failed (this outranks blocked); ``blocked`` at once when
+               any task is blocked; ``incomplete`` at the timeout
+               (``timed_out``). Also returns ``task_status`` (this
+               task's own status), ``blocked``/``failed``/``pending`` id lists,
+               ``counts`` and ``polls``. Each poll is one read capped at 5000
+               tasks; a larger run is never reported ``done`` and carries
+               ``truncated``. Use mode=run to await a run's root.
 
     Use mode=self after Submit() to wait for one task.
     Use mode=all after submitting a DAG root to wait for completion.
@@ -9470,7 +10157,7 @@ def TaskAwait(task_id: str, mode: str = "self", timeout: int = 300,
 
     Args:
         task_id: Root task to await (or whose dependents to monitor)
-        mode: self | all | any
+        mode: self | all | any | run
         timeout: Max seconds to wait (default 300)
         echo: If false, omit echo from response
         validate: If false, skip validation
@@ -9634,9 +10321,190 @@ def TaskAwait(task_id: str, mode: str = "self", timeout: int = 300,
             "message": f"No dependent reached terminal within {timeout}s",
         }, echo=echo)
 
+    elif mode == "run":
+        # R23: one verdict for the whole run.
+        polls = 0
+        verdict = None
+        while True:
+            polls += 1
+            rows = _run_await_rows(task_id)
+            if rows is None:
+                return json.dumps({"error": "not_found", "message": f"Task not found: {task_id}"})
+            verdict = _run_await_verdict(task_id, rows, final=time.time() >= deadline)
+            if verdict is not None:
+                break
+            time.sleep(min(_AWAIT_BACKOFF[min(poll_step, len(_AWAIT_BACKOFF) - 1)],
+                           max(0, deadline - time.time())))
+            poll_step += 1
+        verdict["polls"] = polls
+        return _jsonld(verdict, echo=echo)
+
     else:
         return json.dumps({"error": "invalid_mode",
-                           "message": f"mode must be 'self', 'all', or 'any', got: {mode}"})
+                           "message": f"mode must be 'self', 'all', 'any', or 'run', got: {mode}"})
+
+
+# Row 27 add-on 1 (§4.9): cap on the tasks one TaskAwait(mode="run") poll
+# reads. The read asks for one more than the cap, so the verdict can tell a
+# run that fits from one that was cut short (see _run_await_verdict).
+_RUN_AWAIT_MAX_TASKS = 5000
+
+
+def _run_await_rows(task_id: str):
+    """[{id, status}] for the awaited task, its transitive dependents and —
+    when it sits in a run scope (a scope with memory:contextScope, i.e. a
+    ProcedureRun scope) — every task of that run scope. None if the awaited
+    task does not exist. A task with no status edge is still returned
+    (status None, counted as pending), so it can never let the run read
+    "done".
+
+    One bounded read per poll: root, dependents (at most
+    MAX_CASCADE_DEPTH hops) and run peers are gathered in a single query
+    with LIMIT _RUN_AWAIT_MAX_TASKS + 1 on one row per task. The awaited
+    task leads the result and each task appears once."""
+    # No collect(DISTINCT node): it can trip the VLP VERTEX_LOOKUP planner
+    # crash, so nodes are flattened with UNWIND + WITH DISTINCT
+    # first (as IBISTraceIssues does) and only then collected.
+    rows = _vlp_query_read(
+        f"MATCH (t {{id: $id}}) WHERE {_task_label_match()} "
+        f"OPTIONAL MATCH (dep)-[:`{DCTERMS_REQUIRES}`*1..{MAX_CASCADE_DEPTH}]->(t) "
+        f"WHERE ({_task_label_match('dep')}) "
+        f"UNWIND [t, dep] AS x "
+        f"WITH DISTINCT t, x WHERE x IS NOT NULL "
+        f"WITH t, collect(x) AS xs "
+        f"OPTIONAL MATCH (t)-[:`{DCTERMS_IS_PART_OF}`]->(rs)-[:`{MEMORY_CONTEXT_SCOPE}`]->(), "
+        f"(peer)-[:`{DCTERMS_IS_PART_OF}`]->(rs) WHERE {_task_label_match('peer')} "
+        f"WITH xs, collect(peer) AS ps "
+        f"UNWIND xs + ps AS y "
+        f"WITH DISTINCT y "
+        f"OPTIONAL MATCH (y)-[:`{MEMORY_STATUS}`]->(s) "
+        # One row per task, so LIMIT counts tasks (a task with two status
+        # edges cannot push another task past the cap).
+        f"RETURN y.id AS id, head(collect(s.id)) AS status "
+        f"LIMIT $limit",
+        {"id": task_id, "limit": _RUN_AWAIT_MAX_TASKS + 1}) or []
+    if not rows:
+        return None  # the required MATCH on the awaited task found nothing
+    by_id = {}
+    for r in rows:
+        by_id.setdefault(r["id"], r.get("status"))
+    # Any row means the awaited task matched; past the cap LIMIT may still
+    # have cut its own row, which then reads as pending (status None).
+    out = [{"id": task_id, "status": by_id.pop(task_id, None)}]
+    out.extend({"id": i, "status": st} for i, st in by_id.items())
+    return out
+
+
+def _run_await_verdict(task_id: str, rows: list, final: bool):
+    """The run verdict in {done, incomplete, blocked}, or None to keep waiting.
+
+    "done" only when every task is done or superseded — never inferred from
+    zero failures or zero dependents. Any failed task answers "incomplete"
+    at once (its dependents can never run), even when a task is also
+    blocked; otherwise any blocked task answers "blocked" at once (it needs
+    a person, waiting cannot help). Otherwise a pending
+    task keeps the await going until the deadline (``final``), which answers
+    "incomplete" with the pending tasks named."""
+    def short(iri):
+        return str(iri or "").split("#")[-1].replace("status-", "") or "unknown"
+
+    by = {"done": [], "superseded": [], "blocked": [], "failed": [], "pending": []}
+    root_status = "unknown"
+    for r in rows:
+        st = r.get("status")
+        if r["id"] == task_id:
+            root_status = short(st)
+        if st == STATUS_DONE:
+            by["done"].append(r["id"])
+        elif st == STATUS_SUPERSEDED:
+            by["superseded"].append(r["id"])
+        elif st == STATUS_BLOCKED:
+            by["blocked"].append(r["id"])
+        elif st == STATUS_FAILED:
+            by["failed"].append(r["id"])
+        else:
+            by["pending"].append(r["id"])
+    # Precedence failed > blocked > incomplete (timeout) > done. R23 is
+    # silent on a run holding both a failed and a blocked task; conductor
+    # ruling puts failed first. The verdict set
+    # stays R23's {done, incomplete, blocked}: a failed task makes the run
+    # "incomplete" (it cannot finish by unblocking alone), with every
+    # blocked task still listed.
+    # More rows than the cap means the read was cut short:
+    # an all-done page then proves nothing, so "done" waits for the deadline
+    # and answers "incomplete" with ``truncated``.
+    truncated = len(rows) > _RUN_AWAIT_MAX_TASKS
+    if by["failed"]:
+        status = "incomplete"
+    elif by["blocked"]:
+        status = "blocked"
+    elif not by["pending"] and not truncated:
+        status = "done"
+    elif final:
+        status = "incomplete"
+    else:
+        return None
+    out = {"task_id": task_id, "status": status, "task_status": root_status,
+           "total": len(rows), "counts": {k: len(v) for k, v in by.items()},
+           "blocked": by["blocked"], "failed": by["failed"], "pending": by["pending"]}
+    if status == "incomplete" and not by["failed"]:
+        out["timed_out"] = True
+    if truncated:
+        out["truncated"] = True
+    return out
+
+
+def _finished_root_dependents(task_id: str) -> list:
+    """[{id, statuses, requires}] for every transitive dependent of
+    ``task_id``: its status ids and the ids it requires directly. One read;
+    the R22 cascade plan is computed from it (_finished_root_cascade_plan)."""
+    return _vlp_query_read(
+        f"MATCH (target {{id: $id}}) "
+        f"MATCH (dep)-[:`{DCTERMS_REQUIRES}`*1..{MAX_CASCADE_DEPTH}]->(target) "
+        f"WHERE ({_task_label_match('dep')}) "
+        f"WITH DISTINCT dep "
+        f"OPTIONAL MATCH (dep)-[:`{MEMORY_STATUS}`]->(s) "
+        f"OPTIONAL MATCH (dep)-[:`{DCTERMS_REQUIRES}`]->(up) "
+        f"RETURN dep.id AS id, collect(DISTINCT s.id) AS statuses, "
+        f"collect(DISTINCT up.id) AS requires",
+        {"id": task_id}) or []
+
+
+def _finished_root_cascade_plan(root_id: str, rows: list) -> tuple[list, list]:
+    """(fail_ids, left_running) for a cascade from a finished root (R22).
+
+    Walks requires edges backwards from the root. An active task is reached
+    (and reported in ``left_running``) but never walked through, so a
+    dependent whose every path to the root passes through an active task is
+    not reached and is left as it is (ruling R-a: a two-level chain
+    A done <- X active <- Y backlog leaves Y backlog). A dependent with at
+    least one active-free path is reached and, unless final or active,
+    failed: in a diamond where Y also requires a non-active Z that is
+    failed here, Y could never run anyway. ``left_running`` lists only
+    active dependents."""
+    # OPEN: the diamond where Y requires X (active, left running) and Z
+    # (done or superseded) is reached via Z and failed here, although Y
+    # waits only on X. This code fails Y; a review proposed sparing it.
+    # Do not change the walk until that is resolved.
+    final = {STATUS_DONE, STATUS_FAILED, STATUS_SUPERSEDED}
+    statuses = {r["id"]: set(r.get("statuses") or []) for r in rows}
+    order = [r["id"] for r in rows]
+    required_by: dict = {}
+    for r in rows:
+        for up in r.get("requires") or []:
+            required_by.setdefault(up, []).append(r["id"])
+    reached, stack = set(), [root_id]
+    while stack:
+        for dep in required_by.get(stack.pop(), ()):
+            if dep in reached or dep == root_id:
+                continue
+            reached.add(dep)
+            if STATUS_ACTIVE not in statuses.get(dep, set()):
+                stack.append(dep)
+    fail_ids = [i for i in order if i in reached
+                and not statuses[i] & (final | {STATUS_ACTIVE})]
+    left_running = [i for i in order if STATUS_ACTIVE in statuses[i]]
+    return fail_ids, left_running
 
 
 @mcp.tool()
@@ -9663,7 +10531,11 @@ def TaskCancel(task_id: str, cascade: bool = False,
         across scope boundaries.
       - Already done/failed/superseded: the root is left unchanged
         (cancelled=False when cascade=False); with cascade=True the cascade
-        still runs on non-final dependents.
+        still runs on non-final dependents — except that for a DONE or
+        SUPERSEDED root, active dependents are left running and listed in
+        ``left_running``, and so is every dependent reachable from the root
+        only through one of them (in-flight work, and the work waiting on
+        it, is never cancelled through a finished task).
 
     To give up on a task deliberately (and release its dependents) use
     TaskUpdate(status='superseded') instead — superseded satisfies requires.
@@ -9735,14 +10607,28 @@ def TaskCancel(task_id: str, cascade: bool = False,
     # 3. Cascade: fail all transitive dependents (tasks that require this task)
     #    Single atomic query: finds non-terminal transitive dependents AND transitions
     #    them to failed in one pass. No phantom-read gap.
+    left_running = []
     if cascade:
         ts = _now()
-        cascade_rows = _query_write(
+        # R22: a FINISHED root (done, or
+        # superseded, which satisfies requires exactly like done — conductor
+        # ruling R-b) has nothing left to cancel, so an in-flight
+        # (active) dependent of it is real work, not an orphan. The guard
+        # protects the whole path (ruling R-a): the
+        # active dependent is left running AND so is every dependent reachable
+        # from the root only through a left-running task, because failing
+        # those would leave the running task's downstream unable to finish
+        # (the same orphaning one level down). Only dependents with a path to the root free
+        # of active tasks are cascaded. An active (or backlog/blocked) root,
+        # and a failed root, cascade exactly as before.
+        skip = [STATUS_DONE, STATUS_FAILED, STATUS_SUPERSEDED]
+        cascade_cypher = (
             f"MATCH (target {{id: $id}}) "
             f"MATCH (dep)-[:`{DCTERMS_REQUIRES}`*1..{MAX_CASCADE_DEPTH}]->(target) "
             f"WHERE ({_task_label_match('dep')}) "
+            f"{{only}}"
             f"MATCH (dep)-[cur:`{MEMORY_STATUS}`]->(cs) "
-            f"WHERE NOT cs.id IN [$done, $guard_failed, $guard_superseded] "
+            f"WHERE NOT cs.id IN $skip "
             f"DELETE cur "
             f"WITH DISTINCT dep, $outcome AS outcome, $ts AS ts "
             f"MERGE (s:`{SKOS_CONCEPT}` {{id: $failed}}) "
@@ -9750,12 +10636,27 @@ def TaskCancel(task_id: str, cascade: bool = False,
             f"CREATE (dep)-[:`{MEMORY_STATUS}`]->(s) "
             f"SET dep.`{MEMORY_OUTCOME}` = outcome, "
             f"    dep.`{DCTERMS_MODIFIED}` = datetime(ts) "
-            f"RETURN dep.id AS id",
-            {"id": task_id, "failed": STATUS_FAILED,
-             "done": STATUS_DONE, "guard_failed": STATUS_FAILED,
-             "guard_superseded": STATUS_SUPERSEDED,
-             "outcome": f"dependency cancelled: {task_id}",
-             "ts": ts})
+            f"RETURN dep.id AS id")
+        params = {"id": task_id, "failed": STATUS_FAILED, "skip": skip,
+                  "outcome": f"dependency cancelled: {task_id}",
+                  "ts": ts}
+        if status_iri in (STATUS_DONE, STATUS_SUPERSEDED):
+            # Two-phase (ruling R-a): read the dependent subgraph once, decide
+            # in Python which dependents a cascade may reach without passing
+            # through an active task, then fail exactly those. The write still
+            # re-checks each status (active stays in $skip), so a dependent
+            # that turned active since the read is never failed.
+            fail_ids, left_running = _finished_root_cascade_plan(
+                task_id, _finished_root_dependents(task_id))
+            cascade_rows = []
+            if fail_ids:
+                skip.append(STATUS_ACTIVE)
+                params["fail_ids"] = fail_ids
+                cascade_rows = _query_write(
+                    cascade_cypher.replace("{only}", "AND dep.id IN $fail_ids "),
+                    params)
+        else:
+            cascade_rows = _query_write(cascade_cypher.replace("{only}", ""), params)
         cancelled_ids.extend(row["id"] for row in cascade_rows)
 
     # 4. TaskCancel touches NO dispatch file. The supervisor alone owns them:
@@ -9768,9 +10669,12 @@ def TaskCancel(task_id: str, cascade: bool = False,
     _next_interaction("TaskCancel")
 
     root_status = status_iri.split("#")[-1].replace("status-", "")
-    return _jsonld({
+    reply = {
         "task_id": task_id,
         "status": root_status if status_iri in terminal else "failed",
         "cancelled": True,
         "cancelled_ids": cancelled_ids,
-    }, echo=echo)
+    }
+    if left_running:
+        reply["left_running"] = left_running
+    return _jsonld(reply, echo=echo)

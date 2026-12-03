@@ -98,12 +98,19 @@ function labelled(text, control, hint) {
   );
 }
 
-function textField(value, onChange, placeholder) {
+// The backfill language model settings (PUT /settings validates them with the
+// backfill's own rules; construer_select reads them from config.json).
+const CONSTRUER_FIELDS = ['construer_model_id', 'construer_account', 'construer_region',
+  'construal_concurrency'];
+
+// ariaLabel: optional; defaults to the placeholder. Pass one when two fields
+// on the page share a placeholder (two account ids), so each stays findable.
+function textField(value, onChange, placeholder, ariaLabel) {
   return e('input', {
     type: 'text',
     value: value || '',
     placeholder: placeholder || '',
-    'aria-label': placeholder || 'value',
+    'aria-label': ariaLabel || placeholder || 'value',
     onChange: (ev) => onChange(ev.target.value),
     className:
       'w-full px-2 py-1.5 text-[12px] rounded border border-border bg-transparent text-text',
@@ -115,6 +122,15 @@ function textField(value, onChange, placeholder) {
 // ---------------------------------------------------------------------------
 
 const API = '/api/apps/neptune-memory';
+
+/** The backfill project list's groups (``routes.BACKFILL_GROUPS``), in order. */
+const BACKFILL_GROUPS = [
+  ['in progress', 'In progress'],
+  ['needs attention', 'Needs attention'],
+  ['completed', 'Completed'],
+];
+/** The SOP's warning before a retry (docs/backfill-v2/SOP.md, the [config] row). */
+const RETRY_WARNING = 'Retrying without a fix fails the same way. Fix what it names first, then confirm.';
 
 async function call(path, method = 'GET', body) {
   try {
@@ -223,7 +239,12 @@ export default function NeptuneMemoryPage() {
     setGuideOpen(open);
     try { window.localStorage.setItem('nm-guide-open', open ? '1' : '0'); } catch { /* harness */ }
   };
+  // Backfill v2 buttons: one project key, the last reply; the
+  // project list (its newest run and group) and the Retry waiting for its
+  // confirm step (2026-11-26).
+  const [bf, setBf] = useState({ project: '', busy: false, reply: null, confirm: null, list: null });
   const timer = useRef(0);
+  const bfListed = useRef(false);
 
   const notify = useCallback((text, kind) => setNotice({ text, kind: kind || 'info' }), []);
 
@@ -303,6 +324,29 @@ export default function NeptuneMemoryPage() {
     };
   }, [refreshStatus, refreshMcp, pollJob]);
 
+  // The backfill projects for the Project key list: read once when the page
+  // opens, and again from its Refresh button. A failed read keeps the panel
+  // usable with this computer's keys (the reply's ``local``).
+  const loadProjects = useCallback(async () => {
+    setBf((x) => ({ ...x, list: { ...(x.list || {}), loading: true } }));
+    const r = await call('/backfill/projects');
+    // Keep the chosen key only if the new list still offers it (the same
+    // keys projectPicker shows); otherwise clear it, with its reply and
+    // confirm step, so the buttons cannot act on a project the list dropped.
+    const offered = new Set([
+      ...(Array.isArray(r.projects) ? r.projects : []).map((p) => p.project_key),
+      ...((r.ok ? r.unlisted : r.local) || []),
+    ]);
+    setBf((x) => (!x.project || offered.has(x.project)
+      ? { ...x, list: { ...r, loading: false } }
+      : { ...x, list: { ...r, loading: false }, project: '', reply: null, confirm: null }));
+  }, []);
+  useEffect(() => {
+    if (bfListed.current) return;
+    bfListed.current = true;
+    loadProjects();
+  }, [loadProjects]);
+
   const roots = useMemo(() => buildTree(scopes), [scopes]);
 
   const toggle = (id) =>
@@ -327,7 +371,14 @@ export default function NeptuneMemoryPage() {
   }, [notify]);
 
   const save = async () => {
-    const res = await call('/settings', 'PUT', draft);
+    // The backfill model fields go out only when edited. An unchanged one is
+    // left as the file has it, so a Save on another card never re-validates
+    // (and so never blocks on) a value someone wrote into config.json by hand.
+    const body = { ...draft };
+    for (const k of CONSTRUER_FIELDS) {
+      if (String(body[k] ?? '') === String(config[k] ?? '')) delete body[k];
+    }
+    const res = await call('/settings', 'PUT', body);
     if (!res.ok) return notify(res.error || 'save failed', 'bad');
     setConfig(res.config || config);
     setDraft(res.config || draft);
@@ -1028,6 +1079,133 @@ export default function NeptuneMemoryPage() {
     return Panel('Maintenance', body);
   };
 
+  // Backfill: the page's buttons run the backend routes; the reply is plain
+  // text in a <pre> (React escapes it), never rendered as markup.
+  const backfill = async (path, method, extra) => {
+    setBf((x) => ({ ...x, busy: true, confirm: null }));
+    const body = { project: bf.project.trim(), ...(extra || {}) };
+    const r = method === 'GET'
+      ? await call(`${path}?project=${encodeURIComponent(body.project)}`)
+      : await call(path, 'POST', body);
+    setBf((x) => ({ ...x, busy: false, reply: r }));
+  };
+  // Retry runs only after its confirm step, for a source status offered it
+  // for (the reply's ``retry``); the backend checks that again before it runs
+  // ``settle --retry``, then shows status again.
+  const confirmRetry = () => (bf.confirm
+    ? backfill('/backfill/settle-retry', 'POST', { source: bf.confirm.source }) : undefined);
+  const projectPicker = () => {
+    const list = bf.list;
+    const rows = list && Array.isArray(list.projects) ? list.projects : [];
+    const others = list ? ((list.ok ? list.unlisted : list.local) || []) : [];
+    const opt = (key, text) => e('option', { key, value: key }, text);
+    const groups = BACKFILL_GROUPS.map(([g, label]) => {
+      const mine = rows.filter((p) => p.group === g);
+      return mine.length ? e('optgroup', { key: g, label }, mine.map((p) => opt(p.project_key,
+        `${p.project_key} \u2014 run ${p.run_key || '?'}, ${p.group}${p.reason ? `: ${p.reason}` : ''}`))) : null;
+    }).filter(Boolean);
+    if (others.length) {
+      groups.push(e('optgroup', { key: 'other', label: list.ok ? 'No run found' : 'On this computer (state not read)' },
+        others.map((k) => opt(k, k))));
+    }
+    const loading = !list || list.loading;
+    const none = !loading && !rows.length && !others.length;
+    const hint = loading ? 'Reading the backfill projects\u2026'
+      : list.ok === false ? (list.error || 'The project list could not be read.')
+        : none ? 'No backfill project on this computer yet. Bootstrap one with Ctrl+K first.'
+          : 'Each project shows its newest run and whether it is in progress, needs attention or completed.'
+            + (list.truncated ? ' The list was cut at its read limit, so some projects or steps were not read.' : '');
+    return labelled('Project key', e('div', { className: 'flex gap-2 items-center' },
+      e('select', {
+        key: 'sel',
+        value: bf.project,
+        'aria-label': 'Project key',
+        disabled: none,
+        onChange: (ev) => setBf((x) => ({ ...x, project: ev.target.value, reply: null, confirm: null })),
+        className: 'flex-1 px-2 py-1.5 text-[12px] rounded border border-border bg-transparent text-text',
+      }, opt('', none ? 'No backfill projects' : 'Choose a project'), ...groups),
+      button('Refresh list', loadProjects, { key: 'pl', disabled: bf.busy || (list && list.loading),
+        title: 'Read the backfill projects and their newest runs again' })), hint);
+  };
+  const confirmBox = () => {
+    const c = bf.confirm;
+    if (!c) return null;
+    return e('div', {
+      key: 'confirm', role: 'alertdialog', 'aria-label': `Confirm retry of ${c.source}`,
+      className: 'mb-2.5 px-2.5 py-2 text-[12px] rounded border border-warn text-text',
+    },
+    e('div', { key: 'q', className: 'font-medium mb-1' }, `Retry ${c.source}?`),
+    c.item ? e('div', { key: 'i' }, `Held item: ${c.item}`) : null,
+    e('div', { key: 'w' }, `Why it stopped: ${c.reason || 'not given'}`),
+    c.outcome ? e('div', { key: 'o', className: 'text-muted' }, `The step is ${c.status || 'stopped'}: ${c.outcome}`) : null,
+    e('div', { key: 'x', className: 'text-warn mt-1' }, RETRY_WARNING),
+    e('div', { key: 'b', className: 'flex gap-2 mt-2' },
+      button('Confirm retry', confirmRetry, { key: 'y', disabled: bf.busy,
+        title: `Run settle --retry for ${c.source}, then show the status again` }),
+      button('Cancel', () => setBf((x) => ({ ...x, confirm: null })), { key: 'n', title: 'Do not retry' })));
+  };
+  const modelSection = () => {
+    const set = (k) => (v) => setDraft({ ...draft, [k]: v });
+    const body = [];
+    if (!config.construer_model_id || !config.construer_account) {
+      body.push(e('div', { key: 'g', className: 'text-[12px] text-warn mb-2.5' },
+        'Set a model id and an account: until both are set, every backfill on this computer stops before reading anything.'));
+    }
+    body.push(e('div', { key: 'm' }, labelled('Model id',
+      textField(draft.construer_model_id, set('construer_model_id'),
+        'us.anthropic.claude-sonnet-4-5-20250929-v1:0', 'Backfill model id'),
+      'A US regional inference profile id (us.<vendor>.<model>) on Amazon Bedrock. A bare model id or a global. profile is refused.')));
+    body.push(e('div', { key: 'a' }, labelled('Bedrock account',
+      textField(draft.construer_account, set('construer_account'), '123456789012',
+        'Backfill Bedrock account'),
+      'The 12-digit account Bedrock is approved in. It must be the account the worker signs in to.')));
+    body.push(e('div', { key: 'r' }, labelled('Bedrock region',
+      textField(draft.construer_region, set('construer_region'), 'us-west-2',
+        'Backfill Bedrock region'),
+      'A US region. Leave it empty to use the AWS region of the graph connection.')));
+    body.push(e('div', { key: 'c' }, labelled('Model calls at once',
+      textField(draft.construal_concurrency, set('construal_concurrency'), '1',
+        'Backfill model calls at once'),
+      'Model calls one backfill task makes at the same time, 1 to 4. Leave it empty for 1.')));
+    body.push(e('div', { key: 'sv' },
+      button('Save', save, { primary: true, title: 'Persist the backfill language model settings' })));
+    return Panel('Backfill language model', body);
+  };
+
+  const backfillSection = () => {
+    const r = bf.reply;
+    const off = bf.busy || !bf.project.trim();
+    const buttons = [
+      button('Status', () => backfill('/backfill/status', 'GET'), { key: 's', disabled: off }),
+      button('Why is my backfill stuck?', () => backfill('/backfill/diagnose', 'POST'),
+        { key: 'd', disabled: off, title: 'Diagnose: restarts the background worker if it is the cause' }),
+      button('Start', () => backfill('/backfill/start', 'POST'),
+        { key: 'g', disabled: off, title: 'Start the background worker so a queued backfill runs' }),
+      // One Retry per source status offered it for (a stop whose fix is a
+      // retry); never for a torn node, a sign-in, or a running, done or
+      // stopped-by-hand source.
+      ...((r && r.retry) || []).map((o) => button(`Retry ${o.source}`,
+        () => setBf((x) => ({ ...x, confirm: o })), { key: `r-${o.source}`, disabled: off,
+          title: `Start the stopped steps of ${o.source} again; asks first` })),
+    ];
+    // The run's steps with their state and outcome (status's stderr, without
+    // ids): why a step is blocked, which the owner lines only summarise.
+    const steps = r && (r.tasks || []).length ? ['Steps of the run:', ...r.tasks.map((t) => `  ${t}`)] : [];
+    const retried = r && r.retried
+      ? [`Retry ${r.retried.source}: ${r.retried.line || r.retried.error || 'no answer'}`] : [];
+    const text = r ? [...retried, ...(r.lines || []), r.output || '', ...steps, r.ok === false ? (r.error || '') : '']
+      .filter(Boolean).join('\n') : '';
+    return Panel('Backfill', [
+      e('div', { key: 'pick' }, projectPicker()),
+      e('div', { key: 'btns', className: 'flex gap-2 flex-wrap mb-2.5' }, buttons),
+      confirmBox(),
+      r ? e('pre', {
+        key: 'out', 'aria-label': 'Backfill output', 'aria-live': 'polite',
+        className: 'm-0 max-h-[220px] overflow-auto text-[11px] text-muted whitespace-pre-wrap font-mono border border-border rounded p-2',
+      }, text) : null,
+    ]);
+  };
+
   const logSection = () =>
     Panel('Activity log',
       e('pre', {
@@ -1072,6 +1250,8 @@ export default function NeptuneMemoryPage() {
       scopeSection(),
       configSection(),
       maintenanceSection(),
+      modelSection(),
+      backfillSection(),
       logSection()),
   );
 }

@@ -88,6 +88,7 @@ from neptune_memory.vocab import (  # noqa: E402
 
 from neptune_memory.server import MAX_SCOPE_DEPTH  # noqa: E402
 
+from . import backfill as _backfill  # noqa: E402
 from . import cost as _cost  # noqa: E402
 from . import scope_runs as _scope_runs  # noqa: E402
 from . import usage as _usage  # noqa: E402
@@ -1167,6 +1168,25 @@ def scope_runs_api(scope_id: str):
     runs = _scope_runs.scope_runs(q, scope_iri=canonical_id)
     return {"scope_id": canonical_id, "runs": runs, "sample_size": len(runs),
             "note": _scope_runs.REQUIREMENT_NOTE}
+
+
+@app.get("/api/backfill/projects")
+def backfill_projects():
+    """Every backfill v2 project in the graph, grouped in progress, needs
+    attention and completed, newest run first in each group (backfill.py:
+    the backfill's own ``status --list-projects`` read). Read-only."""
+    return _backfill.projects(q, resolve_id)
+
+
+@app.get("/api/backfill/projects/{scope_id:path}")
+def backfill_project(scope_id: str):
+    """One backfill project: its newest run's steps and its sources with
+    their progress (backfill.py). A scope that is not a backfill project is
+    a 404. Read-only."""
+    got = _backfill.project(q, resolve_id(scope_id))  # a malformed id is a 400
+    if got is None:
+        return JSONResponse({"error": "not a backfill project"}, status_code=404)
+    return got
 
 
 _UNCLASSIFIED = "(unclassified)"

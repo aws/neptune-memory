@@ -588,7 +588,7 @@ def _deploy_package(src_dir, dst_dir):
         DEPLOY_DIRS = ["bin", "neptune_memory", "hooks", "resources"]
         # Edition docs (an internal tree's credential guidance, say) are not
         # listed here: the overlay stages them for its own edition (T149).
-        DEPLOY_FILES = ["CRITICAL-THINKING.md", "ARCHITECTURE.md", "OPERATIONS.md", "pyproject.toml"]
+        DEPLOY_FILES = ["CRITICAL-THINKING.md", "ARCHITECTURE.md", "BACKFILL-v2.md", "OPERATIONS.md", "pyproject.toml"]
         overlay_parts = list(overlay.parts(src_dir, dst_dir)) if overlay else []
         parts = DEPLOY_DIRS + DEPLOY_FILES + [
             p for p in overlay_parts if p not in DEPLOY_DIRS + DEPLOY_FILES]
@@ -2964,6 +2964,13 @@ def install(target_dir, graph_id=None, region="us-east-1", slack_bridge=False, n
     for src, name, description in (getattr(overlay, "steering_skills", None)
                                    or (lambda _src: []))(PROJECT_DIR):
         written["skills"].append(_deploy_skill(src, skills_dir, name, description))
+    # Backfill v2: the owner entry point, with the v2 SOPs beside it. The
+    # SOPs are the KiroCrew bootstrap skill's own files, so
+    # kiro-cli, tmux and Claude Code hosts read the same text a KiroCrew chat
+    # does.
+    bf2_skill = _deploy_backfill_v2_skill(PROJECT_DIR, skills_dir)
+    if bf2_skill:
+        written["skills"].append(bf2_skill)
     # Operational know-how (on-demand skill)
     written["skills"].append(_deploy_skill(os.path.join(PROJECT_DIR, "OPERATIONS.md"), skills_dir,
                   "neptune-memory-operations",
@@ -3770,6 +3777,300 @@ def _graph_check_failure(graph_id, region, exc, endpoint=None):
                 "ReadTimeoutError", "ConnectionClosedError"):
         return f"Graph endpoint not reachable for {graph_id}: {exc}"
     return f"Graph not reachable: {exc}"
+
+
+BACKFILL_V2_SKILL = "neptune-memory-backfill-v2"
+BACKFILL_V2_DESCRIPTION = (
+    "Backfill v2: bootstrap a project into NeptuneMemory through the owner "
+    "interview, or sync a bootstrapped one. Load when an owner asks to "
+    "bootstrap, backfill or sync a project with backfill v2; the SOPs are "
+    "in this skill's sops/backfill-v2 folder.")
+#: The files of the KiroCrew bootstrap skill that the v2 SOPs read, by their
+#: path inside that skill; they keep the same paths inside this one.
+BACKFILL_V2_SOURCE = os.path.join("integrations", "kirocrew", "skills", "neptune-memory-bootstrap")
+BACKFILL_V2_PARTS = ("sops/backfill-v2", "resources/interview.json", "resources/floors.json")
+
+
+#: The two folders of the backfill v2 skill whose files setup copies.
+BACKFILL_V2_OWN = ("sops", "resources")
+#: Suffix of the copy of a new upstream file that setup writes beside an
+#: owner's edited file instead of replacing it.
+BACKFILL_V2_UPSTREAM = ".upstream"
+#: Paths of the backfill v2 skill that this run could not update because of
+#: an OSError: each was reported with
+#: fail() and the deploy went on; the full install exits 1 at its end.
+_BF2_SKILL_FAILED = []
+
+
+def _bf2_failed(path, exc):
+    """Report one skill file setup could not update, and count it."""
+    _BF2_SKILL_FAILED.append(path)
+    fail(f"backfill v2 skill: could not update {path}: {exc}")
+
+
+def _bf2_manifest_path(skills_dir):
+    """setup's record of the files it wrote in the backfill v2 skill, beside
+    the skill folder (not inside it: the skill's served tree stays exactly
+    SKILL.md, sops/ and resources/)."""
+    return os.path.join(skills_dir, f".{BACKFILL_V2_SKILL}.setup-files.json")
+
+
+def _bf2_sha(path):
+    """sha256 of a regular file (not a symlink), or None."""
+    if os.path.islink(path) or not os.path.isfile(path):
+        return None
+    import hashlib
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def _bf2_rel_ok(rel):
+    parts = rel.split("/")
+    return (isinstance(rel, str) and not rel.startswith("/") and parts[0] in BACKFILL_V2_OWN
+            and len(parts) >= 2 and all(p not in ("", ".", "..") for p in parts))
+
+
+def _bf2_read_manifest(skills_dir):
+    """{relative path: sha256} setup wrote last time, or None when there is no
+    usable record (a first run, or the file is not ours)."""
+    path = _bf2_manifest_path(skills_dir)
+    if os.path.islink(path) or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        files = doc.get("files") if isinstance(doc, dict) else None
+        if not isinstance(files, dict):
+            raise ValueError("no files")
+        out = {}
+        for rel, sha in files.items():
+            if not (_bf2_rel_ok(rel) and isinstance(sha, str)
+                    and re.fullmatch(r"[0-9a-f]{64}", sha)):
+                raise ValueError(f"bad entry {rel!r}")
+            out[rel] = sha
+        return out
+    except (OSError, ValueError) as e:
+        warn(f"ignoring {path}: {e}")
+        return None
+
+
+def _bf2_real_parents(skill_dir, rel):
+    """No folder between the skill folder and the file is a symlink: setup
+    never writes through a link (it could be the owner's own folder)."""
+    cur = skill_dir
+    for p in rel.split("/")[:-1]:
+        cur = os.path.join(cur, p)
+        if os.path.islink(cur) or (os.path.lexists(cur) and not os.path.isdir(cur)):
+            return False
+    return True
+
+
+def _bf2_copy(src, dst):
+    """Copy src over dst atomically (a temp file in dst's folder, then
+    os.replace, which replaces a symlink rather than following it)."""
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    tmp = f"{dst}.nm-tmp-{os.getpid()}"
+    try:
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+    except BaseException:
+        # The deploy goes on past a failed copy: never leave a
+        # partial temp file in the skill, where a later run would find it.
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _deploy_backfill_v2_skill(project_dir, skills_dir):
+    """Deploy BACKFILL-v2.md as the neptune-memory-backfill-v2 skill, with the
+    v2 SOPs and the interview resources beside its SKILL.md.
+
+    Only the ``*.md`` files of sops/backfill-v2 and the two resources are
+    copied. Returns the skill name, or None when BACKFILL-v2.md is missing (a
+    tree without backfill v2).
+
+    Setup no longer deletes the
+    sops/ and resources/ folders. It keeps a record of what it wrote
+    (``_bf2_manifest_path``: relative path -> sha256) and replaces or removes
+    a file only while its bytes are still what setup wrote. A file the owner
+    edited is kept; the new upstream copy goes beside it as
+    ``<name>.upstream`` with a warning, until the owner deletes their file. A
+    file setup never wrote is never touched. With no record yet (the first
+    run after this change, when the old setup's copies cannot be told from an
+    owner's edits) every file that differs from upstream, or that upstream no
+    longer has, is moved, never deleted, to ``.<skill>.setup-backup-<time>/``
+    beside the skill, and the upstream copy is written. A symlinked sops/ or
+    resources/ is removed as before (setup never writes through a link).
+    """
+    name = _deploy_skill(os.path.join(project_dir, "BACKFILL-v2.md"), skills_dir,
+                         BACKFILL_V2_SKILL, BACKFILL_V2_DESCRIPTION)
+    if name is None:
+        return None
+    src_root = os.path.join(project_dir, BACKFILL_V2_SOURCE)
+    skill_dir = os.path.join(skills_dir, BACKFILL_V2_SKILL)
+    # An OSError on one path (a read-only file, a full disk) is
+    # reported with fail() and the deploy goes on with the rest; the path's
+    # old record entry is kept, and the full install exits 1 at its end.
+    failed = set()  # relative paths (or folder names) this run could not update
+    for own in BACKFILL_V2_OWN:
+        path = os.path.join(skill_dir, own)
+        if os.path.islink(path):
+            try:
+                os.unlink(path)  # the link only, never what it points at
+            except OSError as e:
+                failed.add(own)
+                _bf2_failed(path, e)
+    upstream, missing = {}, []
+    for part in BACKFILL_V2_PARTS:
+        src = os.path.join(src_root, part)
+        if os.path.isdir(src):
+            for f in sorted(os.listdir(src)):
+                if f.endswith(".md") and os.path.isfile(os.path.join(src, f)):
+                    upstream[f"{part}/{f}"] = os.path.join(src, f)
+        elif os.path.isfile(src):
+            upstream[part] = src
+        else:
+            missing.append(part)
+    record = _bf2_read_manifest(skills_dir)
+    backup = []  # [path] once made
+    moved = []  # relative paths actually moved there (a rename can fail)
+
+    def move_aside(rel):
+        if not backup:
+            backup.append(os.path.join(
+                skills_dir, f".{BACKFILL_V2_SKILL}.setup-backup-"
+                            f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{os.getpid()}"))
+        dest = os.path.join(backup[0], rel)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        try:
+            os.rename(os.path.join(skill_dir, rel), dest)
+        except OSError:
+            # Leave no empty backup folders behind: removedirs stops at the
+            # first folder that is not empty (the skills folder holds the skill).
+            try:
+                os.removedirs(os.path.dirname(dest))
+            except OSError:
+                pass
+            raise
+        moved.append(rel)
+
+    written = {}
+    kept = []
+    for rel, src in sorted(upstream.items()):
+        dst = os.path.join(skill_dir, rel)
+        # The checkout's copy, read through a link if it is one (_bf2_sha is
+        # for the deployed side, where a link is the owner's). Never None, so
+        # it can never equal a missing destination's None or reach the record as null.
+        try:
+            import hashlib
+            with open(src, "rb") as f:
+                new = hashlib.sha256(f.read()).hexdigest()
+        except OSError as e:
+            warn(f"backfill v2 skill: cannot read {src} ({e}); {rel} not deployed")
+            continue
+        if not _bf2_real_parents(skill_dir, rel):
+            warn(f"backfill v2 skill: {os.path.join(skill_dir, rel)} is under a link or "
+                 "a file, not a folder of setup's; nothing was written there")
+            continue
+        side = rel + BACKFILL_V2_UPSTREAM
+        try:
+            cur = _bf2_sha(dst)
+            if cur == new:
+                written[rel] = new
+                continue
+            if not os.path.lexists(dst) or (cur is not None and record is not None
+                                            and record.get(rel) == cur):
+                _bf2_copy(src, dst)  # absent, or still exactly what setup wrote
+                written[rel] = new
+                continue
+            if record is None:
+                # First run with no record: keep it, never delete. A link (or
+                # anything _bf2_sha cannot read) is moved aside like a differing
+                # file, so the skill keeps a real copy.
+                move_aside(rel)
+                _bf2_copy(src, dst)
+                written[rel] = new
+                continue
+            # The owner's file (edited since setup wrote it, a link, or a file
+            # setup never wrote): kept; the new upstream copy goes beside it.
+            side_path = os.path.join(skill_dir, side)
+            side_cur = _bf2_sha(side_path)
+            if side_cur != new and (not os.path.lexists(side_path) or (
+                    side_cur is not None and (record or {}).get(side) == side_cur)):
+                _bf2_copy(src, side_path)
+            if _bf2_sha(side_path) == new:
+                written[side] = new
+                kept.append(rel)
+            else:
+                warn(f"backfill v2 skill: kept your {dst}; its new version was not written "
+                     f"because {side_path} is yours too")
+        except OSError as e:
+            failed.update((rel, side))
+            _bf2_failed(dst, e)
+    # Files setup wrote before that it no longer writes: removed only while
+    # they are unchanged; with no record, the stale ones are moved aside.
+    if record is not None:
+        for rel, sha in sorted(record.items()):
+            if rel in written or rel in upstream:
+                continue  # still shipped: handled (and warned about) above
+            path = os.path.join(skill_dir, rel)
+            try:
+                if _bf2_real_parents(skill_dir, rel) and _bf2_sha(path) == sha:
+                    os.unlink(path)
+                elif os.path.lexists(path) and not rel.endswith(BACKFILL_V2_UPSTREAM):
+                    warn(f"backfill v2 skill: {path} is no longer shipped but was changed "
+                         "since setup wrote it; it was kept")
+            except OSError as e:
+                failed.add(rel)
+                _bf2_failed(path, e)
+    else:
+        for own in BACKFILL_V2_OWN:
+            top = os.path.join(skill_dir, own)
+            if os.path.islink(top) or not os.path.isdir(top):
+                continue
+            for dirpath, dirnames, filenames in os.walk(top):
+                for f in filenames:
+                    rel = os.path.relpath(os.path.join(dirpath, f), skill_dir).replace(os.sep, "/")
+                    if rel not in written and rel not in failed:  # each reported once
+                        try:
+                            move_aside(rel)
+                        except OSError as e:
+                            failed.add(rel)
+                            _bf2_failed(os.path.join(skill_dir, rel), e)
+    if failed and record is None:
+        # A first run that did not finish: no record, so the next run is a
+        # first run again and treats every file by the first-run rule (a
+        # partial record would make an old setup copy read as the owner's).
+        warn("backfill v2 skill: not all files were updated, so setup kept no record "
+             "of them yet; the next setup run tries again")
+    else:
+        # A path that failed keeps its old entry, so the next run judges it
+        # by the same rule (a failed replace left the old bytes; os.replace
+        # is all or nothing).
+        # A linked sops/ or resources/ that could not be unlinked keeps the
+        # entries of every file under it.
+        for rel, sha in (record or {}).items():
+            if rel not in written and (rel in failed or rel.split("/")[0] in failed):
+                written[rel] = sha
+        try:
+            doc = json.dumps({"version": 1, "files": written}, indent=1, sort_keys=True) + "\n"
+            _write_text_atomic(_bf2_manifest_path(skills_dir), doc)
+        except OSError as e:
+            warn(f"could not record the backfill v2 skill files: {e}")
+    for rel in kept:
+        warn(f"backfill v2 skill: kept your {os.path.join(skill_dir, rel)}; the new version "
+             f"is beside it as {os.path.basename(rel)}{BACKFILL_V2_UPSTREAM} (delete your "
+             "file to take it on the next setup run)")
+    if moved:
+        warn(f"backfill v2 skill: files from before setup kept a record were moved to "
+             f"{backup[0]} (nothing was deleted)")
+    if missing:
+        warn(f"backfill v2 SOPs incomplete in {skill_dir}: {', '.join(missing)} not in {src_root}")
+    else:
+        info(f"Backfill v2 SOPs deployed to {os.path.join(skill_dir, 'sops', 'backfill-v2')}")
+    return name
 
 
 def _check_graph(graph_id, region="us-east-1", endpoint=None, strict=False):
@@ -5326,4 +5627,11 @@ if __name__ == "__main__":
                                        global_agents=args.global_agents)
         if not claude_ok:
             fail("Claude Code setup is incomplete — see the errors above")
+            sys.exit(1)
+        if _BF2_SKILL_FAILED:
+            # The deploy went on past each failed file; the run
+            # still fails, so a caller keying off the return code sees it.
+            print(f"\n  Setup finished, but {len(_BF2_SKILL_FAILED)} file(s) of the backfill "
+                  "v2 skill could not be updated (each is listed above with ✗). Fix them "
+                  "and run setup again.")
             sys.exit(1)

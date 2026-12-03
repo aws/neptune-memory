@@ -49,7 +49,17 @@ def _dispatch_root() -> Path:
     multiple containers. Each graph gets its own dispatch directory.
     NEPTUNE_GRAPH_ID is mandatory — absence is a configuration error.
     """
-    graph_id = os.environ.get("NEPTUNE_GRAPH_ID")
+    return Path.home() / ".local" / "share" / "neptune-memory" / "dispatch" / partition_name()
+
+
+def partition_name(environ=None) -> str:
+    """The per-graph directory name of :func:`_dispatch_root` (the backfill's
+    local files used it in an older layout; they now use the graph id,
+    ``notify.graph_key``, and this name is ``notify.alias_key``): ``<host>_<port>`` when
+    NEPTUNE_ANALYTICS_ENDPOINT_URL is set, else the graph id. Raises
+    RuntimeError when NEPTUNE_GRAPH_ID is unset or holds a path separator."""
+    env = os.environ if environ is None else environ
+    graph_id = env.get("NEPTUNE_GRAPH_ID")
     if not graph_id:
         raise RuntimeError("NEPTUNE_GRAPH_ID is required for dispatch queue operations")
     # Guard: reject path separators and traversal sequences
@@ -58,7 +68,7 @@ def _dispatch_root() -> Path:
 
     # For local containers, include port in the directory name to avoid
     # collisions between multiple test containers (all use GRAPH_ID=local)
-    ep = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
+    ep = env.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", "")
     if ep:
         from urllib.parse import urlparse
         parsed = urlparse(ep)
@@ -68,7 +78,7 @@ def _dispatch_root() -> Path:
     else:
         dir_name = graph_id
 
-    return Path.home() / ".local" / "share" / "neptune-memory" / "dispatch" / dir_name
+    return dir_name
 
 
 # ── Staging Pool ──────────────────────────────────────────────────────
@@ -379,6 +389,34 @@ def supervisor_running() -> bool:
         return False
 
 
+#: Written by bin/worker-supervisor in the dispatch root after AUTH_FAIL_TICKS
+#: ticks whose graph calls failed on sign-in; removed by its next successful
+#: graph call and at its start (Backfill v2).
+AUTH_FAILED_MARKER = "auth-failed"
+
+
+def supervisor_auth_failed() -> Optional[dict]:
+    """The supervisor's sign-in failure record (``since``, ``error``,
+    ``ticks``), or None when there is none. An unreadable or malformed
+    marker still means "failing" and reads as ``{}``. It says nothing unless
+    a supervisor is running: callers check :func:`supervisor_running` first."""
+    try:
+        path = _dispatch_root() / AUTH_FAILED_MARKER
+    except RuntimeError:
+        return None
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return {}
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
 # ── PID file operations ───────────────────────────────────────────────
 
 def create_pid(task_iri: str, pid: int) -> str:
@@ -629,6 +667,38 @@ def supervisor_keeps_future_gen() -> bool:
     pending/<iri>.g(n+1) before bumping dispatch_gen. Same meta rules as
     supervisor_reads_gen; False selects the bump-first order."""
     return _last_supervisor_at_least(FILE_FIRST_MIN_VERSION)
+
+
+#: The ``backfill_v2`` field bin/worker-supervisor writes in supervisor.meta:
+#: its checkout's worker-loop runs ``backfill-v2 ...`` tasks with the backfill
+#: executor, never as an assistant prompt. A protocol number, not a version, so a mainline release
+#: that predates backfill v2 never reads as one that runs it.
+BACKFILL_V2_RUNNER = 1
+
+
+def supervisor_runs_backfill_v2() -> bool:
+    """True iff the partition's most recently started supervisor says its
+    worker-loop runs backfill v2 tasks (``supervisor.meta`` ``backfill_v2``
+    >= :data:`BACKFILL_V2_RUNNER`). Same meta rules as
+    :func:`supervisor_reads_gen`: every supervisor rewrites the file when it
+    takes the partition lock, so an older one (no field) reads False. Liveness
+    is checked separately (:func:`supervisor_running`)."""
+    try:
+        meta = json.loads((_dispatch_root() / "supervisor.meta").read_text(encoding="utf-8"))
+    except (OSError, ValueError, RuntimeError):
+        return False
+    n = meta.get("backfill_v2") if isinstance(meta, dict) else None
+    return isinstance(n, int) and not isinstance(n, bool) and n >= BACKFILL_V2_RUNNER
+
+
+def running_supervisor_too_old_for_backfill_v2() -> bool:
+    """True iff a supervisor is running and it does not run backfill v2 tasks
+    (:func:`supervisor_running` and not :func:`supervisor_runs_backfill_v2`):
+    the rule ``step`` and the retries apply, shared by
+    Submit, the v2 planner and the requeue sweep. With no
+    supervisor running it is False: the next one to start rewrites the meta
+    before it claims anything."""
+    return supervisor_running() and not supervisor_runs_backfill_v2()
 
 
 def _last_supervisor_at_least(minimum: str) -> bool:

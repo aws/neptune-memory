@@ -56,9 +56,11 @@ from aiohttp import web
 try:  # In-gateway the app's modules form a synthetic package, so relative wins.
     from ._nm import extensions, nmcore, wiring  # noqa: E402  (fresh per load; see _nm.py)
     from . import hooks as lifecycle  # noqa: E402
+    from . import backfill_notify  # noqa: E402
 except ImportError:  # pragma: no cover — imported as ``backend.routes``
     from backend._nm import extensions, nmcore, wiring  # noqa: E402
     from backend import hooks as lifecycle  # noqa: E402
+    from backend import backfill_notify  # noqa: E402
 
 from nmcore import admin  # noqa: E402  (resolves against the fresh package)
 
@@ -98,6 +100,15 @@ _RESTART_STOP_TIMEOUT_S = 15.0
 _PROFILE_RE = re.compile(r"^[A-Za-z0-9._+=@:/-]{1,64}$")
 _REGION_RE = re.compile(r"^[a-z]{2}(-gov)?(-iso[a-z]?)?-[a-z]+-\d$")
 _ACCOUNT_RE = re.compile(r"^\d{12}$")
+#: The backfill language model rules, copied from
+#: ``neptune_memory.backfill.construer_bedrock`` (``_PROFILE``, ``_US_REGION``)
+#: and ``construal.MAX_CONCURRENCY`` because this backend imports no
+#: ``neptune_memory`` code; test_settings_construer pins them equal. A value
+#: the backfill would refuse is refused here, so it is never stored.
+_CONSTRUER_MODEL_RE = re.compile(r"^us\.[a-z0-9-]+\.[A-Za-z0-9._:-]+$")
+_CONSTRUER_MODEL_MAX = 200
+_CONSTRUER_REGION_RE = re.compile(r"^us-[a-z]+-\d$")
+CONSTRUAL_CONCURRENCY_MAX = 4
 _ROLE_RE = re.compile(r"^[A-Za-z0-9+=,.@_-]{1,64}$")
 _PATH_RE = re.compile(r"^/[A-Za-z0-9._/-]+$")
 #: KiroCrew folder ids are opaque handles (hex today). Bounded rather than
@@ -255,6 +266,11 @@ async def get_status(request: web.Request, ctx) -> web.Response:
     """
     cfg = nmcore.load_config()
     fresh = request.query.get("fresh_version") == "1"
+    # Backfill v2 owner notices: start the outbox tick here too,
+    # for a gateway whose on_startup handed over no http_app or ran off the
+    # loop. Idempotent and never raises; adds no route and reads no input.
+    backfill_notify.ensure(backfill_notify.state_of(request.app), nmcore.data_dir(),
+                           stopped=lambda: bool(lifecycle.stop_requested()), log=nmcore.log)
     report = await asyncio.to_thread(nmcore.doctor, cfg)
     version = await asyncio.to_thread(nmcore.checkout_freshness, cfg, 8, fresh)
     # What the edition adds (E6): the page's guide names its commands. Empty
@@ -520,8 +536,53 @@ async def put_config(request: web.Request, ctx) -> web.Response:
                 return _bad('install_path must not contain ".." segments')
         cfg["install_path"] = val
 
+    # The backfill's language model (construer_select reads these from the
+    # saved file on every run). A field the body does not carry is left as it
+    # is; an empty one is cleared (None tells save_config to remove the key).
+    if "construer_model_id" in body:
+        val = str(body["construer_model_id"] or "").strip()
+        if val and (len(val) > _CONSTRUER_MODEL_MAX or not _CONSTRUER_MODEL_RE.match(val)):
+            return _bad("construer_model_id must be a US regional inference profile id "
+                        f"(us.<vendor>.<model>), at most {_CONSTRUER_MODEL_MAX} characters")
+        cfg["construer_model_id"] = val or None
+    if "construer_account" in body:
+        val = str(body["construer_account"] or "").strip()
+        if val and not _ACCOUNT_RE.match(val):
+            return _bad("construer_account must be the 12 digits of the account Bedrock "
+                        "is approved in")
+        cfg["construer_account"] = val or None
+    if "construer_region" in body:
+        val = str(body["construer_region"] or "").strip()
+        if val and not _CONSTRUER_REGION_RE.match(val):
+            return _bad("construer_region must be a US region such as us-west-2 "
+                        "(the model id is a us. profile); leave it empty to use aws_region")
+        cfg["construer_region"] = val or None
+    if "construal_concurrency" in body:
+        raw = body["construal_concurrency"]
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            cfg["construal_concurrency"] = None
+        else:
+            try:
+                # bool and float are refused before int(): int(True) is 1 and
+                # int(2.5) is 2, both silent rewrites of what was typed.
+                if isinstance(raw, (bool, float)):
+                    raise ValueError
+                iv = int(str(raw).strip())
+            except (TypeError, ValueError):
+                iv = 0
+            if not 1 <= iv <= CONSTRUAL_CONCURRENCY_MAX:
+                return _bad("construal_concurrency must be a whole number from 1 to "
+                            f"{CONSTRUAL_CONCURRENCY_MAX}; leave it empty for the default (1)")
+            cfg["construal_concurrency"] = iv
+
     if not nmcore.save_config(cfg):
-        return _json({"ok": False, "error": "could not persist config"}, status=500)
+        return _json({"ok": False, "error": "could not persist config: config.json in the "
+                      "app's data folder is unreadable or not writable; fix it, then save again"},
+                     status=500)
+    # The cleared fields are gone from the file; drop their None markers so the
+    # response (the page's next draft) shows what was saved.
+    for key in [k for k, v in cfg.items() if v is None]:
+        cfg.pop(key)
 
     # The app owns the supervisor lifecycle: setting or changing the graph
     # binding (re)arms the async worker plane for THAT graph, with an explicit
@@ -2139,6 +2200,312 @@ def apply_selection() -> dict:
 
 
 # ============================================================================
+# Backfill v2 page buttons (design C22, R19, R27). Owner-scoped by
+# AppRoute registration like every route here, outside CORE_OWNED_SUBPATHS;
+# refused in the disable window. ``project`` must be a key this computer's
+# backfill pinned, ``source`` one of its sources; the CLI runs as a fixed argv
+# list (``nmcore.run_backfill``). GET never starts or restarts a supervisor.
+# ============================================================================
+
+_BF_SOURCE_RE = re.compile(r"^[a-z][a-z0-9-]{1,40}:[A-Za-z0-9._/@+=~-]{1,200}$")
+_BF_RESTART = "Press Diagnose on the NeptuneMemory app page; it restarts the background worker."
+#: Byte-equal to ``neptune_memory.backfill.diagnose.CAUSES`` (test-pinned).
+BACKFILL_WORKER_LINES = {
+    "no-supervisor": f"Nothing is running the backfill's work on this computer. {_BF_RESTART}",
+    "supervisor-degraded": ("The background worker on this computer is running but not "
+                            f"making progress. {_BF_RESTART}"),
+    "supervisor-credentials": ("The background worker cannot sign in. Sign in again to the "
+                               "AWS profile <aws_profile> (for example aws sso login --profile "
+                               "<aws_profile>), then press Diagnose on the NeptuneMemory app "
+                               "page."),
+    "version-skew": ("The background worker on this computer runs a different NeptuneMemory "
+                     f"from the one this project needs. {_BF_RESTART}"),
+    "starting": ("Backfill for <project> is starting; the background worker is checking its "
+                 "sign-in. Run this again in a minute."),
+}
+BACKFILL_FORCE = ("no-supervisor", "supervisor-degraded", "supervisor-credentials")
+
+
+def _begun_elsewhere(share: Path, hexid: str, mine: str) -> bool:
+    """The CLI's ownership rule for an unbound flat file (``local_status._flat_ours``),
+    stdlib copy: the scope's claim (``backfill-adopt/<hex>.claim``) names
+    another graph; or, with no claim, another graph's directory holds the
+    scope's status, ledger, outbox or daily marker, or ``backfill-notify/moved.json``
+    names another directory for its outbox. Symlinks are never followed."""
+    claim = share / "backfill-adopt" / f"{hexid}.claim"
+    if not any(os.path.islink(d) for d in (claim.parent, share)):
+        try:
+            fd = os.open(claim, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            fd = None
+        if fd is not None:
+            with os.fdopen(fd, "r", encoding="utf-8") as f:
+                text = f.read(300).strip()
+            if re.fullmatch(_GRAPH_DIR_RE, text):
+                return text != mine
+    others = set()
+    box = share / "backfill-notify"
+    if not os.path.islink(box):
+        rec = {f: n for f, n in backfill_notify._read_moved(box).items() if f == f"{hexid}.jsonl"}
+        others |= {n.split("/", 1)[0] for n in rec.values()}
+    for sub, names in (("backfill-status", (f"{hexid}.json",)),
+                       ("backfill-requeue", (f"{hexid}.json",)),
+                       ("backfill-notify", (f"{hexid}.jsonl", f"{hexid}.sent.json"))):
+        d = share / sub
+        if os.path.islink(d):
+            continue
+        try:
+            dirs = [e for e in d.iterdir() if re.fullmatch(_GRAPH_DIR_RE, e.name)
+                    and not e.is_symlink() and e.is_dir()]
+        except OSError:
+            continue
+        others |= {e.name for e in dirs if any(os.path.lexists(e / n) for n in names)}
+    return bool(others - {mine})
+
+
+#: A graph directory name (``notify.GRAPH_KEY_RE``).
+_GRAPH_DIR_RE = r"[A-Za-z0-9:][A-Za-z0-9._:-]{0,254}"
+
+
+def _backfill_projects(graph_id: str) -> dict:
+    """``{key: {scope, sources}}`` from the backfill's local status files; not a
+    symlink, a file of another graph, or a key two scopes claim.
+
+    This graph's files are ``backfill-status/<graph-key>/<hex>.json``, the
+    graph key being the graph id (``notify.graph_key``, with or without an
+    endpoint, which is ``nmcore._dispatch_partition(graph_id)`` with no
+    endpoint); an older flat
+    ``<hex>.json`` bound to this graph or to none is read too until the
+    backfill moves it (a subdirectory file wins over a flat one)."""
+    root = Path(os.path.expanduser("~/.local/share/neptune-memory/backfill-status"))
+    found: dict = {}
+    if not root.is_dir() or root.is_symlink():
+        return {}
+    mine = nmcore._dispatch_partition(graph_id).name if graph_id else ""
+    sub = root / mine
+    files: list = []
+    if mine and re.fullmatch(_GRAPH_DIR_RE, mine) \
+            and sub.is_dir() and not sub.is_symlink():
+        files = sorted(sub.glob("*.json"))
+    seen = {p.name for p in files}
+    files += [p for p in sorted(root.glob("*.json")) if p.name not in seen]
+    for p in files:
+        m = re.fullmatch(r"([0-9a-f]{8}(?:[0-9a-f]{4})?)\.json", p.name)
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8")) if m and not p.is_symlink() else None
+        except (OSError, ValueError):
+            doc = None
+        key = doc.get("project_key") if isinstance(doc, dict) else None
+        if p.parent == root and isinstance(doc, dict) and not doc.get("graph_id") \
+                and _begun_elsewhere(root.parent, p.stem, mine):
+            continue  # an unbound flat file another graph began to move: that graph's
+        if isinstance(key, str) and not nmcore.validate_project_key(key) \
+                and doc.get("graph_id", graph_id) == graph_id:
+            srcs = [s["source_key"] for s in doc.get("sources") or []
+                    if isinstance(s, dict) and isinstance(s.get("source_key"), str)]
+            found[key] = None if key in found else {"scope": f"S-{m.group(1)}", "sources": srcs}
+    return {k: v for k, v in found.items() if v}
+
+
+async def _backfill_target(request: web.Request, *, post: bool, source: bool = False):
+    """``(cfg, key, project, source)``, or the 403 (disable window), 400 or 404.
+
+    ``source`` is checked against this computer's status file, which the last
+    status run wrote: a source registered since is refused until a Status
+    press rewrites it (review-2 N4)."""
+    refusal = _refuse_when_stopped()
+    if refusal is not None:
+        return refusal
+    data = await _body(request) if post else dict(request.query)
+    key, src = str(data.get("project") or ""), str(data.get("source") or "")
+    if nmcore.validate_project_key(key):
+        return _bad("project must be a project key")
+    if source and not _BF_SOURCE_RE.match(src):
+        return _bad("source must look like <family>:<name>")
+    cfg = await asyncio.to_thread(nmcore.load_config)
+    proj = (await asyncio.to_thread(_backfill_projects, str(cfg.get("graph_id") or ""))).get(key)
+    if proj is None:
+        return _json({"ok": False, "error": f"no backfill for {key} on this computer"}, 404)
+    if source and src not in proj["sources"]:
+        return _bad(f"{src} is not a source of project {key}")
+    return cfg, key, proj, src
+
+
+def _offers(res: dict, proj: dict) -> list:
+    """status's Retry offers (``nmcore.backfill_retry_offers``) for the
+    project's own sources only, each source of the source-key shape."""
+    return [o for o in res.get("retry") or []
+            if _BF_SOURCE_RE.match(o.get("source", "")) and o["source"] in proj["sources"]]
+
+
+async def _backfill_reply(got, args, *, cwd=None, lead=(), cause=None,
+                          extra=None) -> web.Response:
+    """The worker's line (probed unless ``cause`` is given) and ``status`` stdout."""
+    cfg, key, proj, _ = got
+    cause = cause or await asyncio.to_thread(nmcore.supervisor_cause, cfg)
+    res = await asyncio.to_thread(nmcore.run_backfill,
+                                  ["status", "--scope", proj["scope"], *args], cfg, cwd=cwd)
+    line = BACKFILL_WORKER_LINES.get(cause, "").replace("<project>", key).replace(
+        "<aws_profile>", str(cfg.get("aws_profile") or "default"))
+    return _json({**res, "retry": _offers(res, proj), "project": key,
+                  "sources": proj["sources"], "worker": cause, **(extra or {}),
+                  "lines": [ln for ln in (*lead, line) if ln]}, 200 if res.get("ok") else 503)
+
+
+async def get_backfill_status(request: web.Request, ctx) -> web.Response:
+    """The project's ``status`` and the background worker's state. Read-only."""
+    got = await _backfill_target(request, post=False)
+    return await _backfill_reply(got, []) if isinstance(got, tuple) else got
+
+
+async def post_backfill_retry(request: web.Request, ctx) -> web.Response:
+    """``status --retry <source>``, on the app's own session file, for a
+    source ``status`` offers a Retry for (:func:`_retry_refusal`, the same
+    rule as :func:`post_backfill_settle_retry`; review-2 S5). No page button
+    calls it; the panel's Retry is ``/backfill/settle-retry``."""
+    got = await _backfill_target(request, post=True, source=True)
+    if not isinstance(got, tuple):
+        return got
+    refusal = await _retry_refusal(got)
+    if refusal is not None:
+        return refusal
+    await asyncio.to_thread(nmcore.restart_supervisor_if_older, got[0])
+    try:
+        cwd = await asyncio.to_thread(nmcore.backfill_session_dir)
+    except OSError as exc:
+        return _unavailable(f"the app's session file cannot be written ({type(exc).__name__})")
+    return await _backfill_reply(got, ["--retry", got[3]], cwd=cwd)
+
+
+async def post_backfill_start(request: web.Request, ctx) -> web.Response:
+    """Start the background worker (``--ensure-running``) so a queued run starts."""
+    got = await _backfill_target(request, post=True)
+    if not isinstance(got, tuple):
+        return got
+    await asyncio.to_thread(nmcore.restart_supervisor_if_older, got[0])
+    return await _backfill_reply(got, [])
+
+
+async def post_backfill_diagnose(request: web.Request, ctx) -> web.Response:
+    """Restart the worker when it is the cause (forced unless another version),
+    probe again (not if the meta kept the old cause), ``status --diagnose``."""
+    got = await _backfill_target(request, post=True)
+    if not isinstance(got, tuple):
+        return got
+    cause = await asyncio.to_thread(nmcore.supervisor_cause, got[0])
+    res = await asyncio.to_thread(nmcore.restart_supervisor_if_older, got[0],
+                                  force=cause in BACKFILL_FORCE)
+    lead = ["relaunch requested"] if res.get("action") == "relaunch" else []
+    fresh = "starting" if lead and res.get("rewritten") is False else None
+    return await _backfill_reply(got, ["--diagnose"], lead=lead, cause=fresh)
+
+
+#: ``settle --retry`` reads the project's runs and their steps, then moves and
+#: submits the source's stopped steps (work and gate): a few graph calls, each
+#: of which may refresh the sign-in once. Longer than ``status``'s 120 s.
+SETTLE_RETRY_TIMEOUT_S = 300
+#: The project list's groups (``status.GROUPS``, test-pinned), in panel order.
+BACKFILL_GROUPS = ("in progress", "needs attention", "completed")
+#: Most characters of ``status --list-projects --json`` the route reads: the
+#: whole document at its bound (2000 runs read, one row of about 300 characters
+#: per project), where nmcore's default cut would make it unparseable.
+PROJECTS_OUTPUT_CHARS = 1_000_000
+#: The reply when status does not offer a Retry for the source (any more).
+NOT_OFFERED = ("{source} is not paused for a reason a retry fixes, so nothing was started "
+               "again. Press Status to see where it stands.")
+
+
+async def _retry_refusal(got) -> web.Response | None:
+    """None when ``status`` (run again here, fast) offers a Retry for the
+    source of ``got``; else the 409 (not offered now) or 503 (status not
+    read) reply, with nothing started again."""
+    cfg, key, proj, src = got
+    pre = await asyncio.to_thread(nmcore.run_backfill, ["status", "--scope", proj["scope"]], cfg)
+    if not pre.get("ok"):
+        return _unavailable(f"the project's status could not be read "
+                            f"({pre.get('error') or 'unknown error'}), so nothing was started "
+                            f"again")
+    if src not in {o["source"] for o in _offers(pre, proj)}:
+        return _json({"ok": False, "error": NOT_OFFERED.format(source=src), "project": key,
+                      "output": pre.get("output", ""), "tasks": pre.get("tasks", []),
+                      "retry": _offers(pre, proj), "sources": proj["sources"]}, 409)
+    return None
+
+
+async def post_backfill_settle_retry(request: web.Request, ctx) -> web.Response:
+    """The panel's Retry: ``settle --retry <source>`` for one source that
+    ``status`` (run again here, fast) offers a Retry for, on the app's own
+    session file; then ``status`` again, so the reply shows the new state.
+
+    Refused with 409, running nothing, when status does not offer it now
+    (``status.retry_offer``: a torn node, a sign-in, a running, waiting, done
+    or revoked source); 503 when that status could not be read."""
+    got = await _backfill_target(request, post=True, source=True)
+    if not isinstance(got, tuple):
+        return got
+    cfg, key, proj, src = got
+    refusal = await _retry_refusal(got)
+    if refusal is not None:
+        return refusal
+    await asyncio.to_thread(nmcore.restart_supervisor_if_older, cfg)
+    try:
+        cwd = await asyncio.to_thread(nmcore.backfill_session_dir)
+    except OSError as exc:
+        return _unavailable(f"the app's session file cannot be written ({type(exc).__name__})")
+    res = await asyncio.to_thread(nmcore.run_backfill,
+                                  ["settle", "--scope", proj["scope"], "--retry", src], cfg,
+                                  cwd=cwd, timeout=SETTLE_RETRY_TIMEOUT_S)
+    said = [ln.strip() for ln in (res.get("output") or "").splitlines() if ln.strip()]
+    retried = {"source": src, "ok": bool(res.get("ok")), "exit": res.get("exit"),
+               "line": said[-1] if said else "", "error": res.get("error")}
+    return await _backfill_reply(got, [], extra={"retried": retried})
+
+
+async def get_backfill_projects(request: web.Request, ctx) -> web.Response:
+    """The panel's project list: this computer's backfill projects
+    (:func:`_backfill_projects`) with their newest run's key and group from
+    ``status --list-projects`` (two graph reads). Read-only. A failed read
+    still lists this computer's keys (``local``), with the error."""
+    refusal = _refuse_when_stopped()
+    if refusal is not None:
+        return refusal
+    cfg = await asyncio.to_thread(nmcore.load_config)
+    local = await asyncio.to_thread(_backfill_projects, str(cfg.get("graph_id") or ""))
+    keys = sorted(local)
+    # One JSON document: a cut one does not parse, so keep all of it (up to
+    # PROJECT_RUNS_LIMIT rows of about 300 characters).
+    res = await asyncio.to_thread(nmcore.run_backfill, ["status", "--list-projects", "--json"], cfg,
+                                  timeout=60, max_output=PROJECTS_OUTPUT_CHARS)
+    doc = None
+    if res.get("ok") and res.get("exit") == 0:
+        try:
+            doc = json.loads(res.get("output") or "")
+        except ValueError:
+            doc = None
+    rows = doc.get("projects") if isinstance(doc, dict) else None
+    if not isinstance(rows, list):
+        said = (res.get("output") or "").strip().splitlines()
+        why = res.get("error") or (said[-1][:300] if said else "no answer")
+        return _json({"ok": False, "error": f"the project list could not be read: {why}",
+                      "projects": [], "local": keys}, 503)
+    out, listed = [], set()
+    for p in rows:
+        if not isinstance(p, dict) or not isinstance(p.get("project_key"), str) \
+                or p.get("group") not in BACKFILL_GROUPS:
+            continue
+        mine = local.get(p["project_key"])
+        if mine is None or p.get("scope") != mine["scope"] or p["project_key"] in listed:
+            continue  # another computer's project, or another scope under the key
+        listed.add(p["project_key"])
+        out.append({k: (str(p[k])[:300] if p.get(k) is not None else None)
+                    for k in ("project_key", "run_key", "run_started", "group", "reason")})
+    # Review-2 S3/N5: a list cut at a read's bound says so (the panel's hint).
+    return _json({"ok": True, "projects": out, "local": keys,
+                  "unlisted": [k for k in keys if k not in listed],
+                  "truncated": doc.get("truncated") is True})
+
+
+# ============================================================================
 # Registration
 # ============================================================================
 
@@ -2201,6 +2568,13 @@ def _app_routes() -> list:
         AppRoute("GET", "/mcp/servers", get_mcp_servers),
         AppRoute("POST", "/mcp/servers", post_mcp_servers),
         AppRoute("POST", "/mcp/servers/custom", post_mcp_servers_custom),
+        # Backfill v2 page buttons, outside CORE_OWNED_SUBPATHS.
+        AppRoute("GET", "/backfill/status", get_backfill_status),
+        AppRoute("POST", "/backfill/retry", post_backfill_retry),
+        AppRoute("POST", "/backfill/start", post_backfill_start),
+        AppRoute("POST", "/backfill/diagnose", post_backfill_diagnose),
+        AppRoute("POST", "/backfill/settle-retry", post_backfill_settle_retry),
+        AppRoute("GET", "/backfill/projects", get_backfill_projects),
     ]
 
 

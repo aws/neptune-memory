@@ -14,7 +14,8 @@ Three jobs:
                  (``aws sts get-caller-identity``, or the checkout venv's
                  boto3). Nothing is written to ``~/.aws``.
 ``update``       ``git pull --ff-only`` in the checkout, then venv + editable
-                 install + launchers + ``bin/setup``.
+                 install + launchers + ``bin/setup``, then refresh the
+                 installed app copy from the checkout (nmcore/app_refresh.py).
 ``fresh``        ``git clone`` of the App Store's clone when no checkout
                  exists, then everything ``update`` does.
 
@@ -1186,7 +1187,45 @@ def _update_code_locked(cfg: dict, root: str) -> bool:
         for name, reason in result.get("skipped", []):
             _say(f"⚠ skill {name}: {reason}")
         _say(f"✓ skill links: {', '.join(result.get('linked', [])) or 'none'}")
+    if _step("refresh installed app copy"):
+        return _refresh_app_copy(root)
     return True
+
+
+def _installed_app_root() -> Path:
+    """The app tree this gateway runs: KiroCrew's installed copy (or a dev tree)."""
+    return Path(__file__).resolve().parent.parent
+
+
+def _refresh_app_copy(root: str) -> bool:
+    """Sync the checkout's integrations/kirocrew over the installed app copy
+    (nmcore/app_refresh.py). @returns False when it failed or did not converge."""
+    from . import CHECKOUT_APP_REL, app_refresh
+
+    try:
+        res = app_refresh.refresh(Path(root) / CHECKOUT_APP_REL, _installed_app_root())
+    except OSError as exc:
+        _say(f"✗ app copy refresh stopped part way ({exc}); run Update code again to finish it")
+        return False
+    owner = (f"run: kirocrew app update neptune-memory --source {res['src']} (if KiroCrew refuses "
+             "it, uninstall the app and install it from that directory; data/ is kept)")
+    if res["status"] != "synced":  # skipped, same, or refused (nothing was written)
+        _say({"skipped": f"    app copy: nothing to refresh ({res['reason']})",
+              "same": f"✓ app copy {res['dst']} already matches the checkout ({res.get('after')})"}.get(
+            res["status"], f"⚠ app copy {res['dst']} not refreshed: {res['reason']}. {owner}"))
+        return True
+    reload = "; KiroCrew reloads its hooks within ~15 s, no restart" if res["hooks_changed"] else ""
+    _say(f"✓ app copy {res['dst']} refreshed: {res['copied']} written, {res['deleted']} removed "
+         f"({res['before']} → {res['after']}){reload}")
+    if res["toggle"]:
+        _say(f"⚠ app.json changed {', '.join(res['toggle'])}: turn the app off and on "
+             "(kirocrew app disable neptune-memory, then enable) so KiroCrew registers them")
+    if res.get("recorded_source", "").startswith("registry:"):
+        _say(f"⚠ KiroCrew records {res['recorded_source']} as the source, so a store Update would put "
+             f"the registry's code back. To record the checkout: {owner}")
+    if not res["verified"]:
+        _say("✗ app copy still differs from the checkout after the sync; run Update code again")
+    return res["verified"]
 
 
 def _rewire_agent_mcp() -> bool:

@@ -176,6 +176,11 @@ EDGE_SCHEMA = {
     DCTERMS_IS_PART_OF: (None, None),
     DCTERMS_REQUIRES:  (frozenset({MEMORY_TASK, MEMORY_BUG}), frozenset({MEMORY_TASK, MEMORY_BUG, MEMORY_RESOURCE, MEMORY_CONSTRAINT})),
     DCTERMS_SUBJECT:   (None, frozenset({SKOS_CONCEPT, IBIS_ISSUE})),
+    # The subject cites or points to the object (DCMI "references"). Live
+    # graphs already hold Resource -> Resource (Slack message -> ticket) and
+    # Task -> Resource/Decision/Issue edges; Backfill v2's cross-source links
+    # (ResourceUpdate references) are Resource -> Resource.
+    DCTERMS_REFERENCES: (frozenset({MEMORY_RESOURCE, MEMORY_TASK, MEMORY_BUG}), None),
     OA_HAS_TARGET:     (frozenset({OA_ANNOTATION, MEMORY_MEACULPA}), None),
     # MeaCulpa severities: the filer's rating on the filing, the RCA's on its Issue.
     MEMORY_REPORTED_SEVERITY: (frozenset({MEMORY_MEACULPA}), frozenset({SKOS_CONCEPT})),

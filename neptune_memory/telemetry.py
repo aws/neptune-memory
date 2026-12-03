@@ -5,7 +5,8 @@
 
 Emits CloudWatch Embedded Metric Format (EMF) JSON to two sinks:
   1. stderr  (all components, but never from a hook — see mark_hook_process();
-     a host may capture it, e.g. into its own logs)
+     a host may capture it, e.g. into its own logs; skipped when
+     NEPTUNE_MEMORY_TELEMETRY_QUIET=1, QUIET_STDERR_ENV)
   2. Local JSONL file (what the cron uploader bin/telemetry-upload reads) at:
      ~/.local/share/neptune-memory/telemetry/{graph}/{user}/{host}/{YYYY-MM-DD}/{bucket}/{session}.jsonl
      ({bucket} = first two hex chars of the session id, or ``xx`` — F6)
@@ -236,6 +237,13 @@ _jsonl_warn_ts: float = 0.0  # rate-limit JSONL failure warnings (1/min)
 # tools the hook calls in-process (steering, MCA).
 _HOOK_PROCESS: bool = False
 _symlink_escape_warned: bool = False
+
+#: Set to "1" to keep the EMF line itself off stderr: the record still goes to
+#: the JSONL sink (what the uploader reads), and the failure warnings still go
+#: to stderr. Unset (the default) changes nothing. The backfill command sets it
+#: (bin/neptune-memory-backfill), so an operator's terminal is not filled with
+#: JSON records. Read on every emit, so a caller may set it late.
+QUIET_STDERR_ENV = "NEPTUNE_MEMORY_TELEMETRY_QUIET"
 
 
 def mark_hook_process() -> None:
@@ -878,7 +886,8 @@ def emit(
         # kiro-cli injects a userPromptSubmit hook's stderr into the model's
         # context as an "Output:" block, so an EMF line there costs context
         # every turn. Hooks rely on the JSONL sink (which the upload reads).
-        if _to_stderr:
+        # Also skipped when QUIET_STDERR_ENV is "1" (the EMF line only).
+        if _to_stderr and os.environ.get(QUIET_STDERR_ENV) != "1":
             try:
                 sys.stderr.write(line)
                 sys.stderr.flush()

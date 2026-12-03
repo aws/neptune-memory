@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""neptune-memory-fetch: the committed reader of one backfill source (design R39, C2, C3).
+
+    neptune-memory-fetch code --branch <b> [--remote <url>] \
+        [--lookback-days <n>] [--max-units <n> | --commit-range <base>..<tip>] \
+        -- github.com/<owner>/<repo>
+    neptune-memory-fetch github -- github.com/<owner>/<repo>
+
+The arguments are a source's stored fetch command, byte for byte; the
+executor runs this file from its own checkout, never through PATH. Requests
+come on stdin and answers go to stdout, one JSON object per line
+(neptune_memory/backfill/fetch_proc.py has the contract). It reads its source
+only: it never touches the memory graph.
+
+Exit codes: 0 done; 1 error; 2 the command was not accepted; 3 the source needs
+a person; 4 a sign-in has expired.
+"""
+import os
+import sys
+
+# Self-locate, as bin/neptune-memory-backfill does: re-exec once under the
+# install root's venv so imports resolve. Guarded by __main__ so a test import
+# never replaces the pytest process.
+_REAL = os.path.realpath(__file__)
+_ROOT = os.environ.get("NEPTUNE_MEMORY_HOME") or os.path.dirname(os.path.dirname(_REAL))
+if __name__ == "__main__":
+    _VENV_PY = os.path.join(_ROOT, ".venv", "bin", "python3")
+    if (os.path.exists(_VENV_PY)
+            and os.path.realpath(sys.prefix) != os.path.realpath(os.path.join(_ROOT, ".venv"))
+            and not os.environ.get("_NEPTUNE_MEMORY_REEXEC")):
+        os.environ["_NEPTUNE_MEMORY_REEXEC"] = "1"
+        os.execv(_VENV_PY, [_VENV_PY, _REAL] + sys.argv[1:])
+
+# An installed package's copy of bin/ (neptune_memory/_files/bin/, setup.py)
+# imports the installed package: its _files/ and _files/bin/ never go on
+# sys.path, so nothing outside the hashed package is imported.
+if not (os.path.basename(_ROOT) == "_files"
+        and os.path.isfile(os.path.join(os.path.dirname(_ROOT), "__init__.py"))):
+    sys.path.insert(0, _ROOT)
+
+if __name__ == "__main__":
+    from neptune_memory.backfill.fetch_proc import main
+    sys.exit(main())

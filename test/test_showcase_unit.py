@@ -6,6 +6,7 @@
 In-process only (FastAPI TestClient: no socket, no graph). The graph query
 helper is replaced, so every endpoint runs against canned rows.
 """
+import hashlib
 import json
 import os
 import pathlib
@@ -126,7 +127,7 @@ def test_v2_redirects_to_the_page(client):
 @pytest.mark.parametrize("path", [
     "/healthz", "/api/cards", "/api/moments", "/api/effort",
     "/api/scopes", "/api/wiki/index", "/api/task-types", "/api/cost",
-    "/api/scope-runs", "/api/scopes/S-0000abcd/runs",
+    "/api/scope-runs", "/api/scopes/S-0000abcd/runs", "/api/backfill/projects",
 ])
 def test_read_endpoints_answer_on_an_empty_graph(client, path):
     r = client.get(path)
@@ -159,6 +160,7 @@ def test_graph_explorer_returns_the_scope_hub(client, showcase_app, monkeypatch)
     "/api/scopes/not-an-id/runs",
     "/api/task-types?scope_id=not-an-id",
     "/api/graph?scope=not-an-id",
+    "/api/backfill/projects/not-an-id",
 ])
 def test_a_malformed_scope_id_is_a_400(client, path):
     # resolve_id raises GraphError for an id it cannot resolve; the route
@@ -173,6 +175,7 @@ def test_a_malformed_scope_id_is_a_400(client, path):
     "/api/moments", "/api/effort", "/api/scopes",
     "/api/provenance/decision/D-0000abcd", "/api/node/decision/D-0000abcd",
     "/api/annotations/decision/D-0000abcd",
+    "/api/backfill/projects", "/api/backfill/projects/S-0000abcd",
 ])
 def test_a_graph_error_in_any_route_is_a_400(client, showcase_app, monkeypatch, path):
     # Routes without their own handler: the app-wide one answers, with no
@@ -214,6 +217,7 @@ _READ_ROUTES = [
     "/api/moments", "/api/effort", "/api/scope-runs?window=all", "/api/scopes/S-0000abcd/runs",
     "/api/task-types", "/api/scopes", "/api/graph?scope=S-0000abcd", "/api/wiki/index",
     "/api/wiki/page/constraint/CN-0000abcd", "/api/cost", "/healthz",
+    "/api/backfill/projects", "/api/backfill/projects/S-0000abcd",
 ]
 
 
@@ -1228,7 +1232,7 @@ def test_a_moment_without_optional_values(client, showcase_app, monkeypatch):
 
 # ── scopes by label, nodes by exact id, IRIs from vocab.py ──────────────
 
-_SHOWCASE_PY = ("app.py", "wiki.py", "scope_runs.py", "cost.py", "usage.py")
+_SHOWCASE_PY = ("app.py", "wiki.py", "scope_runs.py", "cost.py", "usage.py", "backfill.py")
 
 
 def test_the_showcase_uses_only_public_core_names():
@@ -1391,6 +1395,202 @@ def test_cost_and_setup_are_hidden_until_available():
     assert keys[-2:] == ["cost", "onboarding"]
     # A #section- link does not open a hidden section.
     assert "if (b && !b.hidden) b.click();" in src
+
+
+# ── backfill section ────────────────────────────────────────────────────
+# Made-up ids throughout: no real project, run or repository.
+
+_BF_SCOPE = "https://g-test.example/scope/S-0000bf01"
+_BF_SCOPE_2 = "https://g-test.example/scope/S-0000bf02"
+_BF_RUN = "https://g-test.example/scope/S-0000ru01"
+_BF_RUN_2 = "https://g-test.example/scope/S-0000ru02"
+_BF_DONE = "http://aws.amazon.com/neptune/memory/vocab#status-done"
+_BF_BLOCKED = "http://aws.amazon.com/neptune/memory/vocab#status-blocked"
+_BF_REPO = "github.com/example-org/example-repo"
+_BF_LINE = "nm-reg v2 | contract=2 | disabled=none"
+# The stored read command and its integrity record, as register writes them.
+_BF_CMD = f"neptune-memory-fetch code --branch main -- {_BF_REPO}"
+
+
+def _bf_reads(showcase_app, monkeypatch, client, *, tasks=None, registrations=None, pins=None):
+    """Answer each backfill read by the query it is (the queries are the
+    modules' own constants), and record every query."""
+    from integrations.showcase import backfill as SB
+    from neptune_memory.backfill import registry as R
+    from neptune_memory.backfill import status as ST
+    tasks = tasks if tasks is not None else {
+        _BF_RUN: [{"run": _BF_RUN, "id": "https://g-test.example/task/T-0000aa01",
+                   "title": f"backfill-v2 work: code:{_BF_REPO}", "status": _BF_DONE,
+                   "outcome": "", "gen": 1}],
+        _BF_RUN_2: [{"run": _BF_RUN_2, "id": "https://g-test.example/task/T-0000aa02",
+                     "title": f"backfill-v2 work: github:{_BF_REPO}", "status": _BF_BLOCKED,
+                     "outcome": "[auth] sign in to GitHub again", "gen": 2}]}
+
+    def read(cypher, params=None):
+        client.calls.append((cypher, params))
+        if cypher == ST.PROJECT_RUNS:
+            return [{"scope": _BF_SCOPE_2, "key": "proj-two", "run": _BF_RUN_2,
+                     "label": "run:r-0002", "created": "2026-01-02T10:00:00Z", "tasks": 1},
+                    {"scope": _BF_SCOPE, "key": "proj-one", "run": _BF_RUN,
+                     "label": "run:r-0001", "created": "2026-01-01T10:00:00Z", "tasks": 1}]
+        if cypher == ST.PROJECT_TASKS:
+            return [t for rid in params["runs"] for t in tasks.get(rid, [])]
+        if cypher == SB.SCOPE_NAMES:
+            names = {_BF_SCOPE: "Project One", _BF_SCOPE_2: "Project <b>Two</b>"}
+            return [{"id": i, "name": names[i]} for i in params["ids"] if i in names]
+        if cypher == SB.PIN_KEYS:
+            return pins if pins is not None else (
+                [{"key": "proj-one"}] if params["sid"] == _BF_SCOPE else [])
+        if cypher == SB.PROJECT_RUNS:
+            if params["sid"] != _BF_SCOPE:
+                return []
+            return [{"run": "https://g-test.example/scope/S-0000ru09", "label": "run:repair-9",
+                     "created": "2026-01-03T10:00:00Z", "tasks": 1},
+                    {"run": _BF_RUN, "label": "run:r-0001",
+                     "created": "2026-01-01T10:00:00Z", "tasks": 1}]
+        if cypher == R.READ:
+            return registrations if registrations is not None else [
+                {"id": "https://g-test.example/entity/X-0000aa01",
+                 "source_key": f"code:{_BF_REPO}", "adapter": "code", "root_id": _BF_REPO,
+                 "enabled": True, "watermark": "0" * 40, "watermark_kind": "git-sha",
+                 "checked_at": "2026-01-01T11:00:00Z", "fetch": "builtin",
+                 "fetch_command": _BF_CMD,
+                 "fetch_command_sha256": hashlib.sha256(_BF_CMD.encode()).hexdigest(),
+                 "description": f"Code source.\n{_BF_LINE}"},
+                {"id": "https://g-test.example/entity/X-0000aa02",
+                 "source_key": f"github:{_BF_REPO}", "adapter": "github", "root_id": _BF_REPO,
+                 "enabled": "yes", "watermark": None, "watermark_kind": "iso-utc-us",
+                 "checked_at": None, "fetch": "builtin", "fetch_command": None,
+                 "fetch_command_sha256": None, "description": f"GitHub source.\n{_BF_LINE}"}]
+        return []
+
+    monkeypatch.setattr(showcase_app, "read_query", read)
+
+
+def test_backfill_projects_are_grouped_with_their_names(client, showcase_app, monkeypatch):
+    _bf_reads(showcase_app, monkeypatch, client)
+    r = client.get("/api/backfill/projects")
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["groups"] == ["in progress", "needs attention", "completed"]
+    assert d["counts"] == {"in progress": 0, "needs attention": 1, "completed": 1}
+    assert [(p["scope_id"], p["group"]) for p in d["projects"]] == [
+        ("S-0000bf02", "needs attention"), ("S-0000bf01", "completed")]
+    two, one = d["projects"]
+    assert two["name"] == "Project <b>Two</b>" and two["project_key"] == "proj-two"
+    assert two["run_key"] == "r-0002" and two["reason"].startswith(f"github:{_BF_REPO} blocked")
+    assert one["name"] == "Project One" and one["reason"] is None
+    assert d["truncated"] is False
+
+
+def test_backfill_project_page(client, showcase_app, monkeypatch):
+    _bf_reads(showcase_app, monkeypatch, client)
+    r = client.get("/api/backfill/projects/S-0000bf01")
+    assert r.status_code == 200, r.text
+    p = r.json()
+    assert (p["scope_id"], p["name"], p["project_key"]) == ("S-0000bf01", "Project One", "proj-one")
+    # The newest run that is not a repair run.
+    assert p["run"] == {"key": "r-0001", "started": "2026-01-01T10:00:00Z",
+                        "group": "completed", "reason": None}
+    assert p["steps"] == [{"role": "work", "source": f"code:{_BF_REPO}", "state": "done",
+                           "attempt": 1, "outcome_kind": None, "outcome": None}]
+    (src,) = p["sources"]
+    assert src["name"] == f"code:{_BF_REPO}" and src["family"] == "code"
+    assert src["enabled"] is True and src["disabled"] is None
+    assert src["watermark"] == "0" * 40 and src["watermark_kind"] == "git-sha"
+    # A registration the backfill cannot use is listed with why, not dropped.
+    (bad,) = p["unusable"]
+    assert bad["name"] == f"github:{_BF_REPO}" and bad["problem"]
+    assert p["needs_migration"] == 0 and p["error"] is None
+
+
+def test_backfill_project_page_shows_a_stopped_step(client, showcase_app, monkeypatch):
+    long = "x" * 400
+    tasks = {_BF_RUN: [{"run": _BF_RUN, "id": "https://g-test.example/task/T-0000aa03",
+                        "title": f"backfill-v2 work: code:{_BF_REPO}", "status": _BF_BLOCKED,
+                        "outcome": f"[auth] {long}", "gen": 3}]}
+    _bf_reads(showcase_app, monkeypatch, client, tasks=tasks)
+    p = client.get("/api/backfill/projects/S-0000bf01").json()
+    assert p["run"]["group"] == "needs attention"
+    (step,) = p["steps"]
+    assert step["state"] == "blocked" and step["attempt"] == 3 and step["outcome_kind"] == "auth"
+    assert len(step["outcome"]) <= 304 and step["outcome"].endswith(" ...")
+
+
+def test_a_scope_that_is_not_a_backfill_project_is_a_404(client, showcase_app, monkeypatch):
+    _bf_reads(showcase_app, monkeypatch, client)
+    r = client.get("/api/backfill/projects/S-0000bf02")  # no pin in this scope
+    assert r.status_code == 404 and r.json() == {"error": "not a backfill project"}
+    r = client.get("/api/backfill/projects/S-0000abcd")
+    assert r.status_code == 404
+
+
+def test_backfill_project_without_a_run(client, showcase_app, monkeypatch):
+    from integrations.showcase import backfill as SB
+    _bf_reads(showcase_app, monkeypatch, client, registrations=[])
+    inner = showcase_app.read_query
+
+    def no_runs(cypher, params=None):
+        return [] if cypher == SB.PROJECT_RUNS else inner(cypher, params)
+
+    monkeypatch.setattr(showcase_app, "read_query", no_runs)
+    p = client.get("/api/backfill/projects/S-0000bf01").json()
+    assert p["run"] is None and p["steps"] == [] and p["sources"] == []
+
+
+def test_backfill_project_with_two_keys_says_so(client, showcase_app, monkeypatch):
+    _bf_reads(showcase_app, monkeypatch, client, pins=[{"key": "b-key"}, {"key": "a-key"}])
+    p = client.get("/api/backfill/projects/S-0000bf01").json()
+    assert p["project_keys"] == ["a-key", "b-key"] and p["project_key"] == "a-key"
+
+
+def test_backfill_reads_are_read_only(client, showcase_app, monkeypatch):
+    _bf_reads(showcase_app, monkeypatch, client)
+    client.get("/api/backfill/projects")
+    client.get("/api/backfill/projects/S-0000bf01")
+    assert len(client.calls) >= 7
+    for cypher, _p in client.calls:
+        assert not re.search(r"\b(CREATE|MERGE|SET|DELETE|REMOVE|DROP|LOAD|FOREACH|CALL)\b",
+                             cypher), cypher
+
+
+def _bf_script():
+    src = _page_source("index.html")
+    start = src.index("// BACKFILL — /api/backfill/projects")
+    return src[start:src.index("// COST — /api/cost", start)]
+
+
+def test_backfill_section_is_in_the_page():
+    src = _page_source("index.html")
+    nav = src[src.index('id="sectionNav"'):src.index("</nav>")]
+    assert '<button data-section="backfill"><span class="n">09</span>Backfill</button>' in nav
+    assert 'id="section-backfill"' in src and "— 09 — Backfill" in src
+    assert "— 10 — Cost" in src and "— 11 — Setup" in src
+    # Loaded when the section is first opened, not on every page load.
+    assert 'if (key === "backfill" && !bfLoaded) loadBackfill();' in src
+    script = _bf_script()
+    assert 'getJSON("/api/backfill/projects")' in script
+    assert 'getJSON("/api/backfill/projects/" + encodeURIComponent(scopeId))' in script
+
+
+def test_backfill_section_sends_no_write():
+    script = _bf_script()
+    assert "method:" not in script and "POST" not in script
+    # Its one button reloads the list.
+    assert re.findall(r'id="bf\w+"', script) == []
+    assert 'getElementById("bfRefresh").addEventListener("click", () => loadBackfill())' in script
+
+
+def test_backfill_section_escapes_graph_values():
+    # Names, keys, reasons, outcomes and watermarks come from the graph: every
+    # one that reaches innerHTML goes through esc(), fmtInt() or bfTime().
+    script = _bf_script()
+    for m in re.finditer(r"\$\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}", script):
+        expr = m.group(1).strip()
+        if re.search(r"\b(p|s|u|run|d)\.\w", expr) and not expr.startswith("`"):
+            # A class name looked up in a constant map is not a graph value.
+            assert re.match(r"(esc|fmtInt|bfTime)\(|BF_GROUP_CLASS\[", expr) or "? " in expr \
+                or expr.startswith("(p.project_keys"), expr
 
 
 # ── launcher: loopback only ─────────────────────────────────────────────

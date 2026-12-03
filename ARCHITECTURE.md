@@ -159,8 +159,9 @@ via `ScopeAddChild(project, focus)` and tracks their current working set.
 
     Node Type    Label                ID Pattern              Purpose
     ─────────    ─────                ──────────              ───────
-    Task         memory:Task          task/T-{hex8}           Work item linked to issues
-    Bug          memory:Bug           task/T-{hex8}           Bug (rdfs:subClassOf Task)
+    Task         memory:Task          task/T-{hex8}           Work item linked to issues;
+                                                              deterministically derived ids (backfill v2 planner) are T-{hex12}
+    Bug          memory:Bug           task/T-{hex8}           Bug (rdfs:subClassOf Task); same id forms as Task
     Session      memory:Session       session/s-{hex12}       Agent conversation context (spans turns + resumes, scoped to cwd);
                                                               readers also accept legacy 8-hex ids (pre-2.36.1)
     Interaction  memory:Interaction   interaction/int-{hex8}  One MCP tool call (provenance record with seq number)
@@ -280,6 +281,10 @@ accepted.
     memory:rationaleIn         Decision → Issue                   Deep rationale in IBIS
     memory:overrides           Decision → Constraint              Exception/override
     dcterms:requires           Task/Bug → Task/Bug/Resource/Constraint    Dependency (ordering or information)
+    dcterms:references         Resource/Task/Bug → (any)          Subject cites or points to the object (DCMI). Backfill v2
+                                                                  writes unit → unit (PR → merge commit, commit → PR,
+                                                                  PR → issue it closes; ResourceUpdate references); v1
+                                                                  does not tell "closes" from "names"
     memory:implements          Task/Bug → Issue                   Work motivated by decision
     memory:status              (any) → Concept                    Lifecycle state (SKOS)
     skos:inScheme              Concept → ConceptScheme            Tag belongs to facet
@@ -288,7 +293,7 @@ accepted.
     prov:wasDerivedFrom        Constraint → Decision              Source decision (provenance)
     prov:wasInfluencedBy       Procedure/Resource/Constraint/Decision → Interaction   Metadata-update provenance stamp (read-back key)
     prov:wasInfluencedBy       Task/Bug → Interaction             Out-of-band done stamp (TaskUpdate backlog/blocked → done; read-back key)
-    prov:wasAttributedTo       Session/Interaction/Episode → Person/Agent/Org  Provenance (edge, not property); see Guidelines
+    prov:wasAttributedTo       Session/Interaction/Episode/Decision → Person/Agent/Org  Provenance (edge, not property); see Guidelines
                                                                                   for Episode authorship distinction
     prov:used                  Episode → Resource/Constraint/Issue/Decision  What the hooks injected that turn
                                                                   (steering rule, constraint, MCA reflection)
@@ -684,6 +689,12 @@ do not confuse `s.dcterms:created` (when the session was created) with
   `prov:wasAttributedTo` edge; their agent is reached indirectly through
   their Session (`dcterms:isPartOf` → Session → `prov:wasAttributedTo`).
   The display name for an author comes from the agent's `schema:name`.
+  On a Decision, `prov:wasAttributedTo` means the committer or last editor
+  of the source, not the decider named in the text
+  (`DecisionCreate(attributed_to=...)`, an existing actor; the backfill
+  attributes a harvested decision to its source's author). A harvested
+  Decision or Argument quoted from a document comment is attributed
+  to that comment's author instead (`records.citation_author`).
 
 - **Room type: one materialized entailment.** NeptuneMemory infers
   subclass membership at query time and does not materialize entailments.

@@ -31,6 +31,11 @@ from nmcore import extensions, wiring
 
 APP_ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = json.loads((APP_ROOT / "app.json").read_text(encoding="utf-8"))
+#: The manifest without the app's own commands and skill, so the merge tests
+#: below see only the edition's commands.
+BARE_MANIFEST = json.loads(json.dumps(MANIFEST))
+BARE_MANIFEST.get("contributes", {}).pop("commands", None)
+BARE_MANIFEST.pop("skills", None)
 
 COMMAND = {"id": "example-command", "title": "Run the example command",
            "subtitle": "An edition adds it", "icon": "Bot",
@@ -63,7 +68,7 @@ def _installed(crew: Path, commands=None) -> Path:
     app = crew / "apps" / nmcore.APP_NAME
     app.mkdir(parents=True)
     (app / "installed.json").write_text(json.dumps({"name": nmcore.APP_NAME}), encoding="utf-8")
-    doc = json.loads(json.dumps(MANIFEST))
+    doc = json.loads(json.dumps(BARE_MANIFEST))
     if commands is not None:
         doc.setdefault("contributes", {})["commands"] = commands
     (app / "app.json").write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
@@ -83,13 +88,14 @@ def crew(tmp_path, monkeypatch):
     return path
 
 
-class TestThePublicAppDeclaresNone:
-    def test_no_command_is_declared(self):
-        assert not MANIFEST.get("contributes", {}).get("commands")
+class TestThePublicAppDeclaresOnlyTheBackfill:
+    def test_only_the_backfill_commands_are_declared(self):
+        ids = [c["id"] for c in MANIFEST.get("contributes", {}).get("commands") or []]
+        assert ids == ["bootstrap-project-v2", "enable-sync-v2"]
 
-    def test_no_skill_is_declared(self):
-        assert "skills" not in MANIFEST
-        assert wiring.SKILL_DIRS == ()
+    def test_only_the_bootstrap_skill_is_declared(self):
+        assert MANIFEST.get("skills") == ["skills/neptune-memory-bootstrap"]
+        assert wiring.SKILL_DIRS == ("skills/neptune-memory-bootstrap",)
 
     def test_the_public_context_adds_nothing(self, monkeypatch):
         from neptune_memory.plugins import DefaultEditionContext
@@ -151,7 +157,7 @@ class TestCommands:
         next start merges the commands back."""
         app = _installed(crew)
         extensions.sync_commands([COMMAND], app, tmp_path / "data", base_ids=set())
-        (app / "app.json").write_text(json.dumps(MANIFEST, indent=2) + "\n", encoding="utf-8")
+        (app / "app.json").write_text(json.dumps(BARE_MANIFEST, indent=2) + "\n", encoding="utf-8")
         extensions.sync_commands([COMMAND], app, tmp_path / "data", base_ids=set())
         assert _commands(app) == [COMMAND]
 
@@ -175,7 +181,7 @@ class TestCommands:
         extensions.sync_commands([COMMAND], app, tmp_path / "data", base_ids=set())
         doc = json.loads((app / "app.json").read_text(encoding="utf-8"))
         assert {k: v for k, v in doc.items() if k != "contributes"} == {
-            k: v for k, v in MANIFEST.items() if k != "contributes"}
+            k: v for k, v in BARE_MANIFEST.items() if k != "contributes"}
         assert doc["contributes"]["sessionControls"] == MANIFEST["contributes"]["sessionControls"]
 
     def test_base_ids_come_from_the_install_source(self, crew, tmp_path, monkeypatch):
@@ -195,8 +201,10 @@ class TestSkills:
         app = tmp_path / "app"
         (app / "skills" / "example-skill").mkdir(parents=True)
         crew = tmp_path / "crew"
-        assert extensions.skill_dirs({}) == ("skills/example-skill",)
+        assert extensions.skill_dirs({}) == ("skills/neptune-memory-bootstrap",
+                                             "skills/example-skill")
         res = wiring.install_skills(app, crew)
+        # The app's own skill folder is missing from this bare app tree.
         assert res["linked"] == ["example-skill"]
         for link in (crew / "skills" / nmcore.APP_NAME / "example-skill",
                      crew / "skills" / "example-skill"):
@@ -214,10 +222,12 @@ class TestSkills:
         extensions.unlink_skills(crew)
         assert real.is_dir() and not real.is_symlink()
 
-    def test_the_public_edition_links_nothing(self, tmp_path, monkeypatch):
+    def test_the_public_edition_links_only_the_apps_own_skill(self, tmp_path, monkeypatch):
         _stub(monkeypatch, ext={})
-        res = wiring.install_skills(tmp_path / "app", tmp_path / "crew")
-        assert res == {"linked": [], "skipped": []}
+        app = tmp_path / "app"
+        (app / "skills" / "neptune-memory-bootstrap").mkdir(parents=True)
+        res = wiring.install_skills(app, tmp_path / "crew")
+        assert res == {"linked": ["neptune-memory-bootstrap"], "skipped": []}
 
 
 class TestRoutes:

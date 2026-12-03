@@ -474,7 +474,9 @@ def test_launchers_installed_but_off_path_are_one_row(cc_env, monkeypatch):
 
     lb = paths.local_bin()
     lb.mkdir(parents=True, exist_ok=True)
-    for name in doctor.LAUNCHERS:
+    # Every launcher the tree ships (doctor.launchers), as bin/install-launchers
+    # links them, not only the required LAUNCHERS: doctor checks them all.
+    for name in doctor.launchers(REPO):
         (lb / name).symlink_to(REPO / "bin" / name)
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     rows = {r["name"]: r for r in doctor._install_rows(doctor.default_opts(offline=True))}
@@ -625,7 +627,7 @@ def test_another_checkouts_link_off_path_gets_the_repoint_row(cc_env, monkeypatc
     lb.mkdir(parents=True, exist_ok=True)
     other = tmp_path / "other-checkout" / "bin"
     other.mkdir(parents=True)
-    for name in doctor.LAUNCHERS:
+    for name in doctor.launchers(REPO):  # every launcher the tree ships
         if name == "neptune-memory-mcp":
             (other / name).write_text("#!/bin/sh\n")
             (lb / name).symlink_to(other / name)

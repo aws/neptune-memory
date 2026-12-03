@@ -47,12 +47,32 @@ import sys
 import time
 from pathlib import Path
 
+# Self-locate, as bin/neptune-memory-backfill does: run under a python without
+# the package's dependencies (``#!/usr/bin/env python3`` on PATH), re-exec once
+# under the checkout's venv so the imports below resolve. A run already under
+# that venv (the app's ``.venv/bin/python bin/worker-supervisor``) is
+# unchanged. Guarded by __main__ so a test import never replaces the pytest
+# process.
+_REAL = os.path.realpath(__file__)
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if __name__ == "__main__":
+    _VENV_ROOT = os.environ.get("NEPTUNE_MEMORY_HOME") or os.path.dirname(os.path.dirname(_REAL))
+    _VENV_PY = os.path.join(_VENV_ROOT, ".venv", "bin", "python3")
+    # Compare sys.prefix (the active environment), not realpath(sys.executable):
+    # a venv's python3 is a symlink to the base interpreter. The env flag is a
+    # loop breaker for a damaged venv whose prefix reads as the base.
+    if (os.path.exists(_VENV_PY)
+            and os.path.realpath(sys.prefix) != os.path.realpath(os.path.join(_VENV_ROOT, ".venv"))
+            and not os.environ.get("_NEPTUNE_MEMORY_REEXEC")):
+        os.environ["_NEPTUNE_MEMORY_REEXEC"] = "1"
+        os.execv(_VENV_PY, [_VENV_PY, _REAL] + sys.argv[1:])
+    # The flag only guards the exec above. Drop it so the workers and the
+    # hooks they start never inherit it and skip their own relocation.
+    os.environ.pop("_NEPTUNE_MEMORY_REEXEC", None)
+
 # An installed package's copy of bin/ (neptune_memory/_files/bin/, setup.py)
 # imports the installed package: its _files/ and _files/bin/ never go on
 # sys.path, so nothing outside the hashed package is imported (T42 A6).
-_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-#: This script, as the re-exec after a code update runs it again.
-_REAL = os.path.realpath(__file__)
 if not (os.path.basename(_ROOT) == "_files"
         and os.path.isfile(os.path.join(os.path.dirname(_ROOT), "__init__.py"))):
     sys.path.insert(0, _ROOT)
@@ -88,8 +108,9 @@ from neptune_memory.dispatch import (
     create_pid, find_pid, unlink_pid,
     list_pending, list_active, list_active_entries,
     process_alive_with_pid_file, read_pid_starttime, _read_starttime,
+    BACKFILL_V2_RUNNER as _BACKFILL_V2_RUNNER,
 )
-from neptune_memory.graph import _raw_query, _task_label_match, _resolve_id
+from neptune_memory.graph import _raw_query as _graph_raw_query, _task_label_match, _resolve_id
 from neptune_memory.server import Claim, TaskUpdate, TaskGet
 from neptune_memory.vocab import (
     MEMORY_STATUS, MEMORY_CLAIMED_AT, MEMORY_DISPATCH_GEN,
@@ -205,6 +226,235 @@ def _log(event: str, task_id: str = "", **kwargs):
         # Log write failed (disk full, permissions, etc.) — never crash,
         # but surface it on stderr so it's not completely invisible.
         print(f"[supervisor] log write failed: {e}", file=sys.stderr)
+
+
+# ── Sign-in failure marker (Backfill v2) ────────────
+# The heartbeat is touched before every tick and per-file graph errors are
+# caught inside the phases, so a supervisor whose every graph call failed on
+# sign-in looked healthy (a sandboxed launcher dropped AWS_PROFILE). The
+# supervisor now counts ticks with sign-in evidence: a tick in which a graph
+# call failed on sign-in and none succeeded. After AUTH_FAIL_TICKS such ticks
+# in a row it writes <dispatch root>/auth-failed; `neptune-memory-backfill
+# step` and `status` read it. The first successful graph call removes it. A
+# tick with no graph call at all is no evidence either way and keeps the
+# count. While the marker is set, one read (RETURN 1) every AUTH_PROBE_S lets
+# an idle supervisor notice that sign-in works again.
+AUTH_FAIL_TICKS = 3
+AUTH_PROBE_S = 60.0
+AUTH_MARKER = "auth-failed"   # neptune_memory.dispatch.AUTH_FAILED_MARKER
+_auth = {"streak": 0, "fail": None, "ok": False, "marked": False, "probe_at": 0.0}
+# Neptune Analytics refuses keys it does not accept (unknown or wrong keys)
+# with AccessDeniedException and the message "Authentication Failed"; a
+# missing IAM permission says "... is not authorized to perform ..." instead.
+# The test is graph._is_rejected_keys, shared with the
+# executor and the CLI (7p).
+
+
+def _auth_failure(exc: BaseException) -> str | None:
+    """The type name when ``exc`` (or one it was raised from) is a sign-in
+    failure the graph layer's refresh and retry did not fix, else None. A bare
+    AccessDenied (a missing permission, not a sign-in) is not one; an
+    AccessDenied whose message is "Authentication Failed" (the keys were
+    refused) is one."""
+    try:
+        from neptune_memory import graph as _g
+        exhausted = _g._is_credential_retry_exhausted
+        rejected = _g._is_rejected_keys
+    except Exception:  # noqa: BLE001 — a stubbed graph module classifies nothing
+        return None
+    seen = set()
+    e = exc
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        text = str(e)
+        if (type(e).__name__ == "ProfileNotFound"
+                or text.startswith("Credential error while resolving graph endpoint")
+                or exhausted(e)
+                or rejected(text)):
+            return type(e).__name__
+        e = e.__cause__ or e.__context__
+    return None
+
+
+def _auth_note(exc: BaseException) -> None:
+    """Record a failed graph call of this tick. Never raises."""
+    try:
+        kind = _auth_failure(exc)
+        if kind:
+            _auth["fail"] = kind
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _auth_ok() -> None:
+    """Record a successful graph call; removes the marker if it is set."""
+    _auth["ok"] = True
+    _auth["streak"] = 0
+    if _auth["marked"]:
+        _auth["marked"] = False
+        try:
+            (_dispatch_root() / AUTH_MARKER).unlink()
+        except (OSError, RuntimeError):
+            pass
+        _log("auth_recovered")
+
+
+def _raw_query(cypher: str, params: dict | None = None) -> list:
+    """The graph read every supervisor phase uses, with its outcome counted
+    for the sign-in marker (Claim and TaskUpdate failures are noted where
+    they are caught)."""
+    try:
+        rows = _graph_raw_query(cypher, params)
+    except Exception as e:
+        _auth_note(e)
+        raise
+    _auth_ok()
+    return rows
+
+
+def _auth_tick_end(now: float | None = None) -> None:
+    """Fold this tick's evidence into the count; write the marker at
+    AUTH_FAIL_TICKS. Never raises: a marker that cannot be written only
+    costs the report, never the tick."""
+    try:
+        fail, ok = _auth["fail"], _auth["ok"]
+        _auth["fail"], _auth["ok"] = None, False
+        if ok or not fail:
+            return
+        _auth["streak"] += 1
+        if _auth["streak"] < AUTH_FAIL_TICKS or _auth["marked"]:
+            return
+        root = _dispatch_root()
+        body = json.dumps({"since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                           "error": fail, "ticks": _auth["streak"]},
+                          separators=(",", ":")) + "\n"
+        tmp = root / f"{AUTH_MARKER}.{os.getpid()}.tmp"
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        try:
+            os.write(fd, body.encode())
+        finally:
+            os.close(fd)
+        os.replace(tmp, root / AUTH_MARKER)
+        _auth["marked"] = True
+        _auth["probe_at"] = (time.monotonic() if now is None else now) + AUTH_PROBE_S
+        print(f"[supervisor] graph sign-in failing for {_auth['streak']} ticks ({fail}); "
+              f"wrote {root / AUTH_MARKER}", file=sys.stderr)
+        _log("auth_failed", error=fail, ticks=_auth["streak"])
+    except Exception as e:  # noqa: BLE001
+        _log("auth_marker_error", error=str(e)[:200])
+
+
+def _auth_probe_maybe(now: float | None = None) -> None:
+    """While the marker is set, one cheap read every AUTH_PROBE_S. Never raises."""
+    if not _auth["marked"]:
+        return
+    now = time.monotonic() if now is None else now
+    if now < _auth["probe_at"]:
+        return
+    _auth["probe_at"] = now + AUTH_PROBE_S
+    try:
+        _raw_query("RETURN 1 AS ok")
+    except Exception:  # noqa: BLE001 — still failing: the marker stays
+        pass
+
+
+def _auth_reset() -> None:
+    """Start with no marker: what an earlier supervisor saw is not known now."""
+    _auth.update(streak=0, fail=None, ok=False, marked=False, probe_at=0.0)
+    try:
+        (_dispatch_root() / AUTH_MARKER).unlink()
+    except (OSError, RuntimeError):
+        pass
+
+
+# ── Per-task worker log (Backfill v2) ───────────────
+# worker-loop's own stdout/stderr (its "[worker] ..." lines and a Python
+# traceback if it dies) used to go to /dev/null. Each launch now appends it to
+# <dispatch root>/worker-logs/<task id>.g<gen>.log (mode 0600), named from the
+# task id's last segment so it is found from the task. The child appends
+# (O_APPEND), so a file over WORKER_LOG_MAX is cut to its last WORKER_LOG_TAIL
+# bytes at launch and on each reap tick while the worker runs: a log never
+# grows past the cap by more than one tick of output. A dead worker's log is
+# never cut (the reap line appends only). Logs older than WORKER_LOG_KEEP_S are removed at
+# launch. The executor's own output stays in the run dir's output.log.
+WORKER_LOG_MAX = 1 << 20
+WORKER_LOG_KEEP_S = 14 * 86400
+WORKER_LOG_DIR = "worker-logs"
+_SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]")
+
+
+def worker_log_path(task_iri: str, gen: int) -> Path:
+    """<dispatch root>/worker-logs/<last segment of the task id>.g<gen>.log."""
+    short = _SAFE_NAME.sub("_", task_iri.rstrip("/").rsplit("/", 1)[-1])[:120] or "task"
+    return _dispatch_root() / WORKER_LOG_DIR / f"{short}.g{int(gen or 0)}.log"
+
+
+#: What a cut keeps: the end of the log, where a traceback is.
+WORKER_LOG_TAIL = 64 << 10
+
+
+def _open_worker_log(path: Path, cut: bool = True) -> int:
+    """An O_APPEND fd on ``path``: 0600, a regular file we own. With ``cut``,
+    a log over WORKER_LOG_MAX is cut to its last WORKER_LOG_TAIL bytes after
+    a "log cut" line. Raises OSError."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(str(path), os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            raise OSError(f"not a regular file owned by us: {path}")
+        if stat.S_IMODE(st.st_mode) != 0o600:
+            os.fchmod(fd, 0o600)
+        if cut and st.st_size > WORKER_LOG_MAX:
+            # A live writer appends meanwhile; what it writes between the
+            # read and the rewrite can be lost (one tick at most).
+            tail = os.pread(fd, WORKER_LOG_TAIL, st.st_size - WORKER_LOG_TAIL)
+            os.ftruncate(fd, 0)
+            ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            os.write(fd, f"[supervisor] {ts} log cut: it was over {WORKER_LOG_MAX} bytes; "
+                         f"its last {len(tail)} bytes follow\n".encode() + tail)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _worker_log_line(path: Path, text: str) -> None:
+    """Append one supervisor line to a worker log, never cutting it (a dead
+    worker's log keeps everything it has). Never raises."""
+    try:
+        fd = _open_worker_log(path, cut=False)
+        try:
+            ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            os.write(fd, f"[supervisor] {ts} {text}\n".encode("utf-8", "replace"))
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def _trim_worker_log(path: Path) -> None:
+    """Cut a live worker's log to its tail once it is over WORKER_LOG_MAX."""
+    try:
+        if path.stat().st_size > WORKER_LOG_MAX:
+            os.close(_open_worker_log(path))
+    except OSError:
+        pass
+
+
+def _prune_worker_logs(now: float | None = None) -> None:
+    """Remove worker logs older than WORKER_LOG_KEEP_S. Never raises."""
+    now = time.time() if now is None else now
+    try:
+        d = _dispatch_root() / WORKER_LOG_DIR
+        for p in d.iterdir():
+            try:
+                if p.suffix == ".log" and now - p.lstat().st_mtime > WORKER_LOG_KEEP_S:
+                    p.unlink()
+            except OSError:
+                pass
+    except (OSError, RuntimeError):
+        pass
 
 
 # ── Startup guards ────────────────────────────────────────────────────
@@ -439,13 +689,44 @@ def _refresh_dep_snapshot(keys: set) -> bool:
     return True
 
 
+#: pid -> raw wait status of a worker this supervisor reaped: read by
+#: phase_reap for the outcome text, dropped when its pid file is removed.
+#: Bounded: the oldest entries go past _EXIT_STATUS_MAX.
+_exit_status: dict[int, int] = {}
+_EXIT_STATUS_MAX = 1024
+
+
 def _try_waitpid(pid: int) -> bool:
-    """Try to reap a direct child. Returns True if reaped (dead)."""
+    """Try to reap a direct child. Returns True if reaped (dead). The exit
+    status is kept in _exit_status (it used to be discarded)."""
     try:
-        wpid, _ = os.waitpid(pid, os.WNOHANG)
-        return wpid == pid
+        wpid, status = os.waitpid(pid, os.WNOHANG)
     except ChildProcessError:
         return False  # Not our child
+    if wpid != pid:
+        return False
+    _exit_status[pid] = status
+    while len(_exit_status) > _EXIT_STATUS_MAX:
+        _exit_status.pop(next(iter(_exit_status)))
+    return True
+
+
+def _exit_detail(pid: int) -> str:
+    """'exit N', 'signal N (SIGX)' or why it is unknown, for a reaped worker
+    (the status is kept until the caller drops it)."""
+    status = _exit_status.get(pid)
+    if status is None:
+        return "exit status unknown: not reaped by this supervisor"
+    if os.WIFSIGNALED(status):
+        n = os.WTERMSIG(status)
+        try:
+            name = signal.Signals(n).name
+        except ValueError:
+            name = "unknown"
+        return f"signal {n} ({name})"
+    if os.WIFEXITED(status):
+        return f"exit {os.WEXITSTATUS(status)}"
+    return f"wait status {status}"
 
 
 # ── Named-worker session lookup (USI v10 design 3b) ──────────────────
@@ -598,6 +879,8 @@ def phase_reconcile():
 
         # Only the pid of the worker this decision was about, and only this
         # generation's active entry (DispatchGen_v1).
+        if pid_info:
+            _exit_status.pop(pid_info[0], None)
         unlink_pid(task_iri, pid_info[0] if pid_info else None)
         unlink_active(task_iri, entry_gen)
 
@@ -641,6 +924,7 @@ def phase_reap():
                           outcome="worker_crashed_no_pid")
                 _log("reap_no_pid", task_iri)
             except Exception as e:
+                _auth_note(e)
                 print(f"[supervisor] reap failed (no pid) {task_iri}: {e}",
                       file=sys.stderr)
                 _log("reap_error", task_iri, error=str(e)[:200])
@@ -656,19 +940,30 @@ def phase_reap():
         if not reaped:
             # Not our direct child (or still running) — check /proc with starttime
             if process_alive_with_pid_file(pid, pid_path):
+                _trim_worker_log(worker_log_path(task_iri, entry_gen))
                 continue  # Worker is alive, normal operation
 
-        # Worker is dead — mark failed in graph
+        # Worker is dead — mark failed in graph. The outcome still starts with
+        # "worker_crashed" and carries no "[class]" prefix, so every reader
+        # (requeue.kind, verdict.parse_outcome, settle) still reads a crash
+        # ; the detail after it is for the operator.
+        detail = _exit_detail(pid)
+        log_path = worker_log_path(task_iri, entry_gen)
+        outcome = (f"worker_crashed ({detail}; worker log "
+                   f"{WORKER_LOG_DIR}/{log_path.name})")
         try:
-            TaskUpdate(task_id=task_iri, status="failed",
-                      outcome="worker_crashed")
-            _log("reap_crashed", task_iri, pid=pid)
+            TaskUpdate(task_id=task_iri, status="failed", outcome=outcome)
+            _log("reap_crashed", task_iri, pid=pid, exit=detail)
             _telem("WorkerReaped", task_id=task_iri.split("/")[-1],
                    exit_reason="crashed")
         except Exception as e:
+            # The status stays in _exit_status for the next tick's retry.
+            _auth_note(e)
             print(f"[supervisor] reap failed {task_iri}: {e}", file=sys.stderr)
             _log("reap_error", task_iri, pid=pid, error=str(e)[:200])
             continue
+        _exit_status.pop(pid, None)
+        _worker_log_line(log_path, f"worker pid={pid} ended: {detail}; task marked failed")
 
         # Cleanup: unlink pid THEN unlink active (this worker's pid only)
         unlink_pid(task_iri, pid)
@@ -995,6 +1290,7 @@ def phase_dispatch(max_workers: int, worker_agent: str, worker_options: str,
             _counts["dep_poll_ms"] = int((time.time() - _t_poll) * 1000)
     except Exception as e:
         # No snapshot this tick: claim nothing new, drop nothing; retry next tick.
+        _auth_note(e)
         print(f"[supervisor] dependency poll failed: {e}", file=sys.stderr)
         _log("dep_poll_error", "", error=str(e)[:200])
         globals()["_dep_snapshot"] = {}
@@ -1149,6 +1445,7 @@ def phase_dispatch(max_workers: int, worker_agent: str, worker_options: str,
                             _log("evict_blocked", task_iri, failed_deps=fresh[3][:3])
                             _drop("evicted_blocked")
                         except Exception as e:
+                            _auth_note(e)
                             print(f"[supervisor] block error {task_iri}: {e}", file=sys.stderr)
                             _log("dispatch_error", task_iri, error=str(e)[:200])
                     else:
@@ -1384,6 +1681,7 @@ def phase_dispatch(max_workers: int, worker_agent: str, worker_options: str,
                 _attempt(task_iri, _open_attempt[0], "launch_failed", _open_attempt[1])
                 _open_attempt = None
             # Per-file error: log, skip, continue. Retry next tick.
+            _auth_note(e)
             print(f"[supervisor] dispatch error {task_iri}: {e}", file=sys.stderr)
             _log("dispatch_error", task_iri, error=str(e)[:200])
             # sanitize error message — strip potential openCypher
@@ -1437,17 +1735,108 @@ def _launch_worker(task_iri: str, worker_agent: str, worker_options: str,
     # phase_reap_staging acts on exactly that worker's entries (0 = legacy).
     env["NEPTUNE_DISPATCH_GEN"] = str(int(gen or 0))
 
-    proc = subprocess.Popen(
-        cmd,
-        env=env,
-        start_new_session=True,   # setsid(): new session + process group
-        close_fds=True,           # don't leak supervisor fds
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    # worker-loop's own output goes to its per-task log.
+    # A log that cannot be opened never stops the launch: it falls back to
+    # /dev/null, as before, and says so in the supervisor log.
+    out = subprocess.DEVNULL
+    log_fd = None
+    try:
+        _prune_worker_logs()
+        log_path = worker_log_path(task_iri, gen)
+        log_fd = _open_worker_log(log_path)
+        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        os.write(log_fd, (f"[supervisor] {ts} launch task={task_iri} gen={int(gen or 0)} "
+                          f"mode={worker_mode}\n").encode("utf-8", "replace"))
+        out = log_fd
+    except (OSError, RuntimeError) as e:
+        _log("worker_log_error", task_iri, error=str(e)[:200])
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            env=env,
+            start_new_session=True,   # setsid(): new session + process group
+            close_fds=True,           # don't leak supervisor fds
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=out,
+        )
+    finally:
+        if log_fd is not None:
+            os.close(log_fd)   # the child holds its own copy
 
     return proc.pid
+
+
+# ── Backfill v2 requeue sweep (design R20 G5, R36 F6) ──────────
+# The supervisor only launches the sweep; every decision is in
+# neptune_memory/backfill/requeue.py. One detached child at a time, every
+# BF2_SWEEP_S (the first BF2_SWEEP_FIRST_S after start), output appended to
+# <dispatch root>/bf2-sweep.log. NM_BF2_SWEEP=0 turns it off. A launch
+# failure is logged and never fails the tick.
+BF2_SWEEP_S = 300.0
+BF2_SWEEP_FIRST_S = 60.0
+BF2_SWEEP_LOG_MAX = 1 << 20
+#: A sweep running longer than this is stopped (SIGTERM, then SIGKILL on the
+#: next due call), so one hung graph read cannot switch requeue off for good.
+#: A sweep's writes are idempotent per stop.
+BF2_SWEEP_MAX_S = 3600.0
+_bf2_sweep_state = {"proc": None, "next": None, "started": None, "termed": False}
+
+
+def _bf2_sweep_argv() -> list:
+    return [sys.executable, str(Path(__file__).resolve().parent / "neptune-memory-backfill"),
+            "settle", "--sweep"]
+
+
+def bf2_sweep_maybe(now: float | None = None, popen=subprocess.Popen,
+                    kill=os.killpg) -> bool:
+    """Launch the backfill requeue sweep when it is due and none is running;
+    True when one was launched. A sweep past BF2_SWEEP_MAX_S is stopped."""
+    if os.environ.get("NM_BF2_SWEEP", "1") == "0":
+        return False
+    now = time.monotonic() if now is None else now
+    st = _bf2_sweep_state
+    if st["next"] is None:
+        st["next"] = now + BF2_SWEEP_FIRST_S
+        return False
+    if now < st["next"]:
+        return False
+    proc = st["proc"]
+    if proc is not None and proc.poll() is None:
+        # The last sweep is still running: wait, unless it is overdue.
+        started = st.get("started")
+        if started is not None and now - started > BF2_SWEEP_MAX_S:
+            sig = signal.SIGKILL if st.get("termed") else signal.SIGTERM
+            try:
+                kill(proc.pid, sig)   # its own process group (start_new_session)
+            except OSError:
+                pass
+            st["termed"] = True
+            st["next"] = now + BF2_SWEEP_S
+            _log("bf2_sweep_overdue", pid=getattr(proc, "pid", None), signal=int(sig))
+        return False
+    st["next"] = now + BF2_SWEEP_S
+    try:
+        # Inside the try: a dispatch root that cannot be read must not reach
+        # the tick's error count either.
+        log_path = _dispatch_root() / "bf2-sweep.log"
+        if log_path.exists() and log_path.stat().st_size > BF2_SWEEP_LOG_MAX:
+            log_path.unlink()
+        fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW,
+                     0o600)
+        try:
+            st["proc"] = popen(_bf2_sweep_argv(), env=dict(os.environ),
+                               start_new_session=True, close_fds=True,
+                               stdin=subprocess.DEVNULL, stdout=fd, stderr=fd)
+            st["started"], st["termed"] = now, False
+        finally:
+            os.close(fd)
+    except Exception as e:  # noqa: BLE001 — the sweep never fails the tick
+        st["proc"] = None
+        _log("bf2_sweep_error", error=str(e)[:200])
+        return False
+    _log("bf2_sweep_launch", pid=getattr(st["proc"], "pid", None))
+    return True
 
 
 # ── Tick loop ─────────────────────────────────────────────────────────
@@ -1865,6 +2254,12 @@ def run_loop(args):
             # place on SIGUSR1, so the updater signals it instead of stopping
             # it and relying on a keepalive to start it again.
             "reexec": 1,
+            # Read by `neptune-memory-backfill step` (dispatch.
+            # supervisor_runs_backfill_v2): this checkout's worker-loop runs
+            # backfill-v2 tasks with the executor, never as a prompt.
+            # An older supervisor writes no field, and step then
+            # hands nothing off.
+            "backfill_v2": _BACKFILL_V2_RUNNER,
         }, separators=(",", ":")) + "\n"
         tmp = root / "supervisor.meta.tmp"
         tmp.write_text(meta, encoding="utf-8")
@@ -1891,6 +2286,7 @@ def run_loop(args):
     consecutive_errors = 0
     heartbeat_path = root / "heartbeat"
     rollup = _TickRollup()
+    _auth_reset()   # a marker of an earlier supervisor is not this one's
     try:
         signal.signal(signal.SIGTERM, _sigterm_handler)
         # Closing the tmux pane sends SIGHUP: flush instead of dying. Under
@@ -1959,11 +2355,17 @@ def run_loop(args):
                              args.worker_options, args.worker_mode)
                 rollup.add(stats)
                 consecutive_errors = 0
+                _auth_tick_end()    # never raises
                 if args.run_once:
                     print("[supervisor] run-once: tick complete, exiting")
                     break
+                if not _shutdown_requested:
+                    _auth_probe_maybe()   # only while the marker is set
+                    bf2_sweep_maybe()   # launches only; never raises
             except Exception as e:
                 consecutive_errors += 1
+                _auth_note(e)
+                _auth_tick_end()
                 rollup.add(None)
                 print(f"[supervisor] tick error ({consecutive_errors}): {e}",
                       file=sys.stderr)
@@ -2001,6 +2403,12 @@ _FORK_PATH_ENV = (
     "NEPTUNE_MEMORY_AUDIT_DIR", "NEPTUNE_MEMORY_EPISODE_DIR",
     "NEPTUNE_MEMORY_SUPERVISOR_LOG", "NEPTUNE_MEMORY_WORKER_METRICS",
     "NEPTUNE_MEMORY_TOOL_EVENTS_DIR", "NEPTUNE_MEMORY_USER_LOGIN",
+    # Backfill v2 operator setup: the MCP settings
+    # file ``register`` vetted the readers against, and the operator data dir
+    # the requeue sweep binds its runs to. Dropped, a forked supervisor's
+    # workers read ~/.kiro/settings/mcp.json and stop every docs source with
+    # a reader mismatch, and its sweep resumes another operator's runs.
+    "NM_MCP_CONFIG", "NM_KIROCREW_DATA_DIR",
 )
 
 

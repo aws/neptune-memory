@@ -41,6 +41,7 @@ SKILL_DIR = APP_ROOT / SKILL_ENTRY
 #: pass here and dangle at 3am.
 SOP_PREFIX = f"~/.kiro/crew/skills/{Path(SKILL_ENTRY).name}/sops/"
 _SOP_REF_RE = re.compile(re.escape(SOP_PREFIX) + r"([A-Za-z0-9._-]+\.md)")
+_V2_SOP_REF_RE = re.compile(re.escape(SOP_PREFIX + "backfill-v2/") + r"([A-Za-z0-9._-]+\.md)")
 
 #: The snake_case tools the deleted bootstrap MCP server carried (all of them
 #: named ``bootstrap_*``). Their work is done by the memory server's existing
@@ -217,6 +218,264 @@ class TestConfigSchemaParity:
         schema = MANIFEST["setup"]["configSchema"]["properties"]
         missing = set(schema) - set(nmcore.DEFAULT_CONFIG)
         assert not missing, f"schema declares keys nmcore drops: {sorted(missing)}"
+
+
+class TestContributedCommands:
+    """The app's one entry point into a NEW session, and the reason it exists.
+
+    Everything that advances a bootstrap past phase I — asking the project
+    questions, ``ScopeCreate(ensure=true)``, source discovery, the first
+    backfill — happens
+    agent-side, and no page this app ships can open a session. An operator who had
+    done everything the wizard offered concluded the app was broken; it was
+    unstarted. ``contributes.commands`` is the host's own way for an app to seed a
+    new session with a prompt, so that is the way in.
+
+    Nothing else installed on this host uses this contribution point, so every rule
+    below is checked against the real validator rather than against a reading of the
+    docs, and the entry is re-serialized to prove it survives the round trip: a
+    command whose ``argument`` erased a restriction is emitted as ``{}`` by
+    ``to_dict`` — it installs, validates, and then never appears in the launcher.
+    """
+
+    #: Glyphs the dashboard's ``ICON_MAP`` actually resolves. An unknown name is
+    #: not an install error — it silently falls back to ``Package``.
+    ICONS = frozenset({
+        "Shield", "Bot", "Search", "Tag", "Users", "Zap", "Star", "Package", "Cat",
+    })
+
+    def _commands(self) -> list[dict]:
+        return MANIFEST.get("contributes", {}).get("commands", [])
+
+    def _command(self, cid: str = "bootstrap-project-v2") -> dict:
+        commands = [c for c in self._commands() if c.get("id") == cid]
+        assert len(commands) == 1, f"expected one {cid!r} command, got {commands}"
+        return commands[0]
+
+    def test_the_old_flow_commands_are_gone_and_the_v2_ones_are_present(self):
+        """The app contributes the two backfill v2 commands and no earlier-flow
+        ``bootstrap-project`` or ``enable-sync`` command. Each title names one
+        command, so the palette has no two rows a reader must tell apart by
+        subtitle."""
+        ids = [c["id"] for c in self._commands()]
+        assert "bootstrap-project" not in ids and "enable-sync" not in ids, ids
+        assert set(ids) == {"bootstrap-project-v2", "enable-sync-v2"}, ids
+        titles = [c["title"] for c in self._commands()]
+        assert len(set(titles)) == len(titles), titles
+
+    def test_a_command_agent_is_one_this_app_ships(self):
+        """KiroCrew (a720ae591) refuses the WHOLE install when a command's
+        ``agent`` is not declared in the app's own ``agents``: the prompt is
+        app-authored, so it may not borrow a host agent's grants. NeptuneMemory
+        is a host agent (bin/setup copies it to ~/.kiro/agents), so naming it
+        here broke install and every KiroCrew e2e test with it."""
+        own = set()
+        for rel in MANIFEST.get("agents", []):
+            own.add(Path(rel).stem)
+        for cmd in self._commands():
+            if "agent" in cmd:
+                assert cmd["agent"] in own, (
+                    f"command {cmd.get('id')!r} names agent {cmd['agent']!r}, "
+                    f"which this app does not ship (agents: {sorted(own)})"
+                )
+
+    @staticmethod
+    def _utf16_len(text: str) -> int:
+        """What the host counts. Python counts code points and JavaScript counts
+        UTF-16 units, so an astral character is 1 here and 2 in the launcher —
+        which is how a manifest passes validation and the row never renders."""
+        return len(text.encode("utf-16-le", errors="surrogatepass")) // 2
+
+    def _round_tripped(self, tmp_path: Path) -> list[dict]:
+        """The commands as the gateway parses and re-serializes them.
+
+        ``list_apps()`` reads a manifest off disk and re-serializes it with no
+        ``validate()`` in between, so this is the shape the dashboard actually sees.
+        """
+        if not Path(GATEWAY_PYTHON).is_file():
+            pytest.skip(f"no kiro_crew interpreter at {GATEWAY_PYTHON}")
+        program = (
+            "import json,sys\n"
+            "from pathlib import Path\n"
+            "from kiro_crew.apps.manifest import AppManifest\n"
+            "root = Path(sys.argv[1])\n"
+            # `from_json_file` calls `.read_text()`, so it needs a Path, not a str.
+            "m = AppManifest.from_json_file(root / 'app.json')\n"
+            "print(json.dumps({\n"
+            "    'errors': m.validate(root),\n"
+            "    'commands': [c.to_dict() for c in m.contributes.commands],\n"
+            "}))\n"
+        )
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": str(tmp_path),
+            "KIROCREW_HOME": str(tmp_path / "crew"),
+        }
+        out = subprocess.run(
+            [GATEWAY_PYTHON, "-c", program, str(APP_ROOT)],
+            capture_output=True, text=True, env=env, timeout=120,
+        )
+        assert out.returncode == 0, f"gateway parse crashed: {out.stderr[-2000:]}"
+        result = json.loads(out.stdout.strip().splitlines()[-1])
+        assert result["errors"] == [], result["errors"]
+        return result["commands"]
+
+    def test_the_real_validator_accepts_the_command(self, tmp_path):
+        """The one test that is not a re-statement of a rule: it runs them."""
+        assert self._round_tripped(tmp_path), (
+            "the contributed command did not survive parse; a `to_dict` that emits "
+            "nothing means an argument restriction would have been erased"
+        )
+
+    def _gateway_models_command_agent(self, tmp_path: Path) -> bool:
+        """Whether this KiroCrew keeps a contributed command's ``agent``.
+
+        Per-command ``agent`` lands with kirodotdev/KiroCrew#11015; the public
+        KiroCrew the Fargate gate installs ("latest") predates it.
+        """
+        program = (
+            "import dataclasses\n"
+            "from kiro_crew.apps.manifest import CommandContribution as C\n"
+            "print('agent' in {f.name for f in dataclasses.fields(C)})\n"
+        )
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path),
+               "KIROCREW_HOME": str(tmp_path / "crew")}
+        out = subprocess.run([GATEWAY_PYTHON, "-c", program],
+                             capture_output=True, text=True, env=env, timeout=120)
+        assert out.returncode == 0, out.stderr[-2000:]
+        return out.stdout.strip().splitlines()[-1] == "True"
+
+    def test_the_round_trip_is_lossless(self, tmp_path):
+        """Every field declared has to come back out. A key the dataclass does not
+        model is dropped here and never reaches the launcher."""
+        got, want = self._round_tripped(tmp_path), self._commands()
+        if got != want and not self._gateway_models_command_agent(tmp_path):
+            # Known gap, scoped to the one field: everything else must still
+            # round-trip, and once #11015 ships the full assert applies again.
+            assert got == [{k: v for k, v in c.items() if k != "agent"} for c in want]
+            pytest.xfail("this KiroCrew drops a contributed command's `agent` "
+                         "(lands with kirodotdev/KiroCrew#11015)")
+        assert got == want
+
+    def test_the_prompt_points_at_the_installed_sop_and_at_preflight(self):
+        """Two things the prompt must carry, because the agent has neither by
+        default: where the procedure is on this host, and how to read before
+        acting. The v2 prompt reads the v2 INDEX.md first (which names the
+        preflight), follows the shipped v2 SOP, and ends with the one directive
+        that hands the backfill to the background worker. Its answers and
+        registrations go through ``neptune-memory-backfill`` (with ``--session``
+        from ``ServerVersion``), so it names no ScopeCreate, DecisionRecord or
+        ProcedureRun of the removed tv8 command."""
+        prompt = self._command()["prompt"]
+        refs = _V2_SOP_REF_RE.findall(prompt)
+        assert refs == ["INDEX.md", "bootstrap-project.sop.md"], (
+            f"the prompt names no v2 SOP under {SOP_PREFIX}backfill-v2/: {prompt!r}"
+        )
+        assert all((SKILL_DIR / "sops" / "backfill-v2" / r).is_file() for r in refs), refs
+        assert re.search(r"Read `[^`]*backfill-v2/INDEX\.md` first\.", prompt), (
+            "the index is named but not as the first read"
+        )
+        sop = (SKILL_DIR / "sops" / "backfill-v2" / refs[1]).read_text(encoding="utf-8")
+        assert "~/.local/bin/neptune-memory-project preflight" in sop, (
+            "the bootstrap SOP no longer runs the preflight"
+        )
+        assert sop.index("### 2. Run the preflight") < sop.index("### 7. Run register"), (
+            "the preflight no longer runs before the first registration"
+        )
+        assert "`~/.local/bin/neptune-memory-backfill step --project <project_key>`" in prompt
+        assert "`ServerVersion`" in prompt and "--session <session_id>" in prompt
+        for gone in ("DecisionRecord", "ScopeCreate(", "ProcedureRun", "TaskAwait"):
+            assert gone not in prompt, gone
+        assert not _DELETED_BOOTSTRAP_MCP_RE.search(prompt), (
+            "the prompt names a deleted Bootstrap* MCP tool"
+        )
+
+    def test_the_project_key_rides_the_argument(self):
+        """The schema takes one argument, so a named project can be started
+        directly instead of the agent having to ask. ``kind`` is a matcher the HOST
+        implements — a manifest cannot ship its own ``pattern``, and one that tries
+        is refused rather than quietly downgraded to the loosest matcher."""
+        command = self._command()
+        argument = command["argument"]
+        assert "{argument}" in command["prompt"], (
+            "an argument is declared that the prompt never uses, which asks the "
+            "reader for a value the command then ignores"
+        )
+        assert argument["kind"] in {"url", "text"}
+        assert "pattern" not in argument, "argument.pattern is no longer accepted"
+        assert "hosts" not in argument, "hosts applies only to kind 'url'"
+        for field in ("placeholder", "hint", "patternError"):
+            assert self._utf16_len(argument.get(field, "")) <= 120
+
+    def test_it_never_sends_itself(self):
+        """``autoSend`` is the one capability that puts app-authored text into a
+        tool-enabled agent with no keystroke. This flow creates graph state and
+        rewrites agent configs, so the reader sees the prompt in the composer
+        first."""
+        for command in self._commands():
+            assert command.get("autoSend") is not True, (
+                "a command that writes to the graph must not fire without the "
+                "reader seeing what it will send"
+            )
+
+    def test_every_cap_the_launcher_mirrors(self):
+        """Each of these is enforced twice, and the frontend's copy DROPS the row
+        instead of reporting it: over a cap, the app installs clean and shows no
+        command and no error."""
+        commands = self._commands()
+        assert len(commands) <= 20, "more commands than the launcher will rank"
+        assert len({c["id"] for c in commands}) == len(commands), "duplicate command id"
+        for command in commands:
+            assert re.fullmatch(r"[a-z0-9][a-z0-9-]*", command["id"]), command["id"]
+            assert 0 < self._utf16_len(command["title"]) <= 120
+            assert self._utf16_len(command.get("subtitle", "")) <= 120
+            assert 0 < self._utf16_len(command["prompt"]) <= 4000
+            keywords = command.get("keywords", [])
+            assert len(keywords) <= 30
+            assert all(0 < self._utf16_len(k) <= 60 for k in keywords)
+
+    def test_the_icon_is_one_the_dashboard_can_actually_draw(self):
+        """An unknown glyph name is not refused anywhere — it falls back to the
+        generic package mark, so the row renders looking like nothing in particular."""
+        for command in self._commands():
+            icon = command.get("icon", "")
+            assert not icon or icon in self.ICONS, f"{icon!r} is not in the host's icon set"
+
+    def test_the_enable_sync_command_points_at_its_shipped_sop(self):
+        """The scheduling command: takes the project key, never auto-sent, and
+        its prompt points at the installed v2 SOP plus the gates between a
+        click and a standing schedule — the old jobs removed first, the weekly
+        job only after the owner's yes in this chat and a named channel, and
+        the daily sync command job (R43), made once and updated in place. The
+        SOP itself carries the consent, the identity read from command
+        replies, and the ownership disclosure."""
+        command = self._command("enable-sync-v2")
+        assert "{argument}" in command["prompt"], (
+            "the project key must ride the argument into the prompt"
+        )
+        prompt = command["prompt"]
+        refs = _V2_SOP_REF_RE.findall(prompt)
+        assert refs == ["INDEX.md", "enable-sync.sop.md"], prompt
+        assert all((SKILL_DIR / "sops" / "backfill-v2" / r).is_file() for r in refs), refs
+        for gate in ("remove the project's old jobs", "only after the owner's yes",
+                     "named report channel", "the daily sync job `nm-<project_key>-sync`",
+                     "never makes a second", "`ServerVersion`",
+                     "--session <session_id>",
+                     "`~/.local/bin/neptune-memory-backfill step --project <project_key> --scheduled`",
+                     "`~/.local/bin/neptune-memory-backfill step --project <project_key>`"):
+            assert gate in prompt, gate
+        assert "makes no daily job" not in prompt, "the prompt still says no daily job is made"
+        sop = re.sub(r"\s+", " ", (SKILL_DIR / "sops" / "backfill-v2" / refs[1]).read_text(
+            encoding="utf-8"))
+        for gate in ("cron_add(", "survives app uninstall", "neptune-memory-project preflight",
+                     'cron_add(name="nm-<project_key>-sync"', "--sync-job"):
+            assert gate in sop, gate
+        assert not _DELETED_BOOTSTRAP_MCP_RE.search(prompt), (
+            "the prompt names a deleted Bootstrap* MCP tool"
+        )
+        # KiroCrew refuses at install a command `agent` the app does not ship
+        # itself (a720ae591); NeptuneMemory is a host agent from bin/setup.
+        assert "agent" not in command, command.get("agent")
 
 
 class TestSessionControls:

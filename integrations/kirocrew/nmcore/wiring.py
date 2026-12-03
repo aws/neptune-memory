@@ -1850,9 +1850,9 @@ def unwire_all() -> dict:
 # ============================================================================
 
 #: Skill directories this app ships, relative to the app root (app.json's
-#: ``skills`` list names the same paths). The public app ships none; an
+#: ``skills`` list names the same paths): the backfill v2 bootstrap skill. An
 #: edition adds its own through ``app_extensions()`` (``nmcore.extensions``).
-SKILL_DIRS: tuple = ()
+SKILL_DIRS: tuple = ("skills/neptune-memory-bootstrap",)
 
 
 def install_skills(app_root: Path, crew_dir: Path | None = None,

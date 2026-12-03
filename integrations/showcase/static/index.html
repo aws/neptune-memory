@@ -297,6 +297,17 @@
   .split-nums > * { text-align: right; }
   .split-nums > *:first-child { text-align: left; }
 
+  /* Backfill section: group heading rows and step states */
+  table.ledger tbody tr.bf-group td {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em;
+    text-transform: uppercase; color: var(--slate); padding: 18px 0 6px;
+    cursor: default;
+  }
+  table.ledger tbody tr.bf-group:hover { background: none; }
+  .bf-state-attention { color: var(--d-warn); }
+  .bf-state-progress { color: var(--signal); }
+  .bf-reason { font-family: var(--sans); font-size: 12px; color: var(--slate); margin-top: 2px; }
+
   /* Task-type stacked bar */
   .tt-bar { display: flex; height: 6px; background: var(--smoke); margin-top: 10px; }
   .tt-bar > i { display: block; }
@@ -1275,16 +1286,17 @@
     <button data-section="cards"><span class="n">06</span>Cards</button>
     <button data-section="wiki"><span class="n">07</span>Wiki</button>
     <button data-section="graph"><span class="n">08</span>Graph</button>
+    <button data-section="backfill"><span class="n">09</span>Backfill</button>
     <!-- Hidden until available: Cost until /api/cost answers
          available: true (showOptionalSections below); Setup until the
          onboarding modules exist (its endpoints answer 501). -->
-    <button data-section="cost" hidden><span class="n">09</span>Cost</button>
-    <button data-section="onboarding" hidden><span class="n">10</span>Setup</button>
+    <button data-section="cost" hidden><span class="n">10</span>Cost</button>
+    <button data-section="onboarding" hidden><span class="n">11</span>Setup</button>
   </nav>
 
   <!-- ── Section: Onboarding & configuration health ───────────────── -->
   <section id="section-onboarding" style="display:none">
-    <div class="kicker">— 10 — Setup</div>
+    <div class="kicker">— 11 — Setup</div>
     <h1 class="section-title">Configuration <em>health</em>.</h1>
     <p class="dek">Every check names the file it inspected. A probe that cannot
       complete reports unknown, never green — a health board that shows green
@@ -1393,9 +1405,44 @@
     </div>
   </section>
 
+  <!-- ── Section: Backfill · backfill v2 projects (backfill.py) ────────── -->
+  <section id="section-backfill" style="display:none">
+    <div class="kicker">— 09 — Backfill</div>
+    <h1 class="section-title">What backfill has <em>read</em>.</h1>
+    <p class="dek">Every backfill v2 project in this graph: the project's newest run, whether it is
+      still reading, needs attention or is done, and each source's progress. The page only reads the
+      graph. To start, stop or retry a backfill, use the Kiro Crew app or
+      <span class="inline-code">neptune-memory-backfill</span>. It does not read this computer's
+      backfill files, so a stopped step that the backfill starts again on its own can show as
+      needing attention here.</p>
+
+    <div class="filter-tabs">
+      <button id="bfRefresh">Refresh</button>
+    </div>
+
+    <div class="totals-row">
+      <div class="totals-stat"><div class="n" id="bfTotProjects">—</div><div class="l">Projects</div></div>
+      <div class="totals-stat"><div class="n" id="bfTotProgress">—</div><div class="l">In progress</div></div>
+      <div class="totals-stat"><div class="n" id="bfTotAttention">—</div><div class="l">Needs attention</div></div>
+      <div class="totals-stat"><div class="n" id="bfTotCompleted">—</div><div class="l">Completed</div></div>
+    </div>
+
+    <div class="md">
+      <div id="bfBody">
+        <div style="color:var(--dust); font-family:var(--sans); padding:60px 0;">Open this section to load the backfill projects.</div>
+      </div>
+      <aside class="inspector" id="bfInspector">
+        <button class="inspector-close" onclick="closeBfInspector()">← back to projects</button>
+        <div id="bfInspectorBody">
+          <div class="insp-empty">Select a project on the left to see its newest run and sources.</div>
+        </div>
+      </aside>
+    </div>
+  </section>
+
   <!-- ── Section: Cost · agent usage from telemetry (cost.py, usage.py) ── -->
   <section id="section-cost" style="display:none">
-    <div class="kicker">— 09 — Cost</div>
+    <div class="kicker">— 10 — Cost</div>
     <h1 class="section-title">What the work <em>used</em>.</h1>
     <p class="dek">Turns, minutes, tokens and kiro credits, by scope, engine and model, from the
       TurnUsage and TurnCredits records the stop hook writes and the server's own Bedrock calls
@@ -1586,6 +1633,7 @@ document.getElementById("sectionNav").addEventListener("click", e => {
   document.querySelectorAll("section[id^='section-']").forEach(s => {
     s.style.display = s.id === "section-" + key ? "" : "none";
   });
+  if (key === "backfill" && !bfLoaded) loadBackfill();
 });
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -1743,6 +1791,160 @@ document.querySelectorAll(".sr-win").forEach(b => b.addEventListener("click", ()
   b.classList.add("active");
   loadScopeRuns();
 }));
+
+// ═══════════════════════════════════════════════════════════════════════
+// BACKFILL — /api/backfill/projects (integrations/showcase/backfill.py)
+//
+// Backfill v2 projects and their newest run, read from the graph when the
+// section is first opened (and on Refresh). Read-only: no button here
+// starts, stops or retries anything.
+// ═══════════════════════════════════════════════════════════════════════
+const BF_GROUP_LABELS = {"in progress": "In progress", "needs attention": "Needs attention",
+                         "completed": "Completed"};
+const BF_GROUP_CLASS = {"in progress": "bf-state-progress", "needs attention": "bf-state-attention"};
+let bfLoaded = false;
+let bfData = null;
+let bfSelected = null;
+let bfSeq = 0;  // the newest project request: an older answer is dropped
+
+const bfTime = t => esc(String(t || "").replace("T", " ").slice(0, 16)) || "—";
+
+async function loadBackfill() {
+  bfLoaded = true;
+  const body = document.getElementById("bfBody");
+  body.innerHTML = `<div style="color:var(--dust); font-family:var(--sans); padding:60px 0;">Loading backfill projects…</div>`;
+  let d;
+  try {
+    d = await getJSON("/api/backfill/projects");
+  } catch (e) {
+    bfLoaded = false;
+    body.innerHTML = `<div style="color:var(--d-warn); font-family:var(--sans); padding:40px 0;">Failed to load /api/backfill/projects — ${esc(e.message || e)}</div>`;
+    return;
+  }
+  bfData = d;
+  const counts = d.counts || {};
+  const set = (id, v) => { document.getElementById(id).textContent = fmtInt(v); };
+  set("bfTotProjects", (d.projects || []).length);
+  set("bfTotProgress", counts["in progress"] || 0);
+  set("bfTotAttention", counts["needs attention"] || 0);
+  set("bfTotCompleted", counts["completed"] || 0);
+  renderBfProjects(d);
+}
+
+function renderBfProjects(d) {
+  const body = document.getElementById("bfBody");
+  const projects = d.projects || [];
+  if (!projects.length) {
+    body.innerHTML = `<div style="color:var(--dust); font-family:var(--sans); padding:60px 0;">No backfill projects in this graph yet. Bootstrap one from the Kiro Crew app (Ctrl+K) or with <span class="inline-code">neptune-memory-project</span>.</div>`;
+    document.getElementById("bfInspectorBody").innerHTML = `<div class="insp-empty">Nothing to inspect.</div>`;
+    return;
+  }
+  const rows = (d.groups || []).map(g => {
+    const inGroup = projects.filter(p => p.group === g);
+    if (!inGroup.length) return "";
+    return `<tr class="bf-group"><td colspan="4">${esc(BF_GROUP_LABELS[g] || g)} · ${fmtInt(inGroup.length)}</td></tr>` +
+      inGroup.map(p =>
+        `<tr data-key="${esc(p.scope_id)}" class="lrow${p.scope_id === bfSelected ? ' selected' : ''}">` +
+          `<td class="scope-name">${esc(p.name || p.project_key)}<span class="scope-sub">${esc(p.project_key)} · ${esc(p.scope_id)}</span></td>` +
+          `<td>${esc(p.run_key || "—")}</td>` +
+          `<td class="num">${bfTime(p.run_started)}</td>` +
+          `<td><span class="${BF_GROUP_CLASS[p.group] || ''}">${esc(BF_GROUP_LABELS[p.group] || p.group)}</span>` +
+            `${p.reason ? `<div class="bf-reason">${esc(p.reason)}</div>` : ""}</td>` +
+        `</tr>`).join("");
+  }).join("");
+  const cut = d.truncated
+    ? `<div class="split-ph" style="color:var(--d-warn); margin-top:12px">The list reached a read limit: some projects, or some steps of a project's newest run, were not read.</div>`
+    : "";
+  body.innerHTML =
+    `<table class="ledger"><thead><tr>` +
+    `<th>Project</th><th>Newest run</th><th class="num">Started</th><th>State</th>` +
+    `</tr></thead><tbody>${rows}</tbody></table>` + cut;
+  body.querySelectorAll("tr.lrow").forEach(tr => tr.addEventListener("click", () => bfSelect(tr.dataset.key)));
+  const keep = bfSelected !== null && projects.find(p => p.scope_id === bfSelected);
+  bfSelect(keep ? bfSelected : projects[0].scope_id);
+}
+
+async function bfSelect(scopeId) {
+  bfSelected = scopeId;
+  document.querySelectorAll("#bfBody tr.lrow").forEach(tr => tr.classList.toggle("selected", tr.dataset.key === scopeId));
+  const box = document.getElementById("bfInspectorBody");
+  box.innerHTML = `<div class="insp-empty">Loading the project…</div>`;
+  if (window.innerWidth <= 1200) document.getElementById("bfInspector").classList.add("open");
+  const seq = ++bfSeq;
+  let p;
+  try {
+    p = await getJSON("/api/backfill/projects/" + encodeURIComponent(scopeId));
+  } catch (e) {
+    if (seq !== bfSeq) return;
+    box.innerHTML = `<div class="insp-empty" style="color:var(--d-warn)">Failed to load the project — ${esc(e.message || e)}</div>`;
+    return;
+  }
+  if (seq !== bfSeq) return;
+  renderBfInspector(p);
+}
+
+function closeBfInspector() { document.getElementById("bfInspector").classList.remove("open"); }
+
+function renderBfStep(s) {
+  const cls = s.state === "blocked" || s.state === "failed" ? "bf-state-attention"
+    : (s.state === "done" || s.state === "superseded" ? "" : "bf-state-progress");
+  return `<div class="split">` +
+    `<div class="split-model">${esc(s.source || "—")}</div>` +
+    `<div class="split-ph">${esc(s.role)} · <span class="${cls}">${esc(s.state)}</span> · attempt ${fmtInt(s.attempt)}</div>` +
+    `${s.outcome ? `<div class="bf-reason">${s.outcome_kind ? esc(s.outcome_kind) + ": " : ""}${esc(s.outcome)}</div>` : ""}` +
+  `</div>`;
+}
+
+function renderBfSource(s) {
+  const onOff = s.disabled ? `off (${esc(s.disabled)})` : (s.enabled ? "on" : "off");
+  return `<div class="split">` +
+    `<div class="split-model">${esc(s.name)}</div>` +
+    `<div class="split-ph">${esc(s.family || "")} · ${onOff}</div>` +
+    `<div class="split-ph">read up to: ${esc(s.watermark == null ? "not started" : s.watermark)}` +
+      `${s.watermark_kind ? " (" + esc(s.watermark_kind) + ")" : ""}</div>` +
+    `<div class="split-ph">last checked: ${bfTime(s.checked_at)}</div>` +
+  `</div>`;
+}
+
+function renderBfInspector(p) {
+  const run = p.run;
+  const state = run
+    ? `<span class="${BF_GROUP_CLASS[run.group] || ''}">${esc(BF_GROUP_LABELS[run.group] || run.group)}</span>` +
+      `${run.reason ? ` · ${esc(run.reason)}` : ""}`
+    : "no run yet";
+  const twice = (p.project_keys || []).length > 1
+    ? `<div class="split-ph" style="color:var(--d-warn)">This scope is pinned under more than one project key (${(p.project_keys || []).map(esc).join(", ")}); the project list leaves it out.</div>`
+    : "";
+  const steps = (p.steps || []).length
+    ? p.steps.map(renderBfStep).join("")
+    : `<div class="insp-empty">No steps read for this run.</div>`;
+  const sources = (p.sources || []).length
+    ? p.sources.map(renderBfSource).join("")
+    : `<div class="insp-empty">No usable source registered.</div>`;
+  const unusable = (p.unusable || []).length
+    ? `<div class="insp-section"><h4>Sources the backfill cannot use</h4>` +
+      p.unusable.map(u => `<div class="split"><div class="split-model">${esc(u.name || "—")}</div>` +
+        `<div class="bf-reason">${esc(u.problem || "")}</div></div>`).join("") + `</div>`
+    : "";
+  const notes = [
+    p.needs_migration ? `${fmtInt(p.needs_migration)} source registration${p.needs_migration === 1 ? "" : "s"} still need${p.needs_migration === 1 ? "s" : ""} the move to backfill v2.` : "",
+    p.error ? esc(p.error) : "",
+  ].filter(Boolean).map(t => `<div class="split-ph" style="color:var(--d-warn)">${t}</div>`).join("");
+  document.getElementById("bfInspectorBody").innerHTML =
+    `<h2 class="insp-title">${esc(p.name || p.project_key)}</h2>` +
+    `<div class="insp-meta">${esc(p.project_key)} · ${esc(p.scope_id)}</div>` +
+    `<div class="insp-stats">` +
+      `<div class="stat-block"><div class="label">Newest run</div><div class="val">${esc(run ? run.key : "—")}</div></div>` +
+      `<div class="stat-block"><div class="label">Started</div><div class="val">${run ? bfTime(run.started) : "—"}</div></div>` +
+      `<div class="stat-block"><div class="label">Steps</div><div class="val">${fmtInt((p.steps || []).length)}</div></div>` +
+      `<div class="stat-block"><div class="label">Sources</div><div class="val">${fmtInt((p.sources || []).length)}</div></div>` +
+    `</div>` +
+    `<div class="split-ph">${state}</div>` + twice + notes +
+    `<div class="insp-section"><h4>Steps of the newest run</h4>${steps}</div>` +
+    `<div class="insp-section"><h4>Sources</h4>${sources}</div>` + unusable;
+}
+
+document.getElementById("bfRefresh").addEventListener("click", () => loadBackfill());
 
 // ═══════════════════════════════════════════════════════════════════════
 // COST — /api/cost (integrations/showcase/cost.py)

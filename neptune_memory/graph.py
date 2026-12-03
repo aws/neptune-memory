@@ -288,6 +288,7 @@ _JSONLD_CONTEXT = {
     "memory:grounds":       {"@id": MEMORY_GROUNDS,     "@type": "@id"},
     "dcterms:isPartOf":     {"@id": DCTERMS_IS_PART_OF, "@type": "@id"},
     "dcterms:requires":     {"@id": DCTERMS_REQUIRES,   "@type": "@id"},
+    "dcterms:references":   {"@id": DCTERMS_REFERENCES, "@type": "@id"},
     # Short alias — TaskList brief mode returns "requires" key; both entries
     # needed: prefixed form carries @type coercion via prefix, bare form
     # provides compact output key per JSON-LD §4.2.2 (shortest term wins).
@@ -833,6 +834,28 @@ def _is_credential_retry_exhausted(e: Exception) -> bool:
             or _is_credential_process_failure(e))
 
 
+#: Neptune Analytics refuses keys it does not accept (unknown or wrong keys)
+#: with AccessDeniedException and this message; a missing IAM permission says
+#: "... is not authorized to perform ..." instead.
+AUTHENTICATION_FAILED = "Authentication Failed"
+
+
+def _is_rejected_keys(text: str) -> bool:
+    """True when one line of *text* says the service refused the keys:
+    AccessDenied with the message "Authentication Failed".
+
+    The backfill's sign-in classifiers (the worker supervisor's marker, the
+    executor's ``[auth]``, the CLI's owner line) share this one test (7p). A line, not the whole text: callers join an exception
+    chain with newlines, and an AccessDenied in one link with "Authentication
+    Failed" in another (a git error, say) is not refused keys.
+
+    Deliberately NOT part of :func:`_is_credential_retry_exhausted`: that
+    function decides the graph layer's own refresh hint for every caller, and
+    widening it is a separate decision."""
+    return any("AccessDenied" in line and AUTHENTICATION_FAILED in line
+               for line in str(text).splitlines())
+
+
 def _is_conflict(e: Exception) -> bool:
     """True if *e* is a Neptune Analytics ConflictException (MVCC rollback).
 
@@ -970,6 +993,18 @@ _client = None
 _graph_id = None
 _endpoint = None
 
+#: Held while the S3, S3 Vectors and Bedrock clients are made and while
+#: clients are dropped and the credentials are refreshed, so a thread never
+#: caches a client made from the keys being replaced (the coverage check
+#: fetches from up to 12 threads). Re-entrant: the refresh
+#: drops the clients under it.
+_client_lock = threading.RLock()
+#: Serialises :func:`_refresh_credentials_shared`; with
+#: ``_credential_generation`` one refresh serves every thread that failed on
+#: the same keys.
+_refresh_lock = threading.Lock()
+_credential_generation = 0
+
 def _invalidate_clients():
     """Reset cached boto3 clients so next call picks up fresh credentials.
 
@@ -977,7 +1012,8 @@ def _invalidate_clients():
     (env var and get_graph() result) that don't change on credential refresh.
     """
     global _client, _s3, _s3v_client, _bedrock
-    _client = _s3 = _s3v_client = _bedrock = None
+    with _client_lock:
+        _client = _s3 = _s3v_client = _bedrock = None
 
 def _refresh_credentials_for_retry():
     """Drop cached clients and, while the edition's credential session file
@@ -992,6 +1028,24 @@ def _refresh_credentials_for_retry():
     _invalidate_clients()
     if _credential_session_in_use():
         _refresh_edition_credentials()
+
+def credential_generation() -> int:
+    """How many shared refreshes have run (:func:`_refresh_credentials_shared`)."""
+    return _credential_generation
+
+def _refresh_credentials_shared(seen: int) -> None:
+    """:func:`_refresh_credentials_for_retry` once for every thread that
+    failed on the keys of generation ``seen`` (read with
+    :func:`credential_generation` before the failed call): the first thread
+    refreshes; one that arrives after it reuses the new keys, with no second
+    vend. The S3 client is not made again until the vend has finished."""
+    global _credential_generation
+    with _refresh_lock:
+        if _credential_generation != seen:
+            return
+        with _client_lock:
+            _refresh_credentials_for_retry()
+            _credential_generation += 1
 
 # ── Endpoint discovery cache (cross-process) ─────────────────────────
 # A process that runs one query and exits pays the whole warm-up. Measured
@@ -1288,6 +1342,37 @@ def _is_local_endpoint() -> bool:
     except Exception:
         return False
     return hostname in ("localhost", "127.0.0.1", "::1")
+
+
+def _sending_graph_is_local() -> bool:
+    """True if the query would actually be SENT to a local graph.
+
+    ``_is_local_endpoint`` reads the configured endpoint (``_endpoint`` or
+    the env), which can be repointed after a client was built. The query is
+    sent by the cached ``_client`` with the cached ``_graph_id``, so both
+    must be local too:
+
+    - a built client must have a local ``meta.endpoint_url``;
+    - the graph id the query carries (``_graph_id``, else the env) must be
+      ``local``. With no client and no graph id at all, ``_get_client``
+      raises before any send, so there is nothing to refuse here.
+    """
+    from urllib.parse import urlparse
+    client = _client
+    if client is not None:
+        url = getattr(getattr(client, "meta", None), "endpoint_url", None)
+        try:
+            host = urlparse(url).hostname if url else None
+        except Exception:
+            host = None
+        if host not in ("localhost", "127.0.0.1", "::1"):
+            return False
+    gid = _graph_id or os.environ.get("NEPTUNE_GRAPH_ID", "")
+    if client is not None and gid != "local":
+        return False
+    if client is None and gid and gid != "local":
+        return False
+    return True
 
 
 # ── Production safeguard ──────────────────────────────────────────────
@@ -1635,14 +1720,190 @@ def _check_destructive(cypher: str) -> None:
 _CONFLICT_MAX_RETRIES = 3       # up to 3 retries (4 total attempts)
 _CONFLICT_BASE_DELAY  = 0.100   # 100 ms base; backoff: base * 2^attempt + jitter
 
+# ---------------------------------------------------------------------------
+# Backfill v2 attempt fence and request budget (backfill v2 design R35 "env
+# fence hook" and F12)
+# ---------------------------------------------------------------------------
+# Both are off unless a backfill v2 executor turns them on in its own process
+# (``neptune_memory.backfill.executor``): without NM_BF2_FENCE=1 the query is
+# sent byte-unchanged, and with no budget installed nothing waits.
+
+class LeaseLost(Exception):
+    """The backfill v2 attempt this process runs has lost its lease: its task
+    is no longer ``active`` or its generation moved past the one the attempt
+    claimed (reaped, requeued, finished elsewhere; design R35).
+
+    Not a :class:`GraphError`, so the tools' error wrapper
+    (``server._handle_graph_errors``) lets it through to the executor, which
+    writes nothing more and exits.
+    """
+
+
+#: Turns the fence on (design R35 option (d)); set only by the v2 executor.
+FENCE_ENV = "NM_BF2_FENCE"
+#: The task and the generation the fence guards (design R35: the task id and
+#: its ``memory:dispatch_gen``).
+FENCE_TASK_ENV = "NEPTUNE_TASK_ID"
+FENCE_GEN_ENV = "NEPTUNE_DISPATCH_GEN"
+
+# Write classification: the same pattern as the GraphQuery audit's
+# ``server._RE_CYPHER_MAY_WRITE`` (over-inclusive: a read it guards costs
+# nothing on a live lease). ``test_bf2_exec`` pins the two equal.
+_RE_FENCE_MAY_WRITE = _re.compile(
+    r'\b(CREATE|MERGE|SET|DELETE|REMOVE|DROP|LOAD|CALL|FOREACH)\b', _re.IGNORECASE)
+_RE_FENCE_UNION = _re.compile(r'\bUNION\b', _re.IGNORECASE)
+#: The phase-1 guard prefixed to a fenced write (design R35 env fence hook):
+#: zero rows when the lease is gone, so nothing after it runs. The task must
+#: be ``active`` with both generations equal to the attempt's, the same CAS
+#: as ``server._task_update_fenced``.
+_FENCE_GUARD = (
+    f"MATCH (nmFenceT {{id: $nmFenceTid}})-[:`{MEMORY_STATUS}`]->({{id: $nmFenceActive}}) "
+    f"WHERE coalesce(nmFenceT.`{MEMORY_DISPATCH_GEN}`, 0) = $nmFenceGen "
+    f"AND coalesce(nmFenceT.`{MEMORY_CLAIMED_GEN}`, 0) = $nmFenceGen "
+    f"WITH 1 AS nmFence\n")
+#: The one bounded task read after a fenced write returned zero rows
+#: (design R35 v3.5, SE SE6-M1: zero rows alone is ambiguous).
+_FENCE_READ = (
+    f"MATCH (t {{id: $nmFenceTid}}) OPTIONAL MATCH (t)-[:`{MEMORY_STATUS}`]->(s) "
+    f"RETURN coalesce(t.`{MEMORY_DISPATCH_GEN}`, 0) AS g, "
+    f"coalesce(t.`{MEMORY_CLAIMED_GEN}`, 0) AS c, s.id AS s LIMIT 1")
+_FENCE_PARAMS = ("nmFenceTid", "nmFenceGen", "nmFenceActive")
+
+_fence_local = threading.local()
+_fence_lock = threading.Lock()
+#: (task, gen) once a fenced write found the lease lost: every later fenced
+#: write of that attempt is refused without a round trip.
+_fence_lost: Optional[tuple] = None
+
+#: F12: called once before every graph request this process sends (each
+#: ``execute_query``, retries included); it may wait. None = no budget.
+_request_budget = None
+
+
+def _set_request_budget(take) -> object:
+    """Install ``take()`` as this process's graph request budget (None
+    removes it); returns the one it replaces."""
+    global _request_budget
+    prev, _request_budget = _request_budget, take
+    return prev
+
+
+def _fence_arm(task_iri: str, gen: int) -> dict:
+    """Turn the attempt fence on in this process for ``task_iri`` at ``gen``;
+    returns what :func:`_fence_disarm` restores."""
+    global _fence_lost
+    if isinstance(gen, bool) or not isinstance(gen, int) or gen < 1 or not task_iri:
+        raise GraphError("the attempt fence needs the task and its claimed generation")
+    saved = {k: os.environ.get(k) for k in (FENCE_ENV, FENCE_TASK_ENV, FENCE_GEN_ENV)}
+    with _fence_lock:
+        _fence_lost = None
+    os.environ[FENCE_TASK_ENV] = task_iri
+    os.environ[FENCE_GEN_ENV] = str(gen)
+    os.environ[FENCE_ENV] = "1"
+    return saved
+
+
+def _fence_disarm(saved: Optional[dict]) -> None:
+    """Restore the environment :func:`_fence_arm` changed (idempotent)."""
+    if not saved:
+        return
+    for k, v in saved.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+
+
+class _fence_exempt:
+    """Writes on this thread inside the block are not fenced: for a write
+    that carries its own lease CAS (``server._task_update_fenced``), whose
+    zero rows already mean "lease lost"."""
+
+    def __enter__(self):
+        _fence_local.exempt = getattr(_fence_local, "exempt", 0) + 1
+        return self
+
+    def __exit__(self, *exc):
+        _fence_local.exempt -= 1
+        return False
+
+
+def _fence_target(cypher) -> Optional[tuple]:
+    """(task, gen) when this query must pass the attempt fence, else None."""
+    if os.environ.get(FENCE_ENV) != "1" or getattr(_fence_local, "exempt", 0):
+        return None
+    if isinstance(cypher, str) and not _RE_FENCE_MAY_WRITE.search(cypher):
+        return None
+    tid, raw = os.environ.get(FENCE_TASK_ENV), os.environ.get(FENCE_GEN_ENV)
+    try:
+        gen = int(raw or "")
+    except ValueError:
+        gen = 0
+    if not tid or gen < 1:
+        # Armed without its task: fail closed, nothing is written.
+        raise LeaseLost("the attempt fence is on without its task and generation")
+    return _resolve_id(tid), gen
+
+
+def _fence_holds(tid: str, gen: int) -> bool:
+    rows = _send_query(_FENCE_READ, {"nmFenceTid": tid})
+    if not rows:
+        return False
+    r = rows[0]
+    return r.get("s") == STATUS_ACTIVE and r.get("g") == gen and r.get("c") == gen
+
+
+def _fence_lose(tid: str, gen: int) -> None:
+    global _fence_lost
+    with _fence_lock:
+        _fence_lost = (tid, gen)
+    raise LeaseLost("the task's lease was lost; this write was not made")
+
+
+def _fenced_query(cypher: str, params: Optional[dict], tid: str, gen: int) -> list[dict]:
+    """A write of a fenced attempt (design R35 env fence hook): the guard is
+    prefixed, so a stale attempt's batch writes nothing. Zero rows -> one
+    bounded task read; :class:`LeaseLost` only if the guard no longer holds,
+    else the zero rows are the query's own result (a CAS miss)."""
+    with _fence_lock:
+        lost = _fence_lost == (tid, gen)
+    if lost:
+        raise LeaseLost("the task's lease was lost; this write was not made")
+    if params and any(k in params for k in _FENCE_PARAMS):
+        raise GraphError("query parameters collide with the attempt fence")
+    if _RE_FENCE_UNION.search(_strip_non_code(cypher)):
+        # A prefix would guard the first branch only. Checked first instead:
+        # the same one-batch window as the guard's own snapshot (design R35).
+        if not _fence_holds(tid, gen):
+            _fence_lose(tid, gen)
+        return _send_query(cypher, params)
+    p = dict(params or {})
+    p.update(nmFenceTid=tid, nmFenceGen=gen, nmFenceActive=STATUS_ACTIVE)
+    rows = _send_query(_FENCE_GUARD + cypher, p)
+    if rows or _fence_holds(tid, gen):
+        return rows
+    _fence_lose(tid, gen)
+
+
 def _raw_query(cypher: str, params: Optional[dict] = None) -> list[dict]:
     """Execute query without ETag check (for internal use)."""
     _check_destructive(cypher)
+    fence = _fence_target(cypher)
+    if fence is not None:
+        return _fenced_query(cypher, params, *fence)
+    return _send_query(cypher, params)
+
+
+def _send_query(cypher: str, params: Optional[dict] = None) -> list[dict]:
+    """Send one query (``_raw_query``'s body; every request passes the F12
+    request budget, when one is installed, just before it is sent)."""
     _echo_ops.append(_re.sub(r'\[[-\d.,e+ ]{100,}\]', '[...]', cypher))
     client, graph_id = _get_client()
     kw = {"graphIdentifier": graph_id, "queryString": cypher, "language": "OPEN_CYPHER",
           "planCache": "DISABLED"}  # FIXME: remove when NA query plan cache bug is fixed (#46)
     if params: kw["parameters"] = params
+    if _request_budget is not None:
+        _request_budget()  # before the timer: a wait is not graph time
     _t0 = time.time()
     try:
         try:
@@ -1659,6 +1920,8 @@ def _raw_query(cypher: str, params: Optional[dict] = None) -> list[dict]:
         client, graph_id = _get_client()
         kw["graphIdentifier"] = graph_id
         try:
+            if _request_budget is not None:
+                _request_budget()  # the retry is a second request (F12)
             result = json.loads(client.execute_query(**kw)["payload"].read()).get("results", [])
         except Exception as e:
             raise RuntimeError(
@@ -2480,6 +2743,16 @@ def _validate_jsonld_doc(doc: dict, ctx: dict) -> list[str]:
     return errors
 
 
+# Explicit-@id create guard (C18).
+# The one-time writer token the guarded MERGE sets ON CREATE and removes in the
+# same transaction: the existing memory:writerNonce, which the
+# versioned-entity engine already uses for the same first-create race.
+# The carrier is still an open point (open question 7.5), so it
+# lives in this one constant. On a non-Version node it never survives a
+# committed write (test/_bf2/scope.py flags one that does).
+_CREATE_GUARD_NONCE = MEMORY_WRITER_NONCE
+
+
 def _store_jsonld(doc: dict, validate: bool, embed: bool = True) -> dict:
     """Store a JSON-LD document as a graph node with edges."""
     ctx = {**_JSONLD_CONTEXT, **doc.get("@context", {})}
@@ -2609,7 +2882,38 @@ def _store_jsonld(doc: dict, validate: bool, embed: bool = True) -> dict:
         if source_id not in all_ref_targets:
             all_ref_targets[source_id] = f"ref{len(all_ref_targets)}"
 
-    if all_ref_targets:
+    nonce = uuid.uuid4().hex if explicit_id else None
+    if explicit_id:
+        # C18 MERGE guard. The
+        # dedup pre-read above and a blind CREATE run in separate
+        # transactions, so two writers racing one explicit @id both CREATE
+        # (S0c: 2 -> 16 nodes per id, ~24k duplicate edges in one round).
+        # Instead: one labelled MERGE on the id, reference targets matched in
+        # the same statement, and the writer token set ON CREATE. The next
+        # statement keeps only the row whose node carries OUR token, so a
+        # loser's MERGE (which matched the winner's node) writes nothing
+        # after it: zero-row propagation stops every later statement. The
+        # engine raising a conflict on the losing concurrent MERGE is what
+        # makes it exactly-once; the batch retries on conflict and the retry
+        # matches (S0c: 1 node per id over 200 ids).
+        merge_params = {"nid": node_id, "props": props, "ts": ts, "nonce": nonce}
+        match_clause = ""
+        if all_ref_targets:
+            match_parts = []
+            for tid, pname in all_ref_targets.items():
+                match_parts.append(f"(t{pname} {{id: ${pname}}})")
+                merge_params[pname] = tid
+            match_clause = "MATCH " + ", ".join(match_parts) + " "
+        batch.add(
+            f"{match_clause}"
+            f"MERGE (n{label_clause} {{id: $nid}}) "
+            f"ON CREATE SET n += $props, n.`{DCTERMS_CREATED}` = datetime($ts), "
+            f"n.`{_CREATE_GUARD_NONCE}` = $nonce",
+            merge_params)
+        batch.add(
+            f"MATCH (w {{id: $nid}}) WHERE w.`{_CREATE_GUARD_NONCE}` = $nonce",
+            {"nid": node_id, "nonce": nonce})
+    elif all_ref_targets:
         # Build MATCH clause for all reference targets + CREATE in one statement.
         # Each target gets its own MATCH variable (tref0, tref1, …) so that
         # ALL must exist for the CREATE to fire.
@@ -2691,6 +2995,39 @@ def _store_jsonld(doc: dict, validate: bool, embed: bool = True) -> dict:
             f"CREATE (r)-[:`{MEMORY_CHAIN_HEAD}`]->(ep)",
             {"rid": node_id, "epid": opening_episode_id})
 
+    if explicit_id:
+        # C18 tail: the embedding is the mid-batch form (CypherBatch.embed
+        # must be last), then the creator removes its token, re-anchored on
+        # the id (a REMOVE chained off the ref-matching MERGE through WITH is
+        # refused by on non-local graphs), and the batch ends
+        # with the one row that says this writer created the node.
+        # First stage the writer's mark. It
+        # runs only if the Interaction, edge and room genesis statements
+        # above all ran, so a staged mark left on the node by a zero-row
+        # embedding means a complete write, and a raw one a write with parts
+        # missing (``_create_guard_zero_row``).
+        staged = _staged_token(nonce)
+        batch.add(
+            f"MATCH (m {{id: $nid}}) WHERE m.`{_CREATE_GUARD_NONCE}` = $nonce "
+            f"SET m.`{_CREATE_GUARD_NONCE}` = $staged",
+            {"nid": node_id, "nonce": nonce, "staged": staged})
+        if embed and embed_parts:
+            batch.embed_deferred(node_id, " ".join(embed_parts)[:S3V_EMBED_LENGTH])
+        batch.add(
+            f"MATCH (m {{id: $nid}}) WHERE m.`{_CREATE_GUARD_NONCE}` = $staged "
+            f"REMOVE m.`{_CREATE_GUARD_NONCE}` RETURN m.id AS won",
+            {"nid": node_id, "staged": staged})
+        rows = batch.execute(retry_on_conflict=True)
+        warning = None
+        if not any(r.get("won") == node_id for r in rows or []):
+            warning = _create_guard_zero_row(node_id, nonce, bool(all_ref_targets))
+        result = {"id": node_id, "type": label, "interaction": iid}
+        if opening_episode_id:
+            result["opening_episode"] = opening_episode_id
+        if warning:
+            result["warning"] = warning
+        return result
+
     if embed and embed_parts:
         batch.embed(node_id, " ".join(embed_parts)[:S3V_EMBED_LENGTH])
 
@@ -2716,6 +3053,57 @@ def _store_jsonld(doc: dict, validate: bool, embed: bool = True) -> dict:
     if opening_episode_id:
         result["opening_episode"] = opening_episode_id
     return result
+
+
+def _create_guard_zero_row(node_id: str, nonce: str, has_refs: bool) -> str:
+    """Decide a C18 write that returned no ``won`` row (design §4.3 C18).
+
+    One bounded read by id:
+
+    * no node: a reference target is missing (the MATCH stopped the MERGE);
+    * a node carrying THIS writer's STAGED token: our write committed in full
+      but its tail (the mid-batch embedding) zero-rowed, so the REMOVE never
+      ran. Remove our own token (re-anchored, idempotent) and report the
+      write with ``embedding_failed``, the warning the versioned updates use;
+    * a node carrying THIS writer's raw token: the node was written but a
+      gated statement after the MERGE (the Interaction's session or agent,
+      an edge, the room's opening episode and chain head) matched nothing,
+      so the stage statement never ran. ``create_incomplete``, never success;
+      the token stays, so a later create of
+      the id reads it as "in flight or torn";
+    * a node carrying ANOTHER writer's token: that create is in flight or
+      torn. Still an ``Entity already exists: <id>`` error, so a caller
+      that tests the text's prefix treats it as the duplicate it is;
+    * otherwise another writer created it: ``Entity already exists``, the
+      text legacy callers already handle.
+    """
+    found = _query_read(
+        f"MATCH (n {{id: $nid}}) RETURN n.`{_CREATE_GUARD_NONCE}` AS w LIMIT 2",
+        {"nid": node_id})
+    if not found:
+        if has_refs:
+            raise GraphError(
+                f"reference_target_missing: {node_id} — one or more "
+                f"reference targets do not exist")
+        raise GraphError(f"guarded create wrote nothing: {node_id}")
+    tokens = {r.get("w") for r in found}
+    staged = _staged_token(nonce)
+    if staged in tokens:
+        _query_write(
+            f"MATCH (m {{id: $nid}}) WHERE m.`{_CREATE_GUARD_NONCE}` = $nonce "
+            f"REMOVE m.`{_CREATE_GUARD_NONCE}`",
+            {"nid": node_id, "nonce": staged}, retry_on_conflict=True)
+        return "embedding_failed"
+    if nonce in tokens:
+        raise GraphError(
+            f"create_incomplete: {node_id} — the node was written but a statement "
+            f"after it found no target (its Interaction's session or agent, an "
+            f"edge, or the room's opening episode); it keeps this writer's token")
+    if tokens - {None}:
+        raise GraphError(
+            f"Entity already exists: {node_id} (writer token present: another "
+            f"create of this id is in flight or torn)")
+    raise GraphError(f"Entity already exists: {node_id}")
 
 
 # ---------------------------------------------------------------------------
@@ -3074,11 +3462,78 @@ def _create_task_deferred(batch: CypherBatch, *, node_id: str,
     return node_id
 
 
+#: Statuses a planned task may be created with. ``done`` is
+#: the v2 planner's bookkeeping task (design R6); every other task is backlog.
+_DAG_STATUSES = ("backlog", "done")
+
+#: The suffix a guarded writer adds to its token once every structural
+#: statement of its batch ran. The batch is one query whose statements are chained, so a
+#: gated statement that matches nothing (a deleted edge target, the
+#: Interaction's session or agent node) stops every later one while the
+#: MERGEs before it stay committed. The token alone then cannot tell "the
+#: structure is complete and only the embedding failed" from "edges and
+#: status are missing"; the staged token can. Only the embeddings and the
+#: token REMOVE run after the stage statement.
+_STAGED = ":staged"
+
+
+def _staged_token(nonce: str) -> str:
+    return f"{nonce}{_STAGED}"
+
+
+def _token_complete(w) -> bool:
+    """A node's writer token says its write is complete: no token (removed,
+    or never set) or a staged one. A raw token on a committed node means the
+    batch stopped before its stage statement."""
+    return w is None or (isinstance(w, str) and w.endswith(_STAGED))
+
+
+def _dag_edge_gated(batch: CypherBatch, src: str, edge_iri: str, dst: str,
+                    nonce: str) -> None:
+    """Append an edge CREATE gated on the source carrying this writer's token
+    (the creation witness): a node this batch did not create
+    gets no edge from it."""
+    _validate_iri_for_cypher(edge_iri)
+    batch.add(
+        f"MATCH (a {{id: $src}}), (b {{id: $dst}}) WHERE a.`{_CREATE_GUARD_NONCE}` = $nonce "
+        f"CREATE (a)-[:`{edge_iri}`]->(b)",
+        {"src": src, "dst": dst, "nonce": nonce})
+
+
 def write_task_dag_atomic(tasks: list[dict], scope_id: str,
                           max_retries: int = 3) -> tuple[str, int]:
     """Create a task DAG atomically in one CypherBatch. Returns (root_id, count).
 
     Pre-validates targets, pre-generates IDs, retries on collision.
+
+    Rules (all callers):
+
+    * Caller ids: a task dict may carry ``id``; then every task must, the
+      batch writes exactly those ids, and a retry reuses them. Without ids
+      (legacy callers) fresh random ids are minted per attempt, as before.
+    * MERGE on create only: each task is ``MERGE``d on its id with its
+      properties and the writer token (``memory:writerNonce``, the 12.11
+      carrier, ``_CREATE_GUARD_NONCE``) set ``ON CREATE``. One witness
+      statement then requires every task to carry THIS writer's token, and
+      every edge, status and embedding statement is gated on it, so a MERGE
+      that matched an existing node writes no edge and resets no status. The
+      token is removed in the same transaction.
+    * Scope by ``dcterms:isPartOf`` edge only: no ``memory:scope_id``.
+    * ``status`` per task: ``backlog`` (default) or ``done``.
+
+    With caller ids, ids that all exist already are a replay: nothing is
+    written and the same (root_id, count) is returned. Some existing and
+    some not is refused (``GraphError``), never adopted.
+
+    The scope is matched before the MERGEs, so
+    a scope deleted mid-call writes nothing ("Scope not found"). After the
+    edge and status statements one statement stages this writer's token
+    (``_staged_token``); the embeddings and the REMOVE gate on the staged
+    value. A won row short of the count is read back: a staged token is a
+    complete write whose embedding failed (``embedding_failed``, as before);
+    a raw token is a write whose edges or status are missing, which raises
+    ``GraphError("dag_write_incomplete: ...")`` and is never adopted by a
+    caller-id replay either.
     """
     from collections import defaultdict
 
@@ -3095,6 +3550,21 @@ def write_task_dag_atomic(tasks: list[dict], scope_id: str,
         if t.get('parent') and t['parent'] not in all_refs:
             raise GraphError(
                 f"Task '{t['ref']}' has parent '{t['parent']}' which is not in the task list")
+        st = t.get('status', 'backlog')
+        if st not in _DAG_STATUSES:
+            raise GraphError(
+                f"write_task_dag_atomic: task '{t['ref']}' has status {st!r}; "
+                f"expected one of {', '.join(_DAG_STATUSES)}")
+
+    with_ids = [bool(t.get('id')) for t in tasks]
+    caller_ids = None
+    if any(with_ids):
+        if not all(with_ids):
+            raise GraphError("write_task_dag_atomic: caller ids must be given for "
+                             "every task or for none")
+        caller_ids = {t['ref']: _resolve_id(t['id']) for t in tasks}
+        if len(set(caller_ids.values())) != len(caller_ids):
+            raise GraphError("write_task_dag_atomic: duplicate caller ids")
 
     # Topological sort
     in_degree = defaultdict(int)
@@ -3122,6 +3592,30 @@ def write_task_dag_atomic(tasks: list[dict], scope_id: str,
 
     task_map = {t['ref']: t for t in tasks}
     scope_iri = _resolve_id(scope_id) if scope_id else None
+
+    # Replay check for caller ids (one id-keyed read): all present = replay,
+    # none = write, some = refuse (an id this run did not create is never
+    # adopted).
+    if caller_ids is not None:
+        want = [caller_ids[r] for r in order]
+        rows = _query_read(
+            f"UNWIND $ids AS i MATCH (n {{id: i}}) "
+            f"RETURN n.id AS id, n.`{_CREATE_GUARD_NONCE}` AS w", {"ids": want})
+        found = {r["id"] for r in rows}
+        if found and found == set(want):
+            torn = sorted(r["id"] for r in rows if not _token_complete(r.get("w")))
+            if torn:
+                # A plan whose batch stopped before its stage statement (its
+                # edges or status are missing): never adopted as a replay.
+                raise GraphError(
+                    f"dag_write_incomplete: {len(torn)} of {len(want)} planned tasks "
+                    f"were left incomplete by an earlier write (a writer token is "
+                    f"still on them); refusing to adopt them (e.g. {torn[:3]})")
+            return want[0], len(order)
+        if found:
+            raise GraphError(
+                f"write_task_dag_atomic: {len(found)} of {len(want)} caller ids exist "
+                f"already; refusing a partial plan (e.g. {sorted(found)[:3]})")
 
     # Pre-warm caches that require graph reads (after local validation)
     _ensure_agent_node()
@@ -3155,73 +3649,168 @@ def write_task_dag_atomic(tasks: list[dict], scope_id: str,
             text = " ".join(parts)[:S3V_EMBED_LENGTH]
             embed_cache[ref] = _embed(text)
 
+    label_clause = f":`{MEMORY_TASK}`"
+
     def build():
-        task_ids = {ref: _task_id() for ref in order}
+        task_ids = dict(caller_ids) if caller_ids is not None else \
+            {ref: _task_id() for ref in order}
+        ids = [task_ids[r] for r in order]
+        nonce = uuid.uuid4().hex
+        ts = _now()
         batch = CypherBatch()
+        # (1) Nothing to adopt: every id is absent in this snapshot. A
+        # concurrent creator of one of them conflicts on our MERGE instead.
+        batch.add("UNWIND $ids AS i OPTIONAL MATCH (x {id: i}) "
+                  "WITH count(x) AS c WHERE c = 0", {"ids": ids})
+        # (1b) The scope still exists in this snapshot: a scope
+        # deleted since the pre-read stops the batch here, before any MERGE,
+        # instead of at its isPartOf edge after the tasks are written.
+        if scope_iri:
+            batch.add("MATCH (sg {id: $scope}) WITH count(sg) AS c WHERE c = 1",
+                      {"scope": scope_iri})
+        # (2) MERGE on create only, token set ON CREATE.
+        for ref in order:
+            t = task_map[ref]
+            props = {"id": task_ids[ref], DCTERMS_TITLE: t['title'],
+                     MEMORY_PRIORITY: t.get('priority', 'medium')}
+            if t.get('description'):
+                props[DCTERMS_DESC] = t['description']
+            batch.add(
+                f"MERGE (n{label_clause} {{id: $nid}}) "
+                f"ON CREATE SET n += $props, n.`{DCTERMS_CREATED}` = datetime($ts), "
+                f"n.`{_CREATE_GUARD_NONCE}` = $nonce",
+                {"nid": task_ids[ref], "props": props, "ts": ts, "nonce": nonce})
+        # (3) The creation witness: every task carries THIS writer's token.
+        # Zero rows here stop every later statement (CypherBatch zero-row
+        # propagation), so nothing below runs for a node we did not create.
+        batch.add(
+            f"UNWIND $ids AS i MATCH (w {{id: i}}) WHERE w.`{_CREATE_GUARD_NONCE}` = $nonce "
+            f"WITH count(w) AS c WHERE c = $n",
+            {"ids": ids, "nonce": nonce, "n": len(ids)})
         iid = _create_interaction_deferred(batch, "write_task_dag_atomic",
                                            seq=interaction_seq)
-
         root_id = None
         for ref in order:
             t = task_map[ref]
+            nid = task_ids[ref]
             deps = [task_ids[d] for d in t.get('depends_on', []) if d in task_ids]
             parent_id = task_ids.get(t.get('parent'))
             # Remove parent from deps (scheduling deadlock)
             effective_deps = [d for d in deps if d != parent_id] if parent_id else deps
-
-            _create_task_deferred(
-                batch,
-                node_id=task_ids[ref],
-                interaction_id=iid,
-                title=t['title'],
-                description=t.get('description'),
-                scope_id=scope_iri,
-                priority=t.get('priority', 'medium'),
-                depends_on=effective_deps or None,
-                parent_task=parent_id,
-                _embed_cache=embed_cache.get(ref),
-            )
+            if iid is not None:  # no session: no Interaction
+                _dag_edge_gated(batch, nid, PROV_GENERATED_BY, iid, nonce)
+            if scope_iri:
+                _dag_edge_gated(batch, nid, DCTERMS_IS_PART_OF, scope_iri, nonce)
+            for dep in effective_deps:
+                _dag_edge_gated(batch, nid, DCTERMS_REQUIRES, dep, nonce)
+            if parent_id:
+                _dag_edge_gated(batch, nid, DCTERMS_IS_PART_OF, parent_id, nonce)
+            st = t.get('status', 'backlog')
+            batch.add(
+                f"MERGE (s:`{SKOS_CONCEPT}` {{id: $sid}}) "
+                f"ON CREATE SET s.`{RDFS_LABEL}` = $lbl, s.`{SKOS_PREF_LABEL}` = $lbl "
+                f"WITH s MATCH (n {{id: $nid}}) WHERE n.`{_CREATE_GUARD_NONCE}` = $nonce "
+                f"CREATE (n)-[:`{MEMORY_STATUS}`]->(s)",
+                {"sid": _resolve_status(st), "lbl": st, "nid": nid, "nonce": nonce})
             if root_id is None:
-                root_id = task_ids[ref]
-
-        # iid is None with no session (no Interaction written); it must not
-        # count in the post-commit check.
-        all_ids = list(task_ids.values()) + ([iid] if iid is not None else [])
-        return batch, all_ids, root_id
+                root_id = nid
+        # (4) Stage the token: this runs only if every edge and
+        # status statement above ran, so a staged token on a committed node
+        # says its structure is complete.
+        staged = _staged_token(nonce)
+        batch.add(
+            f"UNWIND $ids AS i MATCH (m {{id: i}}) WHERE m.`{_CREATE_GUARD_NONCE}` = $nonce "
+            f"SET m.`{_CREATE_GUARD_NONCE}` = $staged WITH count(m) AS c WHERE c = $n",
+            {"ids": ids, "nonce": nonce, "staged": staged, "n": len(ids)})
+        # Embeddings last, so a zero-row upsert leaves the structure complete.
+        for ref in order:
+            vec = embed_cache.get(ref)
+            if vec is None:
+                continue
+            _validate_embedding(vec)
+            emb_str = "[" + ",".join(str(x) for x in vec) + "]"
+            batch.add(
+                f"MATCH (n {{id: $nid}}) WHERE n.`{_CREATE_GUARD_NONCE}` = $staged WITH n "
+                f"CALL neptune.algo.vectors.upsert(n, {emb_str}) YIELD success "
+                f"WITH success AS _embed_ok",
+                {"nid": task_ids[ref], "staged": staged})
+        # The token goes in the same transaction; the count says we won.
+        batch.add(
+            f"UNWIND $ids AS i MATCH (m {{id: i}}) WHERE m.`{_CREATE_GUARD_NONCE}` = $staged "
+            f"REMOVE m.`{_CREATE_GUARD_NONCE}` WITH count(m) AS won RETURN won",
+            {"ids": ids, "staged": staged})
+        all_ids = ids + ([iid] if iid is not None else [])
+        return batch, all_ids, ids, root_id, nonce
 
     for attempt in range(max_retries):
-        batch, all_ids, root_id = build()
-        # Pre-commit collision check
-        existing = _query_read("UNWIND $ids AS i MATCH (n {id: i}) RETURN n.id AS id",
-                          {"ids": all_ids})
-        if existing:
-            continue
+        batch, all_ids, ids, root_id, nonce = build()
+        if caller_ids is None:
+            # Pre-commit collision check (random ids only)
+            existing = _query_read("UNWIND $ids AS i MATCH (n {id: i}) RETURN n.id AS id",
+                                   {"ids": all_ids})
+            if existing:
+                continue
         try:
-            batch.execute()
+            # No inner retry layer: this loop owns conflict retries, because
+            # it decides whether a retry reuses the ids (caller ids) or mints
+            # fresh ones (legacy callers).
+            rows = batch.execute()
         except Exception as e:
             if _is_conflict(e) and attempt < max_retries - 1:
                 delay = _CONFLICT_BASE_DELAY * (2 ** attempt) + _random.uniform(0, _CONFLICT_BASE_DELAY)
                 _log.warning("write_task_dag_atomic: ConflictException on attempt %d, "
                              "rebuilding in %.3fs", attempt + 1, delay)
                 time.sleep(delay)
-                continue  # rebuild batch with fresh IDs
+                continue  # rebuild: caller ids are reused, random ids are fresh
             if _is_conflict(e):
                 raise ConflictRetryExhausted(
                     f"write_task_dag_atomic: ConflictException after "
                     f"{max_retries} attempts: {_sanitize_error(str(e))}") from e
             raise
 
-        # Post-commit verification: confirm all nodes were created
-        created = _query_read("UNWIND $ids AS i MATCH (n {id: i}) RETURN n.id AS id",
-                         {"ids": all_ids})
-        created_set = {r["id"] for r in created}
-        missing = [i for i in all_ids if i not in created_set]
-        if missing:
-            raise GraphError(
-                f"Post-commit verification failed: {len(missing)} nodes not found. "
-                f"Possible TOCTOU collision. Missing: {missing[:3]}")
+        won = (rows[0].get("won") if rows else 0) or 0
+        if won == len(ids):
+            return root_id, len(order)
 
-        return root_id, len(order)
+        # No won row: read back who holds the ids (one id-keyed read).
+        back = _query_read(
+            f"UNWIND $ids AS i MATCH (n {{id: i}}) "
+            f"RETURN n.id AS id, n.`{_CREATE_GUARD_NONCE}` AS w", {"ids": ids})
+        present = {r["id"] for r in back}
+        staged = _staged_token(nonce)
+        torn = sorted(r["id"] for r in back if r.get("w") == nonce)
+        ours = [r["id"] for r in back if r.get("w") == staged]
+        if torn:
+            # Our MERGEs committed but a gated statement after them matched
+            # nothing (an edge target or the Interaction's session or agent
+            # node is gone), so the stage statement never ran: these tasks
+            # have no status edge (Submit cannot see them) or miss edges.
+            # Never success; the raw token
+            # stays on them, so a caller-id replay refuses them too.
+            raise GraphError(
+                f"dag_write_incomplete: {len(torn)} of {len(ids)} tasks were written "
+                f"without their edges or status (a gated statement found no target); "
+                f"they keep this writer's token and are not adopted (e.g. {torn[:3]})")
+        if present == set(ids) and ours:
+            # Our write committed; its tail (an embedding) zero-rowed before
+            # the REMOVE. Remove our own token (id-keyed, idempotent).
+            _query_write(
+                f"UNWIND $ids AS i MATCH (m {{id: i}}) WHERE m.`{_CREATE_GUARD_NONCE}` = $staged "
+                f"REMOVE m.`{_CREATE_GUARD_NONCE}`", {"ids": ours, "staged": staged},
+                retry_on_conflict=True)
+            _log.warning("write_task_dag_atomic: embedding_failed for %d task(s)", len(ours))
+            return root_id, len(order)
+        if not present and scope_iri and not _query_read(
+                "MATCH (n {id: $id}) RETURN n.id AS id", {"id": scope_iri}):
+            # The scope guard stopped the batch: nothing was written.
+            raise GraphError(f"Scope not found: {scope_iri}")
+        if caller_ids is not None:
+            if present == set(ids) and all(_token_complete(r.get("w")) for r in back):
+                return root_id, len(order)  # another writer planned the same ids
+            raise GraphError(
+                f"write_task_dag_atomic: the plan was not written ({len(present)} of "
+                f"{len(ids)} ids present, {len(ours)} with this writer's token)")
+        # Random ids collided between the check and the batch: rebuild.
 
     raise GraphError("ID collision after max retries (write_task_dag_atomic)")
 
@@ -3495,15 +4084,60 @@ _bedrock = None
 
 def _get_bedrock():
     global _bedrock
-    if _bedrock is None:
-        import boto3
-        from botocore.config import Config
-        _bedrock = boto3.Session(
-            profile_name=_get_profile(),
-            region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1")
-        ).client("bedrock-runtime",
-                 config=Config(read_timeout=5, connect_timeout=2))
-    return _bedrock
+    client = _bedrock
+    if client is None:
+        with _client_lock:
+            # Made once, under the lock a credential refresh holds, as
+            # _s3_client() is.
+            if _bedrock is None:
+                import boto3
+                from botocore.config import Config
+                _bedrock = boto3.Session(
+                    profile_name=_get_profile(),
+                    region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1")
+                ).client("bedrock-runtime",
+                         config=Config(read_timeout=5, connect_timeout=2))
+            client = _bedrock
+    return client
+
+# Transient Bedrock InvokeModel error codes (botocore ``Error.Code``) that the
+# embedding call retries. ModelErrorException is Bedrock's "unexpected error
+# during processing. Try your request again." (1 of 8 writers in a
+# CreateEntity race test got it). Validation, access and credential errors
+# are never in this set; credential errors keep their own refresh path below.
+_EMBED_TRANSIENT_CODES = frozenset({
+    "ModelErrorException", "ModelNotReadyException", "ModelTimeoutException",
+    "ThrottlingException", "TooManyRequestsException",
+    "ServiceUnavailableException", "InternalServerException",
+})
+_EMBED_MAX_RETRIES = 3       # retries after the first try
+_EMBED_BASE_DELAY = 0.25     # s; sleeps 0.25, 0.5, 1.0 plus up to 0.25 jitter each (<= 2.5 s)
+
+
+def _is_transient_bedrock_error(e: Exception) -> bool:
+    resp = getattr(e, "response", None)
+    if not isinstance(resp, dict):
+        return False
+    return resp.get("Error", {}).get("Code", "") in _EMBED_TRANSIENT_CODES
+
+
+def _invoke_embedding(bedrock, kw: dict):
+    """``bedrock.invoke_model(**kw)`` with bounded backoff on transient errors.
+
+    Any other error, or the last transient one, is raised unchanged, so the
+    caller's credential handling and failure behaviour stay as they were.
+    """
+    for attempt in range(_EMBED_MAX_RETRIES + 1):
+        try:
+            return bedrock.invoke_model(**kw)
+        except Exception as e:
+            if attempt >= _EMBED_MAX_RETRIES or not _is_transient_bedrock_error(e):
+                raise
+            code = e.response["Error"]["Code"]
+            delay = _EMBED_BASE_DELAY * (2 ** attempt) + _random.uniform(0, _EMBED_BASE_DELAY)
+            _log.warning("embedding InvokeModel %s; retry %d/%d in %.2fs",
+                         code, attempt + 1, _EMBED_MAX_RETRIES, delay)
+            time.sleep(delay)
 
 def _embed(text: str) -> list[float]:
     """Get embedding vector from the graph's configured model."""
@@ -3514,12 +4148,12 @@ def _embed(text: str) -> list[float]:
     bedrock = _get_bedrock()
     _t0 = time.time()
     try:
-        resp = bedrock.invoke_model(**kw)
+        resp = _invoke_embedding(bedrock, kw)
     except Exception as e:
         if _is_credential_error(e):
             _refresh_credentials_for_retry()
             try:
-                resp = _get_bedrock().invoke_model(**kw)
+                resp = _invoke_embedding(_get_bedrock(), kw)
             except Exception as e2:
                 raise RuntimeError(
                     f"Credential retry failed: {_sanitize_error(str(e2))}\nRun:\n  {_credential_hint()}") from e2
@@ -3737,8 +4371,73 @@ _KEPT_SECRET_TYPES = ("AWS Access Key", "Private Key", "Basic Auth Credentials",
                       "Slack Token", "Twilio API Key")
 
 
-def _redact_secrets(text: str) -> tuple[str, list[str]]:
-    """Scan text for secrets, redact them, return (clean_text, warnings)."""
+#: Self-identifying tokens detect-secrets' kept detectors miss: GitHub tokens, JSON Web Tokens and Slack tokens
+#: including app-level ``xapp-`` tokens (SlackDetector finds only ``xox?-``).
+#: Applied for every caller, with or without detect-secrets, after it runs, so
+#: a token the scanner already reports keeps its existing warning line.
+_EXTRA_TOKEN_RES = (
+    ("GitHub Token", _re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")),
+    ("JSON Web Token", _re.compile(
+        r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*")),
+    ("Slack Token", _re.compile(r"\b(?:xox[a-z]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,})")),
+)
+
+#: Telemetry name of the once-per-process "detect-secrets is missing" record.
+SCANNER_MISSING_TELEMETRY = "SecretScannerMissing"
+#: Modes ("legacy", "harvested") already reported in this process.
+_scanner_missing_reported: set = set()
+
+
+class ScannerUnavailable(Exception):
+    """The fail-closed redaction could not scan (``_redact_secrets(fail_closed=True)``).
+
+    ``missing`` is True when detect-secrets is not installed, False when it is
+    installed but a detector could not be loaded or raised.
+    """
+
+    def __init__(self, missing: bool):
+        super().__init__("secret scanner missing" if missing else "secret scanner failed")
+        self.missing = missing
+
+
+def _report_scanner_missing(mode: str) -> None:
+    """One warning and one telemetry record per process and mode when
+    detect-secrets is missing. Never logged in a hook process: a hook's stderr
+    reaches the model's context, and telemetry keeps hook records off stderr
+    itself."""
+    if mode in _scanner_missing_reported:
+        return
+    _scanner_missing_reported.add(mode)
+    try:
+        from neptune_memory import telemetry as _tm
+        if not _tm._HOOK_PROCESS:
+            _log.warning("detect-secrets is not installed: only the built-in patterns "
+                         "redact graph writes on this host")
+        _tm.emit(SCANNER_MISSING_TELEMETRY, 0, "error", error_type="other",
+                 properties={"mode": mode})
+    except Exception:
+        pass  # reporting must never break a write
+
+
+def _redact_extra_tokens(text: str, warnings: list[str]) -> str:
+    for label, rx in _EXTRA_TOKEN_RES:
+        text, n = rx.subn(f"[REDACTED:{label}]", text)
+        if n:
+            warnings.append(f"redacted {n} {label}")
+    return text
+
+
+def _redact_secrets(text: str, *, fail_closed: bool = False) -> tuple[str, list[str]]:
+    """Scan text for secrets, redact them, return (clean_text, warnings).
+
+    Row 31 (12.12): without detect-secrets a legacy caller still
+    gets the regex patterns and its text is written (one warning and one
+    telemetry record per process). ``fail_closed=True`` is for v2 harvested
+    text only (``neptune_memory.backfill.redaction``): a missing scanner, or one
+    that cannot load a detector or raises, raises ScannerUnavailable instead
+    of returning partly scanned text. test_bf2_redaction pins which caller
+    uses which mode.
+    """
     if not text:
         return text, []
     warnings = []
@@ -3747,23 +4446,31 @@ def _redact_secrets(text: str) -> tuple[str, list[str]]:
         warnings.append(f"redacted {n} Kiro API Key")
     scanner = _get_secrets_scanner()
     if not scanner:
-        return text, warnings
+        _report_scanner_missing("harvested" if fail_closed else "legacy")
+        if fail_closed:
+            raise ScannerUnavailable(missing=True)
+        return _redact_extra_tokens(text, warnings), warnings
     from detect_secrets.settings import transient_settings
-    from detect_secrets.core.scan import scan_line
+    from detect_secrets.core import scan as _ds_scan
     lines = text.split("\n")
     clean = []
-    # Only the detectors of the kept types run: every other detector's hits
-    # were dropped anyway, and running all of them cost seconds per MB of tool
-    # output in the Stop hook (tooltrap_stage redacts every tool event).
-    with transient_settings({"plugins_used": [{"name": n} for n in _KEPT_SECRET_DETECTORS]}):
-        for i, line in enumerate(lines):
-            secrets = [s for s in scan_line(line) if s.type in _KEPT_SECRET_TYPES]
-            if secrets:
-                for s in secrets:
-                    warnings.append(f"Line {i+1}: redacted {s.type}")
-                    line = line.replace(s.secret_value, f"[REDACTED:{s.type}]")
-            clean.append(line)
-    return "\n".join(clean), warnings
+    try:
+        # Only the detectors of the kept types run: every other detector's hits
+        # were dropped anyway, and running all of them cost seconds per MB of tool
+        # output in the Stop hook (tooltrap_stage redacts every tool event).
+        with transient_settings({"plugins_used": [{"name": n} for n in _KEPT_SECRET_DETECTORS]}):
+            for i, line in enumerate(lines):
+                secrets = [s for s in _ds_scan.scan_line(line) if s.type in _KEPT_SECRET_TYPES]
+                if secrets:
+                    for s in secrets:
+                        warnings.append(f"Line {i+1}: redacted {s.type}")
+                        line = line.replace(s.secret_value, f"[REDACTED:{s.type}]")
+                clean.append(line)
+    except Exception as exc:
+        if fail_closed:
+            raise ScannerUnavailable(missing=False) from exc
+        raise  # legacy callers keep the scanner's own error, as before
+    return _redact_extra_tokens("\n".join(clean), warnings), warnings
 
 # ---------------------------------------------------------------------------
 # S3 tiering — large content to S3, summary inline
@@ -3772,21 +4479,32 @@ def _redact_secrets(text: str) -> tuple[str, list[str]]:
 _s3 = None
 def _s3_client():
     global _s3
-    if _s3 is None:
-        import boto3
-        _s3 = boto3.Session(profile_name=_get_profile(), region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1")).client("s3")
-    return _s3
+    client = _s3
+    if client is None:
+        with _client_lock:
+            # Made once, under the lock a credential refresh holds.
+            if _s3 is None:
+                import boto3
+                _s3 = boto3.Session(profile_name=_get_profile(), region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1")).client("s3")
+            client = _s3
+    return client
 
 _s3v_client = None
 def _get_s3v():
     global _s3v_client
-    if _s3v_client is None:
-        import boto3
-        _s3v_client = boto3.Session(
-            profile_name=_get_profile(),
-            region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1")
-        ).client("s3vectors")
-    return _s3v_client
+    client = _s3v_client
+    if client is None:
+        with _client_lock:
+            # Made once, under the lock a credential refresh holds, as
+            # _s3_client() is.
+            if _s3v_client is None:
+                import boto3
+                _s3v_client = boto3.Session(
+                    profile_name=_get_profile(),
+                    region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1")
+                ).client("s3vectors")
+            client = _s3v_client
+    return client
 
 def _s3v_bucket_name():
     gid = os.environ.get("NEPTUNE_GRAPH_ID", "")
@@ -3864,6 +4582,8 @@ _FETCH_TOTAL_TIMEOUT = 120  # seconds — total wall-clock deadline for network 
 _FETCH_CHUNK_SIZE = 65536  # 64 KB read chunks
 _MAX_FETCH_BYTES = 512 * 1024 * 1024  # 512 MB — cap on https:// download into memory
 _MAX_CONTENT_BODY_BYTES = 10 * 1024 * 1024  # 10 MB — cap on inline content_body text
+#: Most dcterms:references targets one ResourceUpdate call adds.
+_MAX_REFERENCES = 50
 _EMBED_PREFIX_BYTES = 4096  # bytes to read for vector embedding
 
 

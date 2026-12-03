@@ -346,16 +346,63 @@ def load_config() -> dict:
 _PRESERVED_EXTRA_KEYS = ("s3_bucket", "supervisor_worker_agent",
                          "supervisor_worker_options")
 
+#: The backfill's language model settings. Not in DEFAULT_CONFIG because the
+#: app does not default them: ``neptune_memory.backfill.construer_select``
+#: reads them from this same file (model, account and region in
+#: ``load_config``, the per-task concurrency in ``concurrency_setting``, the
+#: output budget in ``max_tokens_setting``), and an absent key there means
+#: "not set up" or "use the default". PUT /settings validates and sets the
+#: first four; ``construer_max_tokens`` is hand-edited only.
+CONSTRUER_KEYS = ("construer_model_id", "construer_account", "construer_region",
+                  "construal_concurrency", "construer_max_tokens")
+
+#: Every key outside DEFAULT_CONFIG that a save may set or clear.
+_SAVED_EXTRA_KEYS = _PRESERVED_EXTRA_KEYS + CONSTRUER_KEYS
+
 
 def save_config(cfg: dict) -> bool:
-    """Persist app config: known keys, plus the preserved operational extras."""
-    clean = {k: cfg[k] for k in DEFAULT_CONFIG if k in cfg}
-    for k in _PRESERVED_EXTRA_KEYS:
-        if k in cfg:
-            clean[k] = cfg[k]
-    merged = dict(DEFAULT_CONFIG)
-    merged.update(clean)
-    return write_json(data_dir() / _CONFIG_FILE, merged)
+    """Persist app config, merged over the file already on disk.
+
+    The file on disk is the base, so a key that ``cfg`` does not carry is kept
+    as it is, known or not. A settings save that rebuilt the file from
+    DEFAULT_CONFIG alone deleted the backfill's language model keys on
+    2026-11-29 and stopped every backfill on this computer.
+
+    From ``cfg``, only DEFAULT_CONFIG keys and the extras in
+    ``_SAVED_EXTRA_KEYS`` are taken: a caller can update the keys the app
+    manages, never add an arbitrary one. An extra given as ``None`` or ``""``
+    is removed, because absent is how its readers spell "unset" (an empty
+    ``construal_concurrency`` would be a bad value the backfill refuses).
+    A DEFAULT_CONFIG key is stored as given, an empty string included.
+
+    A file that is present but will not parse (a half-finished hand edit) is
+    left alone and the save returns False: merging over it would see no keys
+    and drop every one of them. The read and the write run under the state
+    lock, so two saves in this process cannot each merge over the same read
+    and lose the other's file-only keys.
+
+    @returns True when written, False when the file is unreadable or the
+        write failed
+    """
+    path = data_dir() / _CONFIG_FILE
+    with _STATE_LOCK:
+        on_disk, usable = read_json_checked(path)
+        if not usable:
+            log(f"save_config: {path} is present but unreadable; not overwriting it")
+            return False
+        merged = dict(DEFAULT_CONFIG)
+        merged.update(on_disk)
+        for k in DEFAULT_CONFIG:
+            if k in cfg:
+                merged[k] = cfg[k]
+        for k in _SAVED_EXTRA_KEYS:
+            if k not in cfg:
+                continue
+            if cfg[k] is None or cfg[k] == "":
+                merged.pop(k, None)
+            else:
+                merged[k] = cfg[k]
+        return write_json(path, merged)
 
 
 #: The agent credential sandbox's AWS file variables the scope shim's MCP
@@ -2225,11 +2272,15 @@ def store_source_clone() -> str:
 _checkout_root = checkout_root
 
 
-#: The launchers the hooks and MCP wiring call at runtime — what doctor() and
-#: install_gap() require. ``neptune-memory-bootstrap`` is installed too (see
-#: LAUNCHER_NAMES, the teardown set) but only an interactive SOP uses it, so
-#: its absence is not an unusable install.
-RUNTIME_LAUNCHERS = ("neptune-memory-context", "neptune-memory-capture", "neptune-memory-mcp")
+#: The launchers the hooks, MCP wiring and backfill v2 call at runtime — what
+#: doctor() and install_gap() require. ``neptune-memory-backfill`` is here
+#: because every v2 prompt and the scheduled directive run it from
+#: ``~/.local/bin`` (design R15). ``neptune-memory-project`` is installed too
+#: (see LAUNCHER_NAMES, the teardown set) but only an interactive SOP uses it,
+#: and ``neptune-memory-fetch`` is run from its own checkout, never through
+#: PATH, so neither one's absence is an unusable install.
+RUNTIME_LAUNCHERS = ("neptune-memory-context", "neptune-memory-capture", "neptune-memory-mcp",
+                     "neptune-memory-backfill")
 
 
 def install_gap(cfg: dict) -> tuple:
@@ -3069,6 +3120,163 @@ def restart_supervisor_if_older(cfg: dict, force: bool = False, *,
 #: Longest ``detail`` the aws_credentials row shows from an edition's answer.
 CREDENTIALS_DETAIL_MAX = 500
 
+# ── Backfill v2: the app restarts its own supervisor (design C22, R19) ──
+
+#: A supervisor started this recently is still starting (its first heartbeat
+#: can wait for the old workers' lease).
+SUPERVISOR_STALE_S = 60.0 + SUPERVISOR_LEASE_S
+
+
+def _meta_epoch(stamp) -> float | None:
+    try:
+        return float(calendar.timegm(time.strptime(str(stamp), "%Y-%m-%dT%H:%M:%SZ")))
+    except (ValueError, OverflowError):
+        return None
+
+
+def supervisor_cause(cfg: dict, *, now: float | None = None) -> str:
+    """The background worker's state as a ``status --diagnose`` cause id, or
+    ``starting``/``healthy``. Read-only; never raises."""
+    graph = str(cfg.get("graph_id") or "")
+    try:
+        st = supervisor_status(graph) if graph else {}
+        part = Path(st["partition"]) if st else None
+        meta = _read_lock_meta(part / "supervisor.lock") if part else {}
+        marker = (part / "auth-failed").stat().st_mtime if part and (
+            part / "auth-failed").exists() else None
+        creds = int(meta.get("cred_failures") or 0)
+    except Exception as exc:  # noqa: BLE001 — a probe that cannot read sees no worker
+        log(f"supervisor: cause probe failed ({type(exc).__name__}: {exc})")
+        return "no-supervisor"
+    now = time.time() if now is None else now
+    started, hb = _meta_epoch(meta.get("started")), st.get("heartbeat_age_s")
+    # A restart drops these fields and outdates the marker: the old failure is gone.
+    if meta.get("exit_reason") == "auth" or creds >= 2 \
+            or (st.get("running") and marker is not None and marker >= (started or 0)):
+        return "supervisor-credentials"
+    if started is not None and now - started < SUPERVISOR_STALE_S and (hb is None or now - hb < started):
+        return "starting"  # (re)started and not ticked yet
+    if not st.get("running"):
+        return "no-supervisor"
+    want = checkout_version(cfg)
+    if want and str(meta.get("version") or "") != want:
+        return "version-skew"
+    return "supervisor-degraded" if hb is None or hb > SUPERVISOR_HEARTBEAT_WEDGED_S else "healthy"
+
+
+def backfill_session_dir() -> str:
+    """The cwd of the page's ``status --retry``: its session file (never env) names the app's own Session, sha256(app, host, data dir)."""
+    base = data_dir() / "backfill-run"
+    for d in (base, base / "neptune-memory-state"):
+        if d.is_symlink():
+            raise OSError(f"refusing a symlinked {d.name}")
+        d.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(d, 0o700)
+    key = f"kirocrew-app:neptune-memory:{os.uname().nodename}:{data_dir()}"
+    sid = "s-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:12] + "\n"
+    fd = os.open(str(base / "neptune-memory-state" / "session-id"),
+                 os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding="ascii") as f:
+        f.write(sid)
+    return str(base)
+
+
+#: Seconds a ``neptune-memory-backfill`` call may take by default (``status``
+#: prints its fast lines first, so a cut one still has an answer).
+BACKFILL_TIMEOUT_S = 120
+#: Most characters of a call's stdout kept by default: ``status``'s lines, where a
+#: cut last line still leaves an answer. A JSON caller passes ``max_output``.
+BACKFILL_OUTPUT_CHARS = 16000
+
+
+def run_backfill(args: list, cfg: dict, *, cwd: str | None = None,
+                 timeout: float = BACKFILL_TIMEOUT_S,
+                 max_output: int = BACKFILL_OUTPUT_CHARS) -> dict:
+    """``neptune-memory-backfill <args>``: fixed argv, no shell, the supervisor's
+    explicit env, the app's config dir. Returns stdout, and from stderr (which
+    has ids) only each step's state and outcome, without its id (``tasks``,
+    :func:`backfill_task_lines`), and status's Retry offers (``retry``,
+    :func:`backfill_retry_offers`). On a timeout, what was printed so far.
+    ``max_output``: most characters of stdout kept (a JSON document cut short
+    does not parse, so its caller raises it)."""
+    exe = which_cli("neptune-memory-backfill")
+    if not exe:
+        return {"ok": False, "exit": None, "output": "",
+                "error": "neptune-memory-backfill is not installed; run Update in Maintenance"}
+    env = {**_supervisor_env(str(cfg.get("graph_id") or ""), "", cfg),
+           "NM_KIROCREW_DATA_DIR": str(data_dir())}
+    try:
+        r = subprocess.run([exe, *map(str, args)], env=env, cwd=cwd,  # noqa: S603
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=timeout, shell=False)
+    except subprocess.TimeoutExpired as exc:
+        # status prints its fast lines first (flushed), so what it wrote
+        # before the timeout is the answer so far, not nothing.
+        return {"ok": False, "exit": None, "output": _text_of(exc.stdout)[:max_output],
+                "tasks": backfill_task_lines(_text_of(exc.stderr)),
+                "retry": backfill_retry_offers(_text_of(exc.stderr)), "error": "TimeoutExpired"}
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "exit": None, "output": "", "error": type(exc).__name__}
+    return {"ok": True, "exit": r.returncode, "output": (r.stdout or "")[:max_output],
+            "tasks": backfill_task_lines(r.stderr or ""),
+            "retry": backfill_retry_offers(r.stderr or "")}
+
+
+def _text_of(value) -> str:
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return value or ""
+
+
+#: ``status``'s stderr line for each step of the run (``status.task_lines``):
+#: ``[bf2-status] task <id> <role> <source>: <state>, attempt <n>, changed
+#: <time>; outcome "<text>"``.
+_TASK_LINE = re.compile(r"\A\[bf2-status\] task \S+ (\S+ \S+: .*)\Z")
+
+
+def backfill_task_lines(stderr: str) -> list:
+    """Each step of the run as ``status`` names it on stderr, without its
+    graph id: ``<role> <source>: <state>, attempt <n>, changed <time>;
+    outcome "<text>"`` (the work task's outcome, e.g. why it is blocked,
+    which stdout gives only as the owner line). At most 20."""
+    out = []
+    for line in (stderr or "").splitlines():
+        m = _TASK_LINE.match(line.strip())
+        if m:
+            out.append(m.group(1)[:600])
+    return out[:20]
+
+
+#: ``status``'s stderr line for each source the app may offer a Retry for
+#: (``status.RETRY_OFFER``): the prefix, then one JSON object.
+_OFFER_PREFIX = "[bf2-status] retry-offer "
+#: The offer's fields the app keeps, each a string (``item`` may be absent).
+_OFFER_FIELDS = ("source", "status", "cause", "outcome", "item", "reason")
+
+
+def backfill_retry_offers(stderr: str) -> list:
+    """status's Retry offers (``status.retry_offer``): one dict of string
+    fields per source, at most 20, each capped at 400 characters. A line that
+    is not a JSON object with a string ``source`` is dropped. The route checks
+    each source against the project's own sources before showing it."""
+    out = []
+    for line in (stderr or "").splitlines():
+        line = line.strip()
+        if not line.startswith(_OFFER_PREFIX):
+            continue
+        try:
+            doc = json.loads(line[len(_OFFER_PREFIX):])
+        except ValueError:
+            continue
+        if not isinstance(doc, dict) or not isinstance(doc.get("source"), str):
+            continue
+        out.append({k: str(doc[k])[:400] for k in _OFFER_FIELDS
+                    if isinstance(doc.get(k), str) and doc[k]})
+    return out[:20]
+
+
+
 
 def _credentials_check(cfg: dict) -> dict:
     """Doctor row: does the profile fetch credentials on demand?
@@ -3553,6 +3761,9 @@ LAUNCHER_NAMES = (
     "neptune-memory-capture",
     "neptune-memory-context",
     "neptune-memory-bootstrap",
+    "neptune-memory-project",
+    "neptune-memory-backfill",
+    "neptune-memory-fetch",
 )
 
 
@@ -3562,7 +3773,7 @@ def teardown_host_sidecars(cfg: dict | None = None, *, launchers_dir: str | None
 
     The Maintenance pipeline runs ``bin/setup``, which starts a worker
     supervisor on the graph's dispatch partition, installs and enables the
-    episode-index ``systemd --user`` unit, and links four launchers into
+    episode-index ``systemd --user`` unit, and links the launchers into
     ``~/.local/bin``. ``unwire`` reported the host plane and left it alone —
     so an uninstall, or a fresh install into a new path, left the OLD
     checkout's supervisor ticking and the OLD unit pointing at a venv that

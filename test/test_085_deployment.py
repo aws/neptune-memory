@@ -144,7 +144,7 @@ def test_04_deploy_package_the_edition_s_docs_are_deployed_for_that_edition_only
     among them) come from its deploy overlay, staged for that edition only.
     A public deploy (no overlay, or the oss edition) has none of them, and
     no deployed top-level file is missing from the source tree."""
-    core_docs = {"ARCHITECTURE.md", "OPERATIONS.md", "CRITICAL-THINKING.md"}
+    core_docs = {"ARCHITECTURE.md", "OPERATIONS.md", "CRITICAL-THINKING.md", "BACKFILL-v2.md"}
     expected = core_docs | (set(EDITION_DOCS) if DEPLOYED_EDITION == "amazon" else set())
     deployed = {f for f in os.listdir(DEPLOY_DIR)
                 if f.endswith(".md") and os.path.isfile(os.path.join(DEPLOY_DIR, f))}
@@ -199,7 +199,7 @@ def test_09_skills_architecture_operations_and_the_edition_s_deployed_with_valid
     import re
     skills_dir = os.path.join(SANDBOX, ".kiro", "steering", "neptune-memory", "skills")
     for name in ["neptune-memory-architecture"] + EDITION_SKILLS + [
-                 "neptune-memory-operations",
+                 "neptune-memory-backfill-v2", "neptune-memory-operations",
                  "neptune-memory-procedure-authoring", "neptune-memory-room-management",
                  "agent-fleet-management", "neptune-memory-telemetry"]:
         path = os.path.join(skills_dir, name, "SKILL.md")
@@ -221,6 +221,25 @@ def test_09_skills_architecture_operations_and_the_edition_s_deployed_with_valid
         desc = fields.get("description", "")
         assert re.fullmatch(r'"[^"]+"', desc), \
             f"{name}: description not a non-empty quoted string: {desc!r}"
+
+
+def test_09b_skills_backfill_v2_sops_beside_the_neptune_memory_backfill_v2_skill_byte_equal():
+    # Old case: "skills: backfill v2 SOPs beside the neptune-memory-backfill-v2 skill, byte-equal"
+    skill = os.path.join(SANDBOX, ".kiro", "steering", "neptune-memory", "skills",
+                         "neptune-memory-backfill-v2")
+    src = os.path.join(PROJECT_DIR, "integrations", "kirocrew", "skills",
+                       "neptune-memory-bootstrap")
+    for rel in ("sops/backfill-v2/INDEX.md", "sops/backfill-v2/bootstrap-project.sop.md",
+                "sops/backfill-v2/daily-sync.sop.md", "resources/interview.json",
+                "resources/floors.json"):
+        with open(os.path.join(skill, rel), "rb") as a, open(os.path.join(src, rel), "rb") as b:
+            assert a.read() == b.read(), f"{rel} differs from the bootstrap skill's copy"
+
+
+def test_09c_deploy_package_contains_backfill_v2_md():
+    # Old case: "_deploy_package: contains BACKFILL-v2.md"
+    assert os.path.isfile(os.path.join(DEPLOY_DIR, "BACKFILL-v2.md"))
+
 
 # ── Agent configs ──────────────────────────────────────────────────────
 
