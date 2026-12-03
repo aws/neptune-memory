@@ -1801,33 +1801,35 @@ baseline = "new"
 
 [[file]]
 path = "test/test_control_integ_claude_code.py"
-lane = "T"
-shard = "nm-shard-10c"
+lane = "H?"
 harness = "claude-code"
 kiro_auth = false
-supervisor = false
-needs_claude = true
-needs_kirocrew = false
-needs_neptune = true
-engine_image = "ENGINE_IMAGE_DIGEST"
-embedding_source = "bedrock-titan-v2"
-min_executed = 2
-baseline = "new"
-
-[[file]]
-path = "test/test_control_integ_kiro_cli.py"
-lane = "T"
-shard = "nm-shard-10b"
-harness = "kiro-cli"
-kiro_auth = true
 supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = true
-engine_image = "ENGINE_IMAGE_DIGEST"
-embedding_source = "bedrock-titan-v2"
 min_executed = 2
 baseline = "new"
+
+[file.disposition]
+kind = "parked"
+reason = "host-only: needs a checkout with its own .venv (neptune-memory setup); the trusted-lane export tree runs its dependencies from PYTHONPATH and has none, so `neptune-memory mcp serve` cannot start there. Run it on a dev host with a logged-in Claude Code after `bin/neptune-memory setup`."
+
+[[file]]
+path = "test/test_control_integ_kiro_cli.py"
+lane = "H?"
+harness = "kiro-cli"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+min_executed = 2
+baseline = "new"
+
+[file.disposition]
+kind = "parked"
+reason = "host-only: needs a checkout with its own .venv (neptune-memory setup); the trusted-lane export tree runs its dependencies from PYTHONPATH and has none, so `neptune-memory mcp serve` cannot start there. Run it on a dev host with a logged-in kiro-cli after `bin/neptune-memory setup`."
 
 [[file]]
 path = "test/test_control_mcp.py"

@@ -31,7 +31,9 @@ DISPOSED = {"test/test_procedure_run_integ.py", "test/test_worker_contract_kiro_
             "bin/tmux/test-workspace-trust-live.sh",
             "integrations/kirocrew/test/test_e2e_isolated.py",
             "integrations/kirocrew/test/test_manifest.py",
-            "integrations/kirocrew/test/test_hook_swap_safety.py"}
+            "integrations/kirocrew/test/test_hook_swap_safety.py",
+            "test/test_control_integ_kiro_cli.py",
+            "test/test_control_integ_claude_code.py"}
 
 
 @pytest.fixture(scope="module")
@@ -376,6 +378,8 @@ def test_dispositions_name_only_procedure_run_integ_and_worker_contract_kiro_v3(
     assert disposed["integrations/kirocrew/test/test_e2e_isolated.py"]["kind"] == "parked"
     assert disposed["integrations/kirocrew/test/test_manifest.py"]["kind"] == "parked"
     assert disposed["integrations/kirocrew/test/test_hook_swap_safety.py"]["kind"] == "parked"
+    assert disposed["test/test_control_integ_kiro_cli.py"]["kind"] == "parked"
+    assert disposed["test/test_control_integ_claude_code.py"]["kind"] == "parked"
 
 
 def test_undisposed_files_outside_lane_i_are_scheduled(registry):

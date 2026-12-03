@@ -82,6 +82,8 @@ RECORDED_DISPOSITIONS = {
     "integrations/kirocrew/test/test_e2e_isolated.py": "parked",
     "integrations/kirocrew/test/test_manifest.py": "parked",
     "integrations/kirocrew/test/test_hook_swap_safety.py": "parked",
+    "test/test_control_integ_kiro_cli.py": "parked",
+    "test/test_control_integ_claude_code.py": "parked",
 }
 
 
