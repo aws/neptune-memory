@@ -923,6 +923,19 @@ def test_sane_path_normalises_root_spellings_and_dot_dot(cc_env, monkeypatch):
     assert "/opt/nm-test/b" in parts
 
 
+def test_sane_path_skips_dirs_under_a_non_canonical_tmpdir(cc_env, monkeypatch):
+    """Candidates are normalised but the skip
+    prefixes were not, so a TMPDIR spelled with "//", "/./" or ".." no longer
+    matched the dirs under it and a temp dir stayed in the unit's PATH."""
+    _trust_path_dirs(monkeypatch)
+    monkeypatch.setattr(daemon.os.path, "isdir", lambda p: True)
+    for tmpdir in ("/opt/nm-scratch//", "/opt/./nm-scratch", "/opt/x/../nm-scratch"):
+        parts = daemon.sane_path({"PATH": "/opt/nm-scratch/bin:/opt/nm-keep/bin",
+                                  "TMPDIR": tmpdir}).split(":")
+        assert "/opt/nm-scratch/bin" not in parts, tmpdir
+        assert "/opt/nm-keep/bin" in parts, tmpdir
+
+
 
 def test_daemon_git_head_is_hardened(cc_env, tmp_path, monkeypatch):
     """Daemon._git_head ran plain `git -C root rev-parse HEAD`

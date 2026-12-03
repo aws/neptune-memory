@@ -173,6 +173,15 @@ def _stable_dir(d: str) -> str:
     return d
 
 
+def _norm_dir(raw: str) -> str:
+    """``raw`` normalised: ``os.path.normpath`` with the leading slashes
+    folded to one (POSIX normpath keeps a leading ``//``)."""
+    d = os.path.normpath(raw)
+    if d.startswith("/"):
+        d = "/" + d.lstrip("/")
+    return d
+
+
 def sane_path(environ=None) -> str:
     """The unit's PATH: the install-time PATH's real absolute dirs first, so
     auto-bind finds kiro-cli / claude wherever they live (nvm, npm prefixes,
@@ -184,8 +193,11 @@ def sane_path(environ=None) -> str:
     h = str(paths.home())
     defaults = [f"{h}/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
                 "/usr/sbin", "/sbin"]
-    skip = [s.rstrip("/") + "/" for s in (env.get("TMPDIR", ""), "/tmp", "/private/tmp", "/var/folders",
-                                          "/private/var/folders", f"{h}/.kiro/crew") if s]
+    # Normalised like each candidate below, so a TMPDIR spelled with "//",
+    # "/./" or ".." still matches the dirs under it.
+    skip = [_norm_dir(s).rstrip("/") + "/" for s in (env.get("TMPDIR", ""), "/tmp", "/private/tmp",
+                                                     "/var/folders", "/private/var/folders",
+                                                     f"{h}/.kiro/crew") if s]
     out: list = []
     for raw in env.get("PATH", "").split(os.pathsep) + defaults:
         if not raw:
@@ -194,9 +206,7 @@ def sane_path(environ=None) -> str:
         # "/..", "/usr/bin/../..") is dropped and ".." cannot carry a skipped
         # dir past the prefix test below.
         # POSIX normpath keeps a leading "//", so fold leading slashes to one.
-        d = os.path.normpath(raw)
-        if d.startswith("/"):
-            d = "/" + d.lstrip("/")
+        d = _norm_dir(raw)
         if d == "/":
             continue  # would search the filesystem root
         if d not in defaults:
