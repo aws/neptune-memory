@@ -219,6 +219,11 @@ def ensure(root: Path | None = None, *, agent: str = "") -> dict:
         # config this module wrote earlier is unused, and bin/setup
         # --global-agents must find nothing of ours to publish.
         out["detail"] += f"; removed this module's unused {WORKER_AGENT}.json"
+    elif out["ok"] and agent != DEFAULT_AGENT and _retire_ours(root, DEFAULT_AGENT):
+        # The old name this module wrote shadows the user's global agent. It
+        # is retired whenever the worker config is in place, not only when it
+        # is (re)written: a worker config already current left it forever.
+        out["detail"] += f"; removed this module's old {DEFAULT_AGENT}.json"
     return out
 
 
@@ -257,8 +262,6 @@ def _ensure(root: Path, agent: str, out: dict) -> dict:
         out["detail"] = f"{type(exc).__name__}: {exc}"
         return out
     out.update(ok=True, action="written", detail="written")
-    if agent != DEFAULT_AGENT and _retire_ours(root, DEFAULT_AGENT):
-        out["detail"] += f"; removed this module's old {DEFAULT_AGENT}.json"
     return out
 
 

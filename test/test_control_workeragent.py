@@ -353,6 +353,24 @@ def test_the_old_name_written_by_this_module_is_retired(cc_env, tmp_path):
     assert _cfg(root, workeragent.WORKER_AGENT).is_file()
 
 
+def test_the_old_name_is_retired_beside_a_current_worker_config(cc_env, tmp_path):
+    """The old NeptuneMemory.json of ours was
+    retired only when the worker config was written, so one left beside an
+    already current NeptuneMemoryWorker.json shadowed the user's global agent
+    forever."""
+    root = _checkout(tmp_path)
+    assert workeragent.ensure(root, agent=workeragent.WORKER_AGENT)["action"] == "written"
+    worker = _cfg(root, workeragent.WORKER_AGENT).read_text()
+    assert workeragent.ensure(root, agent="NeptuneMemory")["action"] == "written"   # the older name
+    # Both of ours side by side, the worker one current (as an older module
+    # that retired neither left them).
+    _cfg(root, workeragent.WORKER_AGENT).write_text(worker)
+    assert _cfg(root).is_file()
+    res = workeragent.ensure(root, agent=workeragent.WORKER_AGENT)
+    assert res["action"] == "current" and "removed" in res["detail"], res
+    assert not _cfg(root).exists() and _cfg(root, workeragent.WORKER_AGENT).is_file()
+
+
 def test_a_bin_setup_config_or_a_configured_name_keeps_its_name(cc_env, tmp_path):
     """Compatibility: a NeptuneMemory.json bin/setup wrote is what its workers
     run, and a worker_agent the user set is used as set."""
