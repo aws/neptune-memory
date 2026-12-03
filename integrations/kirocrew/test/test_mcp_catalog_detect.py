@@ -409,6 +409,16 @@ for line in sys.stdin:
                               "result": {{"tools": "not-a-list"}}}}), flush=True)
         elif MODE == "tools-hang":
             time.sleep(30)
+        elif MODE == "tools-big":
+            # Some servers answer tools/list with ONE ~150 KB line.
+            tools = [{{"name": f"tool{{i}}", "description": "x" * 4000}} for i in range(38)]
+            print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"],
+                              "result": {{"tools": tools}}}}), flush=True)
+        elif MODE == "tools-huge":
+            print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"],
+                              "result": {{"tools": [{{"name": "a", "description": "y" * 700000}}]}}}}),
+                  flush=True)
+            time.sleep(30)
         else:
             tools = [{{"name": "alpha"}}, {{"name": "beta"}}, {{"name": 7}}, "nope"]
             print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"],
@@ -490,6 +500,23 @@ class TestProbeCommand:
         res = mcp_catalog.probe_command(stub("banner"))
         assert res["started"] is False
         assert res["error"]
+
+    def test_a_tools_list_on_one_long_line_is_read(self, stub):
+        """Some servers (one at 149 KB, one at 94 KB) answer tools/list on
+        a single line. The 64 KB per-line read
+        split it into chunks that never parsed, so the probe reported a timeout
+        and `mcp add` refused both."""
+        res = mcp_catalog.probe_command(stub("tools-big"))
+        assert res["error"] == ""
+        assert res["started"] is True
+        assert len(res["tools"]) == 38
+
+    def test_a_line_past_the_total_cap_is_reported_as_too_long(self, stub):
+        """Past the whole-stream cap the probe still stops reading, and says
+        why instead of reporting a timeout."""
+        res = mcp_catalog.probe_command(stub("tools-huge"))
+        assert res["started"] is True and res["tools"] == []
+        assert "exceeded" in res["error"] and "timeout" not in res["error"]
 
     def test_a_tools_list_error_leaves_started_true(self, stub):
         """"It starts but lists nothing" and "it does not start" are different

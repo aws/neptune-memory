@@ -893,12 +893,233 @@ def _ensure_venv(root: str) -> str:
     return venv_py
 
 
+#: The lock file the control center's ``neptune-memory update apply`` holds for
+#: its whole apply, under the checkout's git COMMON dir so every
+#: worktree of one clone shares it. Both writers pull, rebuild the venv and run
+#: bin/setup in the same tree; interleaved, one's ``pip install`` runs against
+#: the other's half-pulled sources.
+#:
+#: Mirrored from control/update.py ``LOCK_NAME`` on purpose, not imported: this
+#: app UPDATES the checkout, so it must not import the code it is about to
+#: replace (a half-pulled ``neptune_memory`` could fail to import mid-update).
+#: The drift guard ``test_lock_contract_matches_update_py`` pins the two equal.
+UPDATE_LOCK_NAME = "neptune-memory-update.lock"
+UPDATE_LOCK_BUSY = "another NeptuneMemory update is running (neptune-memory update apply)"
+
+
+#: The env keys ``neptune-memory update apply`` drops before every git call
+#: (control/checkout.py ``GIT_LOCATION_ENV``, via update.py ``_git_env``). The
+#: app runs outside that package, so the set is mirrored here IN FULL; both
+#: sides must resolve the SAME common dir or they take different update locks.
+#: Mirrored, not imported, for the same reason as
+#: ``UPDATE_LOCK_NAME``; the same drift guard pins the two sets equal.
+_GIT_REDIRECT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                     "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
+                     "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM")
+
+
+class _CommonDirError(Exception):
+    """*root* is (or may be) a git tree, but its common dir could not be resolved."""
+
+
+def _git_common_dir(root: str) -> str:
+    """Absolute ``git rev-parse --git-common-dir`` for *root*, or "" (not a git tree).
+
+    Any OTHER failure (git missing in a tree that has ``.git``, a spawn error or
+    timeout, an unexpected git error, unusable output) raises
+    :class:`_CommonDirError`, so the caller fails CLOSED like
+    ``update.checkout_lock`` does: an update must never run without the shared
+    lock just because git was flaky.
+    """
+    has_git_entry = os.path.lexists(os.path.join(root, ".git"))
+    git = _which("git")
+    if not git:
+        if has_git_entry:
+            raise _CommonDirError("git is not on PATH")
+        return ""
+    # A stray GIT_DIR / GIT_WORK_TREE / GIT_CEILING_DIRECTORIES ... would point
+    # git at another repo, or none.
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_REDIRECT_ENV}
+    try:
+        proc = subprocess.run([git, "-C", root, "rev-parse", "--git-common-dir"],  # noqa: S603
+                              capture_output=True, text=True, timeout=10, check=False, env=env)
+    except OSError as exc:
+        # git could not be started at all: the same case as git missing. A
+        # tree with no .git entry is then not a git tree (no lock to take),
+        # as before; a tree that has one still fails closed.
+        if has_git_entry:
+            raise _CommonDirError(f"cannot run git: {exc}") from exc
+        return ""
+    except subprocess.SubprocessError as exc:
+        raise _CommonDirError(f"git rev-parse failed: {exc}") from exc
+    out = (proc.stdout or "").strip()
+    if proc.returncode != 0:
+        err = (proc.stderr or "").strip()
+        if "not a git repository" in err.lower():
+            return ""  # a tarball / copied tree: there is no shared lock to take
+        raise _CommonDirError(f"git rev-parse exited {proc.returncode}: {err.splitlines()[-1] if err else ''}")
+    if not out or "\n" in out:
+        raise _CommonDirError("git rev-parse gave unusable output")
+    path = out if os.path.isabs(out) else os.path.join(root, out)
+    if not os.path.isdir(path):
+        raise _CommonDirError(f"{path} is not a directory")
+    return os.path.realpath(path)
+
+
+def _acquire_update_lock(root: str):
+    """Take the shared checkout update lock without waiting.
+
+    @returns ``(fd, "")`` held (``fd`` is -1 when the tree has no git dir, so
+        there is no shared lock to take), or ``(None, reason)`` when busy or
+        unsafe. The caller releases with :func:`_release_update_lock`.
+    """
+    import fcntl
+
+    try:
+        common = _git_common_dir(root)
+    except _CommonDirError as exc:
+        return None, f"cannot resolve the git common dir of {root} for the update lock: {exc}"
+    if not common:
+        return -1, ""
+    path = os.path.join(common, UPDATE_LOCK_NAME)
+    try:
+        # O_NOFOLLOW: a planted symlink must not turn the lock into a write elsewhere.
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+    except OSError as exc:
+        return None, f"cannot open the update lock {path}: {exc.strerror or exc}"
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None, UPDATE_LOCK_BUSY
+    except OSError as exc:
+        os.close(fd)
+        return None, f"cannot take the update lock {path}: {exc.strerror or exc}"
+    return fd, ""
+
+
+def _release_update_lock(fd) -> None:
+    import fcntl
+
+    if isinstance(fd, int) and fd >= 0:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def checkout_head(root: str) -> str:
+    """``git rev-parse HEAD`` of *root*, or "" when it cannot be read (no git,
+    not a git tree, git failed). Never raises."""
+    git = _which("git")
+    if not git or not root:
+        return ""
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_REDIRECT_ENV}
+    try:
+        proc = subprocess.run([git, "-C", root, "rev-parse", "HEAD"],  # noqa: S603 — fixed argv
+                              capture_output=True, text=True, timeout=10, check=False, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    out = (proc.stdout or "").strip()
+    return out if proc.returncode == 0 and out and "\n" not in out else ""
+
+
 def _update_code(cfg: dict) -> bool:
-    """Pull, then re-install the venv, launchers, and agents."""
+    """Pull, then re-install the venv, launchers, and agents — under the shared
+    checkout update lock, so it never interleaves with ``update apply``. When
+    the pull moved HEAD, the background worker is restarted on the new code
+    afterwards (:func:`_restart_supervisor_after_update`)."""
     root = _resolve_root(cfg)
     if not root:
         _say("✗ no NeptuneMemory checkout found — run Fresh install instead")
         return False
+    fd, reason = _acquire_update_lock(root)
+    if fd is None:
+        _say(f"✗ {reason}")
+        return False
+    try:
+        # Read under the lock: no other updater can move HEAD before the pull.
+        before = checkout_head(root)
+        ok = _update_code_locked(cfg, root)
+        if ok:
+            _stamp_installed_head(root)
+    finally:
+        _release_update_lock(fd)
+    _restart_supervisor_after_update(cfg, root, before, ok)
+    return ok
+
+
+#: bin/worker-supervisor's INSTALLED_HEAD_STAMP: the commit an update last
+#: installed into the venv. A supervisor re-execs itself onto a fast-forward
+#: only when this names it, so a developer's commits never restart it.
+INSTALLED_HEAD_STAMP = "neptune-memory-installed-head"
+
+
+def _stamp_installed_head(root: str) -> None:
+    """Record the checkout HEAD as installed in ``<root>/.venv``. Best-effort."""
+    head = checkout_head(root)
+    venv = os.path.join(root, ".venv")
+    if not head or not os.path.isdir(venv):
+        return
+    tmp = os.path.join(venv, f".{INSTALLED_HEAD_STAMP}.{os.getpid()}")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write(head + "\n")
+        os.replace(tmp, os.path.join(venv, INSTALLED_HEAD_STAMP))
+    except OSError as exc:
+        log(f"update: installed-head stamp not written ({type(exc).__name__}: {exc})")
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _restart_supervisor_after_update(cfg: dict, root: str, before: str, ok: bool) -> None:
+    """Restart the graph's worker supervisor when the update moved HEAD.
+
+    Nothing else does it: bin/setup's ensure-running and the app's on_startup
+    see the held partition lock and leave the old process running the code
+    it imported, and its version string does not change between two commits
+    of one release, so only a disable/enable replaced it. Runs after the
+    update lock is released, and only after a successful pipeline (a failed
+    one may have left the venv half installed). ``force=True`` goes through
+    :func:`nmcore.restart_supervisor_if_older`'s safe sequence: SIGTERM, wait
+    for the lock, let in-flight work drain up to the lease, then start with
+    the app's env. Never raises."""
+    try:
+        after = checkout_head(root)
+        if not before or not after or before == after:
+            return
+        if not ok:
+            _say("⚠ the code changed but the update did not finish — "
+                 "the background worker was not restarted")
+            return
+        if not cfg.get("graph_id"):
+            return   # no graph, no supervisor: it starts once one is saved
+        from . import SUPERVISOR_LEASE_S, restart_supervisor_if_older
+
+        res = restart_supervisor_if_older(cfg, force=True)
+        # Say what happened, not what was hoped for: a relaunch is only
+        # requested here (the drain and the start run afterwards), and a stop
+        # the running worker refused leaves it on the old code.
+        if res.get("ok") and res.get("requested"):
+            _say("✓ background worker restart requested: running tasks finish first, then it "
+                 f"starts on the new code (within {int(SUPERVISOR_LEASE_S // 60)} minutes)")
+        elif res.get("ok"):
+            _say("✓ background worker started on the new code")
+        elif res.get("refused"):
+            _say(f"⚠ could not signal the running background worker ({res.get('detail')}) — it "
+                 "keeps the old code; disable and enable the app to restart it")
+        else:
+            _say(f"⚠ background worker restart failed ({res.get('detail')}) — "
+                 "disable and enable the app to restart it")
+    except Exception as exc:  # noqa: BLE001 — the update itself already succeeded
+        _say(f"⚠ background worker restart failed ({type(exc).__name__}: {exc})")
+
+
+def _update_code_locked(cfg: dict, root: str) -> bool:
+    """The update pipeline proper; the caller holds the update lock."""
     _say(f"    checkout: {root}")
 
     git = _which("git")
@@ -941,7 +1162,9 @@ def _update_code(cfg: dict) -> bool:
 
     launchers = os.path.join(root, "bin", "install-launchers")
     if os.path.isfile(launchers) and _step("install launchers into ~/.local/bin"):
-        code, _ = _run([py, launchers], cwd=root)
+        # --keep-foreign: never move another checkout's launchers (the user's
+        # own control-center checkout) onto this store clone.
+        code, _ = _run([py, launchers, "--keep-foreign"], cwd=root)
         _say("✓ launchers installed" if code == 0 else "⚠ launcher install reported a problem")
 
     # The SOP skill links under <crew>/skills are created by KiroCrew's

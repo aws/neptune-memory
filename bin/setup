@@ -184,7 +184,13 @@ ROLES["NeptuneMemoryOrchestrator"] = {
 
 def info(msg): print(f"  ✓ {msg}")
 def warn(msg): print(f"  ⚠ {msg}")
-def fail(msg): print(f"  ✗ {_sanitize(msg)}")
+# fail() only prints; it also counts, so --bootstrap-only, which keeps going
+# after a failure, can still exit non-zero.
+_FAILURES = 0
+def fail(msg):
+    global _FAILURES
+    _FAILURES += 1
+    print(f"  ✗ {_sanitize(msg)}")
 def _sanitize(msg):
     return re.sub(r'(ASIA|AKIA|AIDA|AROA)[A-Z0-9]{12,}', '[REDACTED_KEY]', str(msg))
 
@@ -1252,6 +1258,41 @@ def _seed_steering_resources(resources, target_dir, global_steering=False):
     return out
 
 
+# The description marker neptune_memory/control/workeragent.py (MARKER) writes
+# into the control center's worker config; kept stdlib-only here as for hooks.
+_CONTROL_CENTER_WORKER_MARKER = "NeptuneMemory control center worker agent"
+
+
+def _is_control_center_worker(config):
+    """A worker agent config the control center wrote (NeptuneMemoryWorker.json):
+    bin/worker-loop runs it from the checkout, so it is never a global agent --
+    it would offer every agent picker a session with the worker's identity."""
+    return (isinstance(config, dict)
+            and _CONTROL_CENTER_WORKER_MARKER in str(config.get("description") or ""))
+
+
+def _read_agent_config(path):
+    """The parsed config at ``path``, or None (missing, unreadable, not JSON)."""
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _is_launcher_hook(command):
+    """A control-center launcher hook command: ``<…>/neptune-memory hook …``
+    (the shape adapters/base.is_our_hook_command matches; kept stdlib-only
+    here so bin/setup does not import the control center)."""
+    if not isinstance(command, str):
+        return False
+    try:
+        parts = shlex.split(command)
+    except ValueError:
+        return False
+    return len(parts) >= 2 and os.path.basename(parts[0]) == "neptune-memory" and parts[1] == "hook"
+
+
 def _hooks_by_event(hooks, deployed_hooks=None):
     """Normalize an agent config's ``hooks`` to ``{event: [hook, ...]}``.
 
@@ -1281,6 +1322,12 @@ def _hooks_by_event(hooks, deployed_hooks=None):
             continue
         if any(p in command for p in ours):
             continue
+        if _is_launcher_hook(command):
+            # The control center's array-form entry (`<checkout>/bin/neptune-memory
+            # hook …`) carries no description either; kept as foreign, it ran
+            # next to our own pair and every turn was captured twice. install
+            # writes our own pair in its place.
+            continue
         entry = {"command": command}
         if isinstance(h.get("timeout"), (int, float)):
             entry["timeout_ms"] = int(h["timeout"] * 1000)
@@ -1288,17 +1335,39 @@ def _hooks_by_event(hooks, deployed_hooks=None):
     return out
 
 
-def _bootstrap_graph_and_s3(graph_id, region="us-east-1", check=True):
+def _install_global_procedures():
+    """--bootstrap-only's copy of install()'s step: the MCA critic procedures,
+    host-global files under ~/.neptune-memory/procedures (no graph write)."""
+    try:
+        if PROJECT_DIR not in sys.path:
+            sys.path.insert(0, PROJECT_DIR)
+        from neptune_memory.global_procedures import (
+            install_global_procedures, global_procedures_dir)
+        for rel, action in install_global_procedures(PROJECT_DIR):
+            (info if action in ("installed", "current") else warn)(
+                f"procedure {rel}: {action} ({global_procedures_dir()})")
+    except Exception as gp_e:
+        warn(f"global procedure install failed: {gp_e}")
+
+
+def _bootstrap_graph_and_s3(graph_id, region="us-east-1", check=True, strict=False):
     """Verify graph, bootstrap schema, create S3 bucket + S3Vectors index.
 
     Called by install(), which runs for every target type, so the Claude
     Code target (install_claude) does not repeat it. ``check=False`` skips
     the graph check when the caller already ran it (the CLI does, before
     any write).
+
+    strict (--bootstrap-only, the control center's `neptune-memory setup`):
+    an unreachable graph and a failed schema bootstrap are counted with
+    fail() and never exit, so the caller finishes its local steps and then
+    exits non-zero. Without it (install(), and `bin/setup && kiro-cli chat`
+    launch lines) both behave as they always have: an unreachable graph
+    exits, a failed schema bootstrap is a warning.
     """
     ep = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL")
-    if check:
-        _check_graph(graph_id, region=region, endpoint=ep)
+    if check and not _check_graph(graph_id, region=region, endpoint=ep, strict=strict):
+        return  # strict only: counted; the rest waits for a re-run
     try:
         import boto3
         from botocore.config import Config
@@ -1320,7 +1389,7 @@ def _bootstrap_graph_and_s3(graph_id, region="us-east-1", check=True):
     except RuntimeError as e:
         fail(str(e))
     except Exception as e:
-        warn(f"Bootstrap failed: {e}")
+        (fail if strict else warn)(f"Bootstrap failed: {e}")
     # The README documents NEPTUNE_MEMORY_S3_BUCKET as the override, and the
     # server honours it — deriving unconditionally here made local test runs
     # fight over the globally-taken 'neptune-memory-local' name.
@@ -2977,7 +3046,7 @@ def install(target_dir, graph_id=None, region="us-east-1", slack_bridge=False, n
         _ensure_cloudwatch_logs(region=region)
 
     # 5. Local audit and episode directories
-    _ensure_local_dirs()
+    _ensure_local_dirs(graph_id)
 
     # 6. Episode-index daemon
     _ensure_daemon()
@@ -3532,7 +3601,8 @@ def _install_global_agents(target_dir):
         info(f"agent configs already global ({dst_dir}) — nothing to copy")
         return sorted(
             os.path.splitext(f)[0] for f in os.listdir(src_dir)
-            if f.startswith(AGENT_NAME) and f.endswith(".json"))
+            if f.startswith(AGENT_NAME) and f.endswith(".json")
+            and not _is_control_center_worker(_read_agent_config(os.path.join(src_dir, f))))
     os.makedirs(dst_dir, exist_ok=True)
     names = []
     for fname in sorted(os.listdir(src_dir)):
@@ -3543,6 +3613,18 @@ def _install_global_agents(target_dir):
                 config = json.load(f)
         except (json.JSONDecodeError, OSError) as e:
             warn(f"skipped {fname} while installing global agents: {e}")
+            continue
+        if _is_control_center_worker(config):
+            # The control center's worker config runs from the checkout only.
+            # Remove a global copy an earlier run made (ours by the same marker).
+            dst = os.path.join(dst_dir, fname)
+            if (not os.path.islink(dst) and os.path.isfile(dst)
+                    and _is_control_center_worker(_read_agent_config(dst))):
+                try:
+                    os.unlink(dst)
+                    info(f"removed global {fname}: the control center's worker config is not a global agent")
+                except OSError as exc:
+                    warn(f"could not remove global {fname}: {exc}")
             continue
         resources = config.get("resources")
         if isinstance(resources, list):
@@ -3688,7 +3770,11 @@ def _graph_check_failure(graph_id, region, exc, endpoint=None):
     return f"Graph not reachable: {exc}"
 
 
-def _check_graph(graph_id, region="us-east-1", endpoint=None):
+def _check_graph(graph_id, region="us-east-1", endpoint=None, strict=False):
+    """True when the graph answers. A failure exits (fatal), as it always
+    has, unless *strict*: then it is counted with fail() and returns False
+    (--bootstrap-only)."""
+    stop = fail if strict else fatal
     try:
         import boto3
         from botocore.config import Config
@@ -3703,11 +3789,11 @@ def _check_graph(graph_id, region="us-east-1", endpoint=None):
         if r.get("results", [{}])[0].get("x") == 1:
             info(f"Graph reachable ({graph_id})")
             return True
-        fatal("Graph returned unexpected result")
+        stop("Graph returned unexpected result")
     except SystemExit:
         raise
     except Exception as e:
-        fatal(_graph_check_failure(graph_id, region, e, endpoint=endpoint))
+        stop(_graph_check_failure(graph_id, region, e, endpoint=endpoint))
     return False
 
 
@@ -3757,7 +3843,27 @@ def _ensure_s3v_index(bucket_name, region="us-east-1"):
         except c.exceptions.ConflictException:
             info(f"S3Vectors overflow index exists")
     except Exception as e:
-        fail(f"S3Vectors setup failed: {e}")
+        # A denied permission is a warning, as it is for CloudWatch Logs:
+        # S3Vectors is the cold tier, and an identity without s3vectors
+        # permissions (a CI role, for one) still gets a working graph. So is
+        # S3Vectors being unreachable: no endpoint in the region, or a
+        # botocore that does not know the service. Any other error counts.
+        resp = getattr(e, "response", None)
+        code = resp.get("Error", {}).get("Code", "") if isinstance(resp, dict) else ""
+        try:
+            from botocore.exceptions import EndpointConnectionError, UnknownServiceError
+            unavailable = isinstance(e, (EndpointConnectionError, UnknownServiceError))
+        except ImportError:
+            unavailable = False
+        if code == "AccessDeniedException":
+            warn(_sanitize(f"S3Vectors bucket {bucket_name} not checked: access denied ({e}). "
+                           "The cold tier needs the s3vectors permissions in the README's "
+                           "Prerequisites; re-run setup once they are granted."))
+        elif unavailable:
+            warn(_sanitize(f"S3Vectors bucket {bucket_name} not checked: S3Vectors is not reachable "
+                           f"in {region} ({e}). The cold tier is optional; setup continues without it."))
+        else:
+            fail(f"S3Vectors setup failed: {e}")
 
 
 # CloudWatch log group names
@@ -4004,8 +4110,12 @@ def _install_slack_bridge(deploy_dir):
         os.chmod(pane_agent_dst, 0o755)
 
 
-def _ensure_local_dirs():
-    """Create local audit and episode directories with secure permissions."""
+def _ensure_local_dirs(graph_id=None):
+    """Create local audit and episode directories with secure permissions.
+
+    The dispatch partition is named after *graph_id*, the graph being set up,
+    when there is no endpoint URL: NEPTUNE_GRAPH_ID is exported only by a
+    successful graph bootstrap."""
     from pathlib import Path
     from urllib.parse import urlparse
     base = Path.home() / ".local" / "share" / "neptune-memory"
@@ -4022,7 +4132,7 @@ def _ensure_local_dirs():
         port = parsed.port or 8182
         dispatch_name = f"{host}_{port}"
     else:
-        dispatch_name = os.environ.get("NEPTUNE_GRAPH_ID", "unknown")
+        dispatch_name = graph_id or os.environ.get("NEPTUNE_GRAPH_ID", "unknown")
     dispatch_root = base / "dispatch" / dispatch_name
     for subdir in ("pending", "active", "pids"):
         d = dispatch_root / subdir
@@ -4975,6 +5085,13 @@ if __name__ == "__main__":
                         "--global-agents or --target-type claude")
     p.add_argument("--no-supervisor", action="store_true",
                    help="Skip starting the worker supervisor (for CI shards that manage tasks directly)")
+    p.add_argument("--bootstrap-only", action="store_true",
+                   help="Only the harness-neutral half: verify + bootstrap the graph (schema, S3 "
+                        "bucket, S3Vectors index, CloudWatch log groups), the global MCA "
+                        "procedures, local dirs and config.yaml. Writes no agent config, hook, "
+                        "skill, deploy copy, daemon or supervisor. Used by `neptune-memory setup`, "
+                        "which binds harnesses itself. Unlike a full install it never exits "
+                        "early: it finishes, then exits 1 if anything failed")
     p.add_argument("--target-type", action="append", choices=TARGET_TYPES,
                    help="Agent platform to configure; give it once per platform, "
                         "for example --target-type kiro --target-type claude. "
@@ -5026,9 +5143,43 @@ if __name__ == "__main__":
              "not with --global-agents, --target-type claude, --check, --check-only "
              "or --slack-bridge")
         sys.exit(2)
+    if args.bootstrap_only and (args.check or args.check_only or args.agent_config_only):
+        fail("--bootstrap-only does not go together with --check, --check-only "
+             "or --agent-config-only")
+        sys.exit(2)
 
     if args.check:
         sys.exit(0 if check(args.target, targets, region=args.region) else 1)
+    elif args.bootstrap_only:
+        if not graph_id:
+            fail("Set NEPTUNE_GRAPH_ID or pass --graph-id")
+            sys.exit(1)
+        _bootstrap_graph_and_s3(graph_id, region=args.region, strict=True)
+        _install_global_procedures()
+        _ensure_cloudwatch_logs(region=args.region)
+        _ensure_local_dirs(graph_id)
+        # The control-center launcher writes {cwd}/neptune-memory-state/session-id
+        # in every directory a server starts in: keep it out of git, as a full
+        # install does.
+        _ensure_state_gitignore()
+        if PROJECT_DIR not in sys.path:
+            sys.path.insert(0, PROJECT_DIR)
+        from neptune_memory.config import ConfigError
+        try:
+            _ensure_config()
+        except ConfigError as exc:
+            # Counted on stdout, not fatal() on stderr: the control center's
+            # setup shows only this run's stdout tail, as for an unreachable
+            # graph. It is the last step, so the summary follows.
+            fail(f"{exc}\n    Fix that file and re-run setup (it was not changed).")
+        except OSError as exc:
+            warn(f"Could not write config.yaml (defaults apply): {exc}")
+        if _FAILURES:
+            # Exit non-zero so a caller keying off the return code (the control
+            # center's `neptune-memory setup`) sees the failure.
+            print(f"\n  Graph {graph_id} bootstrap failed ({_FAILURES} error(s) above).")
+            sys.exit(1)
+        print(f"\n  Graph {graph_id} ready (bootstrap only — no agent configs written).")
     else:
         if not graph_id:
             fail("Set NEPTUNE_GRAPH_ID or pass --graph-id")

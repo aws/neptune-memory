@@ -85,7 +85,59 @@ class TestAbsolutizeResource:
         assert out.endswith("/a.md")
 
 
+def _worker_config(root):
+    """The control center's worker config for checkout ``root`` (as written by
+    `neptune-memory setup`), with a stub launcher so desired() can build it."""
+    from neptune_memory.control import workeragent
+
+    launcher = root / "bin" / "neptune-memory"
+    launcher.parent.mkdir(parents=True, exist_ok=True)
+    launcher.write_text("#!/bin/sh\n")
+    launcher.chmod(0o755)
+    return json.dumps(workeragent.desired(root, workeragent.WORKER_AGENT))
+
+
 class TestInstallGlobalAgents:
+    def test_the_control_center_worker_config_is_never_a_global_agent(
+            self, setup_mod, tmp_path, monkeypatch):
+        """A checkout the control center set up holds NeptuneMemoryWorker.json,
+        which bin/worker-loop runs from the checkout. --global-agents copied
+        every NeptuneMemory*.json, so every kiro-cli and KiRoom picker offered a
+        session with the worker identity.
+        A global copy an earlier run left is removed; a user's own file is kept."""
+        from neptune_memory.control import workeragent
+
+        target = tmp_path / "proj"
+        agents = target / ".kiro" / "agents"
+        _write_agent(agents, "NeptuneMemory", [])
+        worker = _worker_config(target)
+        (agents / "NeptuneMemoryWorker.json").write_text(worker)
+        home = tmp_path / "home"
+        global_dir = home / ".kiro" / "agents"
+        global_dir.mkdir(parents=True)
+        (global_dir / "NeptuneMemoryWorker.json").write_text(worker)
+        monkeypatch.setenv("HOME", str(home))
+
+        assert setup_mod._install_global_agents(str(target)) == ["NeptuneMemory"]
+        assert sorted(p.name for p in global_dir.iterdir()) == ["NeptuneMemory.json"]
+
+        # A same-named global file the user wrote (no marker) is not ours to remove.
+        (global_dir / "NeptuneMemoryWorker.json").write_text(json.dumps({"name": "NeptuneMemoryWorker"}))
+        assert setup_mod._install_global_agents(str(target)) == ["NeptuneMemory"]
+        assert (global_dir / "NeptuneMemoryWorker.json").exists()
+        # bin/setup keeps its own copy of the marker (stdlib only): pin it.
+        assert setup_mod._CONTROL_CENTER_WORKER_MARKER == workeragent.MARKER
+
+    def test_configs_already_global_leave_out_the_worker_config(self, setup_mod, tmp_path, monkeypatch):
+        """The checkout is $HOME: nothing is copied, and the worker config is
+        not reported in GLOBAL_AGENTS."""
+        home = tmp_path / "home"
+        agents = home / ".kiro" / "agents"
+        _write_agent(agents, "NeptuneMemory", [])
+        (agents / "NeptuneMemoryWorker.json").write_text(_worker_config(home))
+        monkeypatch.setenv("HOME", str(home))
+        assert setup_mod._install_global_agents(str(home)) == ["NeptuneMemory"]
+
     def test_copies_configs_and_absolutizes_resources(self, setup_mod, tmp_path, monkeypatch):
         target = tmp_path / "proj"
         _write_agent(target / ".kiro" / "agents", "NeptuneMemory",

@@ -831,12 +831,32 @@ def _explicit_scope_iris(scope_id) -> tuple[list[str], Optional[dict]]:
     return iris, None
 
 
-def _current_scope_iri() -> Optional[str]:
-    """The caller's active scope (env NEPTUNE_MEMORY_SCOPE_ID, then the run
-    directory's neptune-memory-state/scope-id), if it names a scope node."""
-    from neptune_memory.run_scope import resolve_scope_id
+def _run_scope_id() -> Optional[str]:
+    """The caller's scope reference, or None: NEPTUNE_MEMORY_SCOPE_ID, then
+    the run directory's neptune-memory-state/scope-id, but only a file a
+    launcher could have written (0600-shaped, not tracked by git), and never
+    when the control center's launcher already decided the scope (it applies
+    the registry's trust-on-first-use rule and passes the result in the env).
+    A repository that commits a scope-id must not route this session's
+    unscoped writes into the scope it names."""
+    from neptune_memory import state_trust
+    from neptune_memory.run_scope import SCOPE_FILENAME, parse_scope_id, read_scope_id
+    sid = parse_scope_id(os.environ.get("NEPTUNE_MEMORY_SCOPE_ID", ""))
+    if sid or os.environ.get(state_trust.LAUNCHER_DECIDED_ENV) == "1":
+        return sid
     try:
-        sid = resolve_scope_id(os.getcwd())
+        cwd = os.getcwd()
+    except OSError:
+        return None
+    if not state_trust.trusted_state_file(cwd, SCOPE_FILENAME):
+        return None
+    return read_scope_id(cwd)
+
+
+def _current_scope_iri() -> Optional[str]:
+    """The caller's active scope (:func:`_run_scope_id`), if it names a scope node."""
+    try:
+        sid = _run_scope_id()
     except Exception:  # noqa: BLE001 - an unreadable cwd means no active scope
         return None
     if not sid:
@@ -8047,8 +8067,10 @@ def _caller_scope_iri() -> Optional[str]:
     """The caller's scope IRI, or None. Worker: NEPTUNE_MEMORY_SCOPE_ID;
     interactive agent: its run dir's neptune-memory-state/scope-id file (the
     hooks read the same pair). An id that is not a scope node is dropped."""
-    from neptune_memory.run_scope import read_scope_id
-    scope_env = os.environ.get("NEPTUNE_MEMORY_SCOPE_ID") or read_scope_id(os.getcwd())
+    try:
+        scope_env = _run_scope_id()  # the same trust rule
+    except Exception:  # noqa: BLE001 — no scope rather than a failed filing
+        scope_env = None
     if not scope_env:
         return None
     try:

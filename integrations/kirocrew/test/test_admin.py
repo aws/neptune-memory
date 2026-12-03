@@ -354,6 +354,114 @@ class TestUpdateCodeRestoresSkillLinks:
         assert "root" in called
 
 
+class TestUpdateCodeRestartsTheSupervisor:
+    """An app Update code pulled new code but left the worker supervisor on
+    the modules it imported (its version string did not change), so only a
+    disable/enable replaced it (2026-12-03). When the pull moves HEAD and the
+    pipeline succeeds, the job restarts it, after releasing the update lock."""
+
+    A, B = "a" * 40, "b" * 40
+
+    def _world(self, tmp_path, monkeypatch, heads, ok=True, restart=None):
+        events, said = [], []
+        heads = iter(heads)
+        monkeypatch.setattr(admin, "_resolve_root", lambda cfg: str(tmp_path))
+        monkeypatch.setattr(admin, "_acquire_update_lock", lambda root: (-1, ""))
+        monkeypatch.setattr(admin, "_release_update_lock", lambda fd: events.append("released"))
+        monkeypatch.setattr(admin, "checkout_head", lambda root: next(heads))
+        monkeypatch.setattr(admin, "_update_code_locked",
+                            lambda cfg, root: events.append("pipeline") or ok)
+        monkeypatch.setattr(admin, "_stamp_installed_head", lambda root: events.append("stamp"))
+        monkeypatch.setattr(admin, "_say", said.append)
+
+        def fake_restart(cfg, force=False, **kw):
+            events.append(("restart", force))
+            return restart or {"ok": True, "action": "relaunch", "requested": True,
+                               "detail": "relaunch requested"}
+
+        monkeypatch.setattr(nmcore, "restart_supervisor_if_older", fake_restart)
+        return events, said
+
+    def test_a_moved_head_restarts_it_after_the_lock_is_released(self, tmp_path, monkeypatch):
+        events, said = self._world(tmp_path, monkeypatch, [self.A, self.B])
+        assert admin._update_code({"graph_id": "g-1"}) is True
+        assert events == ["pipeline", "stamp", "released", ("restart", True)]
+        assert any("restart requested" in s for s in said), said
+        assert not any("restarted" in s for s in said), said
+
+    def test_the_job_log_says_what_the_restart_did(self, tmp_path, monkeypatch):
+        """The log said "✓ restarted" for a relaunch that was only requested,
+        and for one whose stop the running worker refused. A start of a stopped worker is a start; a refused stop
+        says the worker keeps the old code."""
+        _, said = self._world(tmp_path, monkeypatch, [self.A, self.B],
+                              restart={"ok": True, "action": "relaunch", "requested": True, "detail": "x"})
+        admin._update_code({"graph_id": "g-1"})
+        assert any("restart requested" in s for s in said), said
+        _, said = self._world(tmp_path, monkeypatch, [self.A, self.B],
+                              restart={"ok": True, "action": "relaunch", "detail": "started"})   # it was not running
+        admin._update_code({"graph_id": "g-1"})
+        assert any("started on the new code" in s for s in said), said
+        _, said = self._world(tmp_path, monkeypatch, [self.A, self.B],
+                              restart={"ok": False, "action": "none", "refused": True,
+                                       "detail": "could not signal pid 7: EPERM"})
+        admin._update_code({"graph_id": "g-1"})
+        assert any("could not signal the running background worker (could not signal pid 7: EPERM)" in s
+                   and "keeps the old code" in s for s in said), said
+
+    def test_an_unmoved_head_leaves_it_alone(self, tmp_path, monkeypatch):
+        events, _ = self._world(tmp_path, monkeypatch, [self.A, self.A])
+        assert admin._update_code({"graph_id": "g-1"}) is True
+        assert events == ["pipeline", "stamp", "released"]
+
+    @pytest.mark.parametrize("heads", (["", "b" * 40], ["a" * 40, ""]))
+    def test_an_unreadable_head_leaves_it_alone(self, tmp_path, monkeypatch, heads):
+        events, _ = self._world(tmp_path, monkeypatch, heads)
+        assert admin._update_code({"graph_id": "g-1"}) is True
+        assert ("restart", True) not in events
+
+    def test_a_failed_update_does_not_restart_it(self, tmp_path, monkeypatch):
+        events, said = self._world(tmp_path, monkeypatch, [self.A, self.B], ok=False)
+        assert admin._update_code({"graph_id": "g-1"}) is False
+        assert events == ["pipeline", "released"]
+        assert any("was not restarted" in s for s in said), said
+
+    def test_no_graph_no_restart(self, tmp_path, monkeypatch):
+        events, _ = self._world(tmp_path, monkeypatch, [self.A, self.B])
+        assert admin._update_code({}) is True
+        assert ("restart", True) not in events
+
+    def test_a_failed_restart_is_reported_and_the_update_still_succeeds(self, tmp_path, monkeypatch):
+        events, said = self._world(tmp_path, monkeypatch, [self.A, self.B],
+                                   restart={"ok": False, "action": "none", "detail": "OSError"})
+        assert admin._update_code({"graph_id": "g-1"}) is True
+        assert any("restart failed (OSError)" in s for s in said), said
+
+    def test_checkout_head_reads_a_real_repo_and_nothing_else(self, tmp_path, monkeypatch):
+        import shutil
+        git = shutil.which("git")
+        if not git:
+            pytest.skip("git is not installed")
+        monkeypatch.setattr(admin, "_which", lambda n: shutil.which(n))
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        run = lambda *a: subprocess.run([git, "-C", str(repo), "-c", "user.name=t",  # noqa: E731
+                                         "-c", "user.email=t@x", "-c", "commit.gpgsign=false",
+                                         *a], check=True, capture_output=True, text=True)
+        run("init", "-q")
+        (repo / "f").write_text("a")
+        run("add", "f")
+        run("commit", "-qm", "A")
+        want = run("rev-parse", "HEAD").stdout.strip()
+        monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))   # stripped, not followed
+        assert admin.checkout_head(str(repo)) == want
+        assert admin.checkout_head(str(tmp_path / "missing")) == ""
+        assert admin.checkout_head("") == ""
+        (repo / ".venv").mkdir()
+        admin._stamp_installed_head(str(repo))   # what the supervisor re-execs onto
+        assert (repo / ".venv" / admin.INSTALLED_HEAD_STAMP).read_text() == want + "\n"
+        assert [p.name for p in (repo / ".venv").iterdir()] == [admin.INSTALLED_HEAD_STAMP]
+
+
 class TestUpdateCodeRewiresAgentMcp:
     """bin/setup --global-agents overwrites the app's shim entry in every
     NeptuneMemory* config with its own direct mcp-server form. Only on_startup
@@ -479,6 +587,8 @@ class TestSetupIsDeferredWithoutAGraph:
         assert admin._update_code({"install_path": str(root)}) is True
         assert not any(a[1].endswith("bin/setup") for a in calls), "bin/setup must not run without a graph"
         assert any(a[1].endswith("install-launchers") for a in calls)
+        # Never move another checkout's launchers onto the store clone.
+        assert all("--keep-foreign" in a for a in calls if a[1].endswith("install-launchers"))
         assert any("deferred" in line for line in said)
 
 

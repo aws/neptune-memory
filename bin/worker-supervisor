@@ -51,6 +51,8 @@ from pathlib import Path
 # imports the installed package: its _files/ and _files/bin/ never go on
 # sys.path, so nothing outside the hashed package is imported (T42 A6).
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+#: This script, as the re-exec after a code update runs it again.
+_REAL = os.path.realpath(__file__)
 if not (os.path.basename(_ROOT) == "_files"
         and os.path.isfile(os.path.join(os.path.dirname(_ROOT), "__init__.py"))):
     sys.path.insert(0, _ROOT)
@@ -1652,8 +1654,148 @@ def _sigterm_handler(signum, frame):
     _shutdown_requested = True
 
 
+#: How often run_loop compares the checkout's HEAD with the one it started on.
+CODE_CHECK_EVERY_S = 60.0
+
+#: The checkout whose code this process runs: the real tree of this script
+#: (a symlink to it resolves to the checkout it points into).
+_CODE_ROOT = os.path.dirname(os.path.dirname(_REAL))
+
+#: The environment this process runs in (the checkout venv the app, setup or
+#: the control center starts it under).
+_INSTALL_PREFIX = sys.prefix
+
+#: File in the venv an update writes after it installed a commit: that
+#: commit's HEAD (``neptune-memory update apply`` after a verified apply, the
+#: KiroCrew app's Update code after a successful pipeline). A developer's own
+#: commits, rebases and bisects write none, so they never restart the
+#: supervisor.
+INSTALLED_HEAD_STAMP = "neptune-memory-installed-head"
+
+_reexec_requested = False
+
+
+def _sigusr1_handler(signum, frame):
+    """SIGUSR1 → re-exec at the next tick boundary, whatever HEAD reads: an
+    updater that installed new code asks for it (no keepalive assumed)."""
+    global _reexec_requested
+    _reexec_requested = True
+
+
+def _git(*args: str, timeout: float = 10):
+    """A hardened git call in :data:`_CODE_ROOT`, or None when it cannot run."""
+    try:
+        from neptune_memory.control.checkout import git_argv, git_env
+
+        return subprocess.run(git_argv(_CODE_ROOT, *args), capture_output=True, text=True,
+                              timeout=timeout, check=False, env=git_env())
+    except Exception:  # noqa: BLE001 — unknown: never restart for it
+        return None
+
+
+def _checkout_head() -> str:
+    """HEAD of the checkout this supervisor runs from, "" when unknown.
+    Hardened like the control center's own git calls."""
+    r = _git("rev-parse", "HEAD")
+    return r.stdout.strip() if r is not None and r.returncode == 0 else ""
+
+
+def _installed_head(prefix: str | None = None) -> str:
+    """The commit the last update installed into the venv at *prefix* (this
+    process's venv by default), "" when none."""
+    try:
+        with open(os.path.join(prefix or _INSTALL_PREFIX, INSTALLED_HEAD_STAMP), encoding="ascii") as f:
+            text = f.read(200).strip()
+    except (OSError, ValueError):
+        return ""
+    return text if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", text) else ""
+
+
+def _installed_heads() -> set:
+    """The installed-head stamps that speak for this process's code: the one in
+    ``<_CODE_ROOT>/.venv`` (where ``update apply`` and the app's Update code of
+    this checkout write it) and the one in the venv it runs on. They differ when
+    the supervisor runs on an interpreter outside the checkout's venv, which no
+    update of this checkout stamps."""
+    return {h for h in (_installed_head(os.path.join(_CODE_ROOT, ".venv")), _installed_head()) if h}
+
+
+def _code_update_ready(start_head: str, head: str) -> bool:
+    """Whether a moved HEAD is an update this process should restart onto: a
+    fast-forward of the commit it started on (as ``update apply`` and ``git
+    pull --ff-only`` produce, never a checkout, rebase or bisect) that an
+    update has installed (:data:`INSTALLED_HEAD_STAMP` names it)."""
+    if not head or head == start_head or head not in _installed_heads():
+        return False
+    r = _git("merge-base", "--is-ancestor", start_head, head)
+    return r is not None and r.returncode == 0
+
+
+#: The signals that stop a supervisor; the teardown blocks them around the
+#: re-exec (see run_loop's end and _EXEC_TRAMPOLINE).
+_SHUTDOWN_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+
+#: Run between the teardown and the new image. A stop signal that arrived
+#: after the teardown's last check is pending (blocked); unblocking it here
+#: delivers it with its default action, so the process ends and the stop wins.
+#: Done here, not in the new image, so the mask is clean whatever code the
+#: exec lands on (an older tree after a rollback cannot unblock it). Then the real argv is exec'd, same env.
+_EXEC_TRAMPOLINE = ("import os, signal, sys\n"
+                    "signal.pthread_sigmask(signal.SIG_UNBLOCK, (signal.SIGTERM, signal.SIGHUP))\n"
+                    "os.execv(sys.argv[1], sys.argv[1:])\n")
+
+
+def _mask_shutdown_signals(how) -> None:
+    """``signal.pthread_sigmask(how, _SHUTDOWN_SIGNALS)``; a no-op where it is
+    unavailable (not the main thread, no pthread_sigmask)."""
+    try:
+        signal.pthread_sigmask(how, _SHUTDOWN_SIGNALS)
+    except (AttributeError, ValueError, OSError):
+        pass
+
+
+def _reexec() -> None:
+    """Replace this process with a fresh run of this script on the new code.
+
+    Same pid, session, argv and environment, so no relauncher is needed: a
+    host with no cron keepalive and no control-center daemon (macOS, a Linux
+    host without crond) would otherwise lose its supervisor until something
+    started it again. The worker-loops it started stay children of this pid,
+    so the new image's reaper still waitpid()s them. The caller has already
+    closed the partition lock fd (it is CLOEXEC as well), so the new image
+    takes the lock again like any start; a keepalive racing the gap is
+    harmless, one of them wins the lock and the other exits.
+
+    Returns only when the exec failed (e.g. the venv is mid-rebuild); the
+    caller then exits cleanly and a keepalive or the app relaunches it.
+    """
+    argv = [sys.executable, _REAL, *sys.argv[1:]]
+    # An ignored signal stays ignored across exec: a second SIGUSR1 before the
+    # new image installs its handler must not kill it (default action).
+    try:
+        signal.signal(signal.SIGUSR1, signal.SIG_IGN)
+    except (ValueError, OSError):
+        pass
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()   # buffered lines would be lost with the old image
+        except (OSError, ValueError):
+            pass
+    try:
+        os.execve(sys.executable, [sys.executable, "-I", "-c", _EXEC_TRAMPOLINE, *argv],
+                  dict(os.environ))
+    except OSError as e:
+        try:
+            print(f"[supervisor] re-exec failed ({e}): exiting to be relaunched",
+                  file=sys.stderr)
+        except OSError:
+            pass
+        _log("exit_code_changed", error=str(e)[:200])
+
+
 def run_loop(args):
     """Main supervisor loop with flock and CLOEXEC."""
+    global _reexec_requested
     _ensure_dirs()
     _SUPERVISOR_LOG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     root = _dispatch_root()
@@ -1681,6 +1823,19 @@ def run_loop(args):
         print("[supervisor] another instance is running", file=sys.stderr)
         sys.exit(0)
 
+    # SIGUSR1 asks for an in-place restart (see _sigusr1_handler). Installed
+    # before the metadata advertises it ("reexec"), so an updater that reads
+    # the flag never signals a process that would die of the default action.
+    _reexec_requested = False
+    try:
+        signal.signal(signal.SIGUSR1, _sigusr1_handler)
+    except (ValueError, OSError):   # not the main thread
+        pass
+
+    # The checkout HEAD this process starts on (see the code check in the
+    # loop below). Read before the metadata, which records it.
+    start_head = "" if args.run_once else _checkout_head()
+
     # Lock-file metadata: who holds this partition, and against which graph.
     # The flock is on the lock fd — the metadata is informational, read by
     # status probes (nmcore.supervisor_status) to detect a graph-binding
@@ -1700,6 +1855,16 @@ def run_loop(args):
             # are written only for a supervisor that reports a gen-aware
             # version; older ones get the bare legacy name.
             "version": _SERVER_VERSION,
+            # The checkout commit this process imported its code from. Read
+            # by the KiroCrew app (nmcore.restart_supervisor_if_older): two
+            # commits of one release carry the same version, so without it a
+            # supervisor left on old code after a pull looks current. "" when
+            # unknown.
+            "head": start_head,
+            # Read by `neptune-memory update apply`: this process restarts in
+            # place on SIGUSR1, so the updater signals it instead of stopping
+            # it and relying on a keepalive to start it again.
+            "reexec": 1,
         }, separators=(",", ":")) + "\n"
         tmp = root / "supervisor.meta.tmp"
         tmp.write_text(meta, encoding="utf-8")
@@ -1735,6 +1900,21 @@ def run_loop(args):
     except (ValueError, OSError):   # not the main thread
         pass
 
+    # The code this process imported. When the checkout moves under it (an
+    # update, a forced one, or a hand `git pull`) it stops at the next tick
+    # boundary, the point SIGTERM also stops at, and re-execs itself on the
+    # new code instead of running stale modules while starting new
+    # worker-loops. It re-execs rather than exits: a host with no cron
+    # keepalive (macOS, a cron-less Linux) has nobody to relaunch it. It acts
+    # only on an installed fast-forward (_code_update_ready: not a
+    # developer's commit, rebase or bisect) that two consecutive checks read
+    # the same, so it does not restart in the middle of an update. An updater
+    # can also ask for it with SIGUSR1. The worker-loops it started keep
+    # running.
+    # start_head was read above, before the metadata write.
+    seen_head = ""   # a moved HEAD read once, waiting for the confirming read
+    reexec = False
+    next_code_check = time.monotonic() + CODE_CHECK_EVERY_S
     try:
         while True:
             if _shutdown_requested:
@@ -1744,6 +1924,30 @@ def run_loop(args):
                     pass   # stdout is a hung-up pty after SIGHUP
                 _log("exit_sigterm", signal=int(_shutdown_signum))
                 break
+            if _reexec_requested:
+                try:
+                    print("[supervisor] restart requested (SIGUSR1): restarting on the code on disk")
+                except OSError:
+                    pass
+                _log("reexec_requested")
+                reexec = True
+                break
+            if start_head and time.monotonic() >= next_code_check:
+                next_code_check = time.monotonic() + CODE_CHECK_EVERY_S
+                head = _checkout_head()
+                if not _code_update_ready(start_head, head):
+                    seen_head = ""   # nothing installed to restart onto
+                elif head != seen_head:
+                    seen_head = head   # first read of this HEAD: confirm next check
+                else:
+                    try:
+                        print(f"[supervisor] checkout moved {start_head[:12]} -> {head[:12]}: "
+                              "restarting on the new code")
+                    except OSError:
+                        pass
+                    _log("reexec_code_changed", started_on=start_head[:12], head=head[:12])
+                    reexec = True
+                    break
             # Heartbeat: an idle supervisor is distinguishable from a dead one
             # by this file's mtime. Touched every tick, before the tick runs.
             try:
@@ -1774,6 +1978,18 @@ def run_loop(args):
         # Flush the partial window: covers run-once, sys.exit(1) and SIGTERM.
         rollup.flush()
         os.close(lock_fd)
+    # A SIGTERM that lands during the teardown wins over the re-exec: whoever
+    # sent it (the app's restart, a stop) wants this process gone. Blocked
+    # from the check to the exec, so one that lands after the check is not run
+    # by this image's handler and lost with it: it stays pending across the
+    # exec and _EXEC_TRAMPOLINE delivers it.
+    if reexec:
+        _mask_shutdown_signals(signal.SIG_BLOCK)
+        try:
+            if not _shutdown_requested:
+                _reexec()   # returns only when the exec failed: a clean exit then
+        finally:
+            _mask_shutdown_signals(signal.SIG_UNBLOCK)   # a pending one reaches the handler
     if _shutdown_requested:
         sys.exit(128 + int(_shutdown_signum))
 
@@ -1940,6 +2156,25 @@ def _report_config_error(msg: str, ensure_running: bool) -> None:
     sys.exit(2)
 
 
+def _default_worker_agent(configured: str) -> str:
+    """The agent workers run as when ``--worker-agent`` is not given: the
+    control center's rule (``workeragent.resolve``), so the supervisor runs
+    the name of the worker config ``neptune-memory setup`` and ``update``
+    write (``NeptuneMemoryWorker``, unless config.yaml names another agent or
+    a bin/setup ``NeptuneMemory.json`` is in use). ``configured`` when that
+    module cannot load, and for a copy that is not in a git checkout (an
+    installed package's ``_files/bin``): the control center runs only from a
+    clone, so its rule does not apply there."""
+    if not os.path.exists(os.path.join(_CODE_ROOT, ".git")):
+        return configured
+    try:
+        from neptune_memory.control import workeragent
+
+        return workeragent.resolve(Path(_CODE_ROOT), configured)
+    except Exception:  # noqa: BLE001 — keep config.yaml's value
+        return configured
+
+
 def main():
     # Defaults come from ~/.neptune-memory/config.yaml. A present-but-invalid
     # file is an error (neptune_memory.config policy) — never a silent
@@ -1963,8 +2198,9 @@ def main():
                         help="Single tick test mode: run one tick then exit")
     parser.add_argument("--max-workers", type=int, default=cfg["max_workers"],
                         help="Max concurrent workers (default from config.yaml)")
-    parser.add_argument("--worker-agent", default=cfg["worker_agent"],
-                        help="Agent config for launched workers (default from config.yaml)")
+    parser.add_argument("--worker-agent", default=None,
+                        help="Agent config for launched workers (default: config.yaml's, else "
+                             "the name of the worker config in this checkout)")
     parser.add_argument("--worker-options", default=cfg["worker_options"],
                         help="Extra kiro-cli options passed to workers (default from config.yaml)")
     parser.add_argument("--worker-mode", choices=WORKER_BACKENDS,
@@ -1978,6 +2214,8 @@ def main():
                              "(deliberate local-container use only)")
     args = parser.parse_args()
     # (config.yaml values are validated by get_supervisor_config above.)
+    if args.worker_agent is None:
+        args.worker_agent = _default_worker_agent(cfg["worker_agent"])
 
     # Log config source after parse_args — skip for --ensure-running (cron, every minute)
     if not args.ensure_running:

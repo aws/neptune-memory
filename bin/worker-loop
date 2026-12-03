@@ -386,6 +386,31 @@ class AgentConfigError(RuntimeError):
 # The install this worker-loop belongs to: <checkout>/bin/worker-loop.
 _INSTALL_DIR = Path(__file__).resolve().parent.parent
 
+# The graph identity a launcher-form worker MCP server gets from this process
+# (the supervisor's environment, envbuild.supervisor_env) — the registry-entry
+# variables envbuild exports, plus the control dir that names the registry.
+_LAUNCHER_GRAPH_ENV = (
+    "NEPTUNE_GRAPH_ID", "NEPTUNE_ANALYTICS_ENDPOINT_URL", "NEPTUNE_MEMORY_S3_BUCKET",
+    "NEPTUNE_MEMORY_AWS_PROFILE", "AWS_PROFILE", "AWS_DEFAULT_REGION", "AWS_REGION",
+    "NEPTUNE_MEMORY_AWS_ACCOUNT_ID", "NEPTUNE_MEMORY_AWS_ROLE", "NEPTUNE_MEMORY_AWS_PROVIDER",
+    "AWS_EC2_METADATA_DISABLED", "NEPTUNE_MEMORY_CONTROL_DIR",
+)
+
+
+def _is_launcher_entry(server: dict) -> bool:
+    """A control-center entry: ``<checkout>/bin/neptune-memory mcp serve ...``.
+
+    Ownership is the control center's own rule (adapters.base.mcp_entry_owner,
+    not a copy that could drift). Its args are launcher subcommands, not a
+    script path, so the script check below does not apply; instead the
+    launcher must exist and be executable, or the worker would start no server."""
+    from neptune_memory.control.adapters.base import mcp_entry_owner
+    if mcp_entry_owner(server) != "launcher":
+        return False
+    cmd = str(server.get("command") or "")
+    return os.path.isfile(cmd) and os.access(cmd, os.X_OK)
+
+
 
 def _stage_agent_config(agent: str, run_dir: Path, install_dir: Path | None = None,
                         engine: str | None = None,
@@ -404,6 +429,11 @@ def _stage_agent_config(agent: str, run_dir: Path, install_dir: Path | None = No
     workspace config that has a ``permissions`` block and loads the global
     one instead, so the block is dropped for engine "v2". V3 needs it in a
     fresh HOME, so other engines keep it.
+
+    The control center's launcher form (``<checkout>/bin/neptune-memory mcp
+    serve ...``, written by ``neptune-memory setup``) is accepted too. It bakes
+    no graph, so the copy gets this process's graph identity
+    (_LAUNCHER_GRAPH_ENV) for the keys the config does not set.
     """
     install_dir = install_dir or _INSTALL_DIR
     if not re.fullmatch(r"[A-Za-z0-9_-]+", agent or ""):
@@ -416,16 +446,31 @@ def _stage_agent_config(agent: str, run_dir: Path, install_dir: Path | None = No
             f"agent config {src} unreadable ({e}); run bin/setup --target {install_dir}") from e
     server = (cfg.get("mcpServers") or {}).get("neptune-memory") or {}
     args = server.get("args") or []
-    if not args or not os.path.isfile(str(args[0])):
+    launcher_form = _is_launcher_entry(server)
+    if not launcher_form and (not args or not os.path.isfile(str(args[0]))):
         raise AgentConfigError(
             f"agent config {src}: neptune-memory MCP server script {args[:1]} not found; "
             f"run bin/setup --target {install_dir}")
     if engine == "v2":
         cfg.pop("permissions", None)
+    if (launcher_form or mcp_env) and not isinstance(server.get("env"), dict):
+        # An absent or non-object env block (e.g. JSON null) gets an empty one,
+        # so the writes below cannot raise TypeError.
+        server["env"] = {}
+    if launcher_form:
+        # The control center's launcher form bakes no graph (it resolves one
+        # when the server spawns). The config env block is the only channel to
+        # the server on V3, so without these it would resolve current_graph,
+        # not this supervisor's graph, on a multi-graph host. Values
+        # the config sets itself are kept.
+        env_block = server["env"]
+        for key in _LAUNCHER_GRAPH_ENV:
+            if os.environ.get(key) and key not in env_block:
+                env_block[key] = os.environ[key]
     if mcp_env:
         # The config env block is the only channel to the MCP server on V3 and
         # overrides the inherited env on V2 (G3); this run's session and task.
-        server.setdefault("env", {}).update(mcp_env)
+        server["env"].update(mcp_env)
     dst_dir = run_dir / ".kiro" / "agents"
     dst_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     dst = dst_dir / f"{agent}.json"
@@ -934,7 +979,17 @@ def _stop_hook_agent(agent: str, install_dir: Path | None = None) -> str:
         else:
             commands = [h.get("command") for h in hooks.get("stop") or []]
         for command in commands:
-            for word in shlex.split(command or ""):
+            words = shlex.split(command or "")
+            if len(words) >= 2 and words[0].rsplit("/", 1)[-1] == "neptune-memory" and words[1] == "hook":
+                # The control center's launcher form: `<checkout>/bin/
+                # neptune-memory hook stop --harness H [--agent A]`. The
+                # launcher keys the hooks' state by the sanitized --agent, else
+                # the harness (control.launch.hook_agent).
+                from neptune_memory.control.launch import sanitize_agent
+                opts = {w: words[i + 1] for i, w in enumerate(words[:-1]) if w in ("--agent", "--harness")}
+                value = sanitize_agent(opts.get("--agent") or opts.get("--harness") or "")
+                return value if _si.valid_agent_segment(value) else "default"
+            for word in words:
                 name, eq, value = word.partition("=")
                 if not eq:
                     break  # past the VAR=value words in front of the command

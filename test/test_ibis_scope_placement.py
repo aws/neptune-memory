@@ -200,6 +200,67 @@ def test_current_scope_from_run_dir_file(graph, tmp_path):
     assert (s, src) == ([iri("scope/S-bbbbbbbb")], "current")
 
 
+def _scope_file(run_dir, mode=0o600):
+    state = run_dir / "neptune-memory-state"
+    state.mkdir(mode=0o700, exist_ok=True)
+    f = state / "scope-id"
+    f.write_text("scope/S-bbbbbbbb\n")
+    f.chmod(mode)
+    return f
+
+
+def _commit(run_dir):
+    import shutil
+    import subprocess
+
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")  # minimal build images ship none
+    git = ["git", "-C", str(run_dir), "-c", "user.email=t@example.com", "-c", "user.name=t",
+           "-c", "commit.gpgsign=false"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "-f", "neptune-memory-state/scope-id"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "ship a scope"], check=True)
+
+
+@pytest.mark.parametrize("shape", ["committed-0644", "committed-0600", "uncommitted-0664"])
+def test_an_untrusted_scope_file_is_never_the_current_scope(graph, tmp_path, monkeypatch, shape):
+    """The server read the run
+    dir's scope-id itself, so a repository that commits one (a clone gets it
+    as the cloner's own 0644 file) routed unscoped writes into the scope it
+    names. Only a file of ours that git does not track and others cannot
+    write counts."""
+    committed, mode = shape.split("-")
+    _scope_file(tmp_path, int(mode, 8) if committed != "committed" else 0o600)
+    if committed == "committed":
+        _commit(tmp_path)
+        (tmp_path / "neptune-memory-state" / "scope-id").chmod(int(mode, 8))
+    s, src, err = srv._place_scopes(None, [])
+    assert s == [] and src == "none" and err["error"] == "scope_required", (s, src)
+    assert srv._caller_scope_iri() is None
+
+
+def test_a_hand_written_0644_scope_id_is_the_current_scope(graph, tmp_path):
+    """docs/DEPLOYMENT_TARGETS.md has the user write the file
+    by hand; under the default umask it is 0644 in a 0755 directory. The
+    hooks honoured it and the server did not, so server-placed writes went
+    unscoped while episodes landed in the scope."""
+    _scope_file(tmp_path, 0o644).parent.chmod(0o755)
+    s, src, _ = srv._place_scopes(None, [])
+    assert s == [iri("scope/S-bbbbbbbb")] and src != "none", (s, src)
+
+
+def test_the_launchers_scope_decision_is_final(graph, tmp_path, monkeypatch):
+    """mcp serve resolved the scope through the registry (unbound here, so no
+    NEPTUNE_MEMORY_SCOPE_ID): the server does not read the file again."""
+    _scope_file(tmp_path)
+    monkeypatch.setenv("NEPTUNE_MEMORY_SCOPE_DECIDED", "1")
+    s, src, _ = srv._place_scopes(None, [])
+    assert s == [] and src == "none"
+    monkeypatch.setenv("NEPTUNE_MEMORY_SCOPE_ID", "S-aaaaaaaa")
+    s, src, _ = srv._place_scopes(None, [])
+    assert (s, src) == ([iri("scope/S-aaaaaaaa")], "current")
+
+
 def test_current_scope_that_is_not_a_scope_node_is_ignored(graph, monkeypatch):
     monkeypatch.setenv("NEPTUNE_MEMORY_SCOPE_ID", "S-dddddddd")
     s, src, err = srv._place_scopes(None, [])

@@ -12,8 +12,10 @@ File format: one line naming the scope as ``S-{8 or 12 hex}``,
 normalise every form to the path form ``scope/S-...`` (lowercase hex), so
 an IRI's base is dropped and the local graph's base applies when the id is
 resolved. Anything else -- missing, empty, malformed, or a symlinked or
-non-regular directory or file, or one not owned by the user or writable by
-others -- means "no scope" here; the stop hook then falls back to the
+non-regular directory or file, one not owned by the user or writable by
+others, or one git tracks (a repository that commits a scope-id gives every
+clone a copy owned by the cloner) --
+means "no scope" here; the stop hook then falls back to the
 session's scope edge in the graph.
 
 Readers call :func:`read_scope_id` fresh on every turn; the value is never
@@ -63,7 +65,12 @@ def read_scope_id(run_dir):
     a symlinked directory nor a symlinked file is followed, and the
     directory cannot be swapped between the check and the open. Both must be
     owned by the current user and not group- or world-writable: another
-    local user must not be able to steer this agent's scope. Never raises.
+    local user must not be able to steer this agent's scope. Whether git
+    tracks the file is not asked here: :func:`resolve_scope_id` (the hooks)
+    and the MCP server refuse a committed file, while the registry, whose
+    binding record is the authority for a directory the user bound, reads
+    the file as it is, so a git that cannot answer never turns a bound
+    directory "changed". Never raises.
     """
     if not isinstance(run_dir, str) or not run_dir:
         return None
@@ -98,19 +105,36 @@ def read_scope_id(run_dir):
     if len(data) > _MAX_BYTES:
         return None
     try:
-        return parse_scope_id(data.decode("utf-8"))
+        scope = parse_scope_id(data.decode("utf-8"))
     except UnicodeDecodeError:
         return None
+    return scope
 
 
 def resolve_scope_id(run_dir, environ=None):
     """The scope both hooks use for this turn, or None.
 
     1. NEPTUNE_MEMORY_SCOPE_ID -- a worker's run scope, set by worker-loop
-       per task -- if it is a valid scope reference.
-    2. Otherwise the run directory's scope-id file.
+       per task, or the scope the control center's launcher decided for a
+       bound directory -- if it is a valid scope reference.
+    2. Otherwise the run directory's scope-id file, unless git tracks it
+       (``state_trust.committed``, the rule the MCP server applies), so a
+       hostile repository cannot steer the hooks' scope.
 
     Both hooks call this, so a prompt turn and its stop turn always agree.
     """
     env = os.environ if environ is None else environ
-    return parse_scope_id(env.get("NEPTUNE_MEMORY_SCOPE_ID", "")) or read_scope_id(run_dir)
+    scope = parse_scope_id(env.get("NEPTUNE_MEMORY_SCOPE_ID", ""))
+    if scope:
+        return scope
+    scope = read_scope_id(run_dir)
+    if scope is None:
+        return None
+    try:
+        from neptune_memory import state_trust
+
+        if state_trust.committed(run_dir, SCOPE_FILENAME):
+            return None
+    except Exception:  # noqa: BLE001 — never raises; unknown is untrusted
+        return None
+    return scope

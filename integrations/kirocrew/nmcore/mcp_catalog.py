@@ -309,10 +309,13 @@ PROBE_TIMEOUT_SECS = 8.0
 #: Non-JSON lines tolerated before stdout is declared unusable. KiroCrew's reader
 #: allows 50 of these, because plenty of servers print a banner first.
 _PROBE_MAX_BANNER_LINES = 50
-#: Bytes read from stdout in total, and from a single line. A server that streams
-#: without ever answering must not be able to grow this process.
+#: Bytes read from stdout in total. A server that streams without ever answering
+#: must not be able to grow this process. One line may use the whole budget:
+#: real servers answer tools/list on a single line (some with ~150 KB), and a
+#: smaller per-line cap split that answer into chunks that never parsed, which
+#: then read as a timeout.
 _PROBE_MAX_BYTES = 512 * 1024
-_PROBE_MAX_LINE = 64 * 1024
+_PROBE_MAX_LINE = _PROBE_MAX_BYTES
 _PROBE_MAX_TOOLS = 200
 _PROBE_MAX_ERROR = 400
 _PROBE_STDERR_BYTES = 4096
@@ -608,6 +611,9 @@ class _LineReader:
     def __init__(self, stream) -> None:
         self._q: queue.Queue = queue.Queue()
         self._stream = stream
+        #: Set when stdout went past ``_PROBE_MAX_BYTES``: the end of input is
+        #: then "too much output", not "the process stopped answering".
+        self.overflow = False
         self._thread = threading.Thread(target=self._pump, daemon=True)
         self._thread.start()
 
@@ -615,11 +621,12 @@ class _LineReader:
         total = 0
         try:
             while True:
-                raw = self._stream.readline(_PROBE_MAX_LINE)
+                raw = self._stream.readline(_PROBE_MAX_LINE + 1)
                 if not raw:
                     break
                 total += len(raw)
                 if total > _PROBE_MAX_BYTES:
+                    self.overflow = True
                     self._q.put(None)
                     return
                 self._q.put(raw)
@@ -746,6 +753,9 @@ def _handshake(proc, reader: _LineReader) -> tuple:
     except OSError as exc:
         return True, [], f"started, but the process closed before listing its tools ({exc})"
     if listed is None:
+        if getattr(reader, "overflow", False):
+            return True, [], (f"started, but its output exceeded the probe's "
+                              f"{_PROBE_MAX_BYTES // 1024} KB limit before tools/list was answered")
         return True, [], "started, but produced no response to tools/list"
     failed = _rpc_error(listed)
     if failed:

@@ -256,6 +256,214 @@ class TestSupervisorCheck:
 # ============================================================================
 
 
+class TestRestartSupervisorIfOlder:
+    """``restart_supervisor_if_older``: what the app's Update code calls when
+    the pull moved HEAD. It stops the running supervisor and starts a new one
+    from the checkout only after the old one let go of the partition lock and
+    its running workers finished (up to the lease); it never kills a worker."""
+
+    @staticmethod
+    def _world(monkeypatch, *, version="1.2.3"):
+        calls = []
+        monkeypatch.setattr(nmcore, "checkout_version", lambda cfg: version)
+        monkeypatch.setattr(nmcore, "stop_supervisor",
+                            lambda g, e="", timeout_s=3.0, **kw: calls.append(("stop", g)) or {})
+        monkeypatch.setattr(nmcore, "start_supervisor",
+                            lambda g, e="", cfg=None: calls.append(("start", g)) or {"ok": True})
+        return calls
+
+    def test_no_graph_id_does_nothing(self, monkeypatch):
+        calls = self._world(monkeypatch)
+        res = nmcore.restart_supervisor_if_older({}, force=True)
+        assert res["ok"] is False and res["action"] == "none"
+        assert calls == []
+
+    def test_a_current_supervisor_is_left_alone_unless_forced(self, monkeypatch):
+        calls = self._world(monkeypatch)
+        part = _partition("g-rs000001")
+        lock = part / "supervisor.lock"
+        (part / "supervisor.meta").write_text(json.dumps({"pid": 1, "version": "1.2.3"}))
+        with _hold_flock(lock):
+            res = nmcore.restart_supervisor_if_older(_cfg(graph_id="g-rs000001"))
+        assert res["action"] == "current" and calls == []
+
+    def test_forced_restart_stops_then_relaunches_on_the_spawned_thread(self, monkeypatch):
+        calls = self._world(monkeypatch)
+        part = _partition("g-rs000002")
+        (part / "supervisor.meta").write_text(json.dumps(
+            {"pid": 1, "graph_id": "g-rs000002", "version": "1.2.3", "started": "2000-01-01T00:00:00Z",
+             "heartbeat": "x"}))
+        spawned = []
+        with _hold_flock(part / "supervisor.lock"):
+            res = nmcore.restart_supervisor_if_older(_cfg(graph_id="g-rs000002"), force=True,
+                                                     lease_s=5.0, spawn=spawned.append)
+        assert res["ok"] is True and res["action"] == "relaunch"
+        assert calls == [("stop", "g-rs000002")]
+        meta = json.loads((part / "supervisor.meta").read_text())
+        assert set(meta) == {"pid", "graph_id", "version", "started"}   # start shape only
+        assert meta["started"] != "2000-01-01T00:00:00Z"
+        assert len(spawned) == 1
+        spawned[0]()                     # the lock is free now: the relaunch starts at once
+        assert calls == [("stop", "g-rs000002"), ("start", "g-rs000002")]
+
+    def test_another_version_is_restarted_without_force(self, monkeypatch):
+        calls = self._world(monkeypatch, version="1.2.4")
+        part = _partition("g-rs000003")
+        (part / "supervisor.meta").write_text(json.dumps({"pid": 1, "version": "1.2.3"}))
+        spawned = []
+        with _hold_flock(part / "supervisor.lock"):
+            res = nmcore.restart_supervisor_if_older(_cfg(graph_id="g-rs000003"), spawn=spawned.append)
+        assert res["action"] == "relaunch" and calls == [("stop", "g-rs000003")]
+
+    def test_a_supervisor_on_another_commit_is_restarted_without_force(self, monkeypatch):
+        """Two commits of one release carry the same version, so a supervisor
+        left on old code after a pull read as current. The meta's ``head``
+        against the checkout HEAD catches it (when an update installed that
+        HEAD), and the start shape keeps ``head``. No ``head`` (an older
+        supervisor), the same commit, or an unreadable checkout HEAD: current."""
+        A, B = "a" * 40, "b" * 40
+        part = _partition("g-rs000007")
+        lock = part / "supervisor.lock"
+
+        def run(meta_head, checkout):
+            calls = self._world(monkeypatch)
+            monkeypatch.setattr(nmcore, "checkout_head_of", lambda cfg: checkout)
+            monkeypatch.setattr(nmcore, "installed_head_of", lambda cfg: checkout)  # an update installed it
+            meta = {"pid": 1, "graph_id": "g-rs000007", "version": "1.2.3"}
+            if meta_head is not None:
+                meta["head"] = meta_head
+            (part / "supervisor.meta").write_text(json.dumps(meta))
+            with _hold_flock(lock):
+                res = nmcore.restart_supervisor_if_older(_cfg(graph_id="g-rs000007"),
+                                                         spawn=lambda fn: None)
+            return res["action"], calls
+
+        assert run(A, B) == ("relaunch", [("stop", "g-rs000007")])
+        assert json.loads((part / "supervisor.meta").read_text())["head"] == A
+        assert "head" in nmcore._META_START_KEYS
+        for meta_head, checkout in ((B, B), (None, B), (A, "")):
+            assert run(meta_head, checkout) == ("current", []), (meta_head, checkout)
+
+    def test_a_developer_commit_in_the_checkout_is_not_skew(self, monkeypatch, tmp_path):
+        """Every commit, checkout or rebase in a developer's checkout moved
+        HEAD, so a head check alone restarted the supervisor each time (a
+        drain of up to 10 minutes without a dispatcher). Skew needs the HEAD
+        to be the one an update installed: the stamp in the checkout's venv,
+        the gate bin/worker-supervisor applies."""
+        from nmcore import admin as AD
+
+        A, B = "a" * 40, "b" * 40
+        root = tmp_path / "ck"
+        (root / ".venv").mkdir(parents=True)
+        monkeypatch.setattr(nmcore, "checkout_root", lambda cfg: str(root))
+        monkeypatch.setattr(nmcore, "checkout_head_of", lambda cfg: B)
+        part = _partition("g-rs000008")
+        lock = part / "supervisor.lock"
+
+        def run():
+            calls = self._world(monkeypatch)
+            (part / "supervisor.meta").write_text(json.dumps(
+                {"pid": 1, "graph_id": "g-rs000008", "version": "1.2.3", "head": A}))
+            with _hold_flock(lock):
+                res = nmcore.restart_supervisor_if_older(_cfg(graph_id="g-rs000008"),
+                                                         spawn=lambda fn: None)
+            return res["action"], calls
+
+        for stamp in (None, A):   # no update ever installed / a dev commit after the update of A
+            if stamp:
+                (root / ".venv" / AD.INSTALLED_HEAD_STAMP).write_text(stamp + "\n")
+            assert run() == ("current", []), stamp
+        (root / ".venv" / AD.INSTALLED_HEAD_STAMP).write_text(B + "\n")   # an update installed B
+        assert nmcore.installed_head_of({}) == B
+        assert run()[0] == "relaunch"
+
+    def test_the_start_shape_keeps_what_the_running_supervisor_advertises(self):
+        """The meta rewrite dropped ``reexec`` (and ``backfill_v2``), so during
+        the app's drain `update apply` read an unsupported supervisor and
+        stopped and relaunched it, fighting the app's restart. Both survive;
+        anything else that is not part of the start shape still goes."""
+        part = _partition("g-rs000009")
+        meta = {"pid": 1, "graph_id": "g-rs000009", "version": "1.2.3", "started": "x",
+                "heartbeat": "y", "reexec": 1, "backfill_v2": 1, "stale_extra": "x"}
+        (part / "supervisor.meta").write_text(json.dumps(meta))
+        assert nmcore._rewrite_meta_at_start(part, meta)
+        got = json.loads((part / "supervisor.meta").read_text())
+        assert got["reexec"] == 1 and got["backfill_v2"] == 1
+        assert "stale_extra" not in got and "heartbeat" not in got
+
+    def test_a_refused_stop_is_reported_and_starts_nothing(self, monkeypatch):
+        """A stop the running supervisor refused (it could not be signalled)
+        still returned "relaunch requested", and the relaunch waited out the
+        lease for a lock it never got. It reports the refusal, spawns nothing
+        and puts back the meta the probe reads, byte for byte; with no
+        supervisor.meta (the lock's legacy mirror only) none is left behind."""
+        calls = self._world(monkeypatch, version="1.2.4")
+        monkeypatch.setattr(nmcore, "stop_supervisor", lambda g, e="", timeout_s=3.0, **kw: (
+            calls.append(("stop", g)) or {"ok": False, "stopped": False,
+                                          "detail": "could not signal pid 7: EPERM"}))
+        part = _partition("g-rs000010")
+        lock = part / "supervisor.lock"
+        before = json.dumps({"pid": 7, "graph_id": "g-rs000010", "version": "1.2.3",
+                             "heartbeat": "kept too"}) + "\n"
+        (part / "supervisor.meta").write_text(before)
+        spawned = []
+        with _hold_flock(lock):
+            res = nmcore.restart_supervisor_if_older(_cfg(graph_id="g-rs000010"), spawn=spawned.append)
+        assert res["ok"] is False and res["refused"] and "EPERM" in res["detail"], res
+        assert spawned == [] and calls == [("stop", "g-rs000010")]
+        assert (part / "supervisor.meta").read_text() == before
+        (part / "supervisor.meta").unlink()
+        with _hold_flock(lock):
+            assert nmcore.restart_supervisor_if_older(_cfg(graph_id="g-rs000010"), force=True,
+                                                      spawn=spawned.append)["refused"]
+        assert not (part / "supervisor.meta").exists()
+        assert not list(part.glob("supervisor.meta.*")) and spawned == []
+
+    def test_no_running_supervisor_is_started_directly(self, monkeypatch):
+        calls = self._world(monkeypatch)
+        _partition("g-rs000004")
+        res = nmcore.restart_supervisor_if_older(_cfg(graph_id="g-rs000004"), force=True,
+                                                 spawn=lambda fn: pytest.fail("no thread needed"))
+        assert res["ok"] is True and res["action"] == "relaunch"
+        assert calls == [("start", "g-rs000004")]
+
+    def test_the_relaunch_waits_for_the_lock_and_running_workers(self, monkeypatch):
+        calls = self._world(monkeypatch)
+        part = _partition("g-rs000005")
+        (part / "active").mkdir()
+        worker = part / "active" / "task"
+        worker.write_text("1")
+        lock = part / "supervisor.lock"
+        released = threading.Event()
+
+        def old_supervisor():
+            with _hold_flock(lock):
+                released.wait(0.6)
+            time.sleep(0.4)
+            worker.unlink()             # its last worker finishes
+
+        t = threading.Thread(target=old_supervisor)
+        t.start()
+        time.sleep(0.1)
+        start = time.monotonic()
+        res = nmcore._relaunch_after_stop("g-rs000005", _cfg(graph_id="g-rs000005"), part, 10.0)
+        waited = time.monotonic() - start
+        t.join()
+        assert res == {"ok": True}
+        assert calls == [("start", "g-rs000005")]
+        assert waited >= 0.8, waited    # past the lock hold and the worker's finish
+
+    def test_the_relaunch_gives_up_waiting_at_the_lease(self, monkeypatch):
+        calls = self._world(monkeypatch)
+        part = _partition("g-rs000006")
+        (part / "active").mkdir()
+        (part / "active" / "stuck").write_text("1")
+        start = time.monotonic()
+        nmcore._relaunch_after_stop("g-rs000006", _cfg(graph_id="g-rs000006"), part, 0.3)
+        assert time.monotonic() - start < 5
+        assert calls == [("start", "g-rs000006")]
+
+
 def _fake_proc(tmp_path: Path, pid: int, cmdline: bytes) -> str:
     root = tmp_path / "proc"
     d = root / str(pid)

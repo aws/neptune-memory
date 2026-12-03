@@ -80,8 +80,15 @@ def current_agent_iri(cwd: str) -> Optional[str]:
 
     Opens the state directory and file with ``O_NOFOLLOW`` and validates
     each with ``fstat`` (owned by the current user, not group- or
-    world-writable).  Symlinks are rejected.
+    world-writable).  Symlinks are rejected. Only a file a launcher could
+    have written counts: 0600-shaped and not tracked by git, so a repository
+    that commits ``agent-iri`` cannot make RoomPost speak as another agent
+    (``state_trust``).
     """
+    from neptune_memory import state_trust
+
+    if not state_trust.trusted_state_file(cwd, "agent-iri"):
+        return None
     state_dir = os.path.join(cwd, ROOMS_STATE_DIR)
     try:
         dir_fd = os.open(state_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)

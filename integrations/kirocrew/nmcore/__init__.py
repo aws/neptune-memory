@@ -2881,6 +2881,184 @@ def supervisor_status(graph_id: str, endpoint: str = "") -> dict:
     return status
 
 
+# ── Restarting the supervisor after the app's Update code ──
+
+#: How long a restart waits for the old supervisor's workers (the ``active/``
+#: dir) to finish before it starts the new one.
+SUPERVISOR_LEASE_S = 600.0
+#: ``supervisor.meta`` as ``bin/worker-supervisor`` writes it at start. A
+#: rewrite keeps what the running process advertises to other readers:
+#: ``reexec`` (``neptune-memory update apply`` signals it rather than stopping
+#: it during the app's drain) and ``backfill_v2`` (a supervisor that takes
+#: backfill-v2 tasks says so).
+_META_START_KEYS = ("pid", "graph_id", "endpoint", "started", "version", "head", "reexec", "backfill_v2")
+
+
+def checkout_version(cfg: dict) -> str:
+    """The checkout's ``[project] version``: what a supervisor it starts reports."""
+    repo = checkout_root(cfg)
+    try:
+        text = Path(repo, "pyproject.toml").read_text(encoding="utf-8") if repo else ""
+    except OSError:
+        return ""
+    m = re.search(r'(?ms)^\[project\]\s*$(?:(?!^\[).)*?^version\s*=\s*"([^"]+)"', text)
+    return m.group(1) if m else ""
+
+
+def checkout_head_of(cfg: dict) -> str:
+    """The checkout's HEAD commit: what a supervisor it starts records as
+    ``head``. "" when unknown. Never raises."""
+    from .admin import checkout_head  # admin imports this package at load
+
+    try:
+        return checkout_head(checkout_root(cfg))
+    except Exception:  # noqa: BLE001 — unknown, never stale for it
+        return ""
+
+
+def installed_head_of(cfg: dict) -> str:
+    """The commit an update last installed into the checkout's venv (the
+    stamp Update code and ``neptune-memory update apply`` write, which
+    bin/worker-supervisor reads). "" when there is none. Never raises."""
+    from .admin import INSTALLED_HEAD_STAMP  # admin imports this package at load
+
+    repo = checkout_root(cfg)
+    if not repo:
+        return ""
+    try:
+        with open(os.path.join(repo, ".venv", INSTALLED_HEAD_STAMP), encoding="ascii") as f:
+            return f.read(100).strip()
+    except (OSError, ValueError):
+        return ""
+
+
+def _head_skew(cfg: dict, meta: dict) -> bool:
+    """True when the running supervisor started on another commit than the
+    one an update installed at the checkout's HEAD. Two commits of one release
+    carry the same version, so the version check alone calls a supervisor
+    left on old code after a pull current. A HEAD no update installed (a
+    developer's commit, rebase or bisect in the checkout) is not skew: the
+    supervisor's own watcher refuses those too, and restarting on each would
+    leave no dispatcher for the drain.
+    A supervisor that recorded no ``head`` (an older one, or a tree git cannot
+    read) and an unreadable checkout HEAD are never skewed."""
+    have = str(meta.get("head") or "")
+    if not have:
+        return False
+    want = checkout_head_of(cfg)
+    return bool(want) and want != have and installed_head_of(cfg) == want
+
+
+def _rewrite_meta_at_start(part: Path, meta: dict) -> bool:
+    """``supervisor.meta`` in its start shape, ``started`` = now (os.replace)."""
+    doc = {**meta, "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    tmp = ""
+    try:  # a unique temp name: two requests are two gateway threads
+        fd, tmp = tempfile.mkstemp(dir=str(part), prefix="supervisor.meta.")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps({k: doc[k] for k in _META_START_KEYS if k in doc},
+                               separators=(",", ":")) + "\n")
+        os.replace(tmp, part / "supervisor.meta")
+        return True
+    except OSError as exc:
+        if tmp and os.path.exists(tmp):
+            os.unlink(tmp)
+        log(f"supervisor: meta rewrite failed ({type(exc).__name__})")
+        return False
+
+
+def _restore_meta(part: Path, prior: bytes | None) -> None:
+    """Put ``supervisor.meta`` back as *prior* (None: remove it). Never raises."""
+    path = part / "supervisor.meta"
+    tmp = ""
+    try:
+        if prior is None:
+            path.unlink(missing_ok=True)
+            return
+        fd, tmp = tempfile.mkstemp(dir=str(part), prefix="supervisor.meta.")
+        with os.fdopen(fd, "wb") as f:
+            f.write(prior)
+        os.replace(tmp, path)
+    except OSError as exc:
+        if tmp and os.path.exists(tmp):
+            os.unlink(tmp)
+        log(f"supervisor: meta restore failed ({type(exc).__name__})")
+
+
+def _relaunch_after_stop(graph_id: str, cfg: dict, part: Path, lease_s: float) -> dict:
+    """Take the flock once the old supervisor frees it, hold it while ``active/``
+    drains (<= ``lease_s``), RELEASE it, then start: ensure-running needs it free."""
+    import fcntl
+
+    deadline = time.monotonic() + max(0.0, lease_s)
+    try:  # a thread body: nothing escapes it unlogged
+        fd = os.open(str(part / "supervisor.lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            while time.monotonic() < deadline:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    time.sleep(0.5)
+            while time.monotonic() < deadline and any((part / "active").glob("*")):
+                time.sleep(1.0)
+        finally:
+            os.close(fd)  # releases the flock
+        return start_supervisor(graph_id, "", cfg)
+    except Exception as exc:  # noqa: BLE001
+        log(f"supervisor: relaunch for {graph_id} failed ({type(exc).__name__}: {exc})")
+        return {"ok": False, "detail": type(exc).__name__}
+
+
+def restart_supervisor_if_older(cfg: dict, force: bool = False, *,
+                                lease_s: float = SUPERVISOR_LEASE_S, spawn=None) -> dict:
+    """Restart the graph's supervisor when it runs another version than the
+    checkout or started on another commit than the checkout's HEAD
+    (:func:`_head_skew`); no holder is started. ``force`` (an app Update code
+    that moved HEAD) skips both checks; an unknown checkout version never
+    restarts. The
+    meta is rewritten to its start shape BEFORE the SIGTERM or start, so a
+    probe after this reads a fresh ``started``; the wait and the new start run
+    on ``spawn`` (a thread), so running workers finish first (up to
+    ``lease_s``) and nothing is killed. Never raises.
+    @returns ``{ok, action, detail}``."""
+    graph_id = str(cfg.get("graph_id") or "")
+    try:
+        st = supervisor_status(graph_id) if graph_id else {}
+        part = Path(st["partition"]) if st else None
+        meta = _read_lock_meta(part / "supervisor.lock") if part else {}
+        want = checkout_version(cfg)
+        current = not want or (str(meta.get("version") or want) == want
+                               and not _head_skew(cfg, meta))
+        if not part or (not force and st.get("running") and current):
+            return {"ok": bool(part), "action": "current" if part else "none",
+                    "detail": "supervisor is current" if part else "no graph id"}
+        try:
+            prior = (part / "supervisor.meta").read_bytes()
+        except OSError:
+            prior = None   # none on disk (an older supervisor mirrors it into the lock)
+        rewritten = _rewrite_meta_at_start(part, meta or {"graph_id": graph_id})
+        if not st.get("running"):
+            res = start_supervisor(graph_id, "", cfg)
+            return {**res, "action": "relaunch" if force else "started", "rewritten": rewritten}
+        stopped = stop_supervisor(graph_id, "", timeout_s=0.1)
+        if isinstance(stopped, dict) and not stopped.get("ok", True):
+            # It could not be signalled: it keeps running the code it has, and
+            # a relaunch would only wait out the lease for a lock it never
+            # gets. Say so, and put back the meta the probe reads, byte for
+            # byte, or none when there was none.
+            _restore_meta(part, prior)
+            return {"ok": False, "action": "none", "refused": True, "rewritten": False,
+                    "detail": str(stopped.get("detail") or "the running supervisor could not be signalled")}
+        (spawn or (lambda fn: threading.Thread(target=fn, daemon=True).start()))(
+            lambda: _relaunch_after_stop(graph_id, cfg, part, lease_s))
+        return {"ok": True, "action": "relaunch", "rewritten": rewritten, "requested": True,
+                "detail": "relaunch requested"}
+    except Exception as exc:  # noqa: BLE001 — a caller's helper never raises
+        log(f"supervisor: restart for {graph_id} failed ({type(exc).__name__}: {exc})")
+        return {"ok": False, "action": "none", "detail": type(exc).__name__}
+
+
 #: Longest ``detail`` the aws_credentials row shows from an edition's answer.
 CREDENTIALS_DETAIL_MAX = 500
 
@@ -2924,10 +3102,14 @@ def _credentials_check(cfg: dict) -> dict:
     return {"name": name, "ok": answer["ok"], "detail": answer.get("detail", "")[:CREDENTIALS_DETAIL_MAX]}
 
 
-def doctor(cfg: dict | None = None) -> dict:
+def doctor(cfg: dict | None = None, *, control_center: bool = True) -> dict:
     """Probe every dependency the app needs and report per-check status.
 
     Pure diagnosis — no mutation, safe to call from a UI poll.
+
+    @param control_center Append the ``control_center`` row (the checkout's
+        ``neptune-memory doctor``). The control center itself passes False when
+        it folds this doctor into its own, so the two never recurse.
     """
     cfg = cfg or load_config()
     checks: list[dict] = []
@@ -2993,6 +3175,8 @@ def doctor(cfg: dict | None = None) -> dict:
                         "reinstall the app, so the gateway and the per-turn "
                         "hooks run the same code"),
     })
+    if control_center:
+        checks.append(_control_center_check(cfg))
     return {"ok": not doctor_failures({"checks": checks}), "checks": checks}
 
 
@@ -3000,6 +3184,81 @@ def doctor_failures(report: dict) -> list[str]:
     """Names of the doctor rows that failed. A neutral row (``ok: None``,
     nothing was checked) is not a failure."""
     return [c["name"] for c in report.get("checks", []) if c.get("ok") is False]
+
+
+#: Bounds for the ``control_center`` row: the checkout's own doctor runs as a
+#: child, and doctor() is a UI poll — a hung child must cost one bounded wait,
+#: and a poll every few seconds must not spawn one each time.
+CONTROL_CENTER_TIMEOUT_S = 20
+CONTROL_CENTER_CACHE_S = 60
+#: A failed row (timeout, no JSON, unrunnable launcher, error checks) is held
+#: only this long: a transient failure must not pin ``ok: False`` on the
+#: Status card for a full minute after the control center recovers.
+CONTROL_CENTER_FAIL_CACHE_S = 5
+#: ``launcher path -> (monotonic stamp, row)``; module-level, in-process only.
+_CONTROL_CENTER_CACHE: dict = {}
+
+
+def _control_center_check(cfg: dict) -> dict:
+    """The checkout's ``neptune-memory doctor`` folded into one row. Never raises.
+
+    ``--offline`` keeps it off the network and ``--no-kirocrew`` keeps it from
+    calling back into this doctor (the control center's KiroCrew section is
+    the one that would). A checkout older than the control center has no
+    launcher; that is a legitimate state, not a fault.
+    """
+    try:
+        root = checkout_root(cfg)
+        launcher = os.path.join(root, "bin", "neptune-memory") if root else ""
+        if not launcher or not os.path.isfile(launcher):
+            return {"name": "control_center", "ok": True,
+                    "detail": "control center not in this checkout (older NeptuneMemory)"}
+        hit = _CONTROL_CENTER_CACHE.get(launcher)
+        if hit:
+            ttl = CONTROL_CENTER_CACHE_S if hit[1].get("ok") else CONTROL_CENTER_FAIL_CACHE_S
+            if time.monotonic() - hit[0] < ttl:
+                return dict(hit[1])
+        row = _run_control_center_doctor(launcher)
+        _CONTROL_CENTER_CACHE[launcher] = (time.monotonic(), row)
+        return dict(row)
+    except Exception as exc:  # noqa: BLE001 — diagnosis must not fail doctor()
+        return {"name": "control_center", "ok": False,
+                "detail": f"not checked — {type(exc).__name__}: {exc}"}
+
+
+def _run_control_center_doctor(launcher: str) -> dict:
+    try:
+        proc = subprocess.run(  # noqa: S603 — argv list, checkout-local absolute path
+            [launcher, "doctor", "--json", "--offline", "--no-kirocrew"],
+            capture_output=True, text=True, timeout=CONTROL_CENTER_TIMEOUT_S, check=False,
+            stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return {"name": "control_center", "ok": False,
+                "detail": f"neptune-memory doctor timed out after {CONTROL_CENTER_TIMEOUT_S}s"}
+    except (OSError, ValueError) as exc:
+        return {"name": "control_center", "ok": False, "detail": f"cannot run {launcher}: {exc}"}
+    try:
+        doc = json.loads(proc.stdout or "")
+    except ValueError:
+        doc = None
+    rows = doc.get("checks") if isinstance(doc, dict) else None
+    if not isinstance(rows, list):
+        return {"name": "control_center", "ok": False,
+                "detail": f"neptune-memory doctor gave no JSON report (exit {proc.returncode})"}
+    counts: dict = {}
+    errors = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        status = str(r.get("status") or ("ok" if r.get("ok", True) else "error"))
+        counts[status] = counts.get(status, 0) + 1
+        if status == "error":
+            errors.append(str(r.get("name") or "?"))
+    detail = ", ".join(f"{counts[k]} {k}" for k in ("ok", "warn", "error", "skip") if counts.get(k))
+    if errors:
+        detail += " — " + ", ".join(errors[:3]) + (" …" if len(errors) > 3 else "")
+    return {"name": "control_center", "ok": not errors,
+            "detail": detail or "no checks reported"}
 
 
 #: Where the app's skill dirs live inside a NeptuneMemory checkout.

@@ -270,6 +270,7 @@ def _run_loop_with(monkey_tick, run_once):
     orig_tick, orig_telem, orig_sleep = sup.tick, sup._telem, sup.time.sleep
     orig_sig = signal.getsignal(signal.SIGTERM)
     orig_hup = signal.getsignal(signal.SIGHUP)
+    orig_usr1 = signal.getsignal(signal.SIGUSR1)
     if orig_hup is signal.SIG_IGN and not getattr(_run_loop_with, "keep_ign", False):
         signal.signal(signal.SIGHUP, signal.SIG_DFL)   # e.g. a nohup'd CI worker
     sup.tick = monkey_tick
@@ -292,9 +293,361 @@ def _run_loop_with(monkey_tick, run_once):
         sup.tick, sup._telem, sup.time.sleep = orig_tick, orig_telem, orig_sleep
         signal.signal(signal.SIGTERM, orig_sig)
         signal.signal(signal.SIGHUP, orig_hup)
+        signal.signal(signal.SIGUSR1, orig_usr1)
         sup._shutdown_requested = False
+        sup._reexec_requested = False
         sup._shutdown_signum = signal.SIGTERM
     return rec, exc
+
+
+def _moved(start, head):
+    """The readiness rule as a pure HEAD move (an installed fast-forward)."""
+    return bool(head) and head != start
+
+
+def _run_loop_with_heads(heads, execve=None, max_ticks=8, log=None, ready=_moved, on_tick=None):
+    """run_loop with a scripted ``_checkout_head`` (start read first, then
+    one read per tick boundary), ``_code_update_ready`` = *ready* (None: the
+    real one) and a recorded ``os.execve``.
+    @returns (ticks, execve calls, SystemExit or None)"""
+    scripted = iter(heads or ())
+    last = {"h": ""}
+    ticks = []
+    calls = []
+
+    def head():
+        last["h"] = next(scripted, last["h"])
+        return last["h"]
+
+    def tick(*a):
+        ticks.append(1)
+        if on_tick is not None:
+            on_tick(len(ticks))
+        if len(ticks) >= max_ticks:   # hard stop: a regression fails, not hangs
+            sup._shutdown_requested = True
+        return _stats()
+
+    def record_execve(path, argv, env):
+        calls.append((path, list(argv), dict(env)))
+        if execve is not None:
+            execve(path, argv, env)
+
+    orig = sup._checkout_head, sup.CODE_CHECK_EVERY_S, sup._log, sup._code_update_ready
+    if heads is not None:
+        sup._checkout_head = head
+    sup.CODE_CHECK_EVERY_S = 0.0
+    if ready is not None:
+        sup._code_update_ready = ready
+    if log is not None:
+        sup._log = log
+    try:
+        with mock.patch.object(sup.os, "execve", record_execve):
+            _rec, exc = _run_loop_with(tick, run_once=False)
+    finally:
+        sup._checkout_head, sup.CODE_CHECK_EVERY_S, sup._log, sup._code_update_ready = orig
+    return ticks, calls, exc
+
+
+def _lock_is_free() -> bool:
+    import fcntl
+    fd = os.open(str(sup._dispatch_root() / "supervisor.lock"), os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+
+
+A, B = "a" * 40, "b" * 40
+
+
+@_with_test_env
+def test_loop_reexecs_when_the_checkout_head_moves():
+    """After an update the supervisor kept running the code it imported while
+    starting new worker-loops. Exiting instead left hosts with no cron
+    keepalive (macOS, cron-less Linux) with no supervisor at all. It re-execs
+    itself, same argv and env, at the tick boundary once two consecutive
+    checks read the same moved HEAD."""
+    ticks, calls, exc = _run_loop_with_heads([A, A, B, B])
+    assert exc is None
+    assert len(ticks) == 2, ticks    # A (tick), B seen (tick), B confirmed: re-exec
+    assert calls == [(sup.sys.executable,
+                      [sup.sys.executable, "-I", "-c", sup._EXEC_TRAMPOLINE,
+                       sup.sys.executable, sup._REAL, *sup.sys.argv[1:]],
+                      dict(os.environ))]
+    assert _lock_is_free()           # the new image can take the partition lock
+
+
+@_with_test_env
+def test_loop_does_not_reexec_while_head_flaps():
+    """Mid-update (or a hand checkout back and forth) HEAD reads differently on
+    consecutive checks: no restart until it reads the same moved HEAD twice."""
+    ticks, calls, exc = _run_loop_with_heads([A, B, A, B, A, B, A, B, A], max_ticks=8)
+    assert calls == []
+    assert len(ticks) == 8
+    assert isinstance(exc, SystemExit) and exc.code == 128 + signal.SIGTERM  # the hard stop
+
+
+@_with_test_env
+def test_loop_exits_cleanly_when_the_reexec_fails():
+    """A failed exec (venv mid-rebuild) falls back to a clean exit, as before,
+    so a keepalive or the app relaunches it."""
+    logged = []
+
+    def boom(path, argv, env):
+        raise FileNotFoundError(2, "No such file or directory")
+
+    ticks, calls, exc = _run_loop_with_heads(
+        [A, B, B], execve=boom, log=lambda ev, task_id="", **kw: logged.append((ev, kw)))
+    assert len(calls) == 1
+    assert exc is None    # status 0, not the SIGTERM exit
+    assert [ev for ev, _ in logged][-2:] == ["reexec_code_changed", "exit_code_changed"], logged
+    assert _lock_is_free()
+
+
+@_with_test_env
+def test_meta_records_the_head_it_started_on():
+    """The KiroCrew app compares supervisor.meta's ``head`` with the checkout
+    HEAD: the version string alone does not change between two commits."""
+    import json
+    _run_loop_with_heads([A], max_ticks=1)
+    meta = json.loads((sup._dispatch_root() / "supervisor.meta").read_text())
+    assert meta["head"] == A
+    assert meta["reexec"] == 1   # update apply signals SIGUSR1 only to these
+    _run_loop_with(lambda *a: _stats(), run_once=True)   # run-once reads no HEAD
+    meta = json.loads((sup._dispatch_root() / "supervisor.meta").read_text())
+    assert meta["head"] == ""
+
+
+@_with_test_env
+def test_sigterm_during_the_reexec_teardown_wins():
+    """The app's restart SIGTERMs the supervisor; if that lands after the HEAD
+    check chose to re-exec, the process exits instead of coming back."""
+    def log(ev, task_id="", **kw):
+        if ev == "reexec_code_changed":
+            sup._shutdown_requested = True   # as the handler would
+
+    ticks, calls, exc = _run_loop_with_heads([A, B, B], log=log)
+    assert calls == []
+    assert isinstance(exc, SystemExit) and exc.code == 128 + signal.SIGTERM
+
+
+@_with_test_env
+def test_stop_signals_are_blocked_from_the_last_check_to_the_exec():
+    """A SIGTERM between the teardown's check and execve ran the old image's
+    handler and was lost with it, so a stopped supervisor came back on the
+    new code. They are blocked over that
+    window (a blocked signal stays pending across exec) and unblocked again
+    when the exec fails."""
+    masks = []
+
+    def execve(path, argv, env):
+        masks.append(signal.pthread_sigmask(signal.SIG_BLOCK, []))
+
+    ticks, calls, exc = _run_loop_with_heads([A, B, B], execve=execve)
+    assert len(calls) == 1 and exc is None
+    assert {signal.SIGTERM, signal.SIGHUP} <= masks[0], masks
+    assert not {signal.SIGTERM, signal.SIGHUP} & signal.pthread_sigmask(signal.SIG_BLOCK, [])
+
+
+def _trampoline_run(tmp_path, pending: bool):
+    """Exec _EXEC_TRAMPOLINE from a process with SIGTERM blocked (and pending
+    when *pending*) onto a script that records its own signal mask."""
+    marker = tmp_path / "target-ran"
+    target = tmp_path / "target.py"
+    target.write_text("import signal, sys\n"
+                      "open(sys.argv[1], 'w').write(repr(sorted(signal.pthread_sigmask(signal.SIG_BLOCK, []))))\n")
+    code = ("import os, signal, sys\n"
+            "signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGTERM, signal.SIGHUP))\n"
+            f"{'os.kill(os.getpid(), signal.SIGTERM)' if pending else 'pass'}\n"
+            "os.execve(sys.executable, [sys.executable, '-I', '-c', sys.argv[1], sys.executable, *sys.argv[2:]],"
+            " dict(os.environ))\n")
+    r = subprocess.run([sys.executable, "-c", code, sup._EXEC_TRAMPOLINE, str(target), str(marker)],
+                       capture_output=True, text=True, timeout=60)
+    return r, marker
+
+
+def test_a_stop_signal_pending_across_the_exec_ends_the_process(tmp_path):
+    """The pending SIGTERM is delivered before the new image runs: the
+    process ends by it and the target never starts."""
+    r, marker = _trampoline_run(tmp_path, pending=True)
+    assert r.returncode == -signal.SIGTERM, (r.returncode, r.stderr)
+    assert not marker.exists()
+
+
+def test_the_new_image_starts_with_the_stop_signals_unblocked(tmp_path):
+    """With nothing pending the target runs, and its mask is clean (an
+    older tree after a rollback could not unblock them itself)."""
+    r, marker = _trampoline_run(tmp_path, pending=False)
+    assert r.returncode == 0, r.stderr
+    assert marker.read_text() == "[]"
+
+
+@_with_test_env
+def test_sigusr1_reexecs_on_the_same_head_and_survives_a_second_one():
+    """An updater signals the supervisor to
+    restart in place rather than stopping it and assuming a keepalive. The
+    signal re-execs whatever HEAD reads; SIGUSR1 is ignored across the exec,
+    so a second one before the new image's handler cannot kill it."""
+    dispositions = []
+
+    def execve(path, argv, env):
+        dispositions.append(signal.getsignal(signal.SIGUSR1))
+
+    ticks, calls, exc = _run_loop_with_heads(
+        [A], execve=execve, on_tick=lambda n: n == 2 and os.kill(os.getpid(), signal.SIGUSR1))
+    assert exc is None and len(ticks) == 2 and len(calls) == 1
+    assert dispositions == [signal.SIG_IGN]
+
+
+def _git_repo(tmp_path):
+    """A real repo at commit A. @returns (repo, git, head)"""
+    import shutil
+
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")  # minimal build images ship none
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*a):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@x",
+                               "-c", "commit.gpgsign=false", *a],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q")
+    (repo / "f").write_text("a")
+    git("add", "f")
+    git("commit", "-qm", "A")
+    return repo, git, lambda: git("rev-parse", "HEAD")
+
+
+@contextlib.contextmanager
+def _code_root(repo, prefix):
+    saved = sup._CODE_ROOT, sup._INSTALL_PREFIX
+    sup._CODE_ROOT, sup._INSTALL_PREFIX = str(repo), str(prefix)
+    try:
+        yield
+    finally:
+        sup._CODE_ROOT, sup._INSTALL_PREFIX = saved
+
+
+def _stamp(prefix, head):
+    (prefix / sup.INSTALLED_HEAD_STAMP).write_text(head + "\n")
+
+
+def test_only_an_installed_fast_forward_is_an_update(tmp_path):
+    """A developer's commit, rebase or bisect in the checkout the
+    supervisor runs from must not restart it (churn, and a bisect can land on
+    a tree that does not start). Only a fast-forward of the start commit that
+    an update installed (the stamp names it) is one."""
+    repo, git, head = _git_repo(tmp_path)
+    prefix = tmp_path / "venv"
+    prefix.mkdir()
+    a = head()
+    with _code_root(repo, prefix):
+        (repo / "f").write_text("b")
+        git("commit", "-qam", "B")          # a developer's commit: a descendant
+        b = head()
+        assert not sup._code_update_ready(a, b)          # no update installed it
+        _stamp(prefix, a)
+        assert not sup._code_update_ready(a, b)          # the stamp names another commit
+        _stamp(prefix, b)
+        assert sup._code_update_ready(a, b)              # update apply / app Update code
+        git("commit", "-q", "--amend", "-m", "B'")      # a rebase rewrites B
+        b2 = head()
+        _stamp(prefix, b2)
+        assert not sup._code_update_ready(b, b2)         # not a fast-forward of B
+        git("checkout", "-q", a)                         # a bisect step back
+        _stamp(prefix, a)
+        assert not sup._code_update_ready(b, a)
+        assert not sup._code_update_ready(a, a)          # unmoved
+        assert not sup._code_update_ready(a, "")         # unknown
+
+
+def test_the_checkout_venv_stamp_counts_when_the_process_runs_another_venv(tmp_path):
+    """A supervisor running on an interpreter outside the checkout's venv
+    reads that interpreter's stamp, while `update apply` of its checkout
+    stamps ``<checkout>/.venv``: the watcher never fired. The checkout's own
+    venv stamp counts too."""
+    repo, git, head = _git_repo(tmp_path)
+    other = tmp_path / "home-venv"
+    other.mkdir()
+    a = head()
+    with _code_root(repo, other):
+        (repo / "f").write_text("b")
+        git("commit", "-qam", "B")
+        b = head()
+        assert not sup._code_update_ready(a, b)
+        (repo / ".venv").mkdir()
+        _stamp(repo / ".venv", b)
+        assert sup._code_update_ready(a, b)
+        assert sup._installed_head() == ""   # the venv it runs on has none
+
+
+def test_installed_head_rejects_junk(tmp_path):
+    with _code_root(tmp_path, tmp_path):
+        assert sup._installed_head() == ""
+        (tmp_path / sup.INSTALLED_HEAD_STAMP).write_text("not a sha\n")
+        assert sup._installed_head() == ""
+        _stamp(tmp_path, A)
+        assert sup._installed_head() == A
+
+
+@_with_test_env
+def test_loop_does_not_reexec_on_dev_commits_rebases_or_bisects(tmp_path):
+    """The loop with the real readiness rule and real git: commits, an amend
+    and a checkout of an older commit under it never re-exec it; an update
+    that installs a fast-forward does."""
+    repo, git, head = _git_repo(tmp_path)
+    prefix = tmp_path / "venv"
+    prefix.mkdir()
+    a = head()
+
+    def dev(n):
+        if n == 1:
+            (repo / "f").write_text("b")
+            git("commit", "-qam", "B")
+        elif n == 3:
+            git("commit", "-q", "--amend", "-m", "B'")
+        elif n == 5:
+            git("checkout", "-q", a)
+            git("checkout", "-q", "-")
+
+    with _code_root(repo, prefix):
+        ticks, calls, exc = _run_loop_with_heads(None, ready=None, on_tick=dev, max_ticks=7)
+        assert calls == [] and len(ticks) == 7
+        b = head()
+        git("checkout", "-q", a)    # start the next run on A
+
+        def ff(n):
+            if n == 1:
+                git("merge", "-q", "--ff-only", b)
+                _stamp(prefix, b)
+
+        _, calls, exc = _run_loop_with_heads(None, ready=None, on_tick=ff, max_ticks=6)
+        assert len(calls) == 1 and exc is None
+
+
+@_with_test_env
+def test_loop_keeps_running_when_head_is_unknown():
+    ticks = []
+
+    def tick(*a):
+        ticks.append(1)
+        if len(ticks) >= 3:
+            sup._shutdown_requested = True
+        return _stats()
+
+    orig_head, orig_every = sup._checkout_head, sup.CODE_CHECK_EVERY_S
+    sup._checkout_head = lambda: ""
+    sup.CODE_CHECK_EVERY_S = 0.0
+    try:
+        _run_loop_with(tick, run_once=False)
+    finally:
+        sup._checkout_head, sup.CODE_CHECK_EVERY_S = orig_head, orig_every
+    assert len(ticks) == 3
 
 
 @_with_test_env
