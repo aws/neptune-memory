@@ -11,6 +11,8 @@ that `NEPTUNE_GRAPH_ID` is set to your graph's id.
 
 | Symptom | Cause | Fix |
 |---|---|---|
+| `neptune-memory: no Python 3.10-3.13 found` | No supported interpreter on PATH (Amazon Linux 2023's `python3` is 3.9) | Install one (macOS `brew install python@3.12`, Amazon Linux 2023 `sudo dnf install python3.12`, Debian/Ubuntu `sudo apt install python3.12 python3.12-venv`) and run setup again |
+| `pip install` fails with "build from a git clone of the repository" | The source is a GitHub ZIP or a release tarball, which cannot be installed | Clone the repository with git and install from the clone |
 | `requires a different Python: 3.14.x not in '<3.14,>=3.10'` | The venv was built on Python 3.14 or newer (Homebrew's `python3` is) | Install Python 3.12 (`brew install python@3.12`, or your distribution's `python3.12` package), then delete `.venv` and create it again with that interpreter |
 | `NeptuneMemory requires Python 3.10+` | `bin/setup` ran under an older Python | Activate the clone's `.venv` first, or run setup with a 3.10 to 3.13 interpreter |
 | `externally-managed-environment` from `pip install .` | PEP 668: the system Python refuses packages outside a virtual environment | Create and activate the venv the README's Install step shows, then run `pip install .` again |

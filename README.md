@@ -51,8 +51,13 @@ Questions, bug reports and feature requests: [GitHub issues](https://github.com/
 
 ### Prerequisites
 
-- Python 3.10 to 3.13 (`pyproject.toml`: `>=3.10,<3.14`; Homebrew's default
-  `python3` is 3.14 and does not work, see [Troubleshooting](docs/troubleshooting.md))
+- git (the install runs from a clone; a GitHub ZIP or release tarball cannot
+  be installed, see [Troubleshooting](docs/troubleshooting.md#install)).
+- Python 3.10 to 3.13. Homebrew's default `python3` is 3.14 and does not work;
+  Amazon Linux 2023's is 3.9. Install one that does and setup finds it:
+  macOS `brew install python@3.12`, Amazon Linux 2023
+  `sudo dnf install python3.12`, Debian/Ubuntu
+  `sudo apt install python3.12 python3.12-venv`.
 - An AWS account. The Neptune Analytics graph bills while it runs, about
   $0.48 an hour for the smallest size (see [docs/getting-a-graph.md](docs/getting-a-graph.md)).
 - An Amazon Neptune Analytics graph, an S3 bucket and an S3 Vectors index
@@ -107,17 +112,27 @@ Install NeptuneMemory once per machine with the control center,
 ```bash
 git clone https://github.com/aws/neptune-memory.git && cd neptune-memory
 bin/neptune-memory setup --graph-id g-example010   # interactive; --yes accepts every default
-cd ~/my-project && neptune-memory scope bind S-…   # turn memory on for a project
+```
+
+If `neptune-memory` is not found afterwards, add `~/.local/bin` to your PATH
+(setup says so) or run `<clone>/bin/neptune-memory`. Then turn memory on for
+a project. A new graph has no scopes yet: start an agent and ask it to create
+one (it calls `ScopeCreate`; `neptune-memory scope list` shows the result),
+then bind the project directory to it:
+
+```bash
+cd ~/my-project && neptune-memory scope bind S-00008005
 ```
 
 `setup` creates the clone's venv, puts `neptune-memory` in `~/.local/bin`,
 checks and bootstraps the graph, binds kiro-cli and Claude Code (and binds
 them again when you install one later), and installs a small background
-daemon. Agents start as usual (`kiro-cli chat`, `claude`): every one gets the
-NeptuneMemory MCP server and hooks, and memory is captured and injected only
+daemon. Claude Code: a plain `claude` session gets the NeptuneMemory MCP
+server and hooks. kiro-cli: every agent file in `~/.kiro/agents/` gets them;
+if you have none, setup creates one named `neptune-memory`, so run
+`kiro-cli chat --agent neptune-memory`. Memory is captured and injected only
 in directories you bind with `scope bind` (or `setup --bind-cwd S-…`).
-`neptune-memory scope list` shows the graph's scopes; an agent creates a new
-one with the `ScopeCreate` tool. Then use `neptune-memory doctor`, `status`, `graph` (several graphs), `update` and
+Then use `neptune-memory doctor`, `status`, `graph` (several graphs), `update` and
 `uninstall --all`. KiroCrew binds itself (see
 [Host Integrations](#host-integrations)).
 

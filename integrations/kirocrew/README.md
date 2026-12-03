@@ -63,7 +63,7 @@ break at the next update. On macOS the bundled one also has no `ensurepip`.
 `neptune-memory-capture`, `neptune-memory-mcp`:
 
 ```bash
-cd /path/to/NeptuneMemory/src/NeptuneMemory
+cd /path/to/neptune-memory
 bin/install-launchers          # installs to ~/.local/bin
 ```
 
@@ -125,7 +125,7 @@ for a in apps:
 ### 2. Install and enable
 
 ```bash
-kirocrew app install /path/to/NeptuneMemory/src/NeptuneMemory/integrations/kirocrew
+kirocrew app install /path/to/neptune-memory/integrations/kirocrew
 
 TOK=$(kirocrew token | grep -oE 'token=[^ ]+' | cut -d= -f2-)
 curl -X POST "http://127.0.0.1:5476/api/apps/neptune-memory/enable?token=$TOK"

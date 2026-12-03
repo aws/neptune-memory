@@ -28,6 +28,9 @@ for installs that still use it.
 The control center adds the NeptuneMemory MCP server and hooks to every agent
 in `~/.kiro/agents/`, so `kiro-cli chat` with any agent gets memory in a bound
 directory. It leaves entries it did not write alone, including `bin/setup`'s.
+When `~/.kiro/agents/` has no agent at all, the control center creates one
+named `neptune-memory`; start it with `kiro-cli chat --agent neptune-memory`.
+kiro-cli's built-in default agent is not a file there and gets no memory.
 
 Legacy per-folder install:
 
@@ -71,8 +74,8 @@ a project agent's hooks only after you trust the folder. Setup registers the
 MCP server with the `claude` CLI; if `claude` is not on `PATH` it prints the
 command to run by hand.
 
-The hooks run only while the `NeptuneMemory` agent is active, so a plain
-`claude` session gets none of them. Setup also writes the kiro-cli files,
+With the legacy install the hooks run only while the `NeptuneMemory` agent is
+active, so a plain `claude` session gets none of them. Setup also writes the kiro-cli files,
 because the Claude Code agent is rendered from them. The full list of what is
 rendered, and how to remove the Claude Code target, is in
 [DEPLOYMENT_TARGETS.md](DEPLOYMENT_TARGETS.md).

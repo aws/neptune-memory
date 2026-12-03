@@ -64,7 +64,8 @@ if [ -z "$PYTHON" ]; then
   case "${1:-}" in
     hook) exit 0 ;;  # a hook never fails a turn
   esac
-  echo "neptune-memory: no Python 3.10-3.13 found (and no venv at $ROOT/.venv)" >&2
+  echo "neptune-memory: no Python 3.10-3.13 found (and no venv at $ROOT/.venv)." >&2
+  echo "  install one: macOS 'brew install python@3.12', Amazon Linux 2023 'sudo dnf install python3.12', Debian/Ubuntu 'sudo apt install python3.12 python3.12-venv'" >&2
   exit 78
 fi
 
