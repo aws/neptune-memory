@@ -850,7 +850,7 @@ def _worker_checkout(tmp_path: Path) -> Path:
     (["/tmp/ld-linux-x86-64.so.2.evil"], False),
 ])
 def test_a_worker_started_through_its_dynamic_loader_is_recognized(tmp_path, prefix, want):
-    """Build fleet: a fleet-built Python reports
+    """A Python started through its dynamic loader reports
     ``[ld-linux…so.2, --library-path, <dir>, <python>, <script>, …]``."""
     ck = _worker_checkout(tmp_path)
     argv = [*prefix, "/rt/real/python3.12", str(ck / "bin" / "worker-loop"), "--task", "T-1"]

@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The app's two seams into the control center (TASK-D §4/§5).
+"""The app's two seams into the control center.
 
 * ``nmcore.doctor`` gains ONE ``control_center`` row: the checkout's
   ``bin/neptune-memory doctor --json --offline --no-kirocrew``, bounded (20 s),
@@ -342,3 +342,26 @@ def test_r19_git_common_dir_ignores_inherited_ceiling_directories(tmp_path, monk
     sub.mkdir()
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(root.resolve()))
     assert admin._git_common_dir(str(sub)) == os.path.realpath(root / ".git")
+
+
+#: Names the control center's supervisor-restart path defines in nmcore. A
+#: second copy of any of them (another change adding its own block) would win
+#: silently: Python keeps the last definition in the module.
+SUPERVISOR_RESTART_NAMES = ("restart_supervisor_if_older", "_rewrite_meta_at_start",
+                            "_relaunch_after_stop", "checkout_version", "_META_START_KEYS",
+                            "SUPERVISOR_LEASE_S")
+
+
+@pytest.mark.parametrize("name", SUPERVISOR_RESTART_NAMES)
+def test_nmcore_defines_each_supervisor_restart_name_once(name):
+    import ast
+
+    src = (Path(nmcore.__file__).resolve()).read_text(encoding="utf-8")
+    count = 0
+    for node in ast.parse(src).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name:
+            count += 1
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            count += sum(isinstance(t, ast.Name) and t.id == name for t in targets)
+    assert count == 1, f"nmcore/__init__.py defines {name} {count} times"

@@ -1001,7 +1001,7 @@ def _registered_commands(mod) -> set:
 
 def test_module_commands_table_matches_each_module():
     """MODULE_COMMANDS names exactly what each module
-    registers. Modules not in this CR's tree are skipped (stack rule)."""
+    registers. Modules not in this tree are skipped."""
     import importlib
     import importlib.util
 
