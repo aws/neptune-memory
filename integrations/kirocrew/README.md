@@ -267,8 +267,9 @@ because four platform teardown paths disagree about which of them fires — trea
 Disabling the app, or revoking its trust, also stops the graph's worker supervisor:
 workers already running finish their task, and queued tasks wait for the next enable,
 which starts the supervisor again. A gateway restart or an app update runs the same
-`on_shutdown` and leaves the supervisor running. Uninstall stops it with the other host
-sidecars.
+`on_shutdown` and leaves the supervisor running. **Update code** restarts it on the new
+code when the pull moved the checkout: running tasks finish first (up to 10 minutes),
+and the job log says so. Uninstall stops it with the other host sidecars.
 
 > **Know this before running it:** uninstall does NOTHING to graph state, by design and by fact — there are zero AWS calls in the entire teardown chain. Graph cleanup is a separate, explicitly confirmed action.
 

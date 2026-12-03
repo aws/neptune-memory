@@ -2,18 +2,34 @@
 
 NeptuneMemory is an MCP server. A harness (the agent host) starts it over
 stdio, and NeptuneMemory's hooks capture each turn as an episode and inject
-context into each prompt. `bin/setup` configures the harnesses below. Each
-section assumes you have installed NeptuneMemory as the README describes and
-have a graph id in `NEPTUNE_GRAPH_ID`.
+context into each prompt. The control center configures every harness it
+finds on the machine, once (README, "Install"):
+
+```bash
+bin/neptune-memory setup --graph-id g-example010
+```
+
+It binds kiro-cli and Claude Code, and its daemon binds them again when you
+install one later. tmux is bound with `neptune-memory harness install tmux`;
+KiroCrew and KiRoom bind themselves through their own NeptuneMemory app or
+plugin. `neptune-memory harness status` shows what is bound. The
+legacy per-folder install, `bin/setup`, is described under each harness below
+for installs that still use it.
 
 | Harness | Configured by | Hooks | Workers for `Submit` and `ProcedureRun` |
 |---|---|---|---|
-| kiro-cli | `bin/setup` (default) | yes | yes (kiro-cli runs them) |
-| Claude Code (2.1.119 or later) | `bin/setup --target-type claude` | yes, while the `NeptuneMemory` agent is active | yes, if kiro-cli is installed |
+| kiro-cli | the control center (legacy: `bin/setup`) | yes, in bound directories | yes (kiro-cli runs them) |
+| Claude Code (2.1.119 or later) | the control center (legacy: `bin/setup --target-type claude`) | yes, in bound directories (legacy: while the `NeptuneMemory` agent is active) | yes, if kiro-cli is installed |
 | KiroCrew | its NeptuneMemory app | yes | yes |
 | Another MCP host | by hand | no | yes, if kiro-cli is installed |
 
 ## kiro-cli
+
+The control center adds the NeptuneMemory MCP server and hooks to every agent
+in `~/.kiro/agents/`, so `kiro-cli chat` with any agent gets memory in a bound
+directory. It leaves entries it did not write alone, including `bin/setup`'s.
+
+Legacy per-folder install:
 
 ```bash
 NEPTUNE_GRAPH_ID=g-example010 python3 bin/setup --target "$HOME/my-project"
@@ -35,6 +51,12 @@ python3 bin/setup --check --target "$HOME/my-project"
 ```
 
 ## Claude Code
+
+The control center registers the MCP server at user scope and adds its hooks
+to Claude Code's user settings (`$CLAUDE_CONFIG_DIR`, else `~/.claude`), so a
+plain `claude` session gets memory in a bound directory.
+
+Legacy per-folder install:
 
 ```bash
 NEPTUNE_GRAPH_ID=g-example010 python3 bin/setup --target-type claude --target "$HOME"
@@ -73,8 +95,11 @@ venv. The server needs:
   among them, do not pass your shell's environment to MCP servers, so set it
   in the host's server entry);
 - AWS credentials from the standard chain, or `NEPTUNE_MEMORY_AWS_PROFILE`;
-- a session file in the directory the host starts it in. Run `bin/setup` with
-  `--target` set to that directory once to write it:
+- a session file in the directory the host starts it in. The control
+  center's launcher (`neptune-memory mcp serve`) writes it itself, so a host
+  entry that runs `neptune-memory mcp serve` needs nothing more. A host that
+  runs `neptune-memory-mcp` directly needs `bin/setup` run once with
+  `--target` set to that directory:
 
 ```bash
 NEPTUNE_GRAPH_ID=g-example010 python3 bin/setup --target "$HOME/my-project"

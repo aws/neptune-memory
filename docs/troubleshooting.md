@@ -1,8 +1,11 @@
 # Troubleshooting
 
-Each entry gives the symptom, its usual cause, and the fix. Commands assume
-you are in the clone with its virtual environment active, and that
-`NEPTUNE_GRAPH_ID` is set to your graph's id.
+Each entry gives the symptom, its usual cause, and the fix. Start with
+`neptune-memory doctor`: it checks the install, the graphs, the bindings, the
+daemon and each harness, and `neptune-memory doctor --fix` repairs what it can.
+Entries that name `bin/setup` are for the legacy per-folder install; their
+commands assume you are in the clone with its virtual environment active, and
+that `NEPTUNE_GRAPH_ID` is set to your graph's id.
 
 ## Install
 
@@ -18,7 +21,7 @@ you are in the clone with its virtual environment active, and that
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `bin/setup` stops with a credential error | Missing or expired AWS credentials | Run `aws sts get-caller-identity`; it shows the identity in use or the credential error |
+| `bin/setup` or `neptune-memory setup` stops with a credential error | Missing or expired AWS credentials | Run `aws sts get-caller-identity`; it shows the identity in use or the credential error |
 | `Graph not reachable` right after creating the graph | The graph is still being created (a few minutes) | Wait with `aws neptune-graph wait graph-available --graph-identifier "$NEPTUNE_GRAPH_ID"` |
 | `ResourceNotFoundException` for a graph id you know exists | The command ran in another region | Pass the graph's region: `python3 bin/setup --region us-east-1`, or set `AWS_DEFAULT_REGION` |
 | `AccessDeniedException` on Bedrock calls | No `bedrock:InvokeModel` permission, or the model is not available in the region | Check the model with `aws bedrock get-foundation-model-availability --model-id amazon.titan-embed-text-v2:0`, and see [Getting a graph](getting-a-graph.md#permissions-iam) for the IAM actions |
@@ -29,7 +32,7 @@ you are in the clone with its virtual environment active, and that
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `no NeptuneMemory session id in <dir>/neptune-memory-state/session-id; run bin/setup` | The MCP server started in a directory `bin/setup` was not run for | Run `python3 bin/setup --target <dir>` for the directory the agent host starts the server in |
+| `no NeptuneMemory session id in <dir>/neptune-memory-state/session-id; run bin/setup` | The MCP server was started directly (not through `neptune-memory mcp serve`, which writes the file) in a directory `bin/setup` was not run for | Install with the control center, or run `python3 bin/setup --target <dir>` for the directory the agent host starts the server in |
 | `GraphSearch` finds less than before, and read telemetry reports `lexical` as down | The episode-index daemon is not running | Linux: `systemctl --user status neptune-memory-episode-index` and `journalctl --user-unit neptune-memory-episode-index -n 50`. macOS: `launchctl print gui/$(id -u)/com.amazon.neptune-memory.episode-index`. Then run `python3 bin/setup` again to restart it |
 | `journalctl --user -u ...` says "No entries" on Amazon Linux 2 | systemd 219 reads `-u` as a system unit there | Use `journalctl --user-unit neptune-memory-episode-index` |
 | `Submit`ted tasks stay pending | The worker supervisor is not running, or kiro-cli (which runs the workers) is not installed | `bin/worker-install status` shows the keepalive and the supervisor; `bin/worker-install install` adds the keepalive. Install kiro-cli if it is missing |
@@ -37,4 +40,5 @@ you are in the clone with its virtual environment active, and that
 | kiro-cli's own memory answers alongside NeptuneMemory | kiro-cli's built-in memory is on | `kiro-cli settings memory.mode disabled` (README, "kiro-cli Built-in Memory") |
 
 If none of these fit, open an issue with the command you ran, its full
-output, your OS and the output of `python3 bin/setup --check`.
+output, your OS and the output of `neptune-memory doctor` (or, for the legacy
+install, `python3 bin/setup --check`).

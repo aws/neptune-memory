@@ -141,7 +141,15 @@ Outside us-east-1, `create-bucket` also needs
 
 ## Set up NeptuneMemory
 
-From the clone, with its virtual environment active (see the README):
+From the clone, install with the control center (README, "Install"). It
+registers the graph, checks that it answers with your credentials,
+bootstraps it, and binds every kiro-cli and Claude Code installation it finds:
+
+```bash
+bin/neptune-memory setup --graph-id "$GRAPH_ID" --region "$REGION"
+```
+
+Legacy per-folder install, from the clone with its virtual environment active:
 
 ```bash smoke
 NEPTUNE_GRAPH_ID="$GRAPH_ID" AWS_DEFAULT_REGION="$REGION" python3 bin/setup --check-only
@@ -216,8 +224,17 @@ Pass `--provisioned-memory 16`: without it the restore chooses a size, and
 the user guide gives 64 m-NCU as the default minimum.
 
 Then point the install at the restored graph. The bucket keeps its old name,
-so pass it with `NEPTUNE_MEMORY_S3_BUCKET`; without it `bin/setup` would
-create a new, empty bucket named after the new graph id:
+so pass it explicitly; without it setup would create a new, empty bucket
+named after the new graph id. With the control center, re-register the graph
+alias (`default` unless you chose another) with the bucket; every agent picks
+it up at its next launch:
+
+```bash
+bin/neptune-memory graph add default --graph-id "$GRAPH_ID" --region "$REGION" \
+  --bucket "$BUCKET" --replace
+```
+
+With the legacy per-folder install:
 
 ```bash smoke
 NEPTUNE_GRAPH_ID="$GRAPH_ID" NEPTUNE_MEMORY_S3_BUCKET="$BUCKET" \

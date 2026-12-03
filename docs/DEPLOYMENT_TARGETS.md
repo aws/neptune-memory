@@ -34,10 +34,20 @@ changelog shows the `PostToolUseFailure` event that the agent's hooks use.
 Setup was checked on releases 2.1.287 to 2.1.308 only, and it does not check
 the version.
 
-### Automated setup (recommended)
+### Automated setup
 
-`bin/setup` provisions Claude Code the same way it does kiro-cli. Scope follows
-`--target`:
+Install with the control center (README, "Install"). It registers the
+NeptuneMemory MCP server at user scope and adds its hooks to Claude Code's
+user settings, so every `claude` session gets memory in a bound directory:
+
+```bash
+bin/neptune-memory setup --graph-id <graph-id>
+```
+
+### Legacy per-folder setup
+
+`bin/setup` provisions Claude Code the same way it does kiro-cli. Scope
+follows `--target`:
 
 ```bash
 # Global (available in every project): user-scope MCP + user-level agents
@@ -237,7 +247,8 @@ workspace, `nm-run-state scope-id` writes the file from the window's
 `workspace.json` entry (see the `agent-fleet-management` skill). In another
 project, write one line that names the scope, for example `scope/S-0000f003`,
 to that file. The folder and the file must be yours and not writable by
-others, or the hooks ignore them. With no scope, the Stop hook files the
+others, and the file must not be committed to git, or the hooks and the
+MCP server ignore them. With no scope, the Stop hook files the
 graph copy of the episode (in `graph` and `both` mode) under the graph
 session's scope, if the session has one; the local copy then has no scope.
 

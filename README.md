@@ -28,6 +28,8 @@ Questions, bug reports and feature requests: [GitHub issues](https://github.com/
 ## Table of Contents
 
 - [Getting Started](#getting-started)
+  - [Install](#install)
+  - [Legacy install: per-folder `bin/setup`](#legacy-install-per-folder-binsetup)
 - [First Use](#first-use)
 - [Features](#features)
   - [Web UI (Linked Data Browser)](#web-ui-linked-data-browser)
@@ -84,9 +86,57 @@ Questions, bug reports and feature requests: [GitHub issues](https://github.com/
 > `AWS_SHARED_CREDENTIALS_FILE` (or the standard `AWS_*` environment
 > variables); NeptuneMemory picks them up with no extra configuration.
 
+### Create a Graph
+
+Follow [docs/getting-a-graph.md](docs/getting-a-graph.md). It creates the
+graph (16 m-NCU, the smallest size, about $0.48 an hour while it runs), the S3
+bucket and the S3 Vectors index; checks Bedrock model access; shows how to
+stop paying without losing your memories; and removes everything when you are
+done. Note the graph id it prints (for example `g-example010`).
+
+The hosted-graph path (`bin/setup` against a Neptune Analytics graph in your
+account) is not CI-tested: CI runs the graph tests against a local Neptune
+Analytics engine only. See [Testing](#testing).
+
 ### Install
 
-From a clone of this repository:
+Install NeptuneMemory once per machine with the control center,
+`neptune-memory`, from a clone of this repository. It needs the graph id from
+[Create a Graph](#create-a-graph) (for example `g-example010`):
+
+```bash
+git clone https://github.com/aws/neptune-memory.git && cd neptune-memory
+bin/neptune-memory setup --graph-id g-example010   # interactive; --yes accepts every default
+cd ~/my-project && neptune-memory scope bind S-…   # turn memory on for a project
+```
+
+`setup` creates the clone's venv, puts `neptune-memory` in `~/.local/bin`,
+checks and bootstraps the graph, binds kiro-cli and Claude Code (and binds
+them again when you install one later), and installs a small background
+daemon. Agents start as usual (`kiro-cli chat`, `claude`): every one gets the
+NeptuneMemory MCP server and hooks, and memory is captured and injected only
+in directories you bind with `scope bind` (or `setup --bind-cwd S-…`).
+`neptune-memory scope list` shows the graph's scopes; an agent creates a new
+one with the `ScopeCreate` tool. Then use `neptune-memory doctor`, `status`, `graph` (several graphs), `update` and
+`uninstall --all`. KiroCrew binds itself (see
+[Host Integrations](#host-integrations)).
+
+Every bound agent runs the clone's code, so run setup from your main clone on
+`main`: on another branch or in a linked worktree it asks first, or needs
+`--yes`. At a terminal, `--yes` records that clone as accepted, so harness
+sync and the daemon bind from it later too; without a terminal, `--yes` binds
+for that run only. A `pip install` of the package installs no
+`neptune-memory` command: the control center runs from the clone.
+
+### Legacy install: per-folder `bin/setup`
+
+Before the control center, NeptuneMemory was set up one project folder at a
+time with `bin/setup`. It still works, and existing installs keep working, but
+new installs should use the control center above. `bin/setup` writes a
+`NeptuneMemory` agent, its role subagents, steering and skills, and a copy of
+the code into each folder it sets up.
+
+Install the package into a venv in the clone:
 
 ```bash fresh-install
 python3 -m venv .venv && source .venv/bin/activate
@@ -100,7 +150,7 @@ The install puts these commands in the venv's `bin/`: `neptune-memory-mcp`
 `neptune-memory-context`, `neptune-memory-episode-index` (the local search
 daemon) and `neptune-memory-worker-supervisor`. They run under the venv's
 Python, from any directory, so a host can start the server with the venv's
-`neptune-memory-mcp` instead of a path into the clone. `bin/setup` (below)
+`neptune-memory-mcp` instead of a path into the clone. `bin/setup`
 copies the clone into each project it sets up and runs that copy with the
 Python that runs `bin/setup`, so run it with this venv active.
 
@@ -123,19 +173,7 @@ uv sync                           # core deps only
 uv sync --all-extras              # includes web UI (fastapi, uvicorn)
 ```
 
-### Create a Graph
-
-Follow [docs/getting-a-graph.md](docs/getting-a-graph.md). It creates the
-graph (16 m-NCU, the smallest size, about $0.48 an hour while it runs), the S3
-bucket and the S3 Vectors index; checks Bedrock model access; shows how to
-stop paying without losing your memories; and removes everything when you are
-done. Note the graph id it prints (for example `g-example010`).
-
-The hosted-graph path (`bin/setup` against a Neptune Analytics graph in your
-account) is not CI-tested: CI runs the graph tests against a local Neptune
-Analytics engine only. See [Testing](#testing).
-
-### Setup and Launch
+Then set up a project folder and launch:
 
 ```bash
 # One-time setup (idempotent — safe to re-run)
@@ -224,6 +262,7 @@ only once the folder is trusted. Details:
 
 ### What `bin/setup` changes on this host
 
+This section is about the legacy per-folder install.
 `<project>` is the `--target` directory (default: the current directory).
 Re-running setup updates these in place.
 
@@ -394,7 +433,8 @@ modified, and a summary for search. Episodes are the raw material of
 long-term memory: they record what actually happened, not what was
 planned.
 
-Capture is automatic. The `bin/setup` script registers hooks that call
+Capture is automatic. Setup (the control center, or the legacy `bin/setup`)
+registers hooks that call
 `EpisodeCreate` at the end of each interaction. Agents don't need to
 remember to save — the system does it for them. Each episode links to
 its project scope and to any IBIS issues discussed during the exchange,
@@ -909,6 +949,11 @@ Two lanes of tests run on every pull request:
 
 ## Uninstall
 
+With the control center, `neptune-memory uninstall --all` removes its harness
+bindings, the daemon and the `neptune-memory` link (`neptune-memory uninstall
+--help` lists the options). The rest of this section is for the legacy
+per-folder install.
+
 This removes what `bin/setup` put on this machine (see
 [What `bin/setup` changes on this host](#what-binsetup-changes-on-this-host)).
 It does not touch the graph, bucket or index in your AWS account: to stop
@@ -988,7 +1033,8 @@ prompt and exposes a `memory` tool, and it runs alongside NeptuneMemory. The
 result is two memory systems that compete with each other and can contradict
 each other.
 
-`bin/setup` turns kiro-cli's memory off by default. It sets the global
+Setup (the control center, or the legacy `bin/setup`) turns kiro-cli's memory
+off by default. It sets the global
 `memory.mode` to `disabled`, but only when `memory.mode` is unset. If you have
 already set it, setup leaves your value alone and prints a warning.
 `bin/setup --check` also warns when built-in memory is on. The change takes
