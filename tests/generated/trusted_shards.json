@@ -43,6 +43,7 @@
         "test/test_099_lifecycle_timestamps.py",
         "test/test_110_integration_kiro_cli.py",
         "test/test_consult_expert_live.py",
+        "test/test_control_integ_kiro_cli.py",
         "test/test_game_day_live_dispatch.py",
         "test/test_kiro_live_dispatch.py",
         "test/test_meaculpa_rca_live.py",
@@ -59,7 +60,8 @@
       "needs_neptune": true,
       "task_role": "nm-ci-claude",
       "files": [
-        "test/test_112_integration_claude_code.py"
+        "test/test_112_integration_claude_code.py",
+        "test/test_control_integ_claude_code.py"
       ]
     },
     {

@@ -1695,6 +1695,102 @@ hosted_min_executed = 170
 baseline = "new"
 
 [[file]]
+path = "test/test_control_harness_claude.py"
+lane = "H"
+unscheduled = "No trusted shard yet: it needs no graph, harness or cloud resource (temp HOMEs, fake harness CLIs), and the hosted unit-h job runs it."
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 63
+baseline = "new"
+
+[[file]]
+path = "test/test_control_harness_hardening.py"
+lane = "H"
+unscheduled = "No trusted shard yet: it needs no graph, harness or cloud resource (temp HOMEs, fake harness CLIs), and the hosted unit-h job runs it."
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 43
+baseline = "new"
+
+[[file]]
+path = "test/test_control_harness_kiro.py"
+lane = "H"
+unscheduled = "No trusted shard yet: it needs no graph, harness or cloud resource (temp HOMEs, fake harness CLIs), and the hosted unit-h job runs it."
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 84
+baseline = "new"
+
+[[file]]
+path = "test/test_control_harness_others.py"
+lane = "H/T"
+unscheduled = "No trusted shard yet. Its case that needs a checkout with its own .venv skips on the hosted runner; the hosted unit-h job runs the rest, held to hosted_min_executed."
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 58
+hosted_min_executed = 57
+baseline = "new"
+
+[[file]]
+path = "test/test_control_integ_claude_code.py"
+lane = "T"
+shard = "nm-shard-10c"
+harness = "claude-code"
+kiro_auth = false
+supervisor = false
+needs_claude = true
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 2
+baseline = "new"
+
+[[file]]
+path = "test/test_control_integ_kiro_cli.py"
+lane = "T"
+shard = "nm-shard-10b"
+harness = "kiro-cli"
+kiro_auth = true
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+min_executed = 2
+baseline = "new"
+
+[[file]]
+path = "test/test_control_mcp.py"
+lane = "H"
+unscheduled = "No trusted shard yet: it needs no graph, harness or cloud resource (temp HOMEs, fake harness CLIs), and the hosted unit-h job runs it."
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 182
+baseline = "new"
+
+[[file]]
 path = "test/test_control_services.py"
 lane = "H/T"
 unscheduled = "No trusted shard yet. Its macOS-only case (the launchd unit path) skips on the hosted Linux runner; the hosted unit-h job runs the rest, held to hosted_min_executed."
@@ -1719,6 +1815,19 @@ needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
 min_executed = 14
+baseline = "new"
+
+[[file]]
+path = "test/test_control_tool_hooks.py"
+lane = "H"
+unscheduled = "No trusted shard yet: it needs no graph, harness or cloud resource (temp HOMEs, fake harness CLIs), and the hosted unit-h job runs it."
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+min_executed = 15
 baseline = "new"
 
 # Host requirements (T162): two cases (isolation after _invalidate_clients,
