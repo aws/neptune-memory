@@ -118,22 +118,41 @@ def _git(cwd: str, *args):
     return r.stdout if r.returncode == 0 else None
 
 
+#: ``_committed_id``'s answer when the session file belongs to some
+#: repository but its committed id cannot be read: a submodule (or a nested
+#: repository) at ``neptune-memory-state``, or the state directory committed
+#: in another letter case, which a case-insensitive filesystem opens as ours.
+#: Whatever id the file holds counts as the committed one.
+COMMITTED_ANY = "*"
+
+
 def _committed_id(cwd: str) -> str | None:
     """The short session id git has committed for ``neptune-memory-state/session-id``
-    here, or None (not a repo, not tracked, a conflict, unparseable).
+    here, :data:`COMMITTED_ANY`, or None (not a repo, not tracked, a conflict,
+    unparseable).
 
     A committed session file arrives in every clone, so its id is shared by all
     of them. Only ``git ls-files`` and ``git cat-file blob`` run (hardened: no
     fsmonitor, no hooks; neither applies a clean/smudge filter or an eol
     conversion), and ids are compared, not bytes, so a CRLF checkout of the
-    same id still matches."""
+    same id still matches. Anything else git tracks at or under the state
+    directory, in any letter case (a submodule's gitlink, a
+    ``Neptune-Memory-State/Session-Id``), or a ``.git`` inside it, is
+    :data:`COMMITTED_ANY`, as ``state_trust.committed`` decides for
+    ``scope-id`` and ``agent-iri``."""
+    from neptune_memory import state_trust
+
+    if os.path.lexists(os.path.join(cwd, _si().STATE_DIR_NAME, ".git")):
+        return COMMITTED_ANY
     if not _in_git_tree(cwd):
         return None
     rel = f"{_si().STATE_DIR_NAME}/session-id"
-    out = _git(cwd, "ls-files", "--stage", "-z", "--", rel)
+    out = _git(cwd, "ls-files", "--stage", "-z", "--", *state_trust.STATE_PATHSPECS)
     if not out:
         return None
     entries = [e for e in out.split(b"\0") if e]
+    if any(e.split(b"\t", 1)[-1] != rel.encode() for e in entries):
+        return COMMITTED_ANY
     if len(entries) != 1:
         return None  # a conflict (stages 1-3): nothing settled to compare with
     meta = entries[0].split(b"\t", 1)[0].split()
@@ -288,7 +307,8 @@ def _committed_action(cwd: str, sid: str | None, replace_committed: bool) -> tup
     never fork the session its running server already cached."""
     if not sid:
         return "absent", None
-    if _committed_id(cwd) != sid or _is_ours(cwd, sid):
+    committed = _committed_id(cwd)
+    if (committed != sid and committed != COMMITTED_ANY) or _is_ours(cwd, sid):
         return "keep", sid
     ours = _replacement(cwd, sid)
     if ours:

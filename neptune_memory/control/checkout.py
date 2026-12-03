@@ -38,11 +38,18 @@ GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DI
                     "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
                     "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM")
 
+#: Pathspec switches ``git_env`` also drops: ``GIT_LITERAL_PATHSPECS=1`` would
+#: make the ``:(icase)`` pathspec ``session._committed_id`` asks with a literal
+#: name that matches nothing.
+GIT_PATHSPEC_ENV = ("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
+                    "GIT_ICASE_PATHSPECS")
+
 
 def git_env() -> dict:
     """The environment for those git calls: git never prompts on a terminal,
-    and an inherited repository selection (:data:`GIT_LOCATION_ENV`) is dropped."""
-    env = {k: v for k, v in os.environ.items() if k not in GIT_LOCATION_ENV}
+    and an inherited repository selection (:data:`GIT_LOCATION_ENV`) and the
+    pathspec switches (:data:`GIT_PATHSPEC_ENV`) are dropped."""
+    env = {k: v for k, v in os.environ.items() if k not in GIT_LOCATION_ENV and k not in GIT_PATHSPEC_ENV}
     env["GIT_TERMINAL_PROMPT"] = "0"
     return env
 

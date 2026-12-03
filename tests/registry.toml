@@ -1716,8 +1716,8 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 179
-hosted_min_executed = 170
+min_executed = 182
+hosted_min_executed = 173
 baseline = "new"
 
 [[file]]
@@ -3475,7 +3475,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 22
+min_executed = 27
 baseline = "new"
 
 [[file]]

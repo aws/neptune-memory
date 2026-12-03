@@ -13,6 +13,19 @@ pass. A committed ``scope-id`` would route unscoped writes into any scope it
 names, and a committed ``agent-iri`` would let RoomPost speak as another
 agent.
 
+"Tracked" covers the whole ``neptune-memory-state`` directory in any letter
+case: a git submodule there (the superproject's index holds only the gitlink,
+so a file pathspec matches nothing), a ``Neptune-Memory-State/Scope-Id`` that
+a case-insensitive filesystem (macOS APFS) opens as ``scope-id``, and a
+directory carrying its own ``.git`` all count as committed.
+
+Not closed: a file that arrives without git (an archive, ``docker COPY``,
+rsync) is ours and untracked, so it is trusted. Requiring mode 0600 would not
+close it either (tar and unzip keep the 0600 an archive carries) and would
+break the hand-written 0644 ``scope-id`` docs/DEPLOYMENT_TARGETS.md describes,
+so the rule stays "no group or other write bit". The control center's
+launcher trusts only a scope-id its registry recorded for the directory.
+
 :func:`trusted_state_file` refuses a file git tracks in the repository
 around *run_dir* (that is what closes the clone case), and a file or
 directory that is not ours or that group or others can write. A file others
@@ -58,7 +71,17 @@ _GIT_HARDENING = ("-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null",
                   "-c", "protocol.file.allow=never")
 _GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
                      "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
-                     "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM")
+                     "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+                     # Pathspec switches: GIT_LITERAL_PATHSPECS=1 would turn the
+                     # ":(icase)" pathspec below into a literal name that matches
+                     # nothing.
+                     "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
+                     "GIT_ICASE_PATHSPECS")
+
+#: Both spellings of the state directory as git pathspecs: the plain one
+#: matches the directory, everything under it and a gitlink at it; the icase
+#: one adds every letter-case variant.
+STATE_PATHSPECS = (STATE_DIRNAME, f":(icase){STATE_DIRNAME}")
 
 
 def _dot_git(path: str) -> str:
@@ -96,13 +119,16 @@ def _index_sig(dot_git: str) -> tuple:
     return (st.st_ino, st.st_mtime_ns, st.st_size)
 
 
-def _git_tracks(run_dir: str, rel: str) -> bool | None:
-    """Whether git tracks *rel* under *run_dir*: True, False, or None when git
-    could not answer (missing, refused the directory, timed out, failed)."""
+def _git_tracks(run_dir: str) -> bool | None:
+    """Whether git tracks anything at or under ``neptune-memory-state`` (any
+    letter case, a submodule's gitlink included) in *run_dir*: True, False,
+    or None when git could not answer (missing, refused the directory, timed
+    out, failed)."""
     env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_ENV}
     env["GIT_TERMINAL_PROMPT"] = "0"
     try:
-        r = subprocess.run(["git", "-C", run_dir, *_GIT_HARDENING, "ls-files", "-z", "--", rel],
+        r = subprocess.run(["git", "-C", run_dir, *_GIT_HARDENING, "ls-files", "-z", "--stage", "--",
+                            *STATE_PATHSPECS],
                            capture_output=True, timeout=5, check=False, env=env,
                            stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
@@ -112,9 +138,18 @@ def _git_tracks(run_dir: str, rel: str) -> bool | None:
     return bool(r.stdout.strip(b"\0"))
 
 
+def own_repository(run_dir: str) -> bool:
+    """``neptune-memory-state`` carries its own ``.git`` (a checked-out
+    submodule or a nested repository): its files are some repository's
+    content, never a launcher's."""
+    return os.path.lexists(os.path.join(run_dir, STATE_DIRNAME, ".git"))
+
+
 def committed(run_dir: str, name: str) -> bool:
     """Whether ``neptune-memory-state/<name>`` under *run_dir* is tracked by
-    git. Inside a repository (a ``.git`` at or above *run_dir*) a git that
+    git: anything at or under the state directory in the index, in any letter
+    case, or a ``.git`` inside it (see the module docstring). Inside a
+    repository (a ``.git`` at or above *run_dir*) a git that
     cannot answer counts as tracked, so the file is not trusted: a slow index
     or a ``safe.directory`` refusal must not let a committed file through;
     that answer is kept for :data:`UNKNOWN_TTL_S` while the file and the index
@@ -125,6 +160,8 @@ def committed(run_dir: str, name: str) -> bool:
         st = os.lstat(path)
     except OSError:
         return False
+    if own_repository(run_dir):
+        return True
     dot_git = _dot_git(run_dir)
     if not dot_git:
         return False
@@ -134,7 +171,7 @@ def committed(run_dir: str, name: str) -> bool:
     hit = _TRACKED_CACHE.get(key)
     if hit is not None and hit[0] == sig and (hit[2] is None or now < hit[2]):
         return hit[1]
-    tracked = _git_tracks(run_dir, f"{STATE_DIRNAME}/{name}")
+    tracked = _git_tracks(run_dir)
     if tracked is None:
         _TRACKED_CACHE[key] = (sig, True, now + UNKNOWN_TTL_S)   # unknown: tracked, asked again later
         return True

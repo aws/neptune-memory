@@ -174,7 +174,7 @@ def test_a_bound_directory_stays_bound_when_git_cannot_answer(tmp_path, monkeypa
     (tmp_path / ".git").mkdir()
     _state(tmp_path, "scope-id", "scope/S-00001a2b")
     asked = []
-    monkeypatch.setattr(state_trust, "_git_tracks", lambda d, rel: asked.append(rel))  # None: no answer
+    monkeypatch.setattr(state_trust, "_git_tracks", lambda d: asked.append(d))  # None: no answer
     state_trust._TRACKED_CACHE.clear()
     data = {"bindings": {os.path.realpath(tmp_path): {"scope": "scope/S-00001a2b", "graph": "g"}}}
     b = registry.binding_for(str(tmp_path), data=data)
@@ -192,7 +192,7 @@ def test_a_git_that_cannot_answer_is_asked_once_per_interval(tmp_path, monkeypat
     _state(tmp_path, "scope-id", "scope/S-00001a2b")
     asked = []
     answer = [None]
-    monkeypatch.setattr(state_trust, "_git_tracks", lambda d, rel: asked.append(rel) or answer[0])
+    monkeypatch.setattr(state_trust, "_git_tracks", lambda d: asked.append(d) or answer[0])
     clock = [1000.0]
     monkeypatch.setattr(state_trust.time, "monotonic", lambda: clock[0])
     state_trust._TRACKED_CACHE.clear()
@@ -205,3 +205,79 @@ def test_a_git_that_cannot_answer_is_asked_once_per_interval(tmp_path, monkeypat
     clock[0] += 10 * state_trust.UNKNOWN_TTL_S
     assert not state_trust.committed(str(tmp_path), "scope-id")
     assert len(asked) == 2
+
+
+# ---- submodule, letter case, nested .git
+
+def _git(run_dir, *args):
+    subprocess.run(["git", "-C", str(run_dir), "-c", "user.email=t@example.com", "-c", "user.name=t",
+                    "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+
+
+def _readers_trust(run_dir) -> dict:
+    """What each reader of the run directory's state decides."""
+    from neptune_memory import run_scope
+
+    state_trust._TRACKED_CACHE.clear()
+    return {"hooks": run_scope.resolve_scope_id(str(run_dir), environ={}),
+            "server": state_trust.trusted_state_file(str(run_dir), "scope-id"),
+            "rooms": rooms.current_agent_iri(str(run_dir))}
+
+
+@needs_git
+def test_a_submodule_at_the_state_dir_is_committed(tmp_path):
+    """A submodule at neptune-memory-state puts only a gitlink in the
+    superproject's index, so a file pathspec matched nothing and the
+    submodule's scope-id / agent-iri (0644, ours after the clone) was
+    trusted by the hooks, the server and RoomPost."""
+    _git(tmp_path, "init", "-q")
+    _state(tmp_path, "scope-id", "scope/S-0000abcd", 0o644)
+    _state(tmp_path, "agent-iri", IRI, 0o644)
+    head = "0123456789abcdef0123456789abcdef01234567"
+    _git(tmp_path, "update-index", "--add", "--cacheinfo", f"160000,{head},neptune-memory-state")
+    assert _readers_trust(tmp_path) == {"hooks": None, "server": False, "rooms": None}
+
+
+def test_a_state_dir_with_its_own_git_is_committed(tmp_path):
+    """A checked-out submodule (or a nested repository) carries a .git in
+    the state directory; its files are that repository's, never ours. No git
+    is needed to tell."""
+    _state(tmp_path, "scope-id", "scope/S-0000abcd")
+    _state(tmp_path, "agent-iri", IRI)
+    (tmp_path / "neptune-memory-state" / ".git").write_text("gitdir: ../.git/modules/x\n")
+    assert _readers_trust(tmp_path) == {"hooks": None, "server": False, "rooms": None}
+
+
+@needs_git
+@pytest.mark.parametrize("literal", ["", "1"])
+def test_a_state_dir_committed_in_another_letter_case_is_committed(tmp_path, monkeypatch, literal):
+    """On a case-insensitive filesystem (macOS APFS) a committed
+    Neptune-Memory-State/Scope-Id opens as neptune-memory-state/scope-id, but
+    git's literal pathspec did not match it. Modelled on Linux by committing
+    the variant beside an untracked lower-case file, which is what the
+    readers see on APFS. GIT_LITERAL_PATHSPECS=1 must not switch the icase
+    match off."""
+    if literal:
+        monkeypatch.setenv("GIT_LITERAL_PATHSPECS", literal)
+    _git(tmp_path, "init", "-q")
+    variant = tmp_path / "Neptune-Memory-State"
+    variant.mkdir()
+    (variant / "Scope-Id").write_text("scope/S-0000abcd\n")
+    _git(tmp_path, "add", "-f", "Neptune-Memory-State/Scope-Id")
+    _state(tmp_path, "scope-id", "scope/S-0000abcd", 0o644)
+    _state(tmp_path, "agent-iri", IRI, 0o644)
+    assert _readers_trust(tmp_path) == {"hooks": None, "server": False, "rooms": None}
+
+
+@needs_git
+def test_a_hand_written_0644_scope_id_in_a_repo_is_still_trusted(tmp_path):
+    """The directory-wide check must not refuse the documented hand-written
+    file (docs/DEPLOYMENT_TARGETS.md: default umask, 0755 dir / 0644 file)
+    in a repository that commits nothing under neptune-memory-state."""
+    _git(tmp_path, "init", "-q")
+    (tmp_path / "README").write_text("x\n")
+    _git(tmp_path, "add", "README")
+    f = _state(tmp_path, "scope-id", "scope/S-00001a2b", 0o644)
+    f.parent.chmod(0o755)
+    got = _readers_trust(tmp_path)
+    assert got["hooks"] == "scope/S-00001a2b" and got["server"] is True, got

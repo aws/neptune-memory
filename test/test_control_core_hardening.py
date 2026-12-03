@@ -1900,6 +1900,38 @@ def test_a_committed_file_checked_out_with_crlf_is_still_recognised(cc_env, tmp_
 
 
 @needs_git
+@pytest.mark.parametrize("how", ["submodule", "nested-git", "letter-case"])
+def test_a_session_file_another_repository_owns_gets_a_fresh_id(cc_env, tmp_path, monkeypatch, how):
+    """_committed_id asked git about the
+    exact file path, so a submodule at neptune-memory-state (only a gitlink
+    in the index), a nested repository there, or the directory committed as
+    Neptune-Memory-State (which macOS opens as ours) kept the shared id in
+    every clone. serve replaces it once; a hook never mints."""
+    from neptune_memory import session_identity as si
+
+    work = _serve_ready(cc_env, tmp_path, monkeypatch)
+    repo = work / "repo"
+    _git_repo(repo)
+    shared = si.to_iri(si.mint_session_id())
+    si.write_session_file(repo, shared)
+    state = repo / "neptune-memory-state"
+    if how == "submodule":
+        subprocess.run([*_GIT_ID, "-C", str(repo), "update-index", "--add", "--cacheinfo",
+                        "160000,0123456789abcdef0123456789abcdef01234567,neptune-memory-state"], check=True)
+    elif how == "nested-git":
+        (state / ".git").write_text("gitdir: ../.git/modules/state\n")
+    else:
+        (repo / "Neptune-Memory-State").mkdir()
+        (repo / "Neptune-Memory-State" / "Session-Id").write_text(shared + "\n")
+        subprocess.run([*_GIT_ID, "-C", str(repo), "add", "-f", "Neptune-Memory-State/Session-Id"], check=True)
+    assert launch.session._committed_id(str(repo)) == launch.session.COMMITTED_ANY
+    assert launch.session.ensure(str(repo)) == (si.short_id(shared), "kept")  # a hook: never forks
+    ours, how_ = launch.session.ensure(str(repo), replace_committed=True)
+    assert how_ == "replaced" and ours != si.short_id(shared)
+    assert launch.session.ensure(str(repo), replace_committed=True) == (ours, "kept")
+
+
+@needs_git
 def test_an_untracked_session_file_another_writer_made_is_kept(cc_env, tmp_path, monkeypatch):
     """bin/setup, worker-loop and nm-run-state write the file on purpose, in
     plain directories and untracked in repos: replacing those would fork the
