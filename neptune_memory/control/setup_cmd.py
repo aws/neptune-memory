@@ -101,7 +101,9 @@ def step_install(root, *, yes: bool) -> bool:
         base = _pick_python()
         if not base:
             output.error("no Python 3.10-3.13 found to create the venv",
-                         "install python3.12 (brew install python@3.12) and re-run setup")
+                         "install one and re-run setup: macOS `brew install python@3.12`, "
+                         "Amazon Linux 2023 `sudo dnf install python3.12`, "
+                         "Debian/Ubuntu `sudo apt install python3.12 python3.12-venv`")
             return False
         if not _ask(f"Create/repair the venv at {root / '.venv'} (pip install -e .)?", default=True, yes=yes):
             return False
@@ -539,7 +541,7 @@ def cmd_setup(args) -> int:
     _say(f"NeptuneMemory setup — checkout {root}\n")
     if shutil.which("git") is None:
         # Only `update` runs git; nothing setup installs needs it (a host
-        # without git, like the build fleet's AL2023, still gets memory).
+        # without git, such as a minimal container image, still gets memory).
         _say(f"  {output.glyph(output.WARN)} git is not installed — everything but `neptune-memory update` "
              "works; install git to get updates")
     _say("1/6 install")
@@ -577,20 +579,45 @@ def cmd_setup(args) -> int:
     elif not bound:
         _say(f"  {nm} harness sync                          # bind the harnesses found here")
     _say(f"  {nm} scope list && {nm} scope bind S-…  # turn memory on in a project directory")
+    if "kiro-cli" in bound:
+        agent = _created_kiro_agent()
+        # kiro-cli's built-in default agent is not a file in ~/.kiro/agents,
+        # so a plain `kiro-cli chat` gets no memory.
+        _say(f"  kiro-cli chat --agent {agent or '<agent>'}"
+             + ("                 # plain `kiro-cli chat` runs kiro's built-in agent: no memory" if agent
+                else "    # one of your agents in ~/.kiro/agents; kiro's built-in agent gets no memory"))
     _say(f"  {nm} status")
     return rc
 
 
+def _created_kiro_agent() -> str:
+    """The agent the kiro-cli adapter created because ``~/.kiro/agents``
+    had none (``neptune-memory``), or ``""``."""
+    try:
+        rec = (registry.load().get("harnesses") or {}).get("kiro-cli") or {}
+    except registry.RegistryError:
+        return ""
+    for target in (rec.get("targets") or {}).values():
+        f = str(((target or {}).get("created_agent") or {}).get("file") or "")
+        if f.endswith(".json") and os.path.exists(f):
+            return os.path.basename(f)[:-5]
+    return ""
+
+
 def register(sub, mcp_sub) -> None:
-    p = sub.add_parser("setup", help="guided setup: venv, graph, harness bindings, project binding")
-    p.add_argument("--graph-id", default="")
-    p.add_argument("--alias", default="")
-    p.add_argument("--region", default="")
-    p.add_argument("--profile", default="")
-    p.add_argument("--account", default="")
-    p.add_argument("--role", default="")
-    p.add_argument("--provider", default="")
-    p.add_argument("--replace", action="store_true")
+    p = sub.add_parser("setup", help="guided setup: venv, graph, harness bindings, project binding",
+                       description="Set up NeptuneMemory on this machine from this checkout: create its venv, "
+                                   "register and bootstrap a graph, bind every kiro-cli and Claude Code "
+                                   "installation found, and install the background daemon. Safe to re-run.")
+    p.add_argument("--graph-id", default="", help="Neptune Analytics graph id (g-…); asked for when omitted")
+    p.add_argument("--alias", default="", help="name to register the graph under (default: default)")
+    p.add_argument("--region", default="", help="the graph's AWS region (default: us-east-1)")
+    p.add_argument("--profile", default="",
+                   help="AWS named profile for this graph (default: the standard credential chain)")
+    p.add_argument("--account", default="", help="AWS account id, for agent runtimes that broker credentials")
+    p.add_argument("--role", default="", help="IAM role name, for agent runtimes that broker credentials")
+    p.add_argument("--provider", default="", help="credential provider name, for agent runtimes that broker credentials")
+    p.add_argument("--replace", action="store_true", help="repoint an alias that is registered to another graph")
     p.add_argument("--no-verify", action="store_true", help="skip reachability checks")
     p.add_argument("--no-bootstrap", action="store_true", help="skip the graph bootstrap")
     p.add_argument("--harness", action="append", help="bind only this harness (repeatable)")
@@ -599,7 +626,7 @@ def register(sub, mcp_sub) -> None:
     p.add_argument("--skip-harness", action="append", help="never bind this harness (repeatable)")
     p.add_argument("--no-auto-bind", action="store_true",
                    help="do not bind harnesses that appear later")
-    p.add_argument("--no-harness", action="store_true")
+    p.add_argument("--no-harness", action="store_true", help="bind no harness (graph and venv only)")
     p.add_argument("--harness-graph", default="", help="bake --graph ALIAS into the harness entries")
     p.add_argument("--bind-cwd", default="", metavar="SCOPE", help="bind the current directory to SCOPE")
     p.add_argument("--daemon", action="store_true", help=argparse.SUPPRESS)  # default now

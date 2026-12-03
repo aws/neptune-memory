@@ -182,7 +182,10 @@ def cmd_uninstall(args) -> int:
 
 
 def register(sub, mcp_sub) -> None:
-    p = sub.add_parser("uninstall", help="remove every harness binding and unit the control center installed")
+    p = sub.add_parser("uninstall", help="remove every harness binding and unit the control center installed",
+                       description="Remove what the control center installed: harness bindings, the "
+                                   "background daemon and the ~/.local/bin/neptune-memory link. The checkout, "
+                                   "its venv, local memories and everything in AWS stay.")
     p.add_argument("--all", action="store_true", help="every recorded harness, the daemon and the launcher link")
     p.add_argument("--harness", action="append", help="only this harness (repeatable)")
     p.add_argument("--keep-daemon", action="store_true",
@@ -192,5 +195,5 @@ def register(sub, mcp_sub) -> None:
                         "graphs and directory bindings (not standalone, and refused while another "
                         "harness stays bound; to forget only graphs or bindings, use `graph remove` "
                         "or `scope unbind`)")
-    p.add_argument("--yes", action="store_true")
+    p.add_argument("--yes", action="store_true", help="no confirmation prompt (required without a terminal)")
     p.set_defaults(func=cmd_uninstall)

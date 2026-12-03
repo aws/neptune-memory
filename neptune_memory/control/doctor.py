@@ -712,7 +712,9 @@ def cmd_doctor(args) -> int:
 
 def register(sub, mcp_sub) -> None:
     del mcp_sub
-    p = sub.add_parser("doctor", help="check the install, config, graphs, services and harness bindings")
+    p = sub.add_parser("doctor", help="check the install, config, graphs, services and harness bindings",
+                       description="Check this checkout's install, the registry, each graph, the background "
+                                   "services and every harness binding, and say how to fix what fails.")
     p.add_argument("--json", action="store_true", help="machine-readable output")
     p.add_argument("--offline", action="store_true", help="skip network checks (freshness, graph preflight)")
     p.add_argument("--fix", action="store_true", help="apply safe, idempotent fixes (previewed, confirmed)")

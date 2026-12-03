@@ -63,6 +63,31 @@ def test_setup_registers_graph_and_prints_next_steps(stubbed, capsys):
     assert "Next:" in out and "neptune-memory harness sync" in out
 
 
+@pytest.mark.parametrize("created", ["neptune-memory", ""])
+def test_setup_next_lines_name_the_kiro_agent_to_start(stubbed, monkeypatch, capsys, created):
+    """kiro-cli's built-in agent is not a file in ~/.kiro/agents, so a plain
+    `kiro-cli chat` gets no memory: the next steps name the agent to use."""
+    monkeypatch.setattr(setup_cmd, "step_harnesses", lambda args, alias: ["kiro-cli"])
+    monkeypatch.setattr(setup_cmd, "_created_kiro_agent", lambda: created)
+    assert setup_cmd.cmd_setup(_setup_args(graph_id="local", alias="loc")) == 0
+    out = capsys.readouterr().out.split("Next:")[1]
+    assert f"kiro-cli chat --agent {created or '<agent>'}" in out
+    assert "built-in agent" in out
+
+
+def test_created_kiro_agent_reads_the_adapters_record(stubbed, cc_env):
+    agents = cc_env.home / ".kiro" / "agents"
+    agents.mkdir(parents=True)
+    assert setup_cmd._created_kiro_agent() == ""
+    f = agents / "neptune-memory.json"
+    f.write_text("{}")
+    registry.update_harness("kiro-cli", lambda rec: {
+        **rec, "targets": {str(agents): {"created_agent": {"file": str(f)}}}})
+    assert setup_cmd._created_kiro_agent() == "neptune-memory"
+    f.unlink()
+    assert setup_cmd._created_kiro_agent() == ""
+
+
 def test_setup_fails_when_doctor_reports_errors(stubbed, monkeypatch):
     from neptune_memory.control import doctor
 

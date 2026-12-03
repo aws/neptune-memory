@@ -520,7 +520,9 @@ def _follow_step(p: Path, flt, pos: dict) -> None:
 
 def register(sub, mcp_sub) -> None:
     del mcp_sub
-    p = sub.add_parser("status", help="one-screen view: graph, memory here, daemon, supervisors, harnesses")
+    p = sub.add_parser("status", help="one-screen view: graph, memory here, daemon, supervisors, harnesses",
+                       description="One screen: the current graph, whether memory is on in this directory, "
+                                   "and the state of the daemon, supervisors and harness bindings.")
     p.add_argument("--json", action="store_true", help="machine-readable output")
     p.set_defaults(func=cmd_status)
 
