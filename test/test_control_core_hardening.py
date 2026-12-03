@@ -1722,6 +1722,47 @@ def test_global_install_resolves_identity_per_bound_dir_for_both_harnesses(cc_en
     assert sorted(os.listdir(root)) == before
 
 
+@pytest.mark.parametrize("event", ["prompt", "stop", "tool-pre", "tool-post"])
+def test_kiro_hooks_attribute_to_the_agent_the_server_uses(cc_env, tmp_path, monkeypatch, event):
+    """``mcp serve`` names the kiro-cli server's SoftwareAgent after the
+    agent stem, but the hooks set
+    NEPTUNE_MEMORY_AGENT_NAME only for Claude Code, so a kiro-cli stop hook
+    MERGEd the same Session to "kiro-cli" too. Every kiro hook event now
+    carries the server's name; a worker's inherited name is kept."""
+    _serve_ready(cc_env, tmp_path, monkeypatch)
+    hooks = launch.paths.checkout_root() / "hooks"
+    hooks.mkdir(exist_ok=True)
+    for name in launch.EVENT_SCRIPTS[event]:
+        (hooks / name).touch()  # every script of the event (the fake checkout has only some)
+    monkeypatch.delenv("NEPTUNE_MEMORY_AGENT_NAME", raising=False)
+    d = tmp_path / "repos" / "k"
+    d.mkdir(parents=True)
+    registry.bind(d, "S-0000cccc", "local")
+    server = _exec_probe(monkeypatch, d, harness="kiro-cli", agent="NeptuneMemory")
+    children = []
+
+    class _P:
+        returncode, stdout, stderr = 0, b"", b""
+
+    monkeypatch.setattr(launch.subprocess, "run", lambda argv, **kw: children.append(kw) or _P())
+    monkeypatch.setattr(launch, "_host_owns_capture", lambda: False)
+    kiro_event = {"prompt": "userPromptSubmit", "stop": "stop", "tool-pre": "preToolUse",
+                  "tool-post": "postToolUse"}[event]
+    payload = {"hook_event_name": kiro_event, "cwd": str(d), "prompt": "hi", "tool_name": "fs_read",
+               "tool_input": {}}
+    launch.run_hook(event, harness="kiro-cli", agent="NeptuneMemory",
+                    stdin=io.StringIO(json.dumps(payload)), stdout=io.StringIO())
+    assert len(children) == len(launch.EVENT_SCRIPTS[event]), event
+    for kw in children:
+        assert kw["env"]["NEPTUNE_MEMORY_AGENT_NAME"] == server["env"]["NEPTUNE_MEMORY_AGENT_NAME"] \
+            == "NeptuneMemory", event
+    children.clear()
+    monkeypatch.setenv("NEPTUNE_MEMORY_AGENT_NAME", "NeptuneMemoryWorker")
+    launch.run_hook(event, harness="kiro-cli", agent="NeptuneMemory",
+                    stdin=io.StringIO(json.dumps(payload)), stdout=io.StringIO())
+    assert {kw["env"]["NEPTUNE_MEMORY_AGENT_NAME"] for kw in children} == {"NeptuneMemoryWorker"}
+
+
 def test_mcp_serve_writes_the_session_file_before_the_server_starts(cc_env, tmp_path, monkeypatch):
     from neptune_memory import session_identity as si
 

@@ -372,6 +372,16 @@ def run_hook(event: str, *, graph_alias: str = "", agent: str = "", harness: str
         else:
             env.pop("NEPTUNE_WORKER_MODE", None)
         env["NEPTUNE_MEMORY_AGENT"] = hook_agent(agent, harness, doc)
+        # The graph identity of the hook-side writers, for every harness: the
+        # name mcp serve gives the server (the agent stem, or Claude Code's
+        # "claude-code"), so the stop hook's Interactions attribute the
+        # Session to the same SoftwareAgent as the server's (it was set for
+        # Claude Code only, so a kiro-cli session got two: the stem and
+        # graph.py's default "kiro-cli").
+        # setdefault keeps a worker's inherited name, as envbuild does.
+        label = sanitize_agent(agent) if agent else harness_agent_name(harness)
+        if label:
+            env.setdefault("NEPTUNE_MEMORY_AGENT_NAME", label)
         # The hook scripts tell Claude Code from kiro-cli (whose V3 sends the
         # same event names) by NEPTUNE_MEMORY_CLIENT, which bin/setup's own
         # Claude hook commands carry. Without it a Claude
@@ -379,11 +389,8 @@ def run_hook(event: str, *, graph_alias: str = "", agent: str = "", harness: str
         # harnesses: the environment is left exactly as it was.
         if harness == "claude-code":
             env["NEPTUNE_MEMORY_CLIENT"] = "claude-code"
-            # As bin/setup's Claude hooks: the graph identity of the hook-side
-            # writers (setdefault keeps a worker's inherited name), and the
-            # project root the hooks key their state on.
-            env.setdefault("NEPTUNE_MEMORY_AGENT_NAME", sanitize_agent(agent) if agent
-                           else harness_agent_name(harness))
+            # As bin/setup's Claude hooks: the project root the hooks key
+            # their state on (the agent name is set above).
             if project_dir:
                 env["NEPTUNE_MEMORY_PROJECT_DIR"] = project_dir
         if timeout_s is not None:
