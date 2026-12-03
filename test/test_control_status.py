@@ -12,6 +12,8 @@ import json
 import os
 import time
 
+import pytest  # noqa: F401  (marks this file as a pytest file for tests/exec_proof)
+
 from _control_env import cc_env  # noqa: F401  (pytest fixture)
 
 from neptune_memory.control import paths, registry, status
