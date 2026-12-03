@@ -885,7 +885,12 @@ def evaluate(root: Path, *, offline: bool = False, channel: str = "", force_kiro
     _pass(res, "kirocrew")
 
     if not offline:
-        f = git(root, "fetch", "--quiet", "origin", ch, timeout=FETCH_TIMEOUT_S)
+        # An explicit refspec: `fetch origin <ch>` writes refs/remotes/origin/<ch>
+        # only through remote.origin.fetch, so with that config removed the
+        # fetch succeeded and the ref read below was whatever was planted
+        # there. The channel is regex-checked.
+        f = git(root, "fetch", "--quiet", "origin", f"+refs/heads/{ch}:refs/remotes/origin/{ch}",
+                timeout=FETCH_TIMEOUT_S)
         if f.returncode != 0:
             kind = classify_fetch_failure(f.stderr, f.returncode)
             msg = (f.stderr.strip().splitlines() or [""])[-1][:200]

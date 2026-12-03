@@ -111,6 +111,23 @@ def test_dirty_tree_refused(repo):
     assert res["result"] == "refused" and gate(res, "clean")["ok"] is False
 
 
+def test_the_fetch_writes_the_ref_it_compares_with(repo, tmp_path):
+    """`fetch origin <ch>` writes
+    refs/remotes/origin/<ch> only through remote.origin.fetch. With that
+    config mapping another branch onto origin/main (and the upstream
+    pointed at it, so the upstream gate still passes) the fetch exited 0
+    without touching the ref, and the planted value was what the gates
+    compared with and apply merged. The explicit refspec rewrites it from
+    origin's main."""
+    origin, work = repo
+    real = advance(origin, tmp_path, {"README": "upstream\n"})
+    _git(work, "config", "remote.origin.fetch", "+refs/heads/planted:refs/remotes/origin/main")
+    _git(work, "config", "branch.main.merge", "refs/heads/planted")
+    _git(work, "update-ref", "refs/remotes/origin/main", head(work))  # planted: "nothing to do"
+    res = update.check(work)
+    assert res["remote"] == real and res["behind"] == 1, res
+
+
 def test_untracked_files_do_not_count_as_dirty(repo):
     _, work = repo
     (work / "scratch.txt").write_text("x")
@@ -418,7 +435,7 @@ def test_hardening_flags_on_every_git_call(repo, tmp_path, monkeypatch, verify_o
              for a, _ in gits}
     assert {"fetch", "merge"} <= verbs
     fetch = next(a for a, _ in gits if "fetch" in a)
-    assert fetch[-4:] == ["fetch", "--quiet", "origin", "main"]
+    assert fetch[-4:] == ["fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main"]
 
 
 def test_production_refuses_file_protocol(monkeypatch):
