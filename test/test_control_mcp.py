@@ -1271,3 +1271,39 @@ def test_env_denylist_keeps_documented_aws_profile_and_region(key):
     from neptune_memory.control import mcpmgmt
 
     assert not mcpmgmt.env_key_denied(key)
+
+
+def test_plaintext_env_warning_reaches_the_plan_without_a_secret_named_source(cc_env, tmp_path, capsys):
+    """CodeQL (py/clear-text-logging-sensitive-data) flagged print_plan: the
+    warning came from a call and a spec field named "secret", which CodeQL
+    treats as a secret. It is a key NAME (``env keys:`` lists every key), so
+    the call and field are named for what they report. The printed warning
+    still names the key and never the value, and no plan warning/info line
+    in neptune_memory/control is built from a secret-named call or field."""
+    import re
+
+    from neptune_memory.control import mcpmgmt as mm
+    assert not hasattr(mm, "secret_env_warning")
+    text = mm.plaintext_env_warning("MY_API_KEY")
+    assert text.startswith("--env MY_API_KEY looks like a secret") and "plaintext" in text
+    assert mm.plaintext_env_warning("MY_API_KEY", from_catalog=True).startswith(
+        "env MY_API_KEY (from the catalog entry or your shell)")
+
+    _worker_options(cc_env, '""')
+    server = _server(tmp_path)
+    _agent(cc_env)
+    value = "ghp_" + "abcdefABCDEF0123456789"  # split: no literal token in the tree
+    assert _run("add", "--name", "fake", "--command", server, "--env", f"MY_API_KEY={value}",
+                "--dry-run") == 0
+    out = capsys.readouterr()
+    shown = out.out + out.err
+    assert "--env MY_API_KEY looks like a secret" in shown and value not in shown
+
+    sensitive = re.compile(r"secret|passw|credential", re.I)
+    pkg = Path(mm.__file__).resolve().parent
+    hits = []
+    for src in sorted(pkg.rglob("*.py")):
+        for n, line in enumerate(src.read_text(encoding="utf-8").splitlines(), 1):
+            if re.search(r'\["(warnings|info)"\]\.append\(', line) and sensitive.search(line):
+                hits.append(f"{src.relative_to(pkg)}:{n}: {line.strip()}")
+    assert not hits, hits

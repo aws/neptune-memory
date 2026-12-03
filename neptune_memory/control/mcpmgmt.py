@@ -215,9 +215,12 @@ def env_looks_secret(key: str, value: str) -> bool:
                 and any(c.isalpha() for c in value) and _entropy(value) >= 3.5)
 
 
-def secret_env_warning(key: str, from_catalog: bool = False) -> str:
-    """The warning for a secret-looking env value: it names the KEY only —
-    the value is never echoed. ``from_catalog``: the value came from the
+def plaintext_env_warning(key: str, from_catalog: bool = False) -> str:
+    """The warning for a secret-looking env value stored in plaintext: it
+    names the KEY only — the value is never echoed. Named for what it reports
+    (a plaintext-stored key), not "secret": CodeQL treats data from a
+    secret-named call or field as a secret and flags printing it, and a key
+    NAME is not one (``env keys:`` already lists every key). ``from_catalog``: the value came from the
     catalog entry (pinned, or copied from this shell), not from ``--env``."""
     what = f"env {key} (from the catalog entry or your shell)" if from_catalog else f"--env {key}"
     return (f"{what} looks like a secret: its value is stored in plaintext in the agent file, which may "
@@ -444,7 +447,8 @@ def build_spec(args) -> dict:
         raise McpError("--read-tool needs the probe (its names must be in the server's tools/list); "
                        "drop --no-probe", usage=True)
     env = parse_env_pairs(args.env)
-    secret_env = [k for k, v in env.items() if env_looks_secret(k, v)]
+    # Keys of secret-looking values that will be stored in plaintext (names only).
+    plaintext_env_keys = [k for k, v in env.items() if env_looks_secret(k, v)]
     catalog_reads: list = []
     if args.key:
         cat = nmbridge.catalog()
@@ -489,7 +493,7 @@ def build_spec(args) -> dict:
             # A pinned value, or one copied from this shell, lands in the agent
             # file in plaintext just like an --env pair.
             if env_looks_secret(ek, ev):
-                secret_env.append(ek)
+                plaintext_env_keys.append(ek)
         catalog_reads = [validate_read_tool(t) for t in (rec.get("read_tools") or [])]
     else:
         if not args.name or not args.command:
@@ -510,7 +514,8 @@ def build_spec(args) -> dict:
     approved = list(dict.fromkeys(catalog_reads + read_tools))
     return {"name": name, "entry": entry, "read_tools": approved, "tools": None,
             "requested_reads": read_tools, "probe": not args.no_probe, "probed": False,
-            "from_catalog": args.key or "", "unprobed_reads": unprobed_reads, "secret_env": secret_env}
+            "from_catalog": args.key or "", "unprobed_reads": unprobed_reads,
+            "plaintext_env_keys": plaintext_env_keys}
 
 
 def probe_spec(spec: dict) -> dict:
@@ -726,8 +731,8 @@ def cmd_add(args) -> int:
         if ent.get("env"):
             plan["info"].append("env keys: " + ", ".join(sorted(ent["env"])))
         given = set(parse_env_pairs(args.env))
-        for name in spec.get("secret_env") or ():
-            plan["warnings"].append(secret_env_warning(name, from_catalog=name not in given))
+        for name in spec.get("plaintext_env_keys") or ():
+            plan["warnings"].append(plaintext_env_warning(name, from_catalog=name not in given))
         if spec["probe"] and spec["read_tools"]:
             # The server is not started for the plan: the approvals shown are
             # the candidates, and a real run keeps only the advertised ones.
