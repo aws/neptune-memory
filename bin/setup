@@ -1282,8 +1282,10 @@ def _read_agent_config(path):
 
 def _is_launcher_hook(command):
     """A control-center launcher hook command: ``<…>/neptune-memory hook …``
-    (the shape adapters/base.is_our_hook_command matches; kept stdlib-only
-    here so bin/setup does not import the control center)."""
+    (kept stdlib-only here so bin/setup does not import the control center).
+    Broader than adapters/base.is_our_hook_command, which also requires a
+    real checkout's launcher: bin/setup only REMOVES such hooks from the
+    agent it rewrites, so one whose launcher is gone must still go."""
     if not isinstance(command, str):
         return False
     try:

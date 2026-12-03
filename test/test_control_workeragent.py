@@ -43,9 +43,12 @@ def wl():
 
 
 def _checkout(tmp_path: Path, name: str = "ck") -> Path:
-    """A fake checkout with an executable launcher (all desired() needs)."""
+    """A fake checkout with an executable launcher (all desired() needs) and
+    the checkout marker, so its launcher counts as one (adapters.base)."""
     root = tmp_path / name
     (root / "bin").mkdir(parents=True)
+    (root / "neptune_memory").mkdir()
+    (root / "bin" / "setup").write_text("#!/bin/sh\n")
     launcher = root / "bin" / "neptune-memory"
     launcher.write_text("#!/bin/sh\nexit 0\n")
     launcher.chmod(0o755)

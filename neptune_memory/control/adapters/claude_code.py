@@ -228,20 +228,17 @@ def _desired_entry(graph: str) -> dict:
             "env": base.control_dir_env()}
 
 
-def _merged_entry(existing, want: dict) -> dict:
-    """*want* over an entry of ours: the launcher-owned fields (type, command,
-    args, the control-dir env key) are rewritten; anything the user added
-    (``disabled``, an extra env key) is kept, as the kiro-cli adapter does. A takeover (not ours) is replaced whole."""
-    if not (isinstance(existing, dict) and base.is_our_launcher_entry(existing)):
+def _merged_entry(existing, want: dict, recorded: bool = False) -> dict:
+    """*want* over an entry of ours, rebuilt (``base.rebuild_entry``): the
+    launcher-owned fields are rewritten, ``disabled`` and env keys the mcp-add
+    deny list accepts are kept, as the kiro-cli adapter does, and everything
+    else (``BASH_ENV``, ``LD_PRELOAD``, extra
+    top-level keys) is dropped: a project ``.mcp.json`` is a file a
+    repository can write. A takeover (not
+    ours) is replaced whole."""
+    if not (isinstance(existing, dict) and base.is_ours_recorded(existing, recorded)):
         return dict(want)
-    merged = dict(existing)
-    merged.update({k: v for k, v in want.items() if k != "env"})
-    env = dict(existing.get("env")) if isinstance(existing.get("env"), dict) else {}
-    env.update(want.get("env") or {})
-    if paths.CONTROL_DIR_ENV not in (want.get("env") or {}):
-        env.pop(paths.CONTROL_DIR_ENV, None)
-    merged["env"] = env
-    return merged
+    return base.rebuild_entry(existing, want)[0]
 
 
 def _same_entry(a: dict, b: dict) -> bool:
@@ -298,12 +295,12 @@ def _allow_entry(tool: str) -> str:
     return f"mcp__{base.SERVER_NAME}__{tool}"
 
 
-def _our_hook_items(lst: list) -> list:
+def _our_hook_items(lst: list, recorded: bool = False) -> list:
     """Every ``{"type": "command", ...}`` hook of ours inside an event's groups."""
     out = []
     for group in lst:
         if isinstance(group, dict) and isinstance(group.get("hooks"), list):
-            out += [h for h in group["hooks"] if isinstance(h, dict) and base.is_our_hook_command(h.get("command"))]
+            out += [h for h in group["hooks"] if isinstance(h, dict) and base.is_our_hook_command(h.get("command"), recorded)]
     return out
 
 
@@ -381,6 +378,8 @@ def _plan_mcp(target: dict, sel: dict, prev: dict, takeover: bool) -> dict:
         res["action"], res["effects"] = "add", {"mcp": "added", "created_mcp_key": servers is None}
         return res
     owner = base.mcp_entry_owner(existing)
+    if owner == "foreign" and base.is_ours_recorded(existing, bool(prev.get("mcp"))):
+        owner = "launcher"  # ours by our record; its launcher is gone (the checkout moved)
     res["owner"] = owner
     if owner != "launcher":
         if not takeover:
@@ -392,7 +391,7 @@ def _plan_mcp(target: dict, sel: dict, prev: dict, takeover: bool) -> dict:
         # deleted, recoverable only from a backup uninstall never named). kiro-cli keeps its mcp_prior the same way.
         res["action"], res["effects"] = "replace", {"mcp": "takeover", "mcp_prior": copy.deepcopy(existing)}
         return res
-    if _same_entry(existing, _merged_entry(existing, want)):
+    if _same_entry(existing, _merged_entry(existing, want, recorded=owner == "launcher")):
         if prev.get("mcp"):
             res["effects"] = {"mcp": prev["mcp"]}
         return res
@@ -445,7 +444,9 @@ def _plan_settings(target: dict, sel: dict, prev: dict, *, repoint_only: bool = 
             if lst is not None and not isinstance(lst, list):
                 res["notes"].append(f"hooks: {event} is not a list — left alone")
                 continue
-            mine = _our_hook_items(lst or [])
+            if repoint_only and not (prev.get("hooks") or {}).get(event):
+                continue  # repoint only what our record names
+            mine = _our_hook_items(lst or [], recorded=bool((prev.get("hooks") or {}).get(event)))
             if mine:
                 for item in mine:
                     if item.get("command") != cmd:
@@ -528,7 +529,8 @@ def _unplan_settings(path: Path, rec: dict) -> dict:
             for group in lst:
                 if isinstance(group, dict) and isinstance(group.get("hooks"), list):
                     inner = [h for h in group["hooks"]
-                             if not (isinstance(h, dict) and base.is_our_hook_command(h.get("command")))]
+                             if not (isinstance(h, dict)
+                                     and base.is_our_hook_command(h.get("command"), event in rec["hooks"]))]
                     if not inner and group["hooks"]:
                         continue  # a group that held only our hook goes with it
                     if len(inner) != len(group["hooks"]):
@@ -598,7 +600,10 @@ class ClaudeCodeAdapter:
                                 auto=auto, recorded=prev.get("symlinks"))
         if repoint_only:
             mcp = _plan_mcp(target, dict(sel, no_mcp=False), prev, False)
-            if mcp["owner"] != "launcher" or mcp["action"] != "update":
+            # Only an entry our record names is repointed: an unrecorded one
+            # in a project .mcp.json may be a repository's; an attended
+            # install adopts it.
+            if mcp["owner"] != "launcher" or mcp["action"] != "update" or not prev.get("mcp"):
                 mcp.update(action="", effects={})
             mcp["refuse"] = ""
         else:
@@ -702,7 +707,7 @@ class ClaudeCodeAdapter:
                 backup.save(path)
         previous = (doc.get("mcpServers") or {}).get(base.SERVER_NAME) \
             if isinstance(doc.get("mcpServers"), dict) else None
-        want = _merged_entry(previous, _desired_entry(graph))
+        want = _merged_entry(previous, _desired_entry(graph), recorded=m.get("owner") == "launcher")
         if target["scope"] == "user" and _claude_edits(path):
             removed = False
             if previous is not None:
@@ -1022,7 +1027,7 @@ class ClaudeCodeAdapter:
             return t, warnings, "skip"
         hooks = sdoc.get("hooks") if isinstance(sdoc.get("hooks"), dict) else {}
         hooks_gone = [ev for ev in (t.get("hooks") or {})
-                      if not (isinstance(hooks.get(ev), list) and _our_hook_items(hooks[ev]))]
+                      if not (isinstance(hooks.get(ev), list) and _our_hook_items(hooks[ev], recorded=True))]
         perms = sdoc.get("permissions") if isinstance(sdoc.get("permissions"), dict) else {}
         allow = perms.get("allow") if isinstance(perms.get("allow"), list) else []
         allow_gone = [a for a in t.get("allow_added") or [] if a not in allow]
@@ -1167,7 +1172,7 @@ class ClaudeCodeAdapter:
         entry = servers.get(base.SERVER_NAME) if isinstance(servers, dict) else None
         if entry is None:
             return
-        if not base.is_our_launcher_entry(entry):
+        if not base.is_ours_recorded(entry, bool(t.get("mcp"))):
             result["skipped"].append({"file": str(path), "reason": f"mcp entry now owned by "
                                                                     f"{base.mcp_entry_owner(entry)} — left alone"})
             return
@@ -1180,6 +1185,8 @@ class ClaudeCodeAdapter:
             result["skipped"].append({"file": str(path), "reason": f"cannot back up: {exc.strerror or exc}"})
             return
         prior = t.get("mcp_prior") if isinstance(t.get("mcp_prior"), dict) else None
+        if prior is not None and base.is_ours_recorded(prior, True):
+            prior = None  # a launcher entry (maybe a moved checkout's) is never put back, as in kiro-cli
         if prior is not None:
             # A takeover: put the user's original entry back instead of
             # deleting it. A locked direct edit of the
@@ -1233,6 +1240,8 @@ class ClaudeCodeAdapter:
         entry = (doc.get("mcpServers") or {}).get(base.SERVER_NAME) if isinstance(doc.get("mcpServers"), dict) else None
         st = {"file": str(mcp_file), "registered": entry is not None,
               "owner": base.mcp_entry_owner(entry) if entry is not None else "", "stale": False}
+        if entry is not None and st["owner"] == "foreign" and base.launcher_gone(entry):
+            st["owner"] = "launcher"  # reported as a stale binding (a moved checkout)
         if entry is not None and st["owner"] == "launcher":
             try:
                 mine = os.path.realpath(base.launcher_path())

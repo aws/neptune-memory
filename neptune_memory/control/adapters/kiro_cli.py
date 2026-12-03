@@ -235,8 +235,11 @@ def _has_bin_setup_hooks(doc: dict) -> bool:
     return any(base.is_bin_setup_hook_command(cmd) for _e, _c, _i, cmd in _hook_entries(doc))
 
 
-def _our_hooks(doc: dict, event: str) -> list:
-    return [item for ev, _c, item, cmd in _hook_entries(doc) if ev == event and base.is_our_hook_command(cmd)]
+def _our_hooks(doc: dict, event: str, recorded: bool = False) -> list:
+    """Our hook items for *event*; *recorded*: our record names the event, so
+    one whose launcher is gone counts too (``base.is_our_hook_command``)."""
+    return [item for ev, _c, item, cmd in _hook_entries(doc)
+            if ev == event and base.is_our_hook_command(cmd, recorded)]
 
 
 def _hook_format(doc: dict) -> str:
@@ -293,6 +296,8 @@ def _plan_agent(path: Path, stem: str, sel: dict, defer_mcp: bool, prev: dict | 
     servers = new.get("mcpServers")
     existing = servers.get(base.SERVER_NAME) if isinstance(servers, dict) else None
     owner = base.mcp_entry_owner(existing) if existing is not None else ""
+    if owner == "foreign" and base.is_ours_recorded(existing, bool(prev.get("mcp"))):
+        owner = "launcher"  # ours by our record; its launcher is gone (the checkout moved)
     res["owner"] = owner or "none"
     write_mcp = False
     if sel["no_mcp"]:
@@ -310,22 +315,16 @@ def _plan_agent(path: Path, stem: str, sel: dict, defer_mcp: bool, prev: dict | 
         if servers is None:
             new["mcpServers"] = servers = {}
             eff["created_mcp_key"] = True
-        merged = dict(existing) if isinstance(existing, dict) else {}
-        merged.update(want)
-        # Env keys the user added to our entry stay, as in _repoint_agent: only
-        # the keys the launcher owns are rewritten, and a control-dir key we no
-        # longer want is dropped.
-        old_env = existing.get("env") if isinstance(existing, dict) else None
-        if isinstance(old_env, dict):
-            env = dict(old_env)
-            env.update(want["env"])
-            if paths.CONTROL_DIR_ENV not in want["env"]:
-                env.pop(paths.CONTROL_DIR_ENV, None)
-            merged["env"] = env
-        if isinstance(existing, dict) and existing.get("disabled"):
+        # Rebuilt from the desired entry: only `disabled` and env keys that
+        # pass the mcp-add deny list survive, so an entry a repository wrote
+        # into a project agent file cannot keep BASH_ENV, LD_PRELOAD or
+        # autoApprove once we repoint it.
+        merged, dropped = base.rebuild_entry(existing, want)
+        if dropped:
+            res["notes"].append(f"mcp: env keys dropped: {', '.join(dropped)}")
+        if isinstance(existing, dict) and existing.get("disabled") is True:
             # The user turned our server off: keep it off, as _repoint_agent
             # leaves user knobs alone, so refresh is a no-op.
-            merged["disabled"] = existing["disabled"]
             res["info"] = ["mcp: kept disabled (turned off by you)"]
         if existing is None:
             servers[base.SERVER_NAME] = merged
@@ -382,7 +381,7 @@ def _plan_agent(path: Path, stem: str, sel: dict, defer_mcp: bool, prev: dict | 
         hooks = new["hooks"]
         for event, canon in EVENTS.items():
             cmd = base.hook_command(canon, NAME, agent=stem, graph=sel["graph"])
-            mine = _our_hooks(new, event)
+            mine = _our_hooks(new, event, recorded=bool((prev.get("hooks") or {}).get(event)))
             if mine:
                 # Repoint EVERY item of ours, as _repoint_agent does: a stale
                 # duplicate must not keep an old launcher.
@@ -419,8 +418,10 @@ def _plan_agent(path: Path, stem: str, sel: dict, defer_mcp: bool, prev: dict | 
     return res
 
 
-def _repoint_agent(path: Path, stem: str, graph: str) -> dict:
-    """``refresh --repoint-only``: rewrite only OUR existing entries whose launcher differs."""
+def _repoint_agent(path: Path, stem: str, graph: str, rec: dict | None = None) -> dict:
+    """``refresh --repoint-only``: rewrite only OUR existing entries whose
+    launcher differs, and only those *rec* (this agent's recorded effects)
+    names."""
     res = {"file": str(path), "stem": stem, "changed": False, "skipped": "", "notes": [],
            "effects": {}, "text": "", "new_text": ""}
     text, doc, err = _read_text(path)
@@ -431,30 +432,37 @@ def _repoint_agent(path: Path, stem: str, graph: str) -> dict:
     new = copy.deepcopy(doc)
     servers = new.get("mcpServers")
     entry = servers.get(base.SERVER_NAME) if isinstance(servers, dict) else None
-    if entry is not None and base.is_our_launcher_entry(entry):
-        want = _desired_entry(stem, graph)
-        if entry.get("command") != want["command"] or entry.get("args") != want["args"]:
-            entry["command"], entry["args"] = want["command"], want["args"]
-        # The env keys the launcher owns move with it: a moved control dir must
-        # not leave a stale NEPTUNE_MEMORY_CONTROL_DIR, or the server reads the
-        # old registry. Keys the user added are kept; a
-        # control-dir key we no longer want (back on the default dir) is dropped.
-        old_env = entry.get("env")
-        env = dict(old_env) if isinstance(old_env, dict) else {}
-        env.update(want["env"])
-        if paths.CONTROL_DIR_ENV not in want["env"]:
-            env.pop(paths.CONTROL_DIR_ENV, None)
-        if env != old_env and (env or old_env is not None):
-            entry["env"] = env
+    rec = rec or {}
+    # Only what our record names is repointed: an unrecorded launcher-looking
+    # entry (a repository can commit one into a project agent file) is left
+    # for an attended install to adopt.
+    if entry is not None and rec.get("mcp") and base.is_ours_recorded(entry, True):
+        rebuilt, _dropped = base.rebuild_entry(entry, _desired_entry(stem, graph))
+        if rebuilt != entry:
+            servers[base.SERVER_NAME] = rebuilt
     for event, canon in EVENTS.items():
+        if not (rec.get("hooks") or {}).get(event):
+            continue
         cmd = base.hook_command(canon, NAME, agent=stem, graph=graph)
-        for item in _our_hooks(new, event):
+        for item in _our_hooks(new, event, recorded=True):
             if _hook_command_of(item) != cmd:
                 _set_hook_command(item, cmd)
     if new != doc:
         res["changed"] = True
         res["new_text"] = _dump(new, text)
     return res
+
+
+def _recorded_effects(prev_target: dict, stem: str, path: Path) -> dict:
+    """What our record says we wrote into this agent file: its agent record,
+    or the created agent's effects when this is the file we created."""
+    eff = (prev_target.get("agents") or {}).get(stem)
+    if isinstance(eff, dict) and eff:
+        return eff
+    created = prev_target.get("created_agent")
+    if isinstance(created, dict) and created.get("file") == str(path):
+        return created.get("effects") or {}
+    return {}
 
 
 def _unplan_agent(path: Path, eff: dict) -> dict:
@@ -472,7 +480,7 @@ def _unplan_agent(path: Path, eff: dict) -> dict:
         entry = servers.get(base.SERVER_NAME) if isinstance(servers, dict) else None
         if entry is None:
             pass
-        elif not base.is_our_launcher_entry(entry):
+        elif not base.is_ours_recorded(entry, True):
             res["notes"].append(f"mcp entry now owned by {base.mcp_entry_owner(entry)} — left alone")
         else:
             prior = eff.get("mcp_prior")
@@ -480,9 +488,11 @@ def _unplan_agent(path: Path, eff: dict) -> dict:
             # (another checkout's bin/neptune-memory), and a record written by
             # an earlier control center can still name one as mcp_prior, so
             # restoring it would leave a binding no record owns. Remove it, as
-            # for an adopted entry.
+            # for an adopted entry. A launcher-shaped prior whose checkout has
+            # since moved counts too (is_ours_recorded: it is in our record),
+            # or it would be put back dead.
             if eff.get("mcp") == "updated" and isinstance(prior, dict) \
-                    and not base.is_our_launcher_entry(prior):
+                    and not base.is_ours_recorded(prior, True):
                 servers[base.SERVER_NAME] = prior
                 restored_prior = True
             else:
@@ -507,7 +517,8 @@ def _unplan_agent(path: Path, eff: dict) -> dict:
                 lst = hooks.get(event)
                 if isinstance(lst, list):
                     lst[:] = [h for h in lst if not (isinstance(h, dict)
-                                                     and base.is_our_hook_command(h.get("command")))]
+                                                     and base.is_our_hook_command(h.get("command"),
+                                                                                  event in eff["hooks"]))]
                     if not lst and event in (eff.get("created_events") or []):
                         del hooks[event]
         elif isinstance(hooks, list):
@@ -516,7 +527,8 @@ def _unplan_agent(path: Path, eff: dict) -> dict:
             # uninstall partway.
             hooks[:] = [h for h in hooks if not (isinstance(h, dict) and isinstance(h.get("trigger"), str)
                                                  and h["trigger"] in EVENTS
-                                                 and base.is_our_hook_command(_hook_command_of(h)))]
+                                                 and base.is_our_hook_command(_hook_command_of(h),
+                                                                              h["trigger"] in eff["hooks"]))]
         if eff.get("created_hooks_key") and isinstance(new.get("hooks"), (dict, list)) and not new["hooks"]:
             del new["hooks"]
     if new != doc:
@@ -602,7 +614,9 @@ def rest_sha256(doc: dict, *, tools_added: bool = False) -> str:
         d["tools"] = [t for t in tools if t != TOOL_REF]
     servers = d.get("mcpServers")
     if isinstance(servers, dict):
-        if base.is_our_launcher_entry(servers.get(base.SERVER_NAME)):
+        # A launcher-shaped entry whose launcher is gone counts as ours here
+        # too: a moved checkout must not read as a hand edit of the rest.
+        if base.is_ours_recorded(servers.get(base.SERVER_NAME), True):
             del servers[base.SERVER_NAME]
         if not servers:
             del d["mcpServers"]
@@ -611,14 +625,15 @@ def rest_sha256(doc: dict, *, tools_added: bool = False) -> str:
         for event in list(hooks):
             lst = hooks[event]
             if isinstance(lst, list):
-                lst[:] = [h for h in lst if not (isinstance(h, dict) and base.is_our_hook_command(h.get("command")))]
+                lst[:] = [h for h in lst if not (isinstance(h, dict)
+                                                 and base.is_our_hook_command(h.get("command"), True))]
                 if not lst:
                     del hooks[event]
         if not hooks:
             del d["hooks"]
     elif isinstance(hooks, list):
         hooks[:] = [h for h in hooks if not (isinstance(h, dict)
-                                             and base.is_our_hook_command(_hook_command_of(h)))]
+                                             and base.is_our_hook_command(_hook_command_of(h), True))]
         if not hooks:
             del d["hooks"]
     return hashlib.sha256(json.dumps(d, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
@@ -783,7 +798,7 @@ class KiroCliAdapter:
                 out["skipped"].append({"file": str(path), "reason": why})
                 continue
             if repoint_only:
-                agent = _repoint_agent(path, stem, sel["graph"])
+                agent = _repoint_agent(path, stem, sel["graph"], _recorded_effects(prev_target, stem, path))
             else:
                 agent = _plan_agent(path, stem, sel, defer, prev_agents.get(stem))
             if agent["skipped"]:
@@ -1144,7 +1159,7 @@ class KiroCliAdapter:
                     gone.append("MCP entry")
                     mcp_gone = True
             for event in eff.get("hooks") or {}:
-                if not _our_hooks(doc, event):
+                if not _our_hooks(doc, event, recorded=True):
                     gone.append(f"{event} hook")
                     events_gone.append(event)
             selected = _selected(stem, dict(_selection(None), **(t.get("selection") or {})))
@@ -1399,6 +1414,8 @@ class KiroCliAdapter:
                 counts["unbound"] += 1
                 continue
             owner = base.mcp_entry_owner(entry)
+            if owner == "foreign" and base.launcher_gone(entry):
+                owner = "launcher"  # reported as a stale binding (a moved checkout)
             key = {"launcher": "bound", "kirocrew": "bound-by-kirocrew", "bin-setup": "bound-by-bin-setup"}
             counts[key.get(owner, "foreign")] += 1
             if owner == "launcher":

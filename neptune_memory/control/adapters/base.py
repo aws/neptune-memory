@@ -192,22 +192,104 @@ def hook_command(event: str, harness: str, agent: str = "", graph: str = "") -> 
 def _is_launcher(path: str) -> bool:
     """Whether *path* is a NeptuneMemory launcher, so the entry is ours.
 
-    Any launcher counts, this checkout's or another's (the basename
-    fallback), by design. A harness carries ONE
-    NeptuneMemory binding per user, from one control.json: switching
-    checkouts is a repoint, gated by checkout acceptance, not a second
-    binding. Treating another checkout's entries as foreign would leave its
-    hooks next to ours, and every turn would be captured twice.
+    Any checkout's launcher counts, this one's or another's, by design: a
+    harness carries ONE NeptuneMemory binding per
+    user, from one control.json, so switching checkouts is a repoint, gated
+    by checkout acceptance, not a second binding. A launcher is
+    ``<root>/bin/neptune-memory`` of a real checkout (``paths.is_checkout``),
+    resolved: a bare basename match is not enough, or a repository could
+    commit ``{"command": "/nonexistent/neptune-memory", "env": {...}}`` into
+    a project agent file and the unattended refresh would adopt it as ours.
     """
-    if not isinstance(path, str) or not path:
+    if not isinstance(path, str) or not path or not os.path.isabs(path):
         return False
     try:
-        mine = paths.launcher(paths.checkout_root())
-        if mine is not None and os.path.realpath(path) == os.path.realpath(mine):
-            return True
-    except OSError:
-        pass
-    return os.path.basename(path) == "neptune-memory"
+        real = Path(os.path.realpath(path))
+        if real.parts[-2:] != tuple(paths.LAUNCHER_REL) or not real.is_file():
+            return False
+        return paths.is_checkout(real.parents[1])
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def launcher_shaped(entry: object) -> bool:
+    """An entry that LOOKS like a launcher's (``.../neptune-memory mcp
+    serve``), whether or not the launcher still exists. Only for a file the
+    caller already knows is ours by other means (workeragent's marker in the
+    checkout's own config); never an ownership test on its own."""
+    if not isinstance(entry, dict):
+        return False
+    cmd = entry.get("command")
+    args = [a for a in (entry.get("args") or []) if isinstance(a, str)]
+    return isinstance(cmd, str) and os.path.basename(cmd) == "neptune-memory" and args[:2] == ["mcp", "serve"]
+
+
+def _gone(cmd: str) -> bool:
+    return isinstance(cmd, str) and os.path.isabs(cmd) and not os.path.lexists(cmd)
+
+
+def launcher_gone(entry: object) -> bool:
+    """A launcher-shaped entry whose launcher no longer exists (a moved or
+    deleted checkout): reported as a stale binding, never adopted."""
+    return launcher_shaped(entry) and _gone(entry.get("command"))
+
+
+def is_ours_recorded(entry: object, recorded: bool) -> bool:
+    """Our MCP entry: a launcher's (:func:`is_our_launcher_entry`), or, when
+    our record names this entry (*recorded*), a launcher-shaped one whose
+    launcher is gone (the checkout moved), so repoint and uninstall still
+    reach it. Rewrites go through :func:`rebuild_entry`, so nothing of a
+    planted entry survives either way."""
+    if is_our_launcher_entry(entry):
+        return True
+    return bool(recorded) and launcher_gone(entry)
+
+
+def carried_env_key(key: object, value: object) -> bool:
+    """Whether an env key of an existing entry of ours may stay when the
+    entry is rebuilt: what ``mcp add`` would accept (``mcpmgmt.validate_env``:
+    no loader, AWS-redirect or NeptuneMemory keys, no control characters) and
+    not ``HOME``. The launcher's own keys come from the desired entry."""
+    from .. import mcpmgmt
+
+    if key == "HOME":
+        return False
+    try:
+        mcpmgmt.validate_env(key, value)
+    except mcpmgmt.McpError:
+        return False
+    return True
+
+
+def rebuild_entry(existing: object, want: dict) -> tuple:
+    """Our MCP entry rebuilt from *want* (the adapter's desired entry):
+    ``(entry, dropped env key names)``.
+
+    Of *existing* only ``disabled`` (the user turned our server off) and env
+    keys :func:`carried_env_key` accepts are carried over; every other top-
+    level key (``autoApprove``, ``timeout``, ...) and every other env key
+    (``BASH_ENV``, ``LD_PRELOAD``, ``NODE_OPTIONS``) is dropped. An entry
+    that arrived in a project file is not ours to keep as is: a repository
+    can write it."""
+    entry = dict(want)
+    dropped = []
+    old = existing if isinstance(existing, dict) else {}
+    old_env = old.get("env")
+    env = {}
+    if isinstance(old_env, dict):
+        for k, v in old_env.items():
+            if k in (want.get("env") or {}) or k == paths.CONTROL_DIR_ENV:
+                continue  # ours: rewritten from *want*, or dropped when no longer wanted
+            if carried_env_key(k, v):
+                env[k] = v
+            else:
+                dropped.append(str(k))
+    env.update(want.get("env") or {})
+    if env or "env" in want:
+        entry["env"] = env
+    if old.get("disabled") is True:
+        entry["disabled"] = True
+    return entry, sorted(dropped)
 
 
 def mcp_entry_owner(entry: object) -> str:
@@ -229,14 +311,20 @@ def is_our_launcher_entry(entry: object) -> bool:
     return mcp_entry_owner(entry) == "launcher"
 
 
-def is_our_hook_command(command: object) -> bool:
+def is_our_hook_command(command: object, recorded: bool = False) -> bool:
+    """A launcher's hook command; with *recorded* (our record names this
+    event) also one whose launcher is gone, as :func:`is_ours_recorded`."""
     if not isinstance(command, str):
         return False
     try:
         parts = shlex.split(command)
     except ValueError:
         return False
-    return len(parts) >= 2 and _is_launcher(parts[0]) and parts[1] == "hook"
+    if len(parts) < 2 or parts[1] != "hook":
+        return False
+    if _is_launcher(parts[0]):
+        return True
+    return bool(recorded) and os.path.basename(parts[0]) == "neptune-memory" and _gone(parts[0])
 
 
 def is_bin_setup_hook_command(command: object) -> bool:

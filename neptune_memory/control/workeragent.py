@@ -169,8 +169,14 @@ def _owner(doc: object) -> str:
     servers = doc.get("mcpServers")
     entry = servers.get(base.SERVER_NAME) if isinstance(servers, dict) else None
     owner = base.mcp_entry_owner(entry) if entry is not None else "foreign"
+    marked = MARKER in str(doc.get("description") or "")
     if owner == "launcher":
-        return "ours" if MARKER in str(doc.get("description") or "") else "launcher"
+        return "ours" if marked else "launcher"
+    if marked and base.launcher_shaped(entry):
+        # Our marker in the checkout's own config, with a launcher that is
+        # gone (the checkout moved): still ours, and rewritten whole from
+        # desired(), so nothing of the old entry survives.
+        return "ours"
     return owner
 
 
