@@ -66,7 +66,8 @@ _TRACKED_CACHE: dict = {}
 UNKNOWN_TTL_S = 300.0
 
 # The control center's git hardening (control/checkout.py GIT_HARDENING,
-# GIT_LOCATION_ENV), repeated here so this module imports nothing.
+# GIT_LOCATION_ENV), repeated here so this module imports nothing. Only the
+# part an `ls-files` needs: it runs no filter, credential or diff program.
 _GIT_HARDENING = ("-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null",
                   "-c", "protocol.file.allow=never")
 _GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",

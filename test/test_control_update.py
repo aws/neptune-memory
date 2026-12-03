@@ -128,6 +128,49 @@ def test_the_fetch_writes_the_ref_it_compares_with(repo, tmp_path):
     assert res["remote"] == real and res["behind"] == 1, res
 
 
+def _plant_filter(work: Path, marker: Path) -> None:
+    """A filter driver in the checkout's config whose clean and smudge run a
+    program, applied to every path through .git/info/attributes."""
+    (work / ".git" / "info").mkdir(exist_ok=True)
+    (work / ".git" / "info" / "attributes").write_text("* filter=x\n")
+    _git(work, "config", "filter.x.clean", f"touch {marker}-clean; cat")
+    _git(work, "config", "filter.x.smudge", f"touch {marker}-smudge; cat")
+    _git(work, "config", "filter.x.required", "true")
+
+
+def test_git_never_runs_a_filter_driver_from_the_checkout_config(repo, tmp_path):
+    """"hardened git never runs a program from
+    repo config" did not hold. A filter driver ran in the clean gate's
+    `git status` (every `update check`) and in `merge --ff-only`. Every
+    driver the config defines is switched off for those commands."""
+    origin, work = repo
+    marker = tmp_path / "ran"
+    _plant_filter(work, marker)
+    advance(origin, tmp_path, {"NEW": "new\n"})
+    (work / "neptune_memory" / "vocab.py").write_text(VOCAB + "# dirty\n")   # status must clean it
+    assert update.check(work)["result"] == "refused"                       # the clean gate saw it
+    (work / "neptune_memory" / "vocab.py").write_text(VOCAB)  # clean again, without an unhardened git
+    subprocess.run(["git", "-C", str(work), "-c", "filter.x.smudge=", "-c", "filter.x.required=false",
+                    "fetch", "-q", "origin"], check=True)
+    assert update.git(work, "merge", "--ff-only", "--quiet", "FETCH_HEAD").returncode == 0
+    from neptune_memory.control import checkout
+
+    r = subprocess.run(checkout.git_argv(work, "status", "--porcelain"), capture_output=True, check=False)
+    assert r.returncode == 0 and (work / "NEW").read_text() == "new\n"
+    assert not list(tmp_path.glob("ran-*")), list(tmp_path.glob("ran-*"))
+
+
+def test_git_calls_switch_off_credential_and_transport_programs():
+    """Credential helpers (fetch, ls-remote), askpass, the git:// proxy,
+    ext:: and an external diff are config-named programs too."""
+    from neptune_memory.control import checkout
+
+    for flags in (update._hardening(), list(checkout.GIT_HARDENING)):
+        pairs = {flags[i + 1] for i in range(0, len(flags), 2) if flags[i] == "-c"}
+        assert {"credential.helper=", "core.askPass=", "core.gitProxy=", "protocol.ext.allow=never",
+                "diff.external="} <= pairs, flags
+
+
 def test_untracked_files_do_not_count_as_dirty(repo):
     _, work = repo
     (work / "scratch.txt").write_text("x")

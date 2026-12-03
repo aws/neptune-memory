@@ -953,7 +953,10 @@ def test_daemon_git_head_is_hardened(cc_env, tmp_path, monkeypatch):
     assert daemon._git_head(root) == ""
     lines = log.read_text().splitlines()
     assert len(lines) == 1
-    want = "[-c] [core.fsmonitor=] [-c] [core.hooksPath=/dev/null] [-c] [protocol.file.allow=never]"
+    from neptune_memory.control import checkout
+
+    want = " ".join(f"[{a}]" for a in checkout.GIT_HARDENING)
+    assert "[core.fsmonitor=] [-c] [core.hooksPath=/dev/null] [-c] [protocol.file.allow=never]" in want
     assert f"[-C] [{root}] {want} [rev-parse] [HEAD]" in lines[0], lines[0]
     assert lines[0].endswith("PROMPT=0"), lines[0]
 

@@ -37,8 +37,11 @@ updaters never run on one checkout at once — and rolls back
 launcher fails its own install check.
 
 Every git call carries the hardening flags: repository config must not run
-code during an unattended update (hooks, fsmonitor) and ``file://`` remotes
-are refused (M6).
+code during an unattended update (hooks, fsmonitor, credential helpers,
+askpass, ``ext::``, external diff, and every filter driver the config
+defines) and ``file://`` remotes are refused (M6). The boundary: a person or process that can write this checkout's
+``.git`` can still change which commit is checked out; what it cannot do
+through config is make these git calls run a program.
 
 **Trust model.** What is pinned is the origin URL: recorded, with the
 consent to unattended applies, by the first apply a person runs at a
@@ -235,8 +238,13 @@ def _now() -> str:
 
 
 def _hardening() -> list:
+    # Credential helpers, askpass, git:// proxy, ext:: and external diff
+    # programs are off too (checkout.PROGRAM_OVERRIDES); filter drivers per
+    # repository in git().
+    from .checkout import PROGRAM_OVERRIDES
+
     return ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=",
-            "-c", f"protocol.file.allow={_FILE_PROTOCOL}"]
+            "-c", f"protocol.file.allow={_FILE_PROTOCOL}", *PROGRAM_OVERRIDES]
 
 
 def _git_env() -> dict:
@@ -258,7 +266,20 @@ def _run(argv: list, *, cwd: str | None = None, timeout: float = GIT_TIMEOUT_S,
 
 def git(root: Path, *args: str, timeout: float = GIT_TIMEOUT_S) -> subprocess.CompletedProcess:
     """``git -C <root> <hardening> <args>``; a spawn failure becomes rc 127/124."""
-    argv = ["git", "-C", str(root), *_hardening(), *args]
+    from .checkout import FILTER_COMMANDS, filter_overrides
+
+    argv = ["git", "-C", str(root), *_hardening()]
+    if args and args[0] in FILTER_COMMANDS:
+        # A clean/smudge driver from the repository's config would run inside
+        # the clean gate's `status`, the `merge --ff-only` and a rollback's
+        # `reset --keep`: switch every defined one off.
+        # Unreadable (git timed out): fail closed.
+        ov = filter_overrides(root, env=_git_env())
+        if ov is None:
+            return subprocess.CompletedProcess(argv + list(args), 124, "",
+                                               f"git {args[0]}: the repository's filter config could not be read")
+        argv += ov
+    argv += list(args)
     try:
         return _run(argv, timeout=timeout, env=_git_env())
     except subprocess.TimeoutExpired:

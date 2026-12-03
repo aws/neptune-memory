@@ -16,17 +16,34 @@ and auto-bind share it without importing setup.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 
 from . import paths, registry
 
+#: Config keys that name a program git runs, switched off for every
+#: control-center git call: credential helpers (``fetch``, ``ls-remote``),
+#: askpass and git:// proxy programs, the ``ext::`` transport and an external
+#: diff. Filter drivers have arbitrary names, so :func:`filter_overrides`
+#: switches those off per repository.
+PROGRAM_OVERRIDES = ("-c", "credential.helper=", "-c", "core.askPass=", "-c", "core.gitProxy=",
+                     "-c", "protocol.ext.allow=never", "-c", "diff.external=")
+
 #: The hardening every control-center git call into a checkout carries, placed
-#: after ``-C <root>``: a checkout's own config never runs a
-#: program (no fsmonitor, no hooks) and never fetches from a local path. The
-#: one definition: ``cli._git_exclude`` uses it too.
+#: after ``-C <root>``: a checkout's own config never runs a program (no
+#: fsmonitor, no hooks, no credential helper or askpass, no ``ext::``
+#: transport; filter drivers via :func:`git_argv`) and never fetches from a
+#: local path. The one definition: ``cli._git_exclude`` uses it too.
 GIT_HARDENING = ("-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null",
-                 "-c", "protocol.file.allow=never")
+                 "-c", "protocol.file.allow=never", *PROGRAM_OVERRIDES)
+
+#: Commands that may run a clean/smudge filter driver (``status`` cleans a
+#: racily-clean file, ``merge``/``reset``/``checkout`` smudge what they write).
+FILTER_COMMANDS = frozenset({"status", "merge", "reset", "checkout", "restore", "switch", "stash",
+                             "add", "diff", "rebase", "cherry-pick", "pull"})
+
+_FILTER_KEY_RE = re.compile(r"filter\.(.+)\.(clean|smudge|process|required)")
 
 
 #: The variables that select which repository git reads. A launcher started
@@ -54,9 +71,51 @@ def git_env() -> dict:
     return env
 
 
+def filter_overrides(root, env: dict | None = None) -> list | None:
+    """``-c`` overrides that switch off every filter driver git's config
+    defines for *root* (``filter.<name>.clean|smudge|process`` set to empty,
+    ``filter.<name>.required`` to false), so a ``.gitattributes`` naming one
+    runs nothing. Reading config runs no program. ``[]`` when there are none
+    or git cannot read the config (the command itself then fails the same
+    way); None when git timed out, so the caller fails closed."""
+    argv = ["git", "-C", str(root), *GIT_HARDENING, "config", "-z", "--get-regexp", r"^filter\."]
+    try:
+        r = subprocess.run(argv, capture_output=True, timeout=5, check=False,
+                           env=git_env() if env is None else env, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return None
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if r.returncode != 0:
+        return []
+    out, drivers = [], []
+    for item in r.stdout.split(b"\0"):
+        key = item.split(b"\n", 1)[0].decode("utf-8", "surrogateescape")
+        m = _FILTER_KEY_RE.fullmatch(key)
+        if not m:
+            continue
+        if m.group(2) != "required":
+            out += ["-c", f"{key}="]
+        if m.group(1) not in drivers:
+            drivers.append(m.group(1))
+    for name in drivers:
+        out += ["-c", f"filter.{name}.required=false"]
+    return out
+
+
 def git_argv(root, *args) -> list:
-    """``git -C <root> <hardening> <args…>``."""
-    return ["git", "-C", str(root), *GIT_HARDENING, *args]
+    """``git -C <root> <hardening> <args…>``; a command that may run a filter
+    driver (:data:`FILTER_COMMANDS`) also gets :func:`filter_overrides`. When
+    those cannot be read (git timed out) the command is replaced by a
+    ``config --get`` of a key that does not exist, so it fails (rc 1) instead
+    of running a filter."""
+    argv = ["git", "-C", str(root), *GIT_HARDENING]
+    if args and args[0] in FILTER_COMMANDS:
+        ov = filter_overrides(root)
+        if ov is None:
+            return [*argv, "config", "--get", "neptune-memory.filters-unreadable"]
+        argv += ov
+    return [*argv, *args]
 
 
 def code_source(root) -> dict:
