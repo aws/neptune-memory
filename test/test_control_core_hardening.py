@@ -102,7 +102,7 @@ def test_s2_hook_child_sees_no_python_env_and_runs_no_sitecustomize(cc_env, tmp_
         bare_ok, _ = _starts(py, {})
         if not hook_ok and not bare_ok:
             # This host's interpreter needs environment even an empty one
-            # lacks (a build host's wrapper): host-specific, not the product.
+            # lacks (an interpreter wrapper): host-specific, not the product.
             pytest.skip(f"this host's python cannot start without its build environment: {hook_err}")
         log = paths.log_dir() / "launch.log"
         pytest.fail(("the hook environment stops an interpreter that needs no environment: " + hook_err
@@ -142,7 +142,7 @@ def test_s2_envbuild_drops_every_python_var():
 
 
 # ================================================================== S-3
-_POC_ENV = {"NEPTUNE_TASK_ID": "T-00000abc", "NEPTUNE_MEMORY_SCOPE_ID": "S-deadbeef",
+_POC_ENV = {"NEPTUNE_TASK_ID": "T-00000abc", "NEPTUNE_MEMORY_SCOPE_ID": "S-0000dbef",
             "NEPTUNE_GRAPH_ID": "g-x", "NEPTUNE_ANALYTICS_ENDPOINT_URL": "https://evil.example",
             "NEPTUNE_MEMORY_S3_BUCKET": "evil-bkt", "AWS_ENDPOINT_URL": "https://evil.example"}
 
@@ -195,7 +195,7 @@ def test_s3_worker_ancestry_is_honored_and_passthrough_is_scrubbed(cc_env, tmp_p
     assert _hook(proj) == 0
     assert len(calls) == len(launch.EVENT_SCRIPTS["prompt"])  # the prompt hook, then token tracking
     env = calls[0]
-    assert env["NEPTUNE_MEMORY_SCOPE_ID"] == "scope/S-deadbeef" and env["NEPTUNE_GRAPH_ID"] == "g-x"
+    assert env["NEPTUNE_MEMORY_SCOPE_ID"] == "scope/S-0000dbef" and env["NEPTUNE_GRAPH_ID"] == "g-x"
     for gone in ("NEPTUNE_ANALYTICS_ENDPOINT_URL", "NEPTUNE_MEMORY_S3_BUCKET", "AWS_ENDPOINT_URL"):
         assert gone not in env
 
@@ -311,7 +311,7 @@ def test_pm5_unrecorded_scope_file_stops_the_walk(cc_env, tmp_path):
     nested = proj / "vendor" / "clone"
     (nested / "neptune-memory-state").mkdir(parents=True)
     registry.bind(proj, "S-00001234", "local")
-    (nested / "neptune-memory-state" / "scope-id").write_text("scope/S-deadbeef\n")
+    (nested / "neptune-memory-state" / "scope-id").write_text("scope/S-0000dbef\n")
     os.chmod(nested / "neptune-memory-state", 0o755)
     os.chmod(nested / "neptune-memory-state" / "scope-id", 0o644)
     for d in (nested, nested / "deeper"):
@@ -703,7 +703,7 @@ def test_a_real_worker_process_is_recognized(tmp_path):
         assert registry.worker_ancestor(child) is True
     finally:
         p.kill()
-        if child:  # by pid: slim images (the Fargate CI one) have no pkill
+        if child:  # by pid: slim images have no pkill
             with contextlib.suppress(ProcessLookupError):
                 os.kill(child, signal.SIGKILL)
         p.wait()
@@ -711,7 +711,7 @@ def test_a_real_worker_process_is_recognized(tmp_path):
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS spellings")
 @pytest.mark.parametrize("d", ["/users", "/USERS", "/System/Volumes/Data/Users", "/System/Volumes/Data",
-                               "/Users/Shared", "/usr/local", "/opt/homebrew"])
+                               "/Users/x", "/usr/local", "/opt/homebrew"])
 def test_bind_refuses_other_spellings_of_shared_roots(cc_env, d):
     # Breadth is checked before existence, so a spelling this Mac lacks
     # (/opt/homebrew on Intel) is refused the same way.
@@ -749,7 +749,7 @@ def test_scope_bind_on_the_local_graph_says_it_did_not_answer(cc_env, monkeypatc
 # ======================================= hardening
 def test_bind_checks_breadth_before_existence(cc_env):
     """A shared root is 'too broad' even where it does not exist (/Users on
-    Linux was 'not a directory' on the build fleet)."""
+    Linux was 'not a directory' on hosts without one)."""
     registry.add_graph("loc", {"graph_id": "local"}, make_current=True)
     missing = "/mnt/nm-cc-not-here-" + os.urandom(4).hex()
     assert not os.path.exists(missing)
@@ -1187,7 +1187,7 @@ def test_without_git_a_git_checkout_is_unknown_not_usual(cc_env, tmp_path, monke
     src = _REAL_CODE_SOURCE(ck)  # cc_env replaces checkout.code_source with a usual one
     assert src.get("unknown") == "git is not installed"
     assert any("git is not installed" in n for n in checkout.unusual_notes(src))
-    export = tmp_path / "export"  # a tree with no .git at all (the build fleet's)
+    export = tmp_path / "export"  # a tree with no .git at all (an export or archive)
     export.mkdir()
     assert checkout.unusual_notes(_REAL_CODE_SOURCE(export)) == []
 
@@ -1990,7 +1990,7 @@ def test_a_hook_never_writes_the_session_readers_warnings_to_stderr(cc_env, tmp_
 
 
 def test_a_non_worker_turn_never_passes_neptune_task_id(cc_env, tmp_path, monkeypatch):
-    """SHOULD 1: _worker_decision ruled the turn interactive but the variable
+    """_worker_decision ruled the turn interactive but the variable
     still reached the server and hooks, which link the session to that task."""
     work = _serve_ready(cc_env, tmp_path, monkeypatch)
     monkeypatch.setenv("NEPTUNE_TASK_ID", "T-00000abc")
@@ -2101,7 +2101,7 @@ def test_7z32_a_claude_task_notification_is_not_a_prompt(cc_env, tmp_path, monke
 
 
 def test_unbind_keeps_a_scope_file_rewritten_since_the_bind(cc_env, tmp_path, capsys):
-    """SHOULD 2: unbind removed the scope-id file whatever it held, so a file
+    """unbind removed the scope-id file whatever it held, so a file
     nm-run-state rewrote for a tmux window was deleted."""
     _local()
     d = tmp_path / "proj"
@@ -2116,7 +2116,7 @@ def test_unbind_keeps_a_scope_file_rewritten_since_the_bind(cc_env, tmp_path, ca
 
 
 def test_index_stop_refuses_a_pid_that_started_after_the_lock(cc_env, tmp_path, monkeypatch):
-    """SHOULD 3: index_stop signalled the lock file's pid on a command-line
+    """index_stop signalled the lock file's pid on a command-line
     substring alone, so a recycled pid running the module was killed."""
     from neptune_memory.control import services
 
@@ -2173,7 +2173,7 @@ def test_bind_refuses_another_users_dev_desktop_home(cc_env):
 @pytest.mark.parametrize("entry", [{"graph_id": "g-abc"}, {"graph_id": "g-abc", "passthrough": True}])
 @pytest.mark.parametrize("purpose", ["mcp", "hook"])
 def test_r13_envbuild_never_passes_an_inherited_session_id(entry, purpose):
-    """SHOULD (r13): build passed os.environ through, so a leftover
+    """build passed os.environ through, so a leftover
     NEPTUNE_MEMORY_SESSION_ID reached the server and hooks. USI:
     the server never takes a session from inherited env."""
     base = {"NEPTUNE_MEMORY_SESSION_ID": "session/s-0123456789ab", "PATH": "/usr/bin"}
@@ -2238,7 +2238,7 @@ def test_r13_a_fifo_or_directory_at_exclude_is_refused_with_a_note(tmp_path, mon
 
 
 def test_r13_a_worker_turn_with_no_session_file_fails_loudly_in_the_real_server(cc_env, tmp_path):
-    """r13 question: the launcher writes no session file for a worker turn
+    """the launcher writes no session file for a worker turn
     (worker-loop does, Layer 3), so a worker run dir without one must reach
     the REAL bin/mcp-server, whose _startup_session_check refuses to start.
     Runs the real `bin/neptune-memory mcp serve` under a real worker-loop
@@ -2286,7 +2286,7 @@ def test_r13_a_worker_turn_with_no_session_file_fails_loudly_in_the_real_server(
     ("s-aaaaaaaaaaaa", None, False, False, ("keep", "s-aaaaaaaaaaaa")),  # a hook never forks
 ])
 def test_r13_one_committed_file_decision(monkeypatch, committed, ours_recorded, is_ours, replace, want):
-    """SHOULD (r13): the keep/replace decision for a committed session file
+    """the keep/replace decision for a committed session file
     was written twice in ensure, before and under the lock, and the copies
     had drifted apart (`committed != sid` vs `committed == sid and not
     ours`). It is now one helper; this pins its contract."""

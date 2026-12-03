@@ -39,7 +39,7 @@ REPO = Path(__file__).resolve().parents[1]
 LAUNCHER = REPO / "bin" / "neptune-memory"
 sys.path.insert(0, str(REPO))
 
-#: Whether this host has git. Some build hosts (AL2023 images) do not;
+#: Whether this host has git. Minimal container images do not;
 #: tests that drive real git repos skip there.
 HAVE_GIT = shutil.which("git") is not None
 needs_git = pytest.mark.skipif(not HAVE_GIT, reason="git is not installed")
@@ -48,7 +48,7 @@ needs_git = pytest.mark.skipif(not HAVE_GIT, reason="git is not installed")
 def python_shim(path: Path) -> Path:
     """Write an executable *path* that runs the interpreter running the tests.
 
-    A shell script, not a symlink: on some build hosts ``sys.executable``
+    A shell script, not a symlink: on some hosts ``sys.executable``
     is a wrapper that starts the real interpreter through its dynamic loader,
     and a symlink to it under another name does not start.
     """
@@ -182,8 +182,8 @@ def isolate(monkeypatch, tmp_path: Path, *, real_home: bool = False) -> CcEnv:
         if Path(root).resolve() == REPO.resolve() else _real_config_path(root, agent)))
     monkeypatch.setattr(_checkout, "code_source", lambda root: {
         "root": str(root), "branch": "main", "sha": "0000000", "channel": "main", "worktree": False})
-    # A checkout `neptune-memory setup` set up has a venv; a build host's
-    # source tree has none. Code that needs this checkout's interpreter (hook
+    # A checkout `neptune-memory setup` set up has a venv; a CI source tree
+    # has none. Code that needs this checkout's interpreter (hook
     # and supervisor spawns, doctor's install rows) then gets the running one,
     # so the suites test the same code on both.
     if _paths.venv_python(REPO) is None:

@@ -248,7 +248,7 @@ def _fake_proc(root: Path, pid: int, *, state: str = "S", ticks: int = 0, btime:
 
 
 def test_linux_start_time_and_zombie_state_come_from_proc(monkeypatch, tmp_path):
-    """Fargate CI (python:3.12-slim) has no ps: start time and the zombie check
+    """A python:3.12-slim image has no ps: start time and the zombie check
     read /proc, so the recycled-pid refusal and stop's exit wait still work."""
     root, pid = tmp_path / "proc", os.getpid()
     hz = os.sysconf("SC_CLK_TCK")

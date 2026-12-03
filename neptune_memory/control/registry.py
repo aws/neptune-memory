@@ -346,7 +346,7 @@ def _scope_file(directory: str) -> Path:
 #: Shared roots no project lives at; binding one would cover other users'
 #: and every project below it.
 _SHARED_ROOTS = ("/tmp", "/private/tmp", "/var/tmp", "/private/var", "/var", "/private", "/Users", "/home",
-                 "/Volumes", "/opt", "/usr", "/mnt", "/media", "/srv", "/Users/Shared", "/usr/local",
+                 "/Volumes", "/opt", "/usr", "/mnt", "/media", "/srv", "/usr/local",
                  "/opt/homebrew", "/opt/local", "/System", "/System/Volumes/Data", "/Library", "/Applications")
 
 #: macOS reaches the data volume through this firmlink prefix too.
@@ -370,9 +370,11 @@ def _too_broad(key: str) -> bool:
         return True
     if key in roots:
         return True
-    # Another user's home (any direct child of a home root) is as broad as
-    # ours, and not ours to cover.
-    home_roots = {"/Users", "/home", "/local/home"}  # dev desktops: /home/x -> /local/home/x
+    # Another user's home (any direct child of a home root, macOS's shared
+    # users folder included) is as broad as ours, and not ours to cover. The
+    # realpaths catch hosts where /home is a link to another directory, and
+    # /local/home is where some hosts link /home/<user> to.
+    home_roots = {"/Users", "/home", "/local/home"}
     home_roots |= {os.path.realpath(r) for r in home_roots}
     if os.path.dirname(key) in {d.casefold() if sys.platform == "darwin" else d for d in home_roots}:
         return True
@@ -381,7 +383,7 @@ def _too_broad(key: str) -> bool:
 
 
 def _require_alias(graph_alias: str) -> None:
-    """Fail BEFORE any file is written when the alias is not registered (A-10)."""
+    """Fail BEFORE any file is written when the alias is not registered."""
     try:
         known = load()["graphs"]
     except RegistryError:

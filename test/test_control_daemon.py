@@ -487,7 +487,7 @@ def test_ps_args_asks_ps_for_the_whole_command_line(cc_env, monkeypatch, tmp_pat
 
 
 def test_live_holder_reads_the_command_line_from_proc(cc_env, monkeypatch, tmp_path):
-    """Slim Linux images (the Fargate CI one) have no ps: the holder's command
+    """Slim Linux images have no ps: the holder's command
     line comes from /proc/<pid>/cmdline, so a running daemon is found."""
     from neptune_memory.control import fsutil
 
@@ -591,11 +591,11 @@ def test_status_cli_json(cc_env):
     _ = sys  # keep import for parity with sibling suites
 
 
-# ------------------------------------------- B-1 B-2 B-8 B-9
+# ------------------------------------------- daemon environment, PATH and signals
 
 
 def test_unit_carries_optouts_and_location_overrides(cc_env, monkeypatch):
-    """B-1/B-2: what the CLI honors at call time must reach the managed daemon."""
+    """what the CLI honors at call time must reach the managed daemon."""
     monkeypatch.setenv("NEPTUNE_MEMORY_NO_AUTO_UPDATE", "1")
     monkeypatch.setenv("XDG_CONFIG_HOME", "/opt/cfg")
     monkeypatch.setenv("NEPTUNE_MEMORY_HOME", "/opt/nmhome")
@@ -695,7 +695,7 @@ def test_systemd_uninstall_fails_and_keeps_unit_when_disable_fails(cc_env, monke
 
 
 def test_systemd_uninstall_without_a_unit_is_a_noop(cc_env, monkeypatch, capsys):
-    """Desktop E2E E12: with no unit file, systemd 219 answers
+    """with no unit file, systemd 219 answers
     `disable --now` with "No such file or directory" (rc 1). Uninstall must not
     call it at all: nothing is installed, so it reports that and exits 0."""
     monkeypatch.setattr(daemon, "_platform", lambda: "linux")
@@ -741,15 +741,14 @@ def test_launchd_uninstall_fails_and_keeps_plist_when_bootout_fails(cc_env, monk
 
 
 def test_stable_dir_drops_versioned_dirs(tmp_path):
-    """B-9: a unit outlives upgrades, so versioned PATH dirs are made stable."""
+    """a unit outlives upgrades, so versioned PATH dirs are made stable."""
     home = str(tmp_path / "home")
     hb = tmp_path / "hb"
     (hb / "opt" / "node@24" / "bin").mkdir(parents=True)
-    assert daemon._stable_dir(f"{hb}/Cellar/node@24/24.20.0/bin", home) == f"{hb}/opt/node@24/bin"
-    assert daemon._stable_dir(f"{hb}/Cellar/python@3.12/3.12.14/libexec/bin", home) == ""  # no opt link
-    assert daemon._stable_dir(f"{home}/.toolbox/tools/kirocrew/0.9.0.4/payload/bin", home) == ""
-    assert daemon._stable_dir(f"{home}/.toolbox/bin", home) == f"{home}/.toolbox/bin"
-    assert daemon._stable_dir("/usr/local/bin", home) == "/usr/local/bin"
+    assert daemon._stable_dir(f"{hb}/Cellar/node@24/24.20.0/bin") == f"{hb}/opt/node@24/bin"
+    assert daemon._stable_dir(f"{hb}/Cellar/python@3.12/3.12.14/libexec/bin") == ""  # no opt link
+    assert daemon._stable_dir(f"{home}/.local/bin") == f"{home}/.local/bin"
+    assert daemon._stable_dir("/usr/local/bin") == "/usr/local/bin"
 
 
 def _trust_path_dirs(monkeypatch):
@@ -761,17 +760,16 @@ def _trust_path_dirs(monkeypatch):
     monkeypatch.setattr(daemon, "default_dir_is_safe", lambda d: True)
 
 
-def test_sane_path_never_keeps_cellar_or_toolbox_payload(cc_env, monkeypatch):
+def test_sane_path_never_keeps_a_cellar_dir(cc_env, monkeypatch):
     _trust_path_dirs(monkeypatch)
-    h = str(cc_env.home)
-    env = {"PATH": f"/opt/homebrew/Cellar/node@24/24.20.0/bin:{h}/.toolbox/tools/kirocrew/1/payload/bin:/usr/bin"}
+    env = {"PATH": "/opt/homebrew/Cellar/node@24/24.20.0/bin:/usr/bin"}
     parts = daemon.sane_path(env).split(":")
-    assert not any("/Cellar/" in p or "/.toolbox/tools/" in p for p in parts)
+    assert not any("/Cellar/" in p for p in parts)
     assert "/usr/bin" in parts
 
 
 def test_signal_raises_at_most_one_wake_per_sleep():
-    """B-8: a handler disarms before raising, so a second signal (in the except
+    """a handler disarms before raising, so a second signal (in the except
     clause, or after the sleep returned) only sets its flag."""
     state = daemon._State()
     on_term, on_hup = daemon._signal_handlers(state)
@@ -800,7 +798,7 @@ def _fake_update_with_recover(policy, rec):
 
 
 def test_interrupted_update_recovery_needs_policy_and_consent(cc_env, monkeypatch):
-    """B-6: an apply killed mid-way is finished by the daemon only when the user
+    """an apply killed mid-way is finished by the daemon only when the user
     consented to unattended applies; otherwise check reports it."""
     monkeypatch.setattr(daemon, "_import_services", lambda: None)
     rec = {"result": "completed", "detail": "verifies", "steps": ["verified"]}

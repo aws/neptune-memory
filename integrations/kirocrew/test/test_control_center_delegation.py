@@ -290,8 +290,8 @@ class TestUpdateLock:
     def test_unrunnable_git_in_a_non_git_tree_still_runs_without_a_lock(self, tmp_path, monkeypatch):
         """A git that is found but cannot be started (the CI image: tests fake
         ``_which`` as /usr/bin/git, which does not exist there) is the same
-        case as git missing: a tree with no .git updates without a lock, as it
-        did before c6 #9. This failed 7 test_admin.py tests on Fargate CI."""
+        case as git missing: a tree with no .git updates without a lock. This
+        once failed 7 test_admin.py tests in CI."""
         root = _checkout(tmp_path)  # no .git
         self._capture(monkeypatch)
         ran = []

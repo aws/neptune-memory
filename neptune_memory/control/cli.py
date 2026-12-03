@@ -239,7 +239,7 @@ def cmd_graph_import(args) -> int:
 
     skipped: list = []
     found = importers.discover(skipped=skipped)
-    for sk in skipped:  # a config or exported graph that cannot be used (r16)
+    for sk in skipped:  # a config or exported graph that cannot be used
         print(f"  skipped {sk['file']} ({sk['reason']})")
     if not found:
         print("nothing to import (no NEPTUNE_GRAPH_ID exported, no KiroCrew app config)")

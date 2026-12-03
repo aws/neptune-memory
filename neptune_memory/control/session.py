@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The launcher's half of Unified Session Identity (USI v10.1, Layer 1 / 2d).
+"""The launcher's half of Unified Session Identity.
 
 Since USI the MCP server, the stop hook, episodes and capture refuse to run
 without ``{cwd}/neptune-memory-state/session-id``: "the session
@@ -193,7 +193,7 @@ def git_exclude(directory: str, lines: tuple = ("neptune-memory/", "neptune-memo
     pointing elsewhere is skipped, and the final open refuses a symlink
     (``O_NOFOLLOW``). Both opens are ``O_NONBLOCK`` and anything but a
     regular file (a planted FIFO, a directory) is refused with a note, so the
-    exclude step can never hang a launcher spawn (r13).
+    exclude step can never hang a launcher spawn.
     """
     from .checkout import git_argv, git_env
 
@@ -277,7 +277,7 @@ def _committed_action(cwd: str, sid: str | None, replace_committed: bool) -> tup
     ``("keep", sid)``, ``("restore", ours)`` or ``("replace", None)``; with no
     *sid*, ``("absent", None)``.
 
-    The one copy of this decision (r13): ``ensure`` asks it before the
+    The one copy of this decision: ``ensure`` asks it before the
     lock, only to skip the lock when the answer is "keep", and again under the
     lock, where its answer is the one acted on.
 

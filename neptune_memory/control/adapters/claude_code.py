@@ -174,7 +174,7 @@ def _read_elsewhere(t: dict) -> str:
     Our entry there is then not loaded by Claude."""
     if t.get("scope") != "user" or not t.get("mcp") or not t.get("mcp_file"):
         return ""
-    if config_dir_problem():  # the file Claude reads is unknown: never name a made-up one (c2 #10)
+    if config_dir_problem():  # the file Claude reads is unknown: never name a made-up one
         return ""
     now = user_config_file()
     try:
@@ -565,7 +565,7 @@ def _unplan_settings(path: Path, rec: dict) -> dict:
 
 def _guard_auto(opts) -> bool:
     """Is this run unattended for the write guard? Auto-bind is, unless the
-    person running ``setup`` consented to this pass (N-1); so
+    person running ``setup`` consented to this pass; so
     is any command run without a terminal."""
     if _opt(opts, "consented", False) and _opt(opts, "attended", False):  # setup at a terminal
         return False
@@ -608,7 +608,7 @@ class ClaudeCodeAdapter:
         if (not repoint_only and not sel["no_mcp"] and mcp.get("skipped") and mcp.get("owner") != "launcher"
                 and settings.get("changed")):
             # Our server is not there and will not be added: hooks alone would
-            # capture turns with no NeptuneMemory tools (N-1).
+            # capture turns with no NeptuneMemory tools.
             settings.update(skipped=f"not adding hooks without the MCP server ({mcp['skipped']})", refuse="",
                             effects={}, changed=False, action="", new_text="")
         links = []
@@ -686,7 +686,7 @@ class ClaudeCodeAdapter:
         if not m["action"]:
             return False
         path = Path(target["mcp_file"])
-        if m.get("real") and os.path.realpath(path) != m["real"]:  # the guard checked another file (S-1)
+        if m.get("real") and os.path.realpath(path) != m["real"]:  # the guard checked another file
             raise base.AdapterError(f"{path} changed while planning — re-run")
         if target["scope"] == "user" and path.name == ".config.json" and not os.path.exists(path):
             # Deleted after the plan: writing would create the stub S12-1 rules
@@ -790,7 +790,7 @@ class ClaudeCodeAdapter:
         for ln in c["links"]:
             if ln["state"] == "link":
                 dst = Path(ln["dst"])
-                why = c["guard"].check(dst, link=True)[1]  # re-check at write time (S-1)
+                why = c["guard"].check(dst, link=True)[1]  # re-check at write time
                 if why:
                     warnings.append(f"{dst}: {why}")
                     continue
@@ -813,7 +813,7 @@ class ClaudeCodeAdapter:
 
     def _record(self, target, sel, c, settings_backup, links) -> None:
         # One locked read-modify-write on the record as it is on disk now: a
-        # target another process recorded since our plan must survive (A-5).
+        # target another process recorded since our plan must survive.
         def _merge(rec: dict) -> dict:
             targets = rec.get("targets") if isinstance(rec.get("targets"), dict) else {}
             prev = dict(targets.get(target["key"]) or {})
@@ -854,7 +854,7 @@ class ClaudeCodeAdapter:
             new["declined_links"] = sorted(set(prev.get("declined_links") or [])
                                            - {ln["dst"] for ln in links if ln.get("created")})
             # Symlinked config files and the realpath they had when an
-            # interactive run wrote them: unattended runs follow only these (S-1).
+            # interactive run wrote them: unattended runs follow only these.
             guard = c.get("guard")
             new["symlinks"] = guard.record() if guard else dict(prev.get("symlinks") or {})
             targets[target["key"]] = new

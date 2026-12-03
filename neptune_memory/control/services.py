@@ -119,7 +119,7 @@ def _entry_for(alias_or_entry) -> tuple[str, dict, str]:
 
 #: The Linux procfs root (tests point it at a fake layout). Linux reads
 #: process identity here and never runs ``ps``: slim images such as the
-#: Fargate CI one (python:3.12-slim) have no ``ps``, and reading only ``ps``
+#: python:3.12-slim one have no ``ps``, and reading only ``ps``
 #: turned the recycled-pid and zombie checks below off there.
 _PROC = "/proc"
 

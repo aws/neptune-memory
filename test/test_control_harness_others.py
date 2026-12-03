@@ -355,12 +355,12 @@ class TestKiRoomAdapter:
         rows = {r["name"]: r for r in kr_mod.ADAPTER.doctor()}
         assert rows["neptune-memory-mcp"]["status"] == "warn"
         assert rows["neptune-memory-context"]["status"] == "ok"
-        assert rows["neptune-memory-capture"]["status"] == "warn"  # B-7: a setup step, as in install rows
+        assert rows["neptune-memory-capture"]["status"] == "warn"  # a setup step, as in install rows
         assert rows["plugin"]["status"] == "warn"
         assert kr_mod.ADAPTER.status()["bound"] is False
 
     def test_launchers_in_local_bin_count_even_off_path(self, cc_env, tmp_path, monkeypatch):
-        """B-7: KiRoom spawns launchers with its own PATH, so the doctor looks
+        """KiRoom spawns launchers with its own PATH, so the doctor looks
         where install-launchers puts them, not only on the doctor's PATH."""
         (cc_env.home / ".kiroom").mkdir()
         local = cc_env.home / ".local" / "bin"
@@ -380,7 +380,7 @@ class TestKiRoomAdapter:
         calls = []
 
         def run(argv, timeout=None):
-            # As bin/install-launchers: link every launcher (r17 #2 checks they exist).
+            # As bin/install-launchers: link every launcher (the doctor checks they exist).
             calls.append(argv)
             paths.local_bin().mkdir(parents=True, exist_ok=True)
             for n in kr_mod.LAUNCHERS:
@@ -574,7 +574,7 @@ class TestTmuxUnit:
         assert calls == []
 
     def test_refresh_keeps_an_install_without_cron(self, cc_env, monkeypatch):
-        """B-5: `harness refresh tmux` has no --no-cron flag; the recorded
+        """`harness refresh tmux` has no --no-cron flag; the recorded
         choice decides, so a cron-free install stays cron-free."""
         _local_graph()
         monkeypatch.setattr(tm_mod, "_tmux_bin", lambda: "/fake/tmux")
@@ -825,7 +825,7 @@ def test_app_doctor_never_raises_when_the_data_dir_cannot_be_resolved(cc_env, mo
     assert res["ok"] is False and "no KiroCrew home" in res["error"], res
 
 
-# ------------------------------------------------------- r17 #3: declined = refusal
+# ------------------------------------------------------- declined = refusal
 
 def _r17_decline(monkeypatch):
     monkeypatch.setattr(base, "confirm", lambda plan, **kw: False)

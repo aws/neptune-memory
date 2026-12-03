@@ -746,7 +746,7 @@ def _setup_ns(**over):
 
 
 def test_setup_without_git_warns_and_carries_on(cc_env, monkeypatch, capsys):
-    """Build fleet (its AL2023 hosts have no git): setup refused outright,
+    """A host without git (a minimal container image): setup refused outright,
     though only `update` runs git."""
     monkeypatch.setattr(setup_cmd, "step_install", lambda root, **k: True)
     monkeypatch.setattr(setup_cmd, "step_launchers", lambda root, **k: None)
@@ -796,7 +796,7 @@ def test_update_apply_json_confirms_on_stderr(cc_env, monkeypatch, capsys):
     monkeypatch.setattr(update, "_commit_log", lambda root, a, b: ["bbbbbbb upstream change"])
     monkeypatch.setattr(update, "apply", lambda root, opts: {"result": "applied", "detail": "ok", "warnings": []})
     ns = argparse.Namespace(yes=False, json=True, channel="", force_kirocrew=False, force_busy=False)
-    for answer, rc, result in (("n\n", 2, "declined"), ("y\n", 0, "applied")):  # declined = refusal (r17 #3)
+    for answer, rc, result in (("n\n", 2, "declined"), ("y\n", 0, "applied")):  # declined = refusal
         monkeypatch.setattr(sys, "stdin", io.StringIO(answer))
         monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
         monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
@@ -1096,7 +1096,7 @@ def test_update_gate_sees_a_server_started_by_the_launch_contract(cc_env, tmp_pa
 
 
 def test_update_sees_mcp_servers_through_proc_without_ps(monkeypatch, tmp_path):
-    """Slim Linux images (the Fargate CI one) have no ps: the live-server
+    """Slim Linux images have no ps: the live-server
     gate reads /proc, so an update never runs under live MCP servers there.
     Kernel threads (empty cmdline) and non-pid entries are skipped."""
     from neptune_memory.control import update

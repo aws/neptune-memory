@@ -158,19 +158,14 @@ def _launcher() -> str:
 _CELLAR_RE = re.compile(r"(?P<prefix>/.+)/Cellar/(?P<formula>[^/]+)/[^/]+(?P<rest>(?:/.*)?)")
 
 
-def _stable_dir(d: str, home: str) -> str:
+def _stable_dir(d: str) -> str:
     """*d*, or the stable path that outlives upgrades, or ``""`` to drop it.
 
     A unit is written once and runs for months, so a PATH dir that names a
     version goes stale on the next upgrade: Homebrew's
     ``<prefix>/Cellar/<formula>/<version>/...`` is replaced by its versionless
-    ``<prefix>/opt/<formula>/...`` link (dropped when there is none), and
-    A tool manager's versioned payloads under ``~/.toolbox/tools/`` are dropped —
-    the tools' stable shims live in ``~/.toolbox/bin``, and a payload dir (e.g. the
-    KiroCrew backend's bundled binaries) would shadow the user's own tools.
+    ``<prefix>/opt/<formula>/...`` link (dropped when there is none).
     """
-    if (d + "/").startswith(f"{home}/.toolbox/tools/"):
-        return ""
     m = _CELLAR_RE.fullmatch(d)
     if m:
         opt = f"{m['prefix']}/opt/{m['formula']}{m['rest']}"
@@ -205,7 +200,7 @@ def sane_path(environ=None) -> str:
         if d == "/":
             continue  # would search the filesystem root
         if d not in defaults:
-            d = _stable_dir(d, h)
+            d = _stable_dir(d)
         if not d.startswith("/") or d in out or ":" in d or not _UNIT_VALUE_RE.fullmatch(d):
             continue
         if d in defaults and not default_dir_is_safe(d):
@@ -505,10 +500,9 @@ def uninstall(args=None) -> int:
                 if r.returncode != 0:
                     note = f"launchctl bootout failed: {r.stderr.strip()[:200]}"
         else:
-            # No unit file: nothing was installed, and systemd (219 on AL2)
+            # No unit file: nothing was installed, and older systemd (219)
             # answers `disable` for a missing unit with "No such file or
-            # directory", which would fail an uninstall that has nothing to do
-            # (desktop E2E E12).
+            # directory", which would fail an uninstall that has nothing to do.
             if path.is_file() or path.is_symlink():
                 r = _run(["systemctl", "--user", "disable", "--now", SYSTEMD_UNIT])
                 if r.returncode != 0:
@@ -630,7 +624,7 @@ _PROC = "/proc"
 
 def _ps_args(pid: int) -> str:
     """*pid*'s command line, or "" when unknown: ``/proc/<pid>/cmdline`` on
-    Linux, ``ps`` elsewhere. Slim Linux images (the Fargate CI one) have no
+    Linux, ``ps`` elsewhere. Slim Linux images have no
     ``ps``; reading only ``ps`` made :func:`live_holder` return 0 for a running
     daemon there, so ``status`` and ``signal_reload`` never found it."""
     if Path(_PROC).is_dir():
@@ -884,7 +878,7 @@ def job_update_check(data: dict, state: _State) -> str:
     if consented and recover is not None:
         # An apply killed mid-way (e.g. at logout) is verified or rolled back
         # before anything else; with policy check the user is told instead
-        # (check reports "interrupted"; doctor warns) — review B-6.
+        # (check reports "interrupted"; doctor warns).
         try:
             rec = recover(root)
         except Exception as exc:  # noqa: BLE001 — busy / unreadable: try again next tick

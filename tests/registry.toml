@@ -1921,10 +1921,6 @@ needs_neptune = false
 min_executed = 136
 baseline = "new"
 
-# Host requirements (T162): two cases (isolation after _invalidate_clients,
-# _invalidate_clients preserves _graph_id) query the local engine on
-# localhost:9876 with AWS credentials the SDK can find (needs_neptune); they
-# fail on a host with neither. The other cases need no engine.
 [[file]]
 path = "test/test_control_update_refresh.py"
 lane = "H"
@@ -1951,6 +1947,10 @@ needs_neptune = false
 min_executed = 27
 baseline = "new"
 
+# Host requirements (T162): two cases (isolation after _invalidate_clients,
+# _invalidate_clients preserves _graph_id) query the local engine on
+# localhost:9876 with AWS credentials the SDK can find (needs_neptune); they
+# fail on a host with neither. The other cases need no engine.
 [[file]]
 path = "test/test_credential_isolation.py"
 lane = "H?"

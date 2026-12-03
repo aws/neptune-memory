@@ -579,7 +579,7 @@ def test_bin_setup_install_still_exits_zero_after_a_clean_bootstrap(monkeypatch,
 
 def _s3vectors_session(code):
     """A boto3.Session whose s3vectors calls fail with the ClientError *code*,
-    as the Fargate CI shard role (no s3vectors permissions) gets them."""
+    as a CI role with no s3vectors permissions gets them."""
     import boto3
     from botocore.exceptions import ClientError
 
@@ -615,8 +615,8 @@ def _only_the_s3vectors_step(m):
 
 
 def test_bin_setup_bootstrap_only_warns_when_s3vectors_is_denied(monkeypatch, capsys):
-    """Revision 9's Fargate CI: the CI shard role has no s3vectors
-    permissions, and since a counted failure fails --bootstrap-only, it exited 1 there. S3Vectors is the cold tier: a denied
+    """A CI role with no s3vectors permissions made --bootstrap-only exit 1,
+    because a counted failure fails it. S3Vectors is the cold tier: a denied
     permission is a warning, as it is for CloudWatch Logs, and setup finishes."""
     import boto3
 
@@ -632,7 +632,7 @@ def test_bin_setup_bootstrap_only_warns_when_s3vectors_is_denied(monkeypatch, ca
 
 def test_bin_setup_install_finishes_when_s3vectors_is_denied(monkeypatch, capsys, tmp_path):
     """The same denied S3Vectors permission on the full install path, as the
-    Fargate CI shards run bin/setup."""
+    CI shards run bin/setup."""
     import boto3
 
     monkeypatch.setattr(boto3, "Session", _s3vectors_session("AccessDeniedException"))

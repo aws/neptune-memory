@@ -307,7 +307,7 @@ def _install_explicit(name: str, args) -> bool:
 
 def code_source_ok(args) -> bool:
     """Say which checkout every bound agent will run, and confirm an unusual
-    one (a non-channel branch or a linked worktree) — review MANAGER 3. An
+    one (a non-channel branch or a linked worktree). An
     accepted unusual checkout is recorded (``checkout.accept_checkout``); a refusal
     sets ``args.code_source_refused`` so setup installs no daemon from it."""
     root = paths.checkout_root()

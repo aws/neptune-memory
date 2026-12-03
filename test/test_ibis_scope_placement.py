@@ -200,11 +200,16 @@ def test_current_scope_from_run_dir_file(graph, tmp_path):
     assert (s, src) == ([iri("scope/S-bbbbbbbb")], "current")
 
 
+#: Scope nodes the scope-file trust tests add to the fixture graph.
+FILE_SCOPE = "scope/S-0000bbbb"
+LAUNCHER_SCOPE = "scope/S-0000aaaa"
+
+
 def _scope_file(run_dir, mode=0o600):
     state = run_dir / "neptune-memory-state"
     state.mkdir(mode=0o700, exist_ok=True)
     f = state / "scope-id"
-    f.write_text("scope/S-bbbbbbbb\n")
+    f.write_text(FILE_SCOPE + "\n")
     f.chmod(mode)
     return f
 
@@ -230,6 +235,7 @@ def test_an_untrusted_scope_file_is_never_the_current_scope(graph, tmp_path, mon
     names. Only a file of ours that git does not track and others cannot
     write counts."""
     committed, mode = shape.split("-")
+    graph.add(FILE_SCOPE, MEMORY_FEATURE)
     _scope_file(tmp_path, int(mode, 8) if committed != "committed" else 0o600)
     if committed == "committed":
         _commit(tmp_path)
@@ -244,21 +250,24 @@ def test_a_hand_written_0644_scope_id_is_the_current_scope(graph, tmp_path):
     by hand; under the default umask it is 0644 in a 0755 directory. The
     hooks honoured it and the server did not, so server-placed writes went
     unscoped while episodes landed in the scope."""
+    graph.add(FILE_SCOPE, MEMORY_FEATURE)
     _scope_file(tmp_path, 0o644).parent.chmod(0o755)
     s, src, _ = srv._place_scopes(None, [])
-    assert s == [iri("scope/S-bbbbbbbb")] and src != "none", (s, src)
+    assert s == [iri(FILE_SCOPE)] and src != "none", (s, src)
 
 
 def test_the_launchers_scope_decision_is_final(graph, tmp_path, monkeypatch):
     """mcp serve resolved the scope through the registry (unbound here, so no
     NEPTUNE_MEMORY_SCOPE_ID): the server does not read the file again."""
+    graph.add(FILE_SCOPE, MEMORY_FEATURE)
+    graph.add(LAUNCHER_SCOPE, MEMORY_FEATURE)
     _scope_file(tmp_path)
     monkeypatch.setenv("NEPTUNE_MEMORY_SCOPE_DECIDED", "1")
     s, src, _ = srv._place_scopes(None, [])
     assert s == [] and src == "none"
-    monkeypatch.setenv("NEPTUNE_MEMORY_SCOPE_ID", "S-aaaaaaaa")
+    monkeypatch.setenv("NEPTUNE_MEMORY_SCOPE_ID", LAUNCHER_SCOPE.split("/")[1])
     s, src, _ = srv._place_scopes(None, [])
-    assert (s, src) == ([iri("scope/S-aaaaaaaa")], "current")
+    assert (s, src) == ([iri(LAUNCHER_SCOPE)], "current")
 
 
 def test_current_scope_that_is_not_a_scope_node_is_ignored(graph, monkeypatch):

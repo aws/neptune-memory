@@ -289,7 +289,7 @@ def open_regular_readonly(path: Path):
 
 def open_regular_below(root: Path, path: Path):
     """Open *path* for reading (binary file object) without following any
-    symlink between the known *root* and the leaf (c6 #2).
+    symlink between the known *root* and the leaf.
 
     The root is opened normally (it may be a relocated, symlinked dir); each
     component below it with ``O_NOFOLLOW|O_DIRECTORY`` relative to its parent's

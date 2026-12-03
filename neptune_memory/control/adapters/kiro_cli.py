@@ -637,7 +637,7 @@ def _link_plan(src: Path, dst: Path) -> str:
 
 
 def _guarded_link_plan(guard, src: Path, dst: Path) -> str:
-    """:func:`_link_plan`, refusing a NEW link whose directory leaves the project (S-1)."""
+    """:func:`_link_plan`, refusing a NEW link whose directory leaves the project."""
     state = _link_plan(src, dst)
     if state == "link":
         _real, why = guard.check(dst, link=True)
@@ -722,7 +722,7 @@ def _restore_builtin_memory(exe: str) -> bool:
 
 def _guard_auto(opts) -> bool:
     """Is this run unattended for the write guard? Auto-bind is, unless the
-    person running ``setup`` consented to this pass (N-1); so
+    person running ``setup`` consented to this pass; so
     is any command run without a terminal."""
     if _opt(opts, "consented", False) and _opt(opts, "attended", False):  # setup at a terminal
         return False
@@ -914,7 +914,7 @@ class KiroCliAdapter:
                 continue
             path = Path(a["file"])
             # Re-verify under the lock: the file must still be what we planned
-            # on, and a symlink must still land where the guard checked (S-1).
+            # on, and a symlink must still land where the guard checked.
             text, _doc, err = _read_text(path)
             if err or text != a["text"] or (a.get("real") and os.path.realpath(path) != a["real"]):
                 a["skipped"] = err or "changed while planning — re-run"
@@ -957,7 +957,7 @@ class KiroCliAdapter:
         for ln in c.get("links") or []:
             if ln["state"] == "link":
                 dst = Path(ln["dst"])
-                _real, why = c["guard"].check(dst, link=True)  # re-check at write time (S-1)
+                _real, why = c["guard"].check(dst, link=True)  # re-check at write time
                 if why:
                     c["warnings"].append(f"{dst}: {why}")
                     continue

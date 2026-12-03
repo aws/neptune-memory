@@ -154,7 +154,6 @@ email evil.com  # attacker address in redaction tests
 host integrations.showcase.app  # Python module path of the showcase server (uvicorn target), not a host
 host d3js.org  # d3's home page, in the header comment of the vendored d3 build
 host python.app  # macOS framework Python's application bundle (Python.app), not a host
-value /Users/Shared  # macOS's shared-users directory, a system path the control center refuses to bind
 
 # --- synthetic ids in the IBIS scope placement tests --------------------------
 value EV-11111111  # synthetic entity id in the IBIS scope placement test fixtures

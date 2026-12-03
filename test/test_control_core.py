@@ -168,11 +168,11 @@ def test_planted_scope_file_is_untrusted(cc_env, tmp_path):
     _add("team")
     repo = tmp_path / "cloned"
     (repo / "neptune-memory-state").mkdir(parents=True)
-    (repo / "neptune-memory-state" / "scope-id").write_text("scope/S-deadbeef\n")
+    (repo / "neptune-memory-state" / "scope-id").write_text("scope/S-0000dbef\n")
     os.chmod(repo / "neptune-memory-state", 0o755)
     os.chmod(repo / "neptune-memory-state" / "scope-id", 0o644)
     b = registry.binding_for(repo)
-    assert b.state == "untrusted" and b.scope == "scope/S-deadbeef"
+    assert b.state == "untrusted" and b.scope == "scope/S-0000dbef"
     res = registry.resolve(cwd=str(repo), harness="kiro-cli", environ={})
     assert registry.resolve_scope(str(repo), {}, res) == ""
 
@@ -1181,7 +1181,7 @@ def test_r17_unverified_import_of_a_defaulted_region_takes_the_ambient_one(
 
 def test_r17_unverified_import_of_a_malformed_region_takes_the_ambient_one(
         cc_env, monkeypatch, capsys, tmp_path):
-    """The r16 malformed-region fallback is a default, not an explicit
+    """The malformed-region fallback is a default, not an explicit
     region: unverified, the ambient AWS_REGION is recorded."""
     rc, out, got = _r17_import(monkeypatch, capsys, tmp_path, NEPTUNE_GRAPH_ID="g-example014",
                                NEPTUNE_GRAPH_REGION="not a region", AWS_REGION="us-west-2")

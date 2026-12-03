@@ -31,7 +31,7 @@ SERVER_NAME = "neptune-memory"
 #: signal beside the command itself.
 HOOK_DESCRIPTION = "NeptuneMemory control center"
 
-#: Agent stems we will write a hook command for (D-quote).
+#: Agent stems we will write a hook command for.
 STEM_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 KIROCREW_SHIM_MARKER = "nm-kirocrew-mcp-shim"
@@ -65,7 +65,7 @@ class AdapterError(RuntimeError):
     """An adapter refused to act (reason is user-facing)."""
 
 
-# ------------------------------------------------------- symlink policy (S-1)
+# ------------------------------------------------------- symlink policy
 
 
 def _inside(real: str, root: str) -> bool:
@@ -138,7 +138,7 @@ def make_link(src: str, dst: Path) -> bool:
     link, False when the identical link was already there: links are made
     after the adapter's lock is released, so a daemon tick or auto-refresh
     racing an explicit install can link it first, and our own link there is
-    success (r17 #1). Any other OSError, including a
+    success. Any other OSError, including a
     different thing already at dst, is raised for the caller to report."""
     dst.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -193,7 +193,7 @@ def _is_launcher(path: str) -> bool:
     """Whether *path* is a NeptuneMemory launcher, so the entry is ours.
 
     Any launcher counts, this checkout's or another's (the basename
-    fallback), by design (c6 #6). A harness carries ONE
+    fallback), by design. A harness carries ONE
     NeptuneMemory binding per user, from one control.json: switching
     checkouts is a repoint, gated by checkout acceptance, not a second
     binding. Treating another checkout's entries as foreign would leave its

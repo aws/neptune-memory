@@ -166,8 +166,8 @@ class TestValidation:
     @pytest.mark.parametrize("bad", ["\x1b[31mred", "bell\x07", "del\x7f", "a\tb", "bs\x08"])
     def test_env_values_reject_every_c0_control_and_del(self, cc_env, bad):
         """Env values only refused NUL/CR/LF, so ESC, BEL and
-        DEL reached the agent JSON and the plan output like command/args did
-        before c3 #1 (terminal-escape injection)."""
+        DEL reached the agent JSON and the plan output, as command/args once
+        did (terminal-escape injection)."""
         with pytest.raises(mcpmgmt.McpError, match="invalid value for OK_KEY") as ei:
             mcpmgmt.validate_env("OK_KEY", bad)
         assert ei.value.usage and "control characters" in str(ei.value)
@@ -219,7 +219,7 @@ class TestWorkerOptions:
 
     @pytest.mark.parametrize("yaml_available", [True, False])
     def test_block_scalar_trust_all_is_seen(self, cc_env, monkeypatch, yaml_available):
-        """B-4: the raw token after the colon ('>-') must never stand in for the value."""
+        """the raw token after the colon ('>-') must never stand in for the value."""
         if not yaml_available:
             monkeypatch.setitem(sys.modules, "yaml", None)  # import yaml -> ImportError
         self._config(cc_env, "  worker_options: >-\n    --trust-all-tools\n")
@@ -498,7 +498,7 @@ class TestAddRemove:
         assert nm.read_bytes() == after
 
     def test_trust_all_gate_covers_the_configured_worker_agent(self, cc_env, tmp_path, capsys):
-        """B-4: the gate is keyed on what workers actually run as, not only on
+        """the gate is keyed on what workers actually run as, not only on
         NeptuneMemory* file names."""
         cfg = cc_env.home / ".neptune-memory"
         cfg.mkdir(parents=True, exist_ok=True)
@@ -1078,7 +1078,7 @@ class TestBridgeForReal:
 
     @staticmethod
     def _is_zombie(pid: int) -> bool:
-        # /proc on Linux: the Fargate CI image (python:3.12-slim) has no ps.
+        # /proc on Linux: a python:3.12-slim image has no ps.
         try:
             with open(f"/proc/{pid}/stat") as fh:
                 return fh.read().rsplit(")", 1)[1].split()[0] == "Z"

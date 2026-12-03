@@ -42,7 +42,7 @@ def _git(cwd, *args, check=True):
 def repo(cc_env, tmp_path, monkeypatch):
     """(origin, work) — work is a clone on main tracking origin/main."""
     if shutil.which("git") is None:
-        pytest.skip("git is not installed")  # the build fleet's AL2023 hosts
+        pytest.skip("git is not installed")  # minimal container images
     for k, v in (("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@example.com"),
                  ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@example.com"),
                  ("GIT_CONFIG_NOSYSTEM", "1")):
@@ -188,7 +188,7 @@ def test_origin_refusal_names_the_recovery_command(repo):
 
 
 def test_trust_origin_after_a_legitimate_move(repo, tmp_path, verify_ok):
-    """B-3: a moved remote is accepted once, explicitly; an unattended apply
+    """a moved remote is accepted once, explicitly; an unattended apply
     keeps refusing until then, and a declined prompt changes nothing."""
     origin, work = repo
     advance(origin, tmp_path, {"README": "x\n"})
@@ -1838,7 +1838,7 @@ def test_auto_update_opt_out_value_table(cc_env, monkeypatch, capsys, value, off
     assert (update.NO_AUTO_UPDATE_ENV in row["detail"]) is off, row
 
 
-# ------------------------------------------- rolled-back target (c9 #7b)
+# ------------------------------------------- rolled-back target
 
 
 class _Hung(BaseException):
@@ -1912,7 +1912,7 @@ def _spy_side_effects(monkeypatch):
 
 @pytest.mark.parametrize("via", ["apply", "recovery"])
 def test_unattended_apply_skips_a_rolled_back_target(repo, tmp_path, monkeypatch, via):
-    """c9 #7b: with policy apply, the daemon re-applied the commit that had
+    """with policy apply, the daemon re-applied the commit that had
     just failed verify (after the rollback's reexec, then every 6 hours)."""
     work, prev, target = _rolled_back_target(repo, tmp_path, monkeypatch, via)
     _consent()
@@ -1976,7 +1976,7 @@ def test_attended_apply_retries_a_rolled_back_target_and_says_so(repo, tmp_path,
 
 
 def test_apply_merges_the_gated_commit_not_the_ref(repo, tmp_path, monkeypatch, verify_ok):
-    """SHOULD 1: the merge took ``origin/{ch}`` by name, so a fetch between the
+    """the merge took ``origin/{ch}`` by name, so a fetch between the
     gates and the merge fast-forwarded to a commit no gate had seen."""
     origin, work = repo
     gated = advance(origin, tmp_path, {"README": "gated\n"})
@@ -2025,7 +2025,7 @@ def _verify_fails_after_a_dep_change(repo, tmp_path, monkeypatch):
 
 
 def test_a_failed_reset_stops_the_rollback_and_keeps_the_journal(repo, tmp_path, monkeypatch):
-    """SHOULD 2: a failed ``git reset --keep`` was only a note: the rollback
+    """a failed ``git reset --keep`` was only a note: the rollback
     restored pip and reinstalled from the tree still at the new commit, then
     dropped the journal and reported "rolled back"."""
     work, prev, new, pip_calls = _verify_fails_after_a_dep_change(repo, tmp_path, monkeypatch)
@@ -2046,7 +2046,7 @@ def test_a_failed_reset_stops_the_rollback_and_keeps_the_journal(repo, tmp_path,
 
 
 def test_recovery_finishes_an_interrupted_rollback_instead_of_verifying(repo, tmp_path, monkeypatch):
-    """SHOULD 3: a journal in phase rolling-back with HEAD still at the new
+    """a journal in phase rolling-back with HEAD still at the new
     commit was re-verified, so a half-installed venv could be reported as
     ``completed``. Recovery now finishes the rollback."""
     work, prev, new, pip_calls = _verify_fails_after_a_dep_change(repo, tmp_path, monkeypatch)
@@ -2064,7 +2064,7 @@ def test_recovery_finishes_an_interrupted_rollback_instead_of_verifying(repo, tm
 
 
 def test_a_server_started_during_the_merge_defers_the_reinstall(repo, tmp_path, monkeypatch, verify_ok):
-    """SHOULD 4: the quiesce gate ran once, before the fetch and merge, so an
+    """the quiesce gate ran once, before the fetch and merge, so an
     MCP server started in between loaded a venv pip was rewriting. The apply
     checks again right before pip and steps back, reinstalling nothing."""
     origin, work = repo
