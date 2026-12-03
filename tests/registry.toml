@@ -1920,7 +1920,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 136
+min_executed = 137
 baseline = "new"
 
 [[file]]
@@ -1933,7 +1933,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
-min_executed = 26
+min_executed = 27
 baseline = "new"
 
 [[file]]

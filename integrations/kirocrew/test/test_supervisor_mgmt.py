@@ -377,6 +377,20 @@ class TestRestartSupervisorIfOlder:
         assert nmcore.installed_head_of({}) == B
         assert run()[0] == "relaunch"
 
+    def test_a_healthy_supervisor_check_does_not_read_the_checkout_head(self, monkeypatch):
+        """The app polls the skew check, and reading the checkout HEAD forks
+        git. The installed-head stamp is read first: with no stamp, or one
+        equal to the supervisor's own ``head``, the checkout HEAD is never read."""
+        A, B = "a" * 40, "b" * 40
+        reads = []
+        monkeypatch.setattr(nmcore, "checkout_head_of", lambda cfg: reads.append(1) or B)
+        for stamp in ("", A):
+            monkeypatch.setattr(nmcore, "installed_head_of", lambda cfg, s=stamp: s)
+            assert nmcore._head_skew({}, {"head": A}) is False
+        assert reads == []
+        monkeypatch.setattr(nmcore, "installed_head_of", lambda cfg: B)
+        assert nmcore._head_skew({}, {"head": A}) is True and reads == [1]
+
     def test_the_start_shape_keeps_what_the_running_supervisor_advertises(self):
         """The meta rewrite dropped ``reexec`` (and ``backfill_v2``), so during
         the app's drain `update apply` read an unsupported supervisor and

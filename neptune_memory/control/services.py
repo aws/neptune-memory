@@ -1149,12 +1149,16 @@ def index_restart_for_update(root: Path) -> dict:
             return out
         pid = st.get("pid")
         cmdline = process_cmdline(pid) if pid else ""
-        venv = str(root / ".venv") + os.sep
+        # The checkout by its given path and by its realpath, as the unit
+        # branch (_runs_from_venv) and update.live_mcp_servers match it: a
+        # daemon launched through a link, or by the realpath, is still ours.
+        roots = {str(root), os.path.realpath(str(root))}
+        venvs = tuple(str(Path(r) / ".venv") + os.sep for r in roots)
         # index_start passes the checkout as its own argument; bin/setup's
         # fallback starts <checkout>/.venv/bin/python -m ... (token-wise, so a
         # longer path that merely contains this one does not match).
         words = cmdline.split()
-        if not words or not (str(root) in words or any(w.startswith(venv) for w in words)):
+        if not words or not (any(r in words for r in roots) or any(w.startswith(venvs) for w in words)):
             out.update(action="not-ours", detail="the running episode-index daemon is not this checkout's")
             return out
         stopped = index_stop()

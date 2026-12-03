@@ -2941,12 +2941,19 @@ def _head_skew(cfg: dict, meta: dict) -> bool:
     supervisor's own watcher refuses those too, and restarting on each would
     leave no dispatcher for the drain.
     A supervisor that recorded no ``head`` (an older one, or a tree git cannot
-    read) and an unreadable checkout HEAD are never skewed."""
+    read) and an unreadable checkout HEAD are never skewed.
+
+    The installed-head stamp (a file read) is checked before the checkout HEAD
+    (a ``git rev-parse`` fork): skew needs ``installed == HEAD != have``, so no
+    stamp, or a stamp equal to ``have`` (the usual healthy supervisor), is
+    decided without forking git on every status poll."""
     have = str(meta.get("head") or "")
     if not have:
         return False
-    want = checkout_head_of(cfg)
-    return bool(want) and want != have and installed_head_of(cfg) == want
+    installed = installed_head_of(cfg)
+    if not installed or installed == have:
+        return False
+    return checkout_head_of(cfg) == installed
 
 
 def _rewrite_meta_at_start(part: Path, meta: dict) -> bool:

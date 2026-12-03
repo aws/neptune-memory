@@ -2005,8 +2005,12 @@ def _still_stale(recorded) -> list:
     if not isinstance(recorded, list) or not recorded:
         return []
     live = {pid: args for pid, args in (_ps_processes() or [])}
+    # An empty recorded ``args`` (the command line was unreadable when it was
+    # recorded) would match any process that reuses the pid: "".startswith
+    # is always true. Such an entry cannot be confirmed, so it is dropped.
     return [p for p in recorded if isinstance(p, dict) and isinstance(p.get("pid"), int)
-            and isinstance(p.get("args"), str) and live.get(p["pid"], "").startswith(p["args"])]
+            and isinstance(p.get("args"), str) and p["args"]
+            and live.get(p["pid"], "").startswith(p["args"])]
 
 
 def doctor_rows(offline: bool = True, root=None) -> list:

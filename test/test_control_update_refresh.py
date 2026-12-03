@@ -307,3 +307,19 @@ def test_an_older_record_without_links_is_not_guessed(tmux):
         (tmux["bdir"] / name).unlink()
     res = tmux["mod"].ADAPTER.refresh(update.argparse.Namespace(repoint_only=True, yes=True))
     assert res["ok"] and tmux["calls"] == [] and "cannot tell" in res["warnings"][0]
+
+
+def test_an_unsupervised_index_reached_through_a_link_still_matches(index, tmp_path, monkeypatch):
+    """The unsupervised branch matched the given
+    checkout path only, so a daemon of this checkout started by its realpath
+    was ``not-ours`` and kept the old code. Both spellings match, as on the
+    unit branch."""
+    monkeypatch.setattr(services.sys, "platform", "linux")
+    real = _ck(tmp_path)
+    alias = tmp_path / "alias"
+    alias.symlink_to(real)
+    index["cmdline"] = f"{real}/.venv/bin/python3 -I -c import runpy {real}"
+    assert services.index_restart_for_update(alias)["action"] == "restarted"
+    index["cmdline"] = f"{real}/.venv/bin/python -m neptune_memory.episode_index"
+    assert services.index_restart_for_update(alias)["action"] == "restarted"
+    assert index["stop"] == [1, 1] and index["start"] == [1, 1]

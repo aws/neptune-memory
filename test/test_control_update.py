@@ -2213,3 +2213,14 @@ def test_r23_check_counts_venv_servers_for_a_regular_install_source_change(repo,
     # An editable install imports the tree: a source-only change leaves the venv alone.
     monkeypatch.setattr(update, "install_mode", lambda py: "editable")
     assert update.check(work)["result"] == "available"
+
+
+def test_a_stale_entry_with_no_recorded_args_never_matches(monkeypatch):
+    """An entry recorded with ``args == ""`` (the
+    command line was unreadable) matched any process that later reused the
+    pid, since "".startswith("") is true, and was reported as still on the
+    previous code."""
+    monkeypatch.setattr(update, "_ps_processes", lambda: [(4242, "/usr/bin/some-other-process")])
+    assert update._still_stale([{"pid": 4242, "args": ""}]) == []
+    kept = {"pid": 4242, "args": "/usr/bin/some-other"}
+    assert update._still_stale([{"pid": 4242, "args": ""}, kept]) == [kept]
