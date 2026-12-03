@@ -636,15 +636,23 @@ def _ps_args(pid: int) -> str:
     """*pid*'s command line, or "" when unknown: ``/proc/<pid>/cmdline`` on
     Linux, ``ps`` elsewhere. Slim Linux images have no
     ``ps``; reading only ``ps`` made :func:`live_holder` return 0 for a running
-    daemon there, so ``status`` and ``signal_reload`` never found it."""
+    daemon there, so ``status`` and ``signal_reload`` never found it.
+
+    Another user's process is "" too, so a stale pidfile never makes
+    :func:`live_holder` name it, and nothing signals it."""
     if Path(_PROC).is_dir():
         try:
+            if os.stat(Path(_PROC) / str(int(pid))).st_uid != os.getuid():
+                return ""
             raw = (Path(_PROC) / str(int(pid)) / "cmdline").read_bytes()
         except (OSError, ValueError):
             return ""
         return raw.replace(b"\0", b" ").decode("utf-8", "replace").strip()
-    r = _run(["ps", "-ww", "-o", "args=", "-p", str(int(pid))], timeout=10)
-    return r.stdout.strip() if r.returncode == 0 else ""
+    r = _run(["ps", "-ww", "-o", "uid=,args=", "-p", str(int(pid))], timeout=10)
+    if r.returncode != 0:
+        return ""
+    uid, _, args = r.stdout.strip().partition(" ")
+    return args.strip() if uid.isdigit() and int(uid) == os.getuid() else ""
 
 
 def live_holder() -> int:

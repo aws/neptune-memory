@@ -480,7 +480,7 @@ def test_ps_args_asks_ps_for_the_whole_command_line(cc_env, monkeypatch, tmp_pat
     def fake_run(argv, timeout=None):
         assert argv[0] == "ps"
         line = full if "-ww" in argv else full[:80]  # BSD ps's cut, roughly
-        return subprocess.CompletedProcess(argv, 0, line + "\n", "")
+        return subprocess.CompletedProcess(argv, 0, f"{os.getuid()} {line}\n", "")
 
     monkeypatch.setattr(daemon, "_run", fake_run)
     assert "daemon run" in daemon._ps_args(os.getpid())

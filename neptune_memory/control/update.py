@@ -482,7 +482,10 @@ def _ps_processes() -> list | None:
     empty list here told :func:`live_mcp_servers` nothing was serving, so an
     update could swap the checkout under running MCP servers. Kernel threads
     (empty cmdline) are left out. "Cannot list" is None, never ``[]``: the
-    caller counts it as busy."""
+    caller counts it as busy. Only this user's
+    processes are listed: another user's process naming this checkout's
+    paths must not hold its updates back forever."""
+    uid = os.getuid()
     if Path(_PROC).is_dir():
         procs = []
         try:
@@ -493,6 +496,8 @@ def _ps_processes() -> list | None:
             if not e.name.isdigit():
                 continue
             try:
+                if e.stat(follow_symlinks=False).st_uid != uid:
+                    continue
                 raw = Path(e.path, "cmdline").read_bytes()
             except OSError:
                 continue  # exited meanwhile, or not ours to read
@@ -503,7 +508,7 @@ def _ps_processes() -> list | None:
     try:
         # -ww: BSD/macOS ps truncates args to the terminal width otherwise, and a
         # cut-off <root>/bin/mcp-server path reads as "not running".
-        r = subprocess.run(["ps", "-ww", "-A", "-o", "pid=,args="], capture_output=True, text=True,
+        r = subprocess.run(["ps", "-ww", "-U", str(uid), "-o", "pid=,args="], capture_output=True, text=True,
                            timeout=10, check=False)
     except (OSError, subprocess.SubprocessError):
         return None

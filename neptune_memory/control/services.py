@@ -156,16 +156,47 @@ def _boot_epoch() -> float | None:
     return None
 
 
+def pid_is_ours(pid: int) -> bool:
+    """Whether *pid* runs as this user. Every process check and signal of
+    the control center is about the user's own processes: another user's
+    process must neither hold back this user's update nor be signalled when
+    this code runs as root.
+
+    Linux: the owner of ``/proc/<pid>``. Elsewhere, as a non-root user, a
+    ``kill(pid, 0)`` that is allowed means the same user (POSIX: the sender's
+    uid must match the target's); as root, ``ps -o uid=``."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 1:
+        return False
+    if Path(_PROC).is_dir():
+        try:
+            return os.stat(Path(_PROC) / str(pid)).st_uid == os.getuid()
+        except OSError:
+            return False
+    if os.getuid() != 0:
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        return True
+    uid = _ps(pid, "uid")
+    return uid.isdigit() and int(uid) == 0
+
+
 def process_cmdline(pid: int) -> str:
-    """*pid*'s command line ("" when not running). /proc on Linux, else ``ps``
-    — without the ``ps`` branch every identity check on macOS reads "not a
-    supervisor" and nothing is ever stopped there (the nmcore lesson)."""
+    """*pid*'s command line ("" when not running or not this user's: see
+    :func:`pid_is_ours`). /proc on Linux, else ``ps`` — without the ``ps``
+    branch every identity check on macOS reads "not a supervisor" and
+    nothing is ever stopped there (the nmcore lesson)."""
     try:
         pid = int(pid)
     except (TypeError, ValueError):
         return ""
-    if pid <= 1:
-        return ""
+    if pid <= 1 or not pid_is_ours(pid):
+        return ""  # on both branches: the ps one too
     proc = Path(_PROC) / str(pid) / "cmdline"
     if Path(_PROC).is_dir():
         try:
@@ -204,15 +235,15 @@ def _process_state(pid: int) -> str:
 
 
 def _pid_alive(pid: int) -> bool:
-    """Alive and not a zombie (an exited child its parent has not reaped yet
-    still answers ``kill 0``)."""
+    """Alive, this user's (:func:`pid_is_ours`) and not a zombie (an exited
+    child its parent has not reaped yet still answers ``kill 0``). Another
+    user's process at a recorded pid (a recycled pid) is not ours to wait
+    for or signal: it counts as gone."""
     try:
         os.kill(int(pid), 0)
-    except PermissionError:
-        return True
-    except (ProcessLookupError, ValueError, OSError):
+    except (ProcessLookupError, PermissionError, ValueError, OSError):
         return False
-    return not _process_state(pid).startswith("Z")
+    return pid_is_ours(pid) and not _process_state(pid).startswith("Z")
 
 
 # ------------------------------------------------------------- supervisor

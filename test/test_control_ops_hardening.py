@@ -1337,3 +1337,65 @@ def test_r15_the_updater_strips_the_one_git_location_set(monkeypatch):
     env = update._git_env()
     assert not set(checkout.GIT_LOCATION_ENV) & set(env), env
     assert env["GIT_TERMINAL_PROMPT"] == "0"
+
+
+# ------------- only this user's processes
+
+def _fake_proc(tmp_path, cmd: bytes) -> Path:
+    root = tmp_path / "proc"
+    (root / str(os.getpid())).mkdir(parents=True)
+    (root / str(os.getpid()) / "cmdline").write_bytes(cmd)
+    (root / str(os.getpid()) / "stat").write_text(f"{os.getpid()} (python3) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1\n")
+    return root
+
+
+def test_process_checks_ignore_another_users_processes(monkeypatch, tmp_path):
+    """The busy scan listed every user's /proc entries, so another local
+    user running `sleep 1e9 <alice's checkout>/bin/mcp-server` deferred
+    Alice's updates forever; the pid checks and signals had no uid filter, so
+    a stale record could make code running as root signal another user's
+    process. Every scan and check keeps to this user's processes."""
+    from neptune_memory.control import daemon, services, update
+
+    root = _fake_proc(tmp_path, b"/v/bin/python3\0-I\0-u\0/ck/bin/mcp-server\0daemon run\0")
+    for mod in (update, services, daemon):
+        monkeypatch.setattr(mod, "_PROC", str(root), raising=False)
+    me = os.getpid()
+    assert [p for p, _ in update._ps_processes()] == [me]
+    assert services._pid_alive(me) and services.process_cmdline(me) and daemon._ps_args(me)
+    real_uid = os.getuid()
+    monkeypatch.setattr(os, "getuid", lambda: real_uid + 1)  # the same processes, now another user's
+    assert update._ps_processes() == []
+    assert update.live_mcp_servers(Path("/ck")) == []
+    assert not services._pid_alive(me) and services.process_cmdline(me) == "" and daemon._ps_args(me) == ""
+
+
+def test_the_ps_fallback_lists_only_this_users_processes(monkeypatch, tmp_path):
+    """The ps branch (macOS, no /proc): `ps -A` listed every user."""
+    from neptune_memory.control import update
+
+    seen = []
+
+    def fake_run(argv, **kw):
+        seen.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, "  7 /ck/bin/mcp-server\n", "")
+
+    monkeypatch.setattr(update, "_PROC", str(tmp_path / "no-proc"), raising=False)
+    monkeypatch.setattr(update.subprocess, "run", fake_run)
+    assert update._ps_processes() == [(7, "/ck/bin/mcp-server")]
+    assert "-A" not in seen[0] and seen[0][seen[0].index("-U") + 1] == str(os.getuid()), seen
+
+
+def test_process_cmdline_on_the_ps_branch_is_this_users_only(monkeypatch, tmp_path):
+    """The owner check guarded only the /proc
+    branch, so on a host without /proc process_cmdline still returned another
+    user's command line, which the stop paths match before signalling."""
+    from neptune_memory.control import services
+
+    monkeypatch.setattr(services, "_PROC", str(tmp_path / "no-proc"), raising=False)
+    monkeypatch.setattr(services, "_ps", lambda pid, field: "0" if field == "uid" else "worker-supervisor x")
+    me = os.getpid()
+    monkeypatch.setattr(services, "pid_is_ours", lambda pid: False)
+    assert services.process_cmdline(me) == ""
+    monkeypatch.setattr(services, "pid_is_ours", lambda pid: True)
+    assert services.process_cmdline(me) == "worker-supervisor x"
