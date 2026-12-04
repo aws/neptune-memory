@@ -135,11 +135,15 @@ def _committed_id(cwd: str) -> str | None:
     of them. Only ``git ls-files`` and ``git cat-file blob`` run (hardened: no
     fsmonitor, no hooks; neither applies a clean/smudge filter or an eol
     conversion), and ids are compared, not bytes, so a CRLF checkout of the
-    same id still matches. Anything else git tracks at or under the state
-    directory, in any letter case (a submodule's gitlink, a
-    ``Neptune-Memory-State/Session-Id``), or a ``.git`` inside it, is
-    :data:`COMMITTED_ANY`, as ``state_trust.committed`` decides for
-    ``scope-id`` and ``agent-iri``."""
+    same id still matches. What says the id came with the clone without
+    naming it exactly is :data:`COMMITTED_ANY`: a gitlink at or under the
+    state directory (a submodule there), a ``.git`` inside it, or
+    ``session-id`` committed in another letter case
+    (``Neptune-Memory-State/Session-Id``, which macOS opens as ours). Other
+    tracked files there (a committed ``scope-id`` alone) say nothing about
+    this file: the user's own untracked ``session-id`` beside them is kept,
+    or ``serve`` would fork the session a running server already cached.
+    ``state_trust.committed`` keeps the directory-wide rule for ``scope-id`` and ``agent-iri``."""
     from neptune_memory import state_trust
 
     if os.path.lexists(os.path.join(cwd, _si().STATE_DIR_NAME, ".git")):
@@ -150,9 +154,16 @@ def _committed_id(cwd: str) -> str | None:
     out = _git(cwd, "ls-files", "--stage", "-z", "--", *state_trust.STATE_PATHSPECS)
     if not out:
         return None
-    entries = [e for e in out.split(b"\0") if e]
-    if any(e.split(b"\t", 1)[-1] != rel.encode() for e in entries):
-        return COMMITTED_ANY
+    want = rel.encode()
+    entries = []
+    for e in (e for e in out.split(b"\0") if e):
+        meta, _, path = e.partition(b"\t")
+        if meta.split()[:1] == [b"160000"] or (path != want and path.lower() == want.lower()):
+            return COMMITTED_ANY  # a submodule there, or session-id in another letter case
+        if path == want:
+            entries.append(e)
+    if not entries:
+        return None
     if len(entries) != 1:
         return None  # a conflict (stages 1-3): nothing settled to compare with
     meta = entries[0].split(b"\t", 1)[0].split()

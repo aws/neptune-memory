@@ -1973,6 +1973,28 @@ def test_a_session_file_another_repository_owns_gets_a_fresh_id(cc_env, tmp_path
 
 
 @needs_git
+def test_a_users_session_file_beside_a_committed_scope_id_is_kept(cc_env, tmp_path, monkeypatch):
+    """A repository that commits only
+    neptune-memory-state/scope-id made _committed_id return COMMITTED_ANY
+    for the user's own untracked session-id, so serve replaced it once and
+    forked the session a running server had cached. Only a gitlink, a
+    nested .git or session-id itself (any case) speaks for this file."""
+    from neptune_memory import session_identity as si
+
+    work = _serve_ready(cc_env, tmp_path, monkeypatch)
+    repo = work / "repo"
+    _git_repo(repo)
+    state = repo / "neptune-memory-state"
+    state.mkdir(exist_ok=True)
+    (state / "scope-id").write_text("scope/S-0000abcd\n")
+    subprocess.run([*_GIT_ID, "-C", str(repo), "add", "-f", "neptune-memory-state/scope-id"], check=True)
+    mine = si.to_iri(si.mint_session_id())
+    si.write_session_file(repo, mine)  # untracked: the user's own
+    assert launch.session._committed_id(str(repo)) is None
+    assert launch.session.ensure(str(repo), replace_committed=True) == (si.short_id(mine), "kept")
+
+
+@needs_git
 def test_an_untracked_session_file_another_writer_made_is_kept(cc_env, tmp_path, monkeypatch):
     """bin/setup, worker-loop and nm-run-state write the file on purpose, in
     plain directories and untracked in repos: replacing those would fork the
