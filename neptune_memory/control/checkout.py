@@ -22,19 +22,41 @@ import subprocess
 
 from . import paths, registry
 
+#: Where the gpg programs point: a path that cannot exist, so a signature
+#: check that still runs fails instead of running a program the repository's
+#: config names (an empty value is a config error, not "off").
+NO_PROGRAM = "/nonexistent/neptune-memory-no-program"
+
 #: Config keys that name a program git runs, switched off for every
 #: control-center git call: credential helpers (``fetch``, ``ls-remote``),
 #: askpass and git:// proxy programs, the ``ext::`` transport and an external
-#: diff. Filter drivers have arbitrary names, so :func:`filter_overrides`
-#: switches those off per repository.
+#: diff. Signature checks are off and the gpg programs point nowhere:
+#: ``merge.verifySignatures`` ran ``gpg.program`` in ``merge --ff-only`` on a
+#: commit with a ``gpgsig`` header, and ``log.showSignature`` ran it in
+#: ``log --oneline``. Nothing recurses into submodules: a submodule's own
+#: config can define filter drivers :func:`filter_overrides` never reads, and
+#: ``status`` ran them (``status`` also gets ``--ignore-submodules=all``,
+#: which ``submodule.<name>.ignore`` in ``.gitmodules`` cannot override; see
+#: :func:`hardened_args`). Filter drivers have arbitrary names, so
+#: :func:`filter_overrides` switches those off per repository. Every key is
+#: one git ignores when it does not know it, so older gits accept them.
 PROGRAM_OVERRIDES = ("-c", "credential.helper=", "-c", "core.askPass=", "-c", "core.gitProxy=",
-                     "-c", "protocol.ext.allow=never", "-c", "diff.external=")
+                     "-c", "protocol.ext.allow=never", "-c", "diff.external=",
+                     "-c", "merge.verifySignatures=false", "-c", "log.showSignature=false",
+                     "-c", f"gpg.program={NO_PROGRAM}", "-c", f"gpg.openpgp.program={NO_PROGRAM}",
+                     "-c", f"gpg.x509.program={NO_PROGRAM}", "-c", f"gpg.ssh.program={NO_PROGRAM}",
+                     "-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false",
+                     "-c", "diff.ignoreSubmodules=all")
 
 #: The hardening every control-center git call into a checkout carries, placed
-#: after ``-C <root>``: a checkout's own config never runs a program (no
-#: fsmonitor, no hooks, no credential helper or askpass, no ``ext::``
-#: transport; filter drivers via :func:`git_argv`) and never fetches from a
-#: local path. The one definition: ``cli._git_exclude`` uses it too.
+#: after ``-C <root>``: the programs a checkout's own config can name for the
+#: commands we run are switched off (fsmonitor, hooks, credential helper and
+#: askpass, the ``ext::`` transport, external diff, signature programs,
+#: submodule recursion; filter drivers via :func:`git_argv`), and git never
+#: fetches from a local path. Not covered: config keys for commands we do not
+#: run (``merge.<driver>.driver`` for a real merge, textconv for ``diff -p``),
+#: and anyone who can write ``.git`` can still change what is checked out.
+#: The one definition: ``cli._git_exclude`` uses it too.
 GIT_HARDENING = ("-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null",
                  "-c", "protocol.file.allow=never", *PROGRAM_OVERRIDES)
 
@@ -44,6 +66,22 @@ FILTER_COMMANDS = frozenset({"status", "merge", "reset", "checkout", "restore", 
                              "add", "diff", "rebase", "cherry-pick", "pull"})
 
 _FILTER_KEY_RE = re.compile(r"filter\.(.+)\.(clean|smudge|process|required)")
+
+#: A driver name ``-c filter.<name>.clean=`` can switch off: git splits a
+#: ``-c`` argument at its first ``=``, so for ``[filter "x=y"]`` the override
+#: set key ``filter.x`` and the real driver ran. Any other name fails closed.
+_SAFE_DRIVER_RE = re.compile(r"[^=\x00-\x1f\x7f]+")
+
+
+def hardened_args(args) -> list:
+    """*args* with the per-command switches the ``-c`` hardening cannot set:
+    ``status`` never looks inside submodules (``--ignore-submodules=all``
+    overrides ``submodule.<name>.ignore``; a submodule's own config defines
+    filter drivers :func:`filter_overrides` does not read)."""
+    args = list(args)
+    if args and args[0] == "status":
+        return ["status", "--ignore-submodules=all", *args[1:]]
+    return args
 
 
 #: The variables that select which repository git reads. A launcher started
@@ -77,7 +115,8 @@ def filter_overrides(root, env: dict | None = None) -> list | None:
     ``filter.<name>.required`` to false), so a ``.gitattributes`` naming one
     runs nothing. Reading config runs no program. ``[]`` when there are none
     or git cannot read the config (the command itself then fails the same
-    way); None when git timed out, so the caller fails closed."""
+    way); None when git timed out or a driver's name cannot be switched off
+    with ``-c`` (it contains ``=``), so the caller fails closed."""
     argv = ["git", "-C", str(root), *GIT_HARDENING, "config", "-z", "--get-regexp", r"^filter\."]
     try:
         r = subprocess.run(argv, capture_output=True, timeout=5, check=False,
@@ -94,6 +133,8 @@ def filter_overrides(root, env: dict | None = None) -> list | None:
         m = _FILTER_KEY_RE.fullmatch(key)
         if not m:
             continue
+        if not _SAFE_DRIVER_RE.fullmatch(m.group(1)):
+            return None
         if m.group(2) != "required":
             out += ["-c", f"{key}="]
         if m.group(1) not in drivers:
@@ -106,16 +147,17 @@ def filter_overrides(root, env: dict | None = None) -> list | None:
 def git_argv(root, *args) -> list:
     """``git -C <root> <hardening> <args…>``; a command that may run a filter
     driver (:data:`FILTER_COMMANDS`) also gets :func:`filter_overrides`. When
-    those cannot be read (git timed out) the command is replaced by a
-    ``config --get`` of a key that does not exist, so it fails (rc 1) instead
-    of running a filter."""
+    those cannot be read (git timed out, or a driver name ``-c`` cannot
+    reach) the command is replaced by a ``config --get`` of a key that does
+    not exist, so it fails (rc 1) instead of running a filter. *args* go
+    through :func:`hardened_args`."""
     argv = ["git", "-C", str(root), *GIT_HARDENING]
     if args and args[0] in FILTER_COMMANDS:
         ov = filter_overrides(root)
         if ov is None:
             return [*argv, "config", "--get", "neptune-memory.filters-unreadable"]
         argv += ov
-    return [*argv, *args]
+    return [*argv, *hardened_args(args)]
 
 
 def code_source(root) -> dict:

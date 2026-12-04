@@ -168,7 +168,120 @@ def test_git_calls_switch_off_credential_and_transport_programs():
     for flags in (update._hardening(), list(checkout.GIT_HARDENING)):
         pairs = {flags[i + 1] for i in range(0, len(flags), 2) if flags[i] == "-c"}
         assert {"credential.helper=", "core.askPass=", "core.gitProxy=", "protocol.ext.allow=never",
-                "diff.external="} <= pairs, flags
+                "diff.external=", "merge.verifySignatures=false", "log.showSignature=false",
+                "submodule.recurse=false", "diff.ignoreSubmodules=all"} <= pairs, flags
+
+
+# ---- programs -c did not switch off
+
+_GC = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+
+
+def _plain_repo(path: Path) -> Path:
+    path.mkdir(parents=True)
+    _git(path, "init", "-q", "-b", "main")
+    return path
+
+
+def _commit_all(path: Path, msg: str = "c") -> None:
+    _git(path, "add", "-A")
+    _git(path, *_GC, "commit", "-qm", msg)
+
+
+def _marker_program(tmp_path: Path, name: str) -> tuple:
+    marker, prog = tmp_path / f"{name}.ran", tmp_path / f"{name}.sh"
+    prog.write_text(f"#!/bin/sh\ntouch {marker}\ncat\n")
+    prog.chmod(0o755)
+    return prog, marker
+
+
+def _dirty_stat(path: Path) -> None:
+    """Same content, a new mtime: `status` re-hashes the file and so runs its clean filter."""
+    path.write_text(path.read_text())
+    t = path.stat().st_mtime + 9
+    os.utime(path, (t, t))
+
+
+def test_a_filter_driver_named_with_an_equals_sign_fails_closed(tmp_path):
+    """Git splits `-c filter.x=y.clean=` at the first "=", so the
+    override set `filter.x` and the real `[filter "x=y"]` driver ran in the
+    clean gate's status. Such a name now fails the call closed."""
+    from neptune_memory.control import checkout
+
+    r = _plain_repo(tmp_path / "r")
+    (r / "a.txt").write_text("x\n")
+    (r / ".gitattributes").write_text("*.txt filter=x=y\n")
+    _commit_all(r)
+    prog, marker = _marker_program(tmp_path, "feq")
+    _git(r, "config", "filter.x=y.clean", str(prog))
+    assert checkout.filter_overrides(r) is None
+    _dirty_stat(r / "a.txt")
+    assert update.git(r, "status", "--porcelain").returncode == 124
+    _dirty_stat(r / "a.txt")
+    assert subprocess.run(checkout.git_argv(r, "status", "--porcelain"), capture_output=True,
+                          env=checkout.git_env(), check=False).returncode != 0
+    assert not marker.exists()
+
+
+def _signed_commit(r: Path) -> str:
+    """A commit object with a gpgsig header on top of HEAD (as GitHub's web
+    and merge-queue commits carry), written without signing anything."""
+    tree = _git(r, "rev-parse", "HEAD^{tree}").stdout.strip()
+    head = _git(r, "rev-parse", "HEAD").stdout.strip()
+    body = (f"tree {tree}\nparent {head}\nauthor t <t@t> 1700000000 +0000\n"
+            "committer t <t@t> 1700000000 +0000\n"
+            "gpgsig -----BEGIN PGP SIGNATURE-----\n \n -----END PGP SIGNATURE-----\n\nsigned\n")
+    out = subprocess.run(["git", "-C", str(r), "hash-object", "-t", "commit", "-w", "--stdin"],
+                         input=body, capture_output=True, text=True, check=True)
+    return out.stdout.strip()
+
+
+def test_signature_checks_never_run_the_repositorys_gpg_program(tmp_path):
+    """With merge.verifySignatures / log.showSignature and
+    gpg.program in .git/config, `merge --ff-only` and `log --oneline` of a
+    commit with a gpgsig header ran that program. Both now run no gpg, and
+    the merge still fast-forwards."""
+    r = _plain_repo(tmp_path / "r")
+    (r / "a").write_text("1\n")
+    _commit_all(r)
+    signed = _signed_commit(r)
+    _git(r, "update-ref", "refs/remotes/origin/main", signed)
+    prog, marker = _marker_program(tmp_path, "gpg")
+    for key, value in (("gpg.program", str(prog)), ("gpg.openpgp.program", str(prog)),
+                       ("merge.verifySignatures", "true"), ("log.showSignature", "true")):
+        _git(r, "config", key, value)
+    assert update.git(r, "log", "--oneline", "-n5", "HEAD..origin/main").returncode == 0
+    assert not marker.exists()  # log.showSignature ran it here
+    assert update.git(r, "merge", "--ff-only", "--quiet", "origin/main").returncode == 0
+    assert _git(r, "rev-parse", "HEAD").stdout.strip() == signed
+    assert not marker.exists()
+
+
+def test_status_never_runs_a_filter_from_a_submodules_own_config(tmp_path):
+    """filter_overrides reads the superproject's config only, and
+    `status` recursed into a submodule whose own config defined a clean
+    filter. Status no longer looks inside submodules, even when .gitmodules
+    sets `ignore = none`."""
+    from neptune_memory.control import checkout
+
+    sub = _plain_repo(tmp_path / "subsrc")
+    (sub / "b.txt").write_text("b\n")
+    (sub / ".gitattributes").write_text("*.txt filter=sf\n")
+    _commit_all(sub)
+    r = _plain_repo(tmp_path / "super")
+    (r / "a").write_text("1\n")
+    _commit_all(r)
+    _git(r, *_GC, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "s")
+    _git(r, "config", "-f", ".gitmodules", "submodule.s.ignore", "none")
+    _commit_all(r, "s")
+    prog, marker = _marker_program(tmp_path, "sub")
+    _git(r / "s", "config", "filter.sf.clean", str(prog))
+    _dirty_stat(r / "s" / "b.txt")
+    assert update.git(r, "status", "--porcelain", "--untracked-files=no").returncode == 0
+    _dirty_stat(r / "s" / "b.txt")
+    subprocess.run(checkout.git_argv(r, "status", "--porcelain"), capture_output=True,
+                   env=checkout.git_env(), check=False)
+    assert not marker.exists()
 
 
 def test_untracked_files_do_not_count_as_dirty(repo):
