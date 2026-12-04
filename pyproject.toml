@@ -47,6 +47,7 @@ Issues = "https://github.com/aws/neptune-memory/issues"
 # Internal-edition commands are not declared here: RESERVED_PATHS files never
 # ship in this package.
 [project.scripts]
+neptune-memory-embeddings = "neptune_memory.embedding_setup:main"
 neptune-memory-mcp = "neptune_memory.console_scripts:mcp"
 neptune-memory-capture = "neptune_memory.console_scripts:capture"
 neptune-memory-context = "neptune_memory.console_scripts:context"

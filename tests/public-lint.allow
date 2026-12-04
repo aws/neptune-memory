@@ -13,6 +13,8 @@
 
 # --- reserved and documentation names (RFC 2606, RFC 6761) ---------------
 host localhost  # loopback
+host host.docker.internal  # Docker Desktop's documented host alias, not a private organizational host
+host docs.ollama.com  # public API documentation for the built-in Ollama embedding provider
 host 127.0.0.1  # loopback
 host 0.0.0.0  # bind-all address in examples
 host example.com  # RFC 2606 documentation domain

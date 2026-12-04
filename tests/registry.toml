@@ -3135,6 +3135,19 @@ needs_neptune = true
 baseline = "fargate"
 
 [[file]]
+path = "test/test_embedding_providers.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+baseline = "new"
+min_executed = 47
+
+[[file]]
 path = "test/test_setup_tool_grants.py"
 lane = "H"
 shard = "nm-shard-8b"

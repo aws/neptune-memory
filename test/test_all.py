@@ -268,6 +268,7 @@ SUITES = [
     ("test_stitch_episode_chain.py",       "Stitch episode chain",        "PYTEST"),
     ("test_setup_retired_roles.py",      "Setup retired roles",        "PYTEST"),
     ("test_setup_tool_grants.py",        "Setup tool grants pin",      "PYTEST"),
+    ("test_embedding_providers.py",      "Embedding provider plugins", "PYTEST"),
     # Host integration: the KiroCrew app. Registered because the contract both
     # hosts depend on was otherwise ungated — and one of these suites is what
     # wrote a pytest tmpdir into 17 real ~/.kiro/agents configs.

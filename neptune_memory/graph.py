@@ -3488,7 +3488,7 @@ def _next_interaction(summary: str = "") -> str | None:
     return prep["iid"]
 
 # ---------------------------------------------------------------------------
-# Embedding support (Bedrock Titan)
+# Embedding providers (Titan is the backwards-compatible default)
 # ---------------------------------------------------------------------------
 
 _bedrock = None
@@ -3505,12 +3505,11 @@ def _get_bedrock():
                  config=Config(read_timeout=5, connect_timeout=2))
     return _bedrock
 
-def _embed(text: str) -> list[float]:
-    """Get embedding vector from the graph's configured model."""
-    model_id = _embedding_model_cached or DEFAULT_EMBEDDING_MODEL
+def _invoke_embedding_model(model_id: str, payload: dict) -> dict:
+    """Host-owned Bedrock invocation: preserve refresh and usage accounting."""
     kw = dict(modelId=model_id,
               contentType="application/json", accept="application/json",
-              body=json.dumps({"inputText": text[:EMBED_INPUT_MAX_CHARS], "dimensions": 1024}))
+              body=json.dumps(payload))
     bedrock = _get_bedrock()
     _t0 = time.time()
     try:
@@ -3525,10 +3524,37 @@ def _embed(text: str) -> list[float]:
                     f"Credential retry failed: {_sanitize_error(str(e2))}\nRun:\n  {_credential_hint()}") from e2
         else:
             raise
-    body = json.loads(resp["body"].read())
+    stream = resp["body"]
+    try:
+        body = json.loads(stream.read())
+    finally:
+        stream.close()
     _record_bedrock_usage("embed", model_id, input_tokens=body.get("inputTextTokenCount", 0),
                           elapsed_ms=int((time.time() - _t0) * 1000))
-    return body["embedding"]
+    return body
+
+
+def _embedding_provider(legacy_model=None):
+    from neptune_memory.embedding_providers import ProviderContext, configured_provider
+    return configured_provider(ProviderContext(invoke_bedrock=_invoke_embedding_model), legacy_model=legacy_model)
+
+
+def _embed(text: str, *, purpose: str = "document") -> list[float]:
+    """Dispatch through the selected provider; never mix graph vector spaces."""
+    from neptune_memory.embedding_providers import embed, require_graph_identity
+    # A fresh read catches migrations and configuration changes in other harnesses.
+    rows = _raw_query(
+        f"MATCH (gv:`{MEMORY_GRAPH_VERSION}` {{id: $id}}) "
+        f"RETURN gv.`{MEMORY_EMBEDDING_MODEL}` AS model, "
+        f"gv.`{MEMORY}embeddingState` AS state",
+        {"id": REQUIRED_GRAPH_VERSION})
+    provider = _embedding_provider(rows[0].get("model") if len(rows) == 1 else None)
+    require_graph_identity(provider, rows)
+    return embed(provider, text, purpose=purpose)
+
+
+def _embed_query(text: str) -> list[float]:
+    return _embed(text, purpose="query")
 
 def _embed_node(node_id: str, text: str):
     """Embed text and upsert vector for a node."""
@@ -3823,7 +3849,7 @@ def _s3v_search(query_text: str, top_k: int = 10) -> list[dict]:
     """Search S3Vectors overflow index. Returns [{key, distance, metadata}]."""
     name = _s3v_bucket_name()
     if not name: return []
-    emb = _embed(query_text)
+    emb = _embed_query(query_text)
     with _timed_s3():
         resp = _get_s3v().query_vectors(
             vectorBucketName=name, indexName="overflow",

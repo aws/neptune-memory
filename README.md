@@ -315,6 +315,13 @@ and everything works as before.
 
 ### Embedding Model Selection
 
+Install-time provider selection supports `--embedding-provider titan`, `nova`,
+`ollama`, or a separately installed Python embedding plugin. Use
+`--choose-embedding-provider` for the interactive menu. See
+[Embedding providers](docs/embedding-providers.md) for shared configuration,
+local model pins, instructions for other harnesses, and the plugin contract.
+Provider changes on an existing graph require a coordinated vector migration.
+
 The embedding model is recorded on the graph at first setup and used for
 all subsequent operations. You cannot change it after the graph has
 vectors — different models produce incompatible vector spaces.

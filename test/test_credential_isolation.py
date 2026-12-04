@@ -270,40 +270,47 @@ def test_sanitize_error_passthrough_clean():
 
 # --- Retry path tests (mock-based) ---
 
-def test_embed_retry_success():
+def test_embed_retry_success(monkeypatch):
     """_embed retries on ExpiredToken and succeeds."""
     from unittest.mock import patch, MagicMock
     import json as _json, io
     from botocore.exceptions import ClientError
     import neptune_memory.graph as _g
     from neptune_memory.graph import _embed, _invalidate_clients
+    monkeypatch.delenv("NEPTUNE_MEMORY_EMBEDDING_CONFIG", raising=False)
+    monkeypatch.delenv("NEPTUNE_MEMORY_EMBEDDING_MODEL", raising=False)
     _invalidate_clients()
     mock_bedrock = MagicMock()
     err = ClientError({"Error": {"Code": "ExpiredTokenException", "Message": "Token expired"}}, "InvokeModel")
-    resp_body = io.BytesIO(_json.dumps({"embedding": [0.1, 0.2]}).encode())
+    resp_body = io.BytesIO(_json.dumps({"embedding": [0.1, 0.2] * 512}).encode())
     mock_bedrock.invoke_model.side_effect = [err, {"body": resp_body}]
     # Make exceptions.ClientError match botocore.exceptions.ClientError
     mock_bedrock.exceptions.ClientError = ClientError
     _g._bedrock = mock_bedrock
-    with patch.object(_g, "_get_bedrock", return_value=mock_bedrock):
+    with patch.object(_g, "_get_bedrock", return_value=mock_bedrock), \
+         patch.object(_g, "_raw_query", return_value=[{"model": _g.DEFAULT_EMBEDDING_MODEL}]):
         result = _embed("test text")
-    assert result == [0.1, 0.2]
+    assert result == [0.1, 0.2] * 512
+    assert resp_body.closed
     assert mock_bedrock.invoke_model.call_count == 2, "Expected retry (2 calls)"
     _invalidate_clients()  # cleanup
 
-def test_embed_retry_failure_raises():
+def test_embed_retry_failure_raises(monkeypatch):
     """_embed raises RuntimeError on second failure."""
     from unittest.mock import patch, MagicMock
     from botocore.exceptions import ClientError
     import neptune_memory.graph as _g
     from neptune_memory.graph import _embed, _invalidate_clients
+    monkeypatch.delenv("NEPTUNE_MEMORY_EMBEDDING_CONFIG", raising=False)
+    monkeypatch.delenv("NEPTUNE_MEMORY_EMBEDDING_MODEL", raising=False)
     _invalidate_clients()
     mock_bedrock = MagicMock()
     err = ClientError({"Error": {"Code": "ExpiredTokenException", "Message": "Token expired"}}, "InvokeModel")
     mock_bedrock.invoke_model.side_effect = [err, Exception("Still expired")]
     mock_bedrock.exceptions.ClientError = ClientError
     _g._bedrock = mock_bedrock
-    with patch.object(_g, "_get_bedrock", return_value=mock_bedrock):
+    with patch.object(_g, "_get_bedrock", return_value=mock_bedrock), \
+         patch.object(_g, "_raw_query", return_value=[{"model": _g.DEFAULT_EMBEDDING_MODEL}]):
         try:
             _embed("test text")
             assert False, "Should have raised RuntimeError"

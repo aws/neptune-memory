@@ -47,9 +47,9 @@ def bootstrap(q, embedding_model=None):
 
     Args:
         q: callable(cypher, params=None) -> list[dict]
-        embedding_model: Bedrock model ID for embeddings. Only used when
-            creating a fresh graph. Ignored if GraphVersion already exists.
-            Defaults to NEPTUNE_MEMORY_EMBEDDING_MODEL env var or Titan V2.
+        embedding_model: Legacy Bedrock model ID. Explicit model/configuration
+            must match an existing graph. New graphs use the selected provider.
+            Changing an existing vector space requires a separate migration.
 
     Returns:
         dict with keys: graph_version, status_count, embedding_model
@@ -58,25 +58,48 @@ def bootstrap(q, embedding_model=None):
         RuntimeError: if graph has a different GraphVersion (needs migration)
     """
     import os
+    import json
+    from neptune_memory.embedding_providers import (
+        CONFIG_ENV, configured_provider, EmbeddingError, require_graph_identity,
+    )
+    configured = bool(os.environ.get(CONFIG_ENV))
+    provider = configured_provider() if configured else None
     model = embedding_model or os.environ.get(
         "NEPTUNE_MEMORY_EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)
+    if provider:
+        if embedding_model and embedding_model != provider.identity:
+            raise EmbeddingError("Explicit embedding model conflicts with provider configuration")
+        model = provider.identity
+    explicit = configured or embedding_model or os.environ.get("NEPTUNE_MEMORY_EMBEDDING_MODEL")
 
     # GraphVersion
     all_gv = q(f"MATCH (gv:`{MEMORY_GRAPH_VERSION}`) RETURN gv.id AS id, gv.status AS status, "
-               f"gv.`{MEMORY_EMBEDDING_MODEL}` AS emb_model")
+               f"gv.`{MEMORY_EMBEDDING_MODEL}` AS emb_model, "
+               f"gv.`{MEMORY}embeddingState` AS embedding_state")
     ids = {r["id"] for r in all_gv}
     if GRAPH_VERSION_ID in ids:
         # Stamp embedding model on existing GraphVersion if missing
         gv = next(r for r in all_gv if r["id"] == GRAPH_VERSION_ID)
+        if provider:
+            require_graph_identity(provider, [{"model": gv.get("emb_model"), "state": gv.get("embedding_state")}])
+        elif explicit and gv.get("emb_model") and gv["emb_model"] != model:
+            raise EmbeddingError("Existing graph uses another embedding model; installation cannot migrate vectors")
         if not gv.get("emb_model"):
             q(f"MATCH (gv:`{MEMORY_GRAPH_VERSION}` {{id: $id}}) "
               f"SET gv.`{MEMORY_EMBEDDING_MODEL}` = $m",
               {"id": GRAPH_VERSION_ID, "m": model})
         model = gv.get("emb_model") or model
     elif not all_gv:
+        if provider:
+            # An unversioned populated graph has no trustworthy vector identity.
+            count = q("MATCH (n) RETURN count(n) AS count")
+            if not count or count[0].get("count") != 0:
+                raise EmbeddingError("Cannot assign a provider to a populated unversioned graph")
         q(f"CREATE (gv:`{MEMORY_GRAPH_VERSION}` {{id: $id, status: 'active', "
-          f"`{MEMORY_EMBEDDING_MODEL}`: $m}})",
-          {"id": GRAPH_VERSION_ID, "m": model})
+          f"`{MEMORY_EMBEDDING_MODEL}`: $m, `{MEMORY}embeddingState`: 'ready', "
+          f"`{MEMORY}embeddingConfig`: $config}})",
+          {"id": GRAPH_VERSION_ID, "m": model,
+           "config": json.dumps(provider.config, sort_keys=True) if provider else ""})
     else:
         raise RuntimeError(
             f"Graph has version(s) {ids} but this server requires {GRAPH_VERSION_ID}. "

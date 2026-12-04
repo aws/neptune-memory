@@ -460,6 +460,7 @@
         "test/test_server_version.py",
         "test/test_setup_prompt_notes.py",
         "test/test_setup_retired_roles.py",
+        "test/test_embedding_providers.py",
         "test/test_setup_tool_grants.py",
         "test/test_showcase_unit.py",
         "test/test_start_budget.py",
