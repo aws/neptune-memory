@@ -20,10 +20,14 @@ a case-insensitive filesystem (macOS APFS) opens as ``scope-id``, and a
 directory carrying its own ``.git`` all count as committed.
 
 Not closed: a file that arrives without git (an archive, ``docker COPY``,
-rsync) is ours and untracked, so it is trusted. Requiring mode 0600 would not
-close it either (tar and unzip keep the 0600 an archive carries) and would
-break the hand-written 0644 ``scope-id`` docs/DEPLOYMENT_TARGETS.md describes,
-so the rule stays "no group or other write bit". The control center's
+rsync) is ours and untracked, so it is trusted. Requiring mode 0600 would
+close only part of that: a GitHub "Download ZIP" or ``git archive`` tarball
+can carry only modes 0644/0755 (git stores no 0600), but a hand-made
+archive keeps the 0600 it was built with (tar and unzip restore it), and
+``docker COPY``/rsync copy whatever mode the source has. It would also break
+the hand-written 0644 ``scope-id`` docs/DEPLOYMENT_TARGETS.md describes, so
+the rule stays "ours, no group or other write bit" and the archive case is
+a stated gap. The control center's
 launcher trusts only a scope-id its registry recorded for the directory.
 
 :func:`trusted_state_file` refuses a file git tracks in the repository

@@ -81,7 +81,8 @@ def current_agent_iri(cwd: str) -> Optional[str]:
     Opens the state directory and file with ``O_NOFOLLOW`` and validates
     each with ``fstat`` (owned by the current user, not group- or
     world-writable).  Symlinks are rejected. Only a file a launcher could
-    have written counts: 0600-shaped and not tracked by git, so a repository
+    have written counts: ours, not group- or world-writable (a 0644 file
+    passes; no 0600 is required) and not tracked by git, so a repository
     that commits ``agent-iri`` cannot make RoomPost speak as another agent
     (``state_trust``).
     """

@@ -834,7 +834,8 @@ def _explicit_scope_iris(scope_id) -> tuple[list[str], Optional[dict]]:
 def _run_scope_id() -> Optional[str]:
     """The caller's scope reference, or None: NEPTUNE_MEMORY_SCOPE_ID, then
     the run directory's neptune-memory-state/scope-id, but only a file a
-    launcher could have written (0600-shaped, not tracked by git), and never
+    launcher could have written (ours, not group- or world-writable, so a
+    0644 file passes, and not tracked by git), and never
     when the control center's launcher already decided the scope (it applies
     the registry's trust-on-first-use rule and passes the result in the env).
     A repository that commits a scope-id must not route this session's
