@@ -267,6 +267,16 @@ REBUILD_ENV_DENY_PREFIXES = ("AWS_EC2_METADATA_", "AWS_METADATA_SERVICE_", "KRB5
                              "COREPACK_", "YARN_", "PNPM_", "XDG_DATA_", "XDG_CACHE_", "XDG_RUNTIME_")
 
 
+#: Top-level keys of a user-scope entry a rebuild keeps, each with its
+#: check: kiro-cli's per-server ``timeout`` (ms) is a documented knob a user
+#: raises for a slow graph start, and the daemon's auto refresh removed it
+#: silently. Never from a project file.
+#: ``autoApprove`` and anything else stay out: they change what runs without
+#: a prompt.
+_CARRIED_TOP_KEYS = {
+    "timeout": lambda v: isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 600_000,
+}
+
 def carried_env_key(key: object, value: object) -> bool:
     """Whether an env key of an existing user-scope entry of ours may stay
     when the entry is rebuilt: what ``mcp add`` would accept
@@ -291,16 +301,17 @@ def carried_env_key(key: object, value: object) -> bool:
 
 def rebuild_entry(existing: object, want: dict, *, project: bool) -> tuple:
     """Our MCP entry rebuilt from *want* (the adapter's desired entry):
-    ``(entry, dropped)``, *dropped* naming the env keys of *existing* left
-    out (as ``env.<KEY>``) so the plan can list them.
+    ``(entry, dropped)``, *dropped* naming every key of *existing* left out
+    (env keys as ``env.<KEY>``) so the plan can list them.
 
     Of *existing* only ``disabled`` (the user turned our server off) is
     always carried. In a *project* file (a file a repository can write)
     nothing else is: no env key and no other top-level key, since a
     ``git pull`` can plant credential keys as well as loader keys. In a
-    user-scope file the user's env keys :func:`carried_env_key` accepts
-    stay; every other key (``autoApprove``, ``timeout``, ``BASH_ENV``,
-    ``AWS_ACCESS_KEY_ID``) is dropped."""
+    user-scope file the user's env keys :func:`carried_env_key` accepts and
+    the top-level knobs in :data:`_CARRIED_TOP_KEYS` (``timeout``) stay;
+    every other key (``autoApprove``, ``BASH_ENV``, ``AWS_ACCESS_KEY_ID``)
+    is dropped."""
     entry = dict(want)
     dropped = []
     old = existing if isinstance(existing, dict) else {}
@@ -319,6 +330,13 @@ def rebuild_entry(existing: object, want: dict, *, project: bool) -> tuple:
         entry["env"] = env
     if old.get("disabled") is True:
         entry["disabled"] = True
+    for k, v in old.items():
+        if k in want or k in ("env", "disabled"):
+            continue  # launcher-owned (rewritten from *want*) or handled above
+        if not project and k in _CARRIED_TOP_KEYS and _CARRIED_TOP_KEYS[k](v):
+            entry[k] = v
+        else:
+            dropped.append(str(k))
     return entry, sorted(dropped)
 
 

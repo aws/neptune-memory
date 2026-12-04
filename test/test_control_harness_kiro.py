@@ -408,9 +408,10 @@ def test_refresh_repoint_only_rewrites_stale_launcher_entries(env, tmp_path):
     old = tmp_path / "oldco" / "bin" / "neptune-memory"
     doc = _load(p)
     doc["mcpServers"]["neptune-memory"]["command"] = str(old)
-    # The entry is rebuilt: only `disabled`
-    # and env keys mcp add accepts survive, so a knob such as timeout goes.
+    # The entry is rebuilt: in this user file `disabled`, env keys mcp add
+    # accepts and a valid `timeout` survive; autoApprove does not.
     doc["mcpServers"]["neptune-memory"]["timeout"] = 1234
+    doc["mcpServers"]["neptune-memory"]["autoApprove"] = ["*"]
     for lst in doc["hooks"].values():
         lst[0]["command"] = lst[0]["command"].replace(str(LAUNCHER), str(old))
     p.write_text(json.dumps(doc, indent=2) + "\n")
@@ -419,7 +420,8 @@ def test_refresh_repoint_only_rewrites_stale_launcher_entries(env, tmp_path):
     kiro_cli.ADAPTER.refresh(_opts(repoint_only=True))
     doc = _load(p)
     assert doc["mcpServers"]["neptune-memory"]["command"] == str(LAUNCHER)
-    assert "timeout" not in doc["mcpServers"]["neptune-memory"]
+    assert doc["mcpServers"]["neptune-memory"]["timeout"] == 1234
+    assert "autoApprove" not in doc["mcpServers"]["neptune-memory"]
     assert all(str(LAUNCHER) in c for c in _our_cmds(doc))
     assert "mcpServers" not in _load(env.agents / "fresh.json")  # repoint adds nothing
 
@@ -1611,3 +1613,18 @@ def test_repoint_rewrites_only_entries_the_record_names(env, tmp_path):
     kiro_cli.ADAPTER.refresh(_opts(project=str(proj), repoint_only=True))
     assert p.read_text() == text
     assert _load(w)["mcpServers"]["neptune-memory"]["command"] == str(LAUNCHER)
+
+
+@pytest.mark.parametrize("bad", ["600", True, 0, 10**9, 1.5])
+def test_rebuild_keeps_only_a_valid_timeout_and_never_in_a_project_file(bad):
+    """A user's kiro-cli `timeout` stays on a
+    user-scope rebuild when it is an int in 1..600000; anything else, and
+    any key at all of a project file, is dropped and named."""
+    want = {"command": "/x/bin/neptune-memory", "args": ["mcp", "serve"], "env": {}}
+    old = dict(want, timeout=30000, autoApprove=["*"])
+    entry, dropped = base.rebuild_entry(old, want, project=False)
+    assert entry["timeout"] == 30000 and "autoApprove" not in entry and dropped == ["autoApprove"]
+    entry, dropped = base.rebuild_entry(dict(want, timeout=bad), want, project=False)
+    assert "timeout" not in entry and dropped == ["timeout"]
+    entry, dropped = base.rebuild_entry(old, want, project=True)
+    assert "timeout" not in entry and dropped == ["autoApprove", "timeout"]

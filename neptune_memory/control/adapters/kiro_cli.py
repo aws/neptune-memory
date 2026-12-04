@@ -439,9 +439,11 @@ def _repoint_agent(path: Path, stem: str, graph: str, rec: dict | None = None, *
     # entry (a repository can commit one into a project agent file) is left
     # for an attended install to adopt.
     if entry is not None and rec.get("mcp") and base.is_ours_recorded(entry, True):
-        rebuilt, _dropped = base.rebuild_entry(entry, _desired_entry(stem, graph), project=project)
+        rebuilt, dropped = base.rebuild_entry(entry, _desired_entry(stem, graph), project=project)
         if rebuilt != entry:
             servers[base.SERVER_NAME] = rebuilt
+            if dropped:
+                res["notes"].append(f"mcp: dropped from our entry: {', '.join(dropped)}")
     for event, canon in EVENTS.items():
         if not (rec.get("hooks") or {}).get(event):
             continue
