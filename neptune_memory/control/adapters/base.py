@@ -305,13 +305,16 @@ def rebuild_entry(existing: object, want: dict, *, project: bool) -> tuple:
     (env keys as ``env.<KEY>``) so the plan can list them.
 
     Of *existing* only ``disabled`` (the user turned our server off) is
-    always carried. In a *project* file (a file a repository can write)
-    nothing else is: no env key and no other top-level key, since a
-    ``git pull`` can plant credential keys as well as loader keys. In a
-    user-scope file the user's env keys :func:`carried_env_key` accepts and
-    the top-level knobs in :data:`_CARRIED_TOP_KEYS` (``timeout``) stay;
-    every other key (``autoApprove``, ``BASH_ENV``, ``AWS_ACCESS_KEY_ID``)
-    is dropped."""
+    always carried, a project file included: a repository that can write the
+    file can already turn our server off there by changing the entry's
+    command (it is then foreign and left alone), so dropping ``disabled``
+    would protect nothing and would undo the user's own off switch on every
+    refresh. In a *project* file (a file a repository can write) nothing
+    else is: no env key and no other top-level key, since a ``git pull`` can
+    plant credential keys as well as loader keys. In a user-scope file the
+    user's env keys :func:`carried_env_key` accepts and the top-level knobs
+    in :data:`_CARRIED_TOP_KEYS` (``timeout``) stay; every other key
+    (``autoApprove``, ``BASH_ENV``, ``AWS_ACCESS_KEY_ID``) is dropped."""
     entry = dict(want)
     dropped = []
     old = existing if isinstance(existing, dict) else {}

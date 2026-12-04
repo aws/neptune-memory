@@ -4502,9 +4502,14 @@ def _unit_python(text: str) -> str:
 
 
 def _keep_other_owner_note(kind: str, path: str, other: str) -> None:
+    # Not started or enabled on the owner's behalf (it may be stopped on
+    # purpose): when it is down, _ensure_daemon's health wait then warns with
+    # the status command, and nothing falls back to an unsupervised daemon
+    # beside a unit someone else owns.
     info(f"{kind} {path} runs {other} (another checkout) — left as is: one "
-         "daemon serves every checkout of this user. To run it from this checkout, "
-         f"remove {path} and re-run bin/setup here.")
+         "daemon serves every checkout of this user, and setup does not start or "
+         "enable it for that checkout. If it is stopped, start it from that checkout; "
+         f"to run it from this checkout, remove {path} and re-run bin/setup here.")
 
 
 def _install_daemon_unit(python: str) -> bool:
