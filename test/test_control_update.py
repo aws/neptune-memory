@@ -31,6 +31,10 @@ from neptune_memory.control import checkout, registry, update
 
 _REAL_CODE_SOURCE = checkout.code_source  # before any cc_env patch
 
+# git-building tests skip without git, as the `repo` fixture does: some
+# build hosts have none on PATH.
+needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+
 VOCAB = 'MEMORY  = "http://aws.amazon.com/neptune/memory/vocab#"\nMEMORY_GRAPH_VERSION_ID = f"{MEMORY}GV-001-v1-to-v2"\n'
 
 
@@ -202,6 +206,7 @@ def _dirty_stat(path: Path) -> None:
     os.utime(path, (t, t))
 
 
+@needs_git
 def test_a_filter_driver_named_with_an_equals_sign_fails_closed(tmp_path):
     """Git splits `-c filter.x=y.clean=` at the first "=", so the
     override set `filter.x` and the real `[filter "x=y"]` driver ran in the
@@ -236,6 +241,7 @@ def _signed_commit(r: Path) -> str:
     return out.stdout.strip()
 
 
+@needs_git
 def test_signature_checks_never_run_the_repositorys_gpg_program(tmp_path):
     """With merge.verifySignatures / log.showSignature and
     gpg.program in .git/config, `merge --ff-only` and `log --oneline` of a
@@ -257,6 +263,7 @@ def test_signature_checks_never_run_the_repositorys_gpg_program(tmp_path):
     assert not marker.exists()
 
 
+@needs_git
 def test_status_never_runs_a_filter_from_a_submodules_own_config(tmp_path):
     """filter_overrides reads the superproject's config only, and
     `status` recursed into a submodule whose own config defined a clean
