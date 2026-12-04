@@ -23,7 +23,7 @@ SHOWCASE = PROJECT_DIR / "integrations" / "showcase"
 @pytest.fixture(scope="module")
 def showcase_app():
     """The showcase app module, imported once. The app exits at import without a graph
-    id; brazil-build runs the suites with none set, so this fixture sets
+    id; the package build runs the suites with none set, so this fixture sets
     "local" (no graph is reached: every query is replaced) and restores the
     environment afterwards."""
     keys = ("NEPTUNE_GRAPH_ID", "AWS_DEFAULT_REGION")
