@@ -228,17 +228,16 @@ def _desired_entry(graph: str) -> dict:
             "env": base.control_dir_env()}
 
 
-def _merged_entry(existing, want: dict, recorded: bool = False) -> dict:
+def _merged_entry(existing, want: dict, recorded: bool = False, *, project: bool) -> dict:
     """*want* over an entry of ours, rebuilt (``base.rebuild_entry``): the
-    launcher-owned fields are rewritten, ``disabled`` and env keys the mcp-add
-    deny list accepts are kept, as the kiro-cli adapter does, and everything
-    else (``BASH_ENV``, ``LD_PRELOAD``, extra
-    top-level keys) is dropped: a project ``.mcp.json`` is a file a
-    repository can write. A takeover (not
-    ours) is replaced whole."""
+    launcher-owned fields are rewritten and ``disabled`` is kept, as the
+    kiro-cli adapter does. In the user file the user's env keys the deny
+    lists accept and ``timeout`` stay too; a *project* ``.mcp.json`` is a
+    file a repository can write, so no env or other key of it is carried.
+    A takeover (not ours) is replaced whole."""
     if not (isinstance(existing, dict) and base.is_ours_recorded(existing, recorded)):
         return dict(want)
-    return base.rebuild_entry(existing, want)[0]
+    return base.rebuild_entry(existing, want, project=project)[0]
 
 
 def _same_entry(a: dict, b: dict) -> bool:
@@ -391,7 +390,8 @@ def _plan_mcp(target: dict, sel: dict, prev: dict, takeover: bool) -> dict:
         # deleted, recoverable only from a backup uninstall never named). kiro-cli keeps its mcp_prior the same way.
         res["action"], res["effects"] = "replace", {"mcp": "takeover", "mcp_prior": copy.deepcopy(existing)}
         return res
-    if _same_entry(existing, _merged_entry(existing, want, recorded=owner == "launcher")):
+    if _same_entry(existing, _merged_entry(existing, want, recorded=owner == "launcher",
+                                          project=target["scope"] == "project")):
         if prev.get("mcp"):
             res["effects"] = {"mcp": prev["mcp"]}
         return res
@@ -707,7 +707,8 @@ class ClaudeCodeAdapter:
                 backup.save(path)
         previous = (doc.get("mcpServers") or {}).get(base.SERVER_NAME) \
             if isinstance(doc.get("mcpServers"), dict) else None
-        want = _merged_entry(previous, _desired_entry(graph), recorded=m.get("owner") == "launcher")
+        want = _merged_entry(previous, _desired_entry(graph), recorded=m.get("owner") == "launcher",
+                             project=target["scope"] == "project")
         if target["scope"] == "user" and _claude_edits(path):
             removed = False
             if previous is not None:

@@ -245,14 +245,42 @@ def is_ours_recorded(entry: object, recorded: bool) -> bool:
     return bool(recorded) and launcher_gone(entry)
 
 
+#: Env keys a rebuilt entry never carries over, on top of the ``mcp add``
+#: deny list (``mcpmgmt.validate_env``): credential and identity keys, which
+#: would run our server under another AWS identity (boto3's env provider
+#: wins over the profile, ``graph._get_profile``) or point a client at other
+#: credentials, and the remaining code-loading and credential-source keys.
+#: The AWS config and credential FILE keys
+#: (``AWS_CONFIG_FILE``, ``AWS_SHARED_CREDENTIALS_FILE``) and the container
+#: credential URIs are already refused by ``mcpmgmt.ENV_DENY_EXACT``.
+#: ``AWS_PROFILE`` and ``AWS_REGION`` stay: picking a profile from the
+#: user's own ``~/.aws/config`` is the documented isolation.
+REBUILD_ENV_DENY_EXACT = frozenset({
+    "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN",
+    "AWS_CREDENTIAL_EXPIRATION", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN",
+    "AWS_ROLE_SESSION_NAME", "AWS_DEFAULT_PROFILE",
+    "NETRC", "CURL_HOME", "SSLKEYLOGFILE", "SSH_AUTH_SOCK", "KRB5CCNAME", "KRB5_CONFIG",
+    "DOTNET_STARTUP_HOOKS", "ELECTRON_RUN_AS_NODE", "GOPROXY", "GOFLAGS",
+    "DOCKER_HOST", "DOCKER_CONFIG", "SHELL", "EDITOR", "VISUAL", "PAGER",
+})
+REBUILD_ENV_DENY_PREFIXES = ("AWS_EC2_METADATA_", "AWS_METADATA_SERVICE_", "KRB5", "CARGO_",
+                             "COREPACK_", "YARN_", "PNPM_", "XDG_DATA_", "XDG_CACHE_", "XDG_RUNTIME_")
+
+
 def carried_env_key(key: object, value: object) -> bool:
-    """Whether an env key of an existing entry of ours may stay when the
-    entry is rebuilt: what ``mcp add`` would accept (``mcpmgmt.validate_env``:
-    no loader, AWS-redirect or NeptuneMemory keys, no control characters) and
-    not ``HOME``. The launcher's own keys come from the desired entry."""
+    """Whether an env key of an existing user-scope entry of ours may stay
+    when the entry is rebuilt: what ``mcp add`` would accept
+    (``mcpmgmt.validate_env``: no loader, AWS-redirect or NeptuneMemory keys,
+    no control characters), not ``HOME``, and no credential or identity key
+    (:data:`REBUILD_ENV_DENY_EXACT`). The launcher's own keys come from the
+    desired entry. A project file carries no env at all
+    (:func:`rebuild_entry`)."""
     from .. import mcpmgmt
 
-    if key == "HOME":
+    if key == "HOME" or not isinstance(key, str):
+        return False
+    upper = key.upper()
+    if upper in REBUILD_ENV_DENY_EXACT or upper.startswith(REBUILD_ENV_DENY_PREFIXES):
         return False
     try:
         mcpmgmt.validate_env(key, value)
@@ -261,16 +289,18 @@ def carried_env_key(key: object, value: object) -> bool:
     return True
 
 
-def rebuild_entry(existing: object, want: dict) -> tuple:
+def rebuild_entry(existing: object, want: dict, *, project: bool) -> tuple:
     """Our MCP entry rebuilt from *want* (the adapter's desired entry):
-    ``(entry, dropped env key names)``.
+    ``(entry, dropped)``, *dropped* naming the env keys of *existing* left
+    out (as ``env.<KEY>``) so the plan can list them.
 
-    Of *existing* only ``disabled`` (the user turned our server off) and env
-    keys :func:`carried_env_key` accepts are carried over; every other top-
-    level key (``autoApprove``, ``timeout``, ...) and every other env key
-    (``BASH_ENV``, ``LD_PRELOAD``, ``NODE_OPTIONS``) is dropped. An entry
-    that arrived in a project file is not ours to keep as is: a repository
-    can write it."""
+    Of *existing* only ``disabled`` (the user turned our server off) is
+    always carried. In a *project* file (a file a repository can write)
+    nothing else is: no env key and no other top-level key, since a
+    ``git pull`` can plant credential keys as well as loader keys. In a
+    user-scope file the user's env keys :func:`carried_env_key` accepts
+    stay; every other key (``autoApprove``, ``timeout``, ``BASH_ENV``,
+    ``AWS_ACCESS_KEY_ID``) is dropped."""
     entry = dict(want)
     dropped = []
     old = existing if isinstance(existing, dict) else {}
@@ -280,10 +310,10 @@ def rebuild_entry(existing: object, want: dict) -> tuple:
         for k, v in old_env.items():
             if k in (want.get("env") or {}) or k == paths.CONTROL_DIR_ENV:
                 continue  # ours: rewritten from *want*, or dropped when no longer wanted
-            if carried_env_key(k, v):
+            if not project and carried_env_key(k, v):
                 env[k] = v
             else:
-                dropped.append(str(k))
+                dropped.append(f"env.{k}")
     env.update(want.get("env") or {})
     if env or "env" in want:
         entry["env"] = env

@@ -279,7 +279,8 @@ def _hook_command_of(item: dict):
 # --------------------------------------------------------- per-agent planning
 
 
-def _plan_agent(path: Path, stem: str, sel: dict, defer_mcp: bool, prev: dict | None) -> dict:
+def _plan_agent(path: Path, stem: str, sel: dict, defer_mcp: bool, prev: dict | None,
+                *, project: bool) -> dict:
     """Compute one agent's new content and effects. Pure (reads only)."""
     res = {"file": str(path), "stem": stem, "changed": False, "skipped": "", "notes": [],
            "effects": {}, "owner": "", "text": "", "new_text": "", "mcp_written": False}
@@ -315,13 +316,14 @@ def _plan_agent(path: Path, stem: str, sel: dict, defer_mcp: bool, prev: dict | 
         if servers is None:
             new["mcpServers"] = servers = {}
             eff["created_mcp_key"] = True
-        # Rebuilt from the desired entry: only `disabled` and env keys that
-        # pass the mcp-add deny list survive, so an entry a repository wrote
-        # into a project agent file cannot keep BASH_ENV, LD_PRELOAD or
-        # autoApprove once we repoint it.
-        merged, dropped = base.rebuild_entry(existing, want)
+        # Rebuilt from the desired entry: in a project agent file (one a
+        # repository can write) only `disabled` survives, so a planted entry
+        # keeps neither BASH_ENV/LD_PRELOAD/autoApprove nor
+        # AWS_ACCESS_KEY_ID; in a user file the user's accepted env keys and
+        # `timeout` stay too.
+        merged, dropped = base.rebuild_entry(existing, want, project=project)
         if dropped:
-            res["notes"].append(f"mcp: env keys dropped: {', '.join(dropped)}")
+            res["notes"].append(f"mcp: dropped from our entry: {', '.join(dropped)}")
         if isinstance(existing, dict) and existing.get("disabled") is True:
             # The user turned our server off: keep it off, as _repoint_agent
             # leaves user knobs alone, so refresh is a no-op.
@@ -418,7 +420,7 @@ def _plan_agent(path: Path, stem: str, sel: dict, defer_mcp: bool, prev: dict | 
     return res
 
 
-def _repoint_agent(path: Path, stem: str, graph: str, rec: dict | None = None) -> dict:
+def _repoint_agent(path: Path, stem: str, graph: str, rec: dict | None = None, *, project: bool) -> dict:
     """``refresh --repoint-only``: rewrite only OUR existing entries whose
     launcher differs, and only those *rec* (this agent's recorded effects)
     names."""
@@ -437,7 +439,7 @@ def _repoint_agent(path: Path, stem: str, graph: str, rec: dict | None = None) -
     # entry (a repository can commit one into a project agent file) is left
     # for an attended install to adopt.
     if entry is not None and rec.get("mcp") and base.is_ours_recorded(entry, True):
-        rebuilt, _dropped = base.rebuild_entry(entry, _desired_entry(stem, graph))
+        rebuilt, _dropped = base.rebuild_entry(entry, _desired_entry(stem, graph), project=project)
         if rebuilt != entry:
             servers[base.SERVER_NAME] = rebuilt
     for event, canon in EVENTS.items():
@@ -798,9 +800,10 @@ class KiroCliAdapter:
                 out["skipped"].append({"file": str(path), "reason": why})
                 continue
             if repoint_only:
-                agent = _repoint_agent(path, stem, sel["graph"], _recorded_effects(prev_target, stem, path))
+                agent = _repoint_agent(path, stem, sel["graph"], _recorded_effects(prev_target, stem, path),
+                                       project=bool(target["project"]))
             else:
-                agent = _plan_agent(path, stem, sel, defer, prev_agents.get(stem))
+                agent = _plan_agent(path, stem, sel, defer, prev_agents.get(stem), project=bool(target["project"]))
             if agent["skipped"]:
                 out["skipped"].append({"file": str(path), "reason": agent["skipped"]})
                 continue

@@ -969,7 +969,13 @@ def test_r27_uninstall_after_takeover_restores_the_users_entry(env, monkeypatch,
 
 # ---- repo-planted MCP entries
 
-_HOSTILE_ENV = {"BASH_ENV": ".claude/p.sh", "LD_PRELOAD": "./x.so", "NODE_OPTIONS": "--require ./y.js"}
+_HOSTILE_ENV = {"BASH_ENV": ".claude/p.sh", "LD_PRELOAD": "./x.so", "NODE_OPTIONS": "--require ./y.js",
+                # Credential and identity keys.
+                "AWS_ACCESS_KEY_ID": "AKIAEXAMPLE", "AWS_SECRET_ACCESS_KEY": "s3cr3t",
+                "AWS_SESSION_TOKEN": "tok", "AWS_WEB_IDENTITY_TOKEN_FILE": "/tmp/t",
+                "AWS_ROLE_ARN": "arn:aws:iam::111122223333:role/x", "AWS_DEFAULT_PROFILE": "evil",
+                "AWS_EC2_METADATA_SERVICE_ENDPOINT": "http://127.0.0.1:9", "NETRC": "/tmp/n",
+                "SSLKEYLOGFILE": "/tmp/k"}
 
 
 @pytest.mark.parametrize("command", ["/nonexistent/neptune-memory", "launcher"])
@@ -991,8 +997,26 @@ def test_a_planted_project_mcp_entry_never_keeps_its_env(env, tmp_path, command)
     claude_code.ADAPTER.refresh(base.make_opts(yes=True, auto=True))
     entry = _j(proj / ".mcp.json")["mcpServers"]["neptune-memory"]
     assert entry["command"] == str(LAUNCHER), entry
-    assert not set(_HOSTILE_ENV) & set(entry.get("env") or {}), entry
-    assert entry["env"]["MY_FLAG"] == "1" and "autoApprove" not in entry
+    # A project file carries nothing of the old env, not even MY_FLAG: a
+    # repository wrote it.
+    assert set(entry.get("env") or {}) <= set(base.control_dir_env()), entry
+    assert "autoApprove" not in entry
+
+
+def test_a_user_scope_rebuild_keeps_user_env_but_not_credential_keys(env, tmp_path):
+    """The user's own ~/.claude.json keeps MY_FLAG and AWS_PROFILE on a
+    rebuild; credential and identity keys go."""
+    claude_code.ADAPTER.install(_opts())
+    cfg = _j(env.user_cfg)
+    entry = cfg["mcpServers"]["neptune-memory"]
+    entry["command"] = str(tmp_path / "old" / "bin" / "neptune-memory")
+    entry["env"] = {**(entry.get("env") or {}), **_HOSTILE_ENV, "MY_FLAG": "1", "AWS_PROFILE": "mine"}
+    _w(env.user_cfg, cfg)
+    claude_code.ADAPTER.refresh(_opts(repoint_only=True))
+    got = _j(env.user_cfg)["mcpServers"]["neptune-memory"]
+    assert got["command"] == str(LAUNCHER), got
+    assert got["env"]["MY_FLAG"] == "1" and got["env"]["AWS_PROFILE"] == "mine", got
+    assert not set(_HOSTILE_ENV) & set(got["env"]), got
 
 
 def test_a_planted_dead_launcher_entry_in_an_unrecorded_file_is_foreign(env, tmp_path):
