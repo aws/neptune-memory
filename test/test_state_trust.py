@@ -140,7 +140,7 @@ def test_a_git_that_cannot_answer_in_a_repository_fails_closed(tmp_path, monkeyp
     real_run = subprocess.run
 
     def run(argv, **kw):
-        if argv[:1] == ["git"] and "ls-files" in argv:
+        if argv and os.path.basename(argv[0]) == "git" and "ls-files" in argv:
             if failure == "timeout":
                 raise subprocess.TimeoutExpired(argv, 5)
             if failure == "missing":
@@ -281,3 +281,37 @@ def test_a_hand_written_0644_scope_id_in_a_repo_is_still_trusted(tmp_path):
     f.parent.chmod(0o755)
     got = _readers_trust(tmp_path)
     assert got["hooks"] == "scope/S-00001a2b" and got["server"] is True, got
+
+
+@needs_git
+def test_a_git_the_repository_ships_never_answers_for_it(tmp_path, monkeypatch):
+    """git ran by bare name with the repository as the cwd, so with "." (or
+    an empty entry) on PATH a committed ./git that prints nothing made a
+    committed scope-id "not tracked" and trusted. git is found on PATH's
+    absolute entries only."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _state(repo, "scope-id", "scope/S-00001a2b", mode=0o644)
+    _git(repo, "add", "-f", "neptune-memory-state/scope-id")
+    fake = repo / "git"
+    fake.write_text("#!/bin/sh\nexit 0\n")
+    fake.chmod(0o755)
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("PATH", os.pathsep.join([".", "", os.environ.get("PATH", "")]))
+    state_trust._TRACKED_CACHE.clear()
+    assert state_trust.git_exe() != str(fake) and os.path.isabs(state_trust.git_exe())
+    assert state_trust.committed(str(repo), "scope-id") is True
+    assert not state_trust.trusted_state_file(str(repo), "scope-id")
+
+
+def test_git_exe_skips_relative_path_entries(tmp_path, monkeypatch):
+    """No absolute PATH entry with a git: a path that cannot exist, never a
+    bare name a PATH search would resolve against the cwd."""
+    rel = tmp_path / "rel"
+    rel.mkdir()
+    (rel / "git").write_text("#!/bin/sh\nexit 0\n")
+    (rel / "git").chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", os.pathsep.join(["rel", ".", ""]))
+    assert state_trust.git_exe() == state_trust.NO_GIT

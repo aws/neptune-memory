@@ -578,7 +578,7 @@ def test_hardening_flags_on_every_git_call(repo, tmp_path, monkeypatch, verify_o
 
     monkeypatch.setattr(update, "_run", spy)
     assert update.apply(work, INTERACTIVE)["result"] == "applied"
-    gits = [(a, e) for a, e in calls if a and a[0] == "git"]
+    gits = [(a, e) for a, e in calls if a and os.path.basename(a[0]) == "git"]
     assert gits
     for argv, env in gits:
         joined = " ".join(argv)
@@ -2418,6 +2418,25 @@ def test_batch_ssh_command_defaults_to_ssh(monkeypatch):
 def test_batch_ssh_command_uses_the_global_ssh_command(monkeypatch):
     monkeypatch.setattr(update, "_global_ssh_command", lambda home, xdg: "ssh -F ~/.ssh/work")
     assert update._batch_ssh_command({"HOME": "/h"}) == "ssh -F ~/.ssh/work -oBatchMode=yes"
+
+
+def test_global_ssh_command_never_runs_a_git_in_the_cwd(tmp_path, monkeypatch):
+    """The global core.sshCommand is read with the absolute git: a ./git in
+    the cwd, with "." and an empty entry first on PATH, never answers."""
+    home = tmp_path / "home"
+    home.mkdir()
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    fake = cwd / "git"
+    fake.write_text("#!/bin/sh\necho 'ssh -oProxyCommand=planted'\n")
+    fake.chmod(0o755)
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("PATH", os.pathsep.join([".", "", os.environ.get("PATH", "")]))
+    update._global_ssh_command.cache_clear()
+    try:
+        assert update._global_ssh_command(str(home), "") == ""
+    finally:
+        update._global_ssh_command.cache_clear()
 
 
 def test_auth_failure_is_offline_but_named(repo, monkeypatch):

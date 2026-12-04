@@ -255,13 +255,16 @@ _AUTH_PATTERNS = (
 @functools.lru_cache(maxsize=8)
 def _global_ssh_command(home: str, xdg: str) -> str:
     """The user's global ``core.sshCommand`` ('' when unset or unreadable),
-    read once per process for a given HOME (every git call builds its env)."""
+    read once per process for a given HOME (every git call builds its env).
+    git is the absolute one :func:`git` runs, never a ./git in the cwd."""
+    from .checkout import git_exe
+
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update({"HOME": home, "GIT_TERMINAL_PROMPT": "0"})
     if xdg:
         env["XDG_CONFIG_HOME"] = xdg
     try:
-        r = subprocess.run(["git", "config", "--global", "--get", "core.sshCommand"],
+        r = subprocess.run([git_exe(), "config", "--global", "--get", "core.sshCommand"],
                            capture_output=True, text=True, timeout=5, env=env, check=False)
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -315,9 +318,11 @@ def _run(argv: list, *, cwd: str | None = None, timeout: float = GIT_TIMEOUT_S,
 
 def git(root: Path, *args: str, timeout: float = GIT_TIMEOUT_S) -> subprocess.CompletedProcess:
     """``git -C <root> <hardening> <args>``; a spawn failure becomes rc 127/124."""
-    from .checkout import FILTER_COMMANDS, filter_overrides, hardened_args
+    from .checkout import FILTER_COMMANDS, filter_overrides, git_exe, hardened_args
 
-    argv = ["git", "-C", str(root), *_hardening()]
+    # An absolute git from PATH's absolute entries: never a ./git the
+    # checkout ships.
+    argv = [git_exe(), "-C", str(root), *_hardening()]
     if args and args[0] in FILTER_COMMANDS:
         # A clean/smudge driver from the repository's config would run inside
         # the clean gate's `status`, the `merge --ff-only` and a rollback's

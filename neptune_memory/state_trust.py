@@ -50,6 +50,7 @@ Standard library only; never raises.
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import subprocess
 import time
@@ -124,6 +125,24 @@ def _index_sig(dot_git: str) -> tuple:
     return (st.st_ino, st.st_mtime_ns, st.st_size)
 
 
+#: What :func:`git_exe` returns when no absolute PATH entry has a git: a
+#: path that cannot exist, so the call fails as a missing git does and never
+#: falls back to a PATH search.
+NO_GIT = "/nonexistent/git"
+
+
+def git_exe() -> str:
+    """The git to run: the first ``git`` on PATH's ABSOLUTE entries, as an
+    absolute path. Hooks and the server run with the repository as their
+    cwd, and an empty, ``.`` or relative PATH entry would make a bare
+    ``git`` resolve to ``./git``, a program the repository chose, which can
+    answer "not tracked" for a committed state file. :data:`NO_GIT` when
+    there is none."""
+    entries = os.environ.get("PATH", os.defpath).split(os.pathsep)
+    found = shutil.which("git", path=os.pathsep.join(e for e in entries if os.path.isabs(e)))
+    return os.path.abspath(found) if found else NO_GIT
+
+
 def _git_tracks(run_dir: str) -> bool | None:
     """Whether git tracks anything at or under ``neptune-memory-state`` (any
     letter case, a submodule's gitlink included) in *run_dir*: True, False,
@@ -132,7 +151,7 @@ def _git_tracks(run_dir: str) -> bool | None:
     env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_ENV}
     env["GIT_TERMINAL_PROMPT"] = "0"
     try:
-        r = subprocess.run(["git", "-C", run_dir, *_GIT_HARDENING, "ls-files", "-z", "--stage", "--",
+        r = subprocess.run([git_exe(), "-C", run_dir, *_GIT_HARDENING, "ls-files", "-z", "--stage", "--",
                             *STATE_PATHSPECS],
                            capture_output=True, timeout=5, check=False, env=env,
                            stdin=subprocess.DEVNULL)

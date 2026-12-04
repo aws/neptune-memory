@@ -20,6 +20,8 @@ import re
 import shutil
 import subprocess
 
+from neptune_memory.state_trust import git_exe
+
 from . import paths, registry
 
 #: Where the gpg programs point: a path that cannot exist, so a signature
@@ -117,7 +119,7 @@ def filter_overrides(root, env: dict | None = None) -> list | None:
     or git cannot read the config (the command itself then fails the same
     way); None when git timed out or a driver's name cannot be switched off
     with ``-c`` (it contains ``=``), so the caller fails closed."""
-    argv = ["git", "-C", str(root), *GIT_HARDENING, "config", "-z", "--get-regexp", r"^filter\."]
+    argv = [git_exe(), "-C", str(root), *GIT_HARDENING, "config", "-z", "--get-regexp", r"^filter\."]
     try:
         r = subprocess.run(argv, capture_output=True, timeout=5, check=False,
                            env=git_env() if env is None else env, stdin=subprocess.DEVNULL)
@@ -145,13 +147,14 @@ def filter_overrides(root, env: dict | None = None) -> list | None:
 
 
 def git_argv(root, *args) -> list:
-    """``git -C <root> <hardening> <args…>``; a command that may run a filter
+    """``<git> -C <root> <hardening> <args…>`` (git found on PATH's absolute
+    entries only: :func:`neptune_memory.state_trust.git_exe`); a command that may run a filter
     driver (:data:`FILTER_COMMANDS`) also gets :func:`filter_overrides`. When
     those cannot be read (git timed out, or a driver name ``-c`` cannot
     reach) the command is replaced by a ``config --get`` of a key that does
     not exist, so it fails (rc 1) instead of running a filter. *args* go
     through :func:`hardened_args`."""
-    argv = ["git", "-C", str(root), *GIT_HARDENING]
+    argv = [git_exe(), "-C", str(root), *GIT_HARDENING]
     if args and args[0] in FILTER_COMMANDS:
         ov = filter_overrides(root)
         if ov is None:
