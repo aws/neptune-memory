@@ -133,10 +133,24 @@ def test_a_unit_that_does_not_serve_the_socket_is_not_trusted(index, tmp_path, m
     monkeypatch.setattr(services.sys, "platform", "linux")
     root = _ck(tmp_path)
     _systemd_unit(str(root / ".venv" / "bin" / "python"))
-    monkeypatch.setattr(services, "_unit_main_pid", lambda unit: None)  # the unit runs nothing
+    monkeypatch.setattr(services, "_unit_main_pid", lambda unit: 0)  # the unit runs nothing
     res = services.index_restart_for_update(root)
     assert not res["ok"] and res["action"] == "failed" and "pid 4242" in res["detail"], res
     assert index["cmds"] == [] and index["stop"] == [] and index["start"] == []
+
+
+def test_an_unreadable_main_pid_tries_the_unit_restart_instead_of_failing(index, tmp_path, monkeypatch):
+    """A failed or timed-out `systemctl show` read as
+    "the unit runs nothing", so a healthy unit got a "served by a daemon the
+    unit did not start" warning after every apply. Unknown now tries the
+    unit's try-restart, which touches only a running unit."""
+    monkeypatch.setattr(services.sys, "platform", "linux")
+    root = _ck(tmp_path)
+    _systemd_unit(str(root / ".venv" / "bin" / "python"))
+    monkeypatch.setattr(services, "_unit_main_pid", lambda unit: None)  # could not ask
+    res = services.index_restart_for_update(root)
+    assert res["ok"] and res["action"] == "restarted" and "could not be read" in res["detail"], res
+    assert any("try-restart" in c for c in map(" ".join, index["cmds"])), index["cmds"]
 
 
 def test_systemd_main_pid_is_read_without_value_flag(monkeypatch):
@@ -150,7 +164,10 @@ def test_systemd_main_pid_is_read_without_value_flag(monkeypatch):
     assert seen == [["systemctl", "--user", "show", "-p", "MainPID", services.INDEX_UNIT]]
     monkeypatch.setattr(services.subprocess, "run", lambda argv, **kw:
                         subprocess.CompletedProcess(argv, 0, "MainPID=0\n", ""))
-    assert services._unit_main_pid({"kind": "systemd", "label": services.INDEX_UNIT}) is None
+    assert services._unit_main_pid({"kind": "systemd", "label": services.INDEX_UNIT}) == 0  # runs none
+    monkeypatch.setattr(services.subprocess, "run", lambda argv, **kw:
+                        subprocess.CompletedProcess(argv, 1, "", "Failed to connect to bus"))
+    assert services._unit_main_pid({"kind": "systemd", "label": services.INDEX_UNIT}) is None  # unknown
 
 
 @pytest.mark.parametrize("changed,restarted", [

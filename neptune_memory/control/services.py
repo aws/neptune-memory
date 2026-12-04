@@ -1103,10 +1103,13 @@ def _unit_python(unit: dict) -> str:
 
 
 def _unit_main_pid(unit: dict) -> int | None:
-    """The pid the service manager runs for *unit* (None: none, or unknown).
+    """The pid the service manager runs for *unit*: 0 when it runs none,
+    None when the service manager could not be asked (failed or timed out),
+    so the caller can tell "not this unit's daemon" from "cannot confirm".
 
     ``systemctl show -p MainPID`` (no ``--value``: systemd 219 lacks it) and
-    ``launchctl print``'s ``pid = N`` line."""
+    ``launchctl print``'s ``pid = N`` line (``print`` failing means the agent
+    is not loaded: it runs none)."""
     if unit.get("kind") == "launchd":
         try:
             r = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{unit['label']}"],
@@ -1120,9 +1123,12 @@ def _unit_main_pid(unit: dict) -> int | None:
                                capture_output=True, text=True, timeout=15, check=False)
         except (OSError, subprocess.SubprocessError):
             return None
-        m = re.search(r"^MainPID=([0-9]+)\s*$", r.stdout or "", re.M) if r.returncode == 0 else None
-    pid = int(m.group(1)) if m else 0
-    return pid or None
+        if r.returncode != 0:
+            return None
+        m = re.search(r"^MainPID=([0-9]+)\s*$", r.stdout or "", re.M)
+        if not m:
+            return None
+    return int(m.group(1)) if m else 0
 
 
 def _runs_from_venv(python: str, root: Path) -> bool:
@@ -1173,10 +1179,16 @@ def index_restart_for_update(root: Path) -> dict:
                 out.update(action="not-ours", detail=f"{unit['kind']} disabled by environment — would run: "
                                                      + " ".join(cmd))
                 return out
-            if not st.get("pid") or _unit_main_pid(unit) == st["pid"]:
+            main = _unit_main_pid(unit)
+            # An unreadable MainPID (None) is "cannot confirm", not a mismatch:
+            # try-restart restarts the unit only if it runs, which it almost
+            # always does when its socket answers, so a probe hiccup does not
+            # turn every package-touching apply into a warning.
+            if not st.get("pid") or main is None or main == st["pid"]:
                 rc, msg = _run(cmd)
+                unsure = " (its MainPID could not be read)" if main is None and st.get("pid") else ""
                 out.update(ok=rc == 0, action="restarted" if rc == 0 else "failed",
-                           detail=f"restarted {unit['label']}" if rc == 0
+                           detail=f"restarted {unit['label']}{unsure}" if rc == 0
                            else f"{unit['kind']} restart failed: {msg}")
                 return out
             # The socket is served by a daemon the unit did not start (an
