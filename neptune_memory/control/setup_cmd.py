@@ -264,7 +264,11 @@ def step_bootstrap(root, alias: str, *, yes: bool) -> bool:
     if entry.get("graph_id") == "local":
         _say("  graph bootstrap skipped for the local test graph")
         return True
-    if not _ask(f"Bootstrap graph {entry['graph_id']} (schema, S3 bucket, S3Vectors index; idempotent)?",
+    # The bootstrap also installs the per-user episode-index daemon: the
+    # prompt names it, as the README does.
+    if not _ask(f"Bootstrap graph {entry['graph_id']} (schema, S3 bucket, S3Vectors index; idempotent) "
+                "and install the episode-index daemon (systemd --user unit or launchd agent; "
+                "on systemd also loginctl enable-linger)?",
                 default=True, yes=yes):
         return True
     env = envbuild.build(entry, purpose="mcp")

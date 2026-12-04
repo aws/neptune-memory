@@ -4299,6 +4299,17 @@ def _install_daemon_agent(python: str) -> bool:
         if os.path.isfile(path):
             with open(path) as fh:
                 existing = fh.read()
+        if existing is not None:
+            try:
+                import plistlib
+                prior = plistlib.loads(existing.encode("utf-8")).get("ProgramArguments") or [""]
+            except Exception:  # unreadable plist: reconcile it as before
+                prior = [""]
+            other = _other_live_python(str(prior[0]), python)
+            if other:
+                # Left as is: no rewrite, bootout or bootstrap.
+                _keep_other_owner_note(_DAEMON_AGENT_LABEL, path, other)
+                return True
         changed = existing != text
         if changed:
             with open(path, "w") as fh:
@@ -4463,13 +4474,48 @@ WantedBy=default.target
 """
 
 
+def _other_live_python(existing_python: str, python: str) -> str:
+    """*existing_python* when it is another checkout's interpreter that still
+    exists, else "". The daemon unit/agent is one per user: a second checkout
+    running setup must not silently repoint it to its own venv and restart
+    the daemon. A gone interpreter (moved or
+    deleted checkout) is repointed as before."""
+    if not existing_python or not os.path.isabs(existing_python):
+        return ""
+    # The literal paths, not realpath: a venv python is a symlink to the base
+    # interpreter, so two checkouts' venvs resolve to the same file.
+    if os.path.normpath(os.path.abspath(existing_python)) == os.path.normpath(os.path.abspath(python)):
+        return ""
+    try:
+        return existing_python if os.path.isfile(existing_python) else ""
+    except OSError:
+        return ""
+
+
+def _unit_python(text: str) -> str:
+    """The interpreter an existing daemon unit's ExecStart runs."""
+    for line in (text or "").splitlines():
+        if line.startswith("ExecStart="):
+            parts = line[len("ExecStart="):].split()
+            return parts[0] if parts else ""
+    return ""
+
+
+def _keep_other_owner_note(kind: str, path: str, other: str) -> None:
+    info(f"{kind} {path} runs {other} (another checkout) — left as is: one "
+         "daemon serves every checkout of this user. To run it from this checkout, "
+         f"remove {path} and re-run bin/setup here.")
+
+
 def _install_daemon_unit(python: str) -> bool:
     """Write, reload and enable the daemon unit. Idempotent (CN-013).
 
     Reconciles rather than installs-once: a changed unit (new venv path, changed
     Environment=) is rewritten AND restarted, because `enable --now` on an
     already-running unit is a no-op and would otherwise leave the old process
-    running with stale settings until the next boot.
+    running with stale settings until the next boot. A unit another checkout
+    owns (its interpreter still exists) is kept, with a note
+    (:func:`_other_live_python`).
     """
     if not _systemd_user_available():
         return False
@@ -4484,6 +4530,12 @@ def _install_daemon_unit(python: str) -> bool:
         if os.path.isfile(unit_path):
             with open(unit_path) as fh:
                 existing = fh.read()
+        other = _other_live_python(_unit_python(existing), python) if existing is not None else ""
+        if other:
+            # Left as is, literally: no rewrite, no enable/start (its owner may
+            # have stopped it on purpose) and no linger.
+            _keep_other_owner_note(_DAEMON_UNIT, unit_path, other)
+            return True
         changed = existing != text
         if changed:
             with open(unit_path, "w") as fh:
@@ -4519,6 +4571,11 @@ def _install_daemon_unit(python: str) -> bool:
             if lr.returncode != 0:
                 info("Note: could not enable linger — the episode-index daemon "
                      "will stop at logout. Run: loginctl enable-linger")
+            else:
+                # Linger keeps every user unit running after logout, not only
+                # ours: say so.
+                info("Enabled linger (loginctl enable-linger) so the episode-index daemon "
+                     "keeps running after logout. Undo: loginctl disable-linger")
     except (OSError, subprocess.SubprocessError):
         pass
     return True
@@ -5164,7 +5221,11 @@ if __name__ == "__main__":
         # The episode-index daemon (the keyword half of GraphSearch's hybrid
         # ranking) is harness-neutral: install and start it as a full install
         # does (systemd --user unit / launchd agent, so it survives a reboot).
-        # A failure only warns, as there.
+        # A failure only warns, as there. Say what it installs: a per-user
+        # supervisor entry and, on systemd, linger.
+        info("Installing the episode-index daemon: a per-user systemd --user unit "
+             f"({_DAEMON_UNIT}) or launchd agent ({_DAEMON_AGENT_LABEL}) that starts at "
+             "login/boot; on systemd also loginctl enable-linger, so it keeps running after logout")
         _ensure_daemon()
         # The control-center launcher writes {cwd}/neptune-memory-state/session-id
         # in every directory a server starts in: keep it out of git, as a full

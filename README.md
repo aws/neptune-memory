@@ -128,7 +128,10 @@ cd ~/my-project && neptune-memory scope bind S-00008005
 checks and bootstraps the graph, binds kiro-cli and Claude Code (and binds
 them again when you install one later), and installs a small background
 daemon and the episode-index service (the local keyword index `GraphSearch`
-combines with vector search). Claude Code: a plain `claude` session gets the NeptuneMemory MCP
+combines with vector search). The episode-index service is a per-user
+`systemd --user` unit (setup also runs `loginctl enable-linger`, so it keeps
+running after logout) or a launchd agent; when that unit already runs another
+clone's venv, setup leaves it and says so. Claude Code: a plain `claude` session gets the NeptuneMemory MCP
 server and hooks. kiro-cli: every agent file in `~/.kiro/agents/` gets them;
 if you have none, setup creates one named `neptune-memory`, so run
 `kiro-cli chat --agent neptune-memory`. Memory is captured and injected only

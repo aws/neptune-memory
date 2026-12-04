@@ -256,6 +256,61 @@ class TestSystemdUserUnit:
         assert any("daemon-reload" in c for c in flat)
         assert any("enable" in c and "--now" in c for c in flat), flat
 
+    def _run_install(self, tmp_path, python, unit_text=None, linger_out="Linger=no"):
+        unit = tmp_path / "systemd" / "user" / "neptune-memory-episode-index.service"
+        if unit_text is not None:
+            unit.parent.mkdir(parents=True, exist_ok=True)
+            unit.write_text(unit_text)
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            return MagicMock(returncode=0, stdout=linger_out if cmd[:2] == ["loginctl", "show-user"] else "",
+                             stderr="")
+
+        with patch.object(_mod, "_systemd_user_available", return_value=True), \
+             patch.object(_mod.subprocess, "run", side_effect=fake_run), \
+             patch.dict(os.environ, {"XDG_CONFIG_HOME": str(tmp_path)}):
+            ok = _mod._install_daemon_unit(python)
+        return ok, unit, [" ".join(c) for c in calls]
+
+    def test_a_unit_another_live_checkout_owns_is_kept(self, tmp_path, capsys):
+        """The unit is one per user, and a
+        second checkout's setup rewrote ExecStart to its own venv and restarted
+        the daemon. While the other checkout's interpreter exists the unit is
+        left as is, with a note naming it."""
+        # Both venv pythons are symlinks to one base interpreter, as venvs
+        # make them: realpath must not make them the same checkout.
+        base_py = tmp_path / "base" / "python3"
+        base_py.parent.mkdir(parents=True)
+        base_py.write_text("")
+        other, here = (tmp_path / c / ".venv" / "bin" / "python" for c in ("a", "b"))
+        for py in (other, here):
+            py.parent.mkdir(parents=True)
+            py.symlink_to(base_py)
+        prior = _mod._daemon_unit_text(str(other))
+        ok, unit, flat = self._run_install(tmp_path, str(here), prior)
+        assert ok is True and unit.read_text() == prior
+        # Left as is: nothing enabled, started, restarted or lingered.
+        assert not any(c.startswith(("systemctl", "loginctl")) for c in flat), flat
+        assert str(other) in capsys.readouterr().out
+
+    def test_a_unit_whose_checkout_is_gone_is_repointed(self, tmp_path):
+        """A gone interpreter (moved or deleted checkout) is repointed and
+        restarted, as before."""
+        prior = _mod._daemon_unit_text(str(tmp_path / "gone" / ".venv" / "bin" / "python"))
+        here = str(tmp_path / "b" / ".venv" / "bin" / "python")
+        ok, unit, flat = self._run_install(tmp_path, here, prior)
+        assert ok is True and f"ExecStart={here} " in unit.read_text()
+        assert any("restart" in c for c in flat), flat
+
+    def test_enabling_linger_is_reported(self, tmp_path, capsys):
+        """Enabling linger keeps every user unit running after
+        logout; setup says it did, and how to undo it."""
+        ok, _unit, flat = self._run_install(tmp_path, "/usr/bin/python3")
+        assert ok is True and any(c == "loginctl enable-linger" for c in flat), flat
+        assert "loginctl disable-linger" in capsys.readouterr().out
+
     def test_install_unit_is_idempotent(self, tmp_path):
         """CN-013: bin/setup is safe to re-run before every launch.
 
@@ -527,6 +582,34 @@ class TestLaunchdAgent:
         assert _mod._install_daemon_agent("/other/python") is True
         assert any(a[1] == "bootout" for a in calls)
         assert any(a[1] == "bootstrap" for a in calls)
+
+    def test_an_agent_another_live_checkout_owns_is_kept(self, tmp_path, monkeypatch, capsys):
+        """As for the systemd unit, an agent
+        whose interpreter is another checkout's (still there) is not
+        rewritten, booted out or bootstrapped by a second checkout's setup,
+        loaded or not."""
+        plist = tmp_path / "LaunchAgents" / "x.plist"
+        monkeypatch.setattr(_mod, "_launchd_available", lambda: True)
+        monkeypatch.setattr(_mod, "_daemon_agent_path", lambda: str(plist))
+        monkeypatch.setattr(_mod, "_daemon_agent_log", lambda: str(tmp_path / "Logs" / "e.log"))
+        monkeypatch.setattr(_mod.os, "getuid", lambda: 501)
+        other = tmp_path / "a" / ".venv" / "bin" / "python"
+        other.parent.mkdir(parents=True)
+        other.write_text("")
+        plist.parent.mkdir(parents=True)
+        prior = _mod._daemon_agent_text(str(other))
+        plist.write_text(prior)
+        calls = []
+
+        def fake_run(argv, **kw):
+            calls.append(argv)
+            return MagicMock(returncode=1, stdout="", stderr="")  # not loaded: still no bootstrap
+
+        monkeypatch.setattr(_mod.subprocess, "run", fake_run)
+        assert _mod._install_daemon_agent(str(tmp_path / "b" / ".venv" / "bin" / "python")) is True
+        assert plist.read_text() == prior
+        assert not calls, calls
+        assert str(other) in capsys.readouterr().out
 
     def test_reconcile_when_loaded_but_plist_absent_on_disk(self, tmp_path, monkeypatch):
         """plist removed from disk while the agent stays
