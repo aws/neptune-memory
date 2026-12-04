@@ -1153,6 +1153,22 @@ def test_a_verified_apply_stamps_the_installed_head_in_the_venv(repo, tmp_path, 
         "installed-head stamp skipped")
 
 
+def test_a_failed_stamp_replace_leaves_no_temp_file(repo, monkeypatch):
+    """When os.replace failed after the temp file
+    was written, the note came back but the temp file stayed in the venv."""
+    _origin, work = repo
+    py = _fake_venv(work)
+    venv = py.parent.parent
+    (venv / "pyvenv.cfg").write_text("home = /usr/bin\n")
+
+    def boom(src, dst):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(update.os, "replace", boom)
+    assert update._stamp_installed(py, work).startswith("installed-head stamp not written (OSError")
+    assert not list(venv.glob(f".{update.INSTALLED_HEAD_STAMP}.*"))
+
+
 def test_a_recovered_update_announces_the_new_code_like_an_apply(repo, tmp_path, monkeypatch, verify_ok):
     """An apply killed before verify was finished by the next run's recovery,
     which returned "completed" without the installed-head stamp, the

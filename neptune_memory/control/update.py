@@ -1208,6 +1208,7 @@ INSTALLED_HEAD_STAMP = "neptune-memory-installed-head"
 def _stamp_installed(py, root: Path) -> str:
     """Record *root*'s HEAD as installed in *py*'s venv. A note, or "" when
     written. Never raises."""
+    tmp = None
     try:
         venv = Path(py).parent.parent
         if not (venv / "pyvenv.cfg").is_file():
@@ -1220,6 +1221,13 @@ def _stamp_installed(py, root: Path) -> str:
         os.replace(tmp, venv / INSTALLED_HEAD_STAMP)
         return ""
     except Exception as exc:  # noqa: BLE001 — a stamp never fails the update
+        # A failed replace leaves the temp file: remove it, as
+        # admin._stamp_installed_head does.
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
         return f"installed-head stamp not written ({type(exc).__name__}: {exc})"
 
 
