@@ -61,8 +61,10 @@ import argparse
 import ast
 import contextlib
 import fcntl
+import functools
 import os
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -237,6 +239,49 @@ def _now() -> str:
 # ------------------------------------------------------------------------ git
 
 
+#: The :data:`_OFFLINE_PATTERNS` that mean origin was reached but refused the
+#: credentials: still ``offline`` (launchd often runs without the user's
+#: ssh-agent), but the message names authentication, not the network.
+_AUTH_PATTERNS = (
+    "permission denied", "authentication failed", "could not read username", "could not read password",
+    "host key verification failed", "terminal prompts disabled",
+)
+
+
+@functools.lru_cache(maxsize=8)
+def _global_ssh_command(home: str, xdg: str) -> str:
+    """The user's global ``core.sshCommand`` ('' when unset or unreadable),
+    read once per process for a given HOME (every git call builds its env)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update({"HOME": home, "GIT_TERMINAL_PROMPT": "0"})
+    if xdg:
+        env["XDG_CONFIG_HOME"] = xdg
+    try:
+        r = subprocess.run(["git", "config", "--global", "--get", "core.sshCommand"],
+                           capture_output=True, text=True, timeout=5, env=env, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def _batch_ssh_command(env: dict) -> str:
+    """The SSH command git would use for this user, made non-interactive.
+
+    The user's own choice is kept, so a setup that needs a specific key,
+    ``ProxyCommand`` or jump host keeps working: ``GIT_SSH_COMMAND`` from the
+    environment, else ``GIT_SSH`` (a program), else the user's GLOBAL
+    ``core.sshCommand`` (never the checkout's own config, which would let a
+    checkout choose a program), else ``ssh``. ``-oBatchMode=yes`` is added
+    unless the command already sets BatchMode."""
+    base = (env.get("GIT_SSH_COMMAND") or "").strip()
+    if not base and (env.get("GIT_SSH") or "").strip():
+        base = shlex.quote(env["GIT_SSH"].strip())
+    if not base:
+        base = _global_ssh_command(env.get("HOME", ""), env.get("XDG_CONFIG_HOME", ""))
+    base = base or "ssh"
+    return base if "batchmode" in base.lower() else f"{base} -oBatchMode=yes"
+
+
 def _hardening() -> list:
     # Credential helpers, askpass, git:// proxy, ext:: and external diff
     # programs are off too (checkout.PROGRAM_OVERRIDES); filter drivers per
@@ -253,7 +298,7 @@ def _git_env() -> dict:
     from .checkout import git_env
 
     env = git_env()
-    env["GIT_SSH_COMMAND"] = "ssh -oBatchMode=yes"
+    env["GIT_SSH_COMMAND"] = _batch_ssh_command(env)
     return env
 
 
@@ -920,8 +965,14 @@ def evaluate(root: Path, *, offline: bool = False, channel: str = "", force_kiro
         if f.returncode != 0:
             kind = classify_fetch_failure(f.stderr, f.returncode)
             msg = (f.stderr.strip().splitlines() or [""])[-1][:200]
-            return _refuse(res, "fetch", f"fetch from origin failed ({msg})" if kind == "error"
-                           else f"origin unreachable — skipped ({msg})", kind)
+            low = (f.stderr or "").lower()
+            if kind == "error":
+                why = f"fetch from origin failed ({msg})"
+            elif any(p in low for p in _AUTH_PATTERNS):
+                why = f"could not authenticate to origin — skipped ({msg})"
+            else:
+                why = f"origin unreachable — skipped ({msg})"
+            return _refuse(res, "fetch", why, kind)
         _pass(res, "fetch")
 
     res["head"] = _out(root, "rev-parse", "HEAD")
@@ -2151,6 +2202,9 @@ def cmd_apply(args) -> int:
         # one JSON document (as doctor --fix --json).
         human = sys.stderr if args.json else sys.stdout
         _print_check(pre, human)
+        if _tty() and not _settings().get("consent_at"):
+            # This apply records standing consent for unattended applies.
+            human.write(UNATTENDED_TRUST_NOTICE + "\n")
         question = "Apply this update? [y/N] "
         if pre["result"] == "interrupted":
             question = "Verify the interrupted update (rolling it back if it fails), then apply any update? [y/N] "
@@ -2270,6 +2324,15 @@ def cmd_trust_origin(args) -> int:
     return EX_OK if res["result"] in ("trusted", "unchanged") else EX_FAIL
 
 
+#: Shown when a person is about to grant standing consent for unattended
+#: applies, so the trust model is stated where the choice is made, not only in
+#: this module's docstring.
+UNATTENDED_TRUST_NOTICE = (
+    "  note: with update policy `apply`, the daemon fast-forwards this checkout to origin/<channel> "
+    "and runs the new code unattended. No commit or tag signature is checked: anyone who can push "
+    "to that branch of the recorded origin gets code run on this machine. Keep policy `check` "
+    "(the default) to review each update first.")
+
 CONSENT_HINT = ("  note: unattended updates were not enabled (no terminal) — run "
                 "`neptune-memory update apply` or `update policy apply` yourself in a terminal to allow them")
 
@@ -2288,6 +2351,9 @@ def cmd_policy(args) -> int:
         origin = ""
         if root is not None and args.value == "apply":
             origin = _out(root, "remote", "get-url", "origin")
+
+        if args.value == "apply" and tty and not _settings().get("consent_at") and not args.json:
+            print(UNATTENDED_TRUST_NOTICE)
 
         def _set(cur):
             cur["policy"] = args.value

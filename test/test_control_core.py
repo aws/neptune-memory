@@ -1233,3 +1233,17 @@ def test_r19_invalid_file_config_is_skipped_with_reason(cc_env, monkeypatch, cap
     rc, out, seen = _r16_import(monkeypatch, capsys)
     assert rc == 0 and seen == []
     assert f"skipped {path} (" in out and "bad id!" in out
+
+
+def test_graph_import_without_a_terminal_needs_yes(cc_env, monkeypatch, capsys):
+    """No terminal and no --yes: show what would be registered, register nothing."""
+    from neptune_memory.control import cli, importers
+
+    for k in ("NEPTUNE_GRAPH_REGION", "AWS_DEFAULT_REGION", "AWS_REGION", "AWS_PROFILE"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("NEPTUNE_GRAPH_ID", "g-example077")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(importers, "verify", lambda *a, **k: pytest.fail("verify ran without consent"))
+    assert cli.main(["graph", "import"]) == cli.EX_USAGE
+    assert "would register" in capsys.readouterr().out
+    assert not registry.alias_for_graph_id(registry.load(), "g-example077")

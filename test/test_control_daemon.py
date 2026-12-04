@@ -74,6 +74,9 @@ def test_systemd_rendering(cc_env):
     assert 'Environment="NM_DAEMON_MANAGED=1"' in text
     assert f'Environment="NEPTUNE_MEMORY_CONTROL_DIR={cc_env.control_dir}"' in text
     assert "WantedBy=default.target" in text
+    # WantedBy already orders default.target after the unit: After= on it
+    # would be an ordering cycle systemd breaks by dropping a job.
+    assert "After=default.target" not in text
 
 
 def test_systemd_refuses_injection(cc_env):

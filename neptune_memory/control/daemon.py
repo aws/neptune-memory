@@ -409,11 +409,14 @@ def render_plist(launcher: str | None = None) -> str:
 
 
 def render_systemd(launcher: str | None = None) -> str:
+    # No After=default.target in [Unit]: WantedBy=default.target already
+    # orders default.target after this unit, so After= on it would be an
+    # ordering cycle that systemd breaks by dropping a job (the daemon may then
+    # not start at login).
     launcher = _systemd_value(launcher or _launcher(), exec_line=True)
     env_lines = "".join(f'Environment="{k}={_systemd_value(v)}"\n' for k, v in unit_env(strict=True).items())
     return f"""[Unit]
 Description=NeptuneMemory control-center daemon (supervisors, telemetry, update checks)
-After=default.target
 
 [Service]
 Type=simple

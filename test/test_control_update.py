@@ -473,7 +473,7 @@ def test_hardening_flags_on_every_git_call(repo, tmp_path, monkeypatch, verify_o
         assert "-c core.fsmonitor=" in joined
         assert "protocol.file.allow=" in joined
         assert env.get("GIT_TERMINAL_PROMPT") == "0"
-        assert env.get("GIT_SSH_COMMAND") == "ssh -oBatchMode=yes"
+        assert "batchmode=yes" in env.get("GIT_SSH_COMMAND", "").replace(" ", "").lower()
     verbs = {next(t for t in a[a.index("-C") + 2:] if not t.startswith("-c") and "=" not in t)
              for a, _ in gits}
     assert {"fetch", "merge"} <= verbs
@@ -2284,3 +2284,32 @@ def test_a_stale_entry_with_no_recorded_args_never_matches(monkeypatch):
     assert update._still_stale([{"pid": 4242, "args": ""}]) == []
     kept = {"pid": 4242, "args": "/usr/bin/some-other"}
     assert update._still_stale([{"pid": 4242, "args": ""}, kept]) == [kept]
+
+
+@pytest.mark.parametrize("env,want", [
+    ({"GIT_SSH_COMMAND": "ssh -i ~/.ssh/deploy -J bastion"}, "ssh -i ~/.ssh/deploy -J bastion -oBatchMode=yes"),
+    ({"GIT_SSH_COMMAND": "ssh -o BatchMode=yes -p 2222"}, "ssh -o BatchMode=yes -p 2222"),
+    ({"GIT_SSH": "/opt/my ssh"}, "'/opt/my ssh' -oBatchMode=yes"),
+])
+def test_batch_ssh_command_keeps_the_users_ssh(env, want):
+    # The user's own ssh command (key, ProxyCommand, jump host) is kept;
+    # BatchMode is only added.
+    assert update._batch_ssh_command(env) == want
+
+
+def test_batch_ssh_command_defaults_to_ssh(monkeypatch):
+    monkeypatch.setattr(update, "_global_ssh_command", lambda home, xdg: "")
+    assert update._batch_ssh_command({}) == "ssh -oBatchMode=yes"
+
+
+def test_batch_ssh_command_uses_the_global_ssh_command(monkeypatch):
+    monkeypatch.setattr(update, "_global_ssh_command", lambda home, xdg: "ssh -F ~/.ssh/work")
+    assert update._batch_ssh_command({"HOME": "/h"}) == "ssh -F ~/.ssh/work -oBatchMode=yes"
+
+
+def test_auth_failure_is_offline_but_named(repo, monkeypatch):
+    _, work = repo
+    _fail_fetch(monkeypatch, 128, "git@x: Permission denied (publickey).")
+    res = update.check(work)
+    assert res["result"] == "offline", res
+    assert "could not authenticate to origin" in json.dumps(res), res

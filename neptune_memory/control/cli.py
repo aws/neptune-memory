@@ -207,6 +207,34 @@ def cmd_graph_use(args) -> int:
 
 
 def cmd_graph_remove(args) -> int:
+    if args.force:
+        # --force unbinds directories and may drop the current graph: show
+        # what it will do and confirm first, like `uninstall` and `doctor --fix`.
+        try:
+            data = registry.load()
+        except registry.RegistryError as exc:
+            output.error(str(exc))
+            return EX_FAIL
+        bound = sorted(d for d, b in (data.get("bindings") or {}).items()
+                       if isinstance(b, dict) and b.get("graph") == args.alias)
+        is_current = data.get("current_graph") == args.alias
+        if (bound or is_current) and args.alias in (data.get("graphs") or {}):
+            print(f"graph remove --force {args.alias} will:")
+            if is_current:
+                print(f"  stop using {args.alias} as the current graph")
+            for d in bound:
+                print(f"  unbind {d} (and remove its scope-id file when the control center wrote it)")
+            if not args.yes:
+                if not sys.stdin.isatty():
+                    output.error("refusing to unbind without confirmation — re-run with --yes")
+                    return EX_USAGE
+                try:
+                    answer = input("Proceed? [y/N] ").strip().lower()
+                except EOFError:
+                    answer = ""
+                if answer not in ("y", "yes"):
+                    print("nothing changed")
+                    return EX_USAGE
     try:
         unbound = registry.remove_graph(args.alias, force=args.force)
     except registry.RegistryError as exc:
@@ -244,8 +272,20 @@ def cmd_graph_import(args) -> int:
     if not found:
         print("nothing to import (no NEPTUNE_GRAPH_ID exported, no KiroCrew app config)")
         return EX_OK
+    if not args.yes and not sys.stdin.isatty():
+        # No terminal to ask on: show the plan and refuse, as `doctor --fix`
+        # does, instead of registering every candidate without consent.
+        for cand in found:
+            print(f"  would register {cand['alias']}: {cand['entry']['graph_id']} "
+                  f"({cand['entry'].get('aws_region')}) from {cand['source']}")
+        output.error("refusing to register graphs without confirmation — re-run with --yes")
+        return EX_USAGE
     added = 0
-    data = registry.load()
+    try:
+        data = registry.load()
+    except registry.RegistryError as exc:
+        output.error(str(exc))
+        return EX_FAIL
     for cand in found:
         known = registry.alias_for_graph_id(data, cand["entry"]["graph_id"])
         if known:
@@ -501,6 +541,8 @@ def build_parser() -> argparse.ArgumentParser:
     gr.add_argument("alias")
     gr.add_argument("--force", action="store_true",
                     help="remove it even when current, and unbind the directories bound to it")
+    gr.add_argument("--yes", action="store_true",
+                    help="with --force: do not ask before unbinding (required without a terminal)")
     gr.set_defaults(func=cmd_graph_remove)
     gc = gs.add_parser("current", help="which graph a session here would use, and why")
     gc.add_argument("--graph", default="")

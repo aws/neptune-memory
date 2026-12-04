@@ -215,6 +215,66 @@ def env_looks_secret(key: str, value: str) -> bool:
                 and any(c.isalpha() for c in value) and _entropy(value) >= 3.5)
 
 
+#: ``scheme://user:password@host``: a URL that carries its own login.
+_URL_USERINFO_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^/@\s:]+:[^/@\s]+@")
+#: The placeholder shown in place of a masked argument.
+MASKED_ARG = "***"
+
+
+#: Words that make an option NAME a credential, matched as whole ``_``/``-``
+#: separated words so ``--monkey`` or ``--keyword`` do not count.
+_CREDENTIAL_FLAG_WORDS = frozenset({"KEY", "APIKEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASS",
+                                    "CREDENTIAL", "CREDENTIALS", "AUTH"})
+
+
+def _flag_names_credential(flag: str) -> bool:
+    """``--api-key`` / ``-token``: an option whose NAME has a credential word."""
+    if not flag.startswith("-"):
+        return False
+    words = flag.lstrip("-").replace("-", "_").upper().split("_")
+    return any(w in _CREDENTIAL_FLAG_WORDS for w in words)
+
+
+def _value_has_credential_shape(value: str) -> bool:
+    """The value checks of :func:`env_looks_secret`, without a key, plus a URL
+    with an embedded login."""
+    return env_looks_secret("", value) or bool(_URL_USERINFO_RE.search(value))
+
+
+def masked_args(args) -> tuple[list, list]:
+    """``(shown, positions)``: *args* with every credential-looking argument
+    replaced by :data:`MASKED_ARG`, and the 1-based positions replaced. An
+    argument is masked when its value has a credential's shape, when it is
+    ``--flag=value`` with a credential-word flag, or when it follows such a
+    bare ``--flag``. Only what is SHOWN is masked; the entry stored in the agent
+    file keeps the real argument (the server needs it)."""
+    shown, positions = [], []
+    after_flag = False
+    for i, raw in enumerate(args, 1):
+        a = str(raw)
+        flag, eq, val = a.partition("=")
+        hide = (after_flag
+                or (eq and _flag_names_credential(flag) and bool(val))
+                or _value_has_credential_shape(val if eq and flag.startswith("-") else a))
+        if hide:
+            shown.append(f"{flag}={MASKED_ARG}" if eq and flag.startswith("-") else MASKED_ARG)
+            positions.append(i)
+        else:
+            shown.append(a)
+        after_flag = not eq and _flag_names_credential(a)
+    return shown, positions
+
+
+def plaintext_arg_warning(positions, from_catalog: bool = False) -> str:
+    """The warning for credential-looking arguments stored in plaintext: it
+    names their POSITIONS only, never a value (see :func:`plaintext_env_warning`)."""
+    where = "the catalog entry's" if from_catalog else "--arg"
+    nums = ", ".join(str(p) for p in positions)
+    return (f"{where} argument(s) {nums} look like credentials (shown as {MASKED_ARG}): they are stored in "
+            "plaintext in the agent file, which may be world-readable or committed to a dotfiles repo; "
+            "pass them through the environment the harness runs in instead")
+
+
 def plaintext_env_warning(key: str, from_catalog: bool = False) -> str:
     """The warning for a secret-looking env value stored in plaintext: it
     names the KEY only — the value is never echoed. Named for what it reports
@@ -723,11 +783,15 @@ def cmd_add(args) -> int:
                            remedy="run `neptune-memory harness install kiro-cli` or bin/setup, or pass --agents")
         plan = plan_add(spec, files)
         # Show what will actually run before asking: the resolved
-        # command and args, and the env key NAMES (values may be secrets).
+        # command and args (credential-looking ones masked), and the env key
+        # NAMES (values may be secrets).
         ent = spec["entry"]
+        shown_args, masked_at = masked_args(ent.get("args", []))
         # Information, not a warning: shown without the warning glyph.
         plan.setdefault("info", []).append("runs: " + " ".join(shlex.quote(str(p))
-                                                               for p in [ent["command"], *ent.get("args", [])]))
+                                                               for p in [ent["command"], *shown_args]))
+        if masked_at:
+            plan["warnings"].append(plaintext_arg_warning(masked_at, from_catalog=bool(args.key)))
         if ent.get("env"):
             plan["info"].append("env keys: " + ", ".join(sorted(ent["env"])))
         given = set(parse_env_pairs(args.env))

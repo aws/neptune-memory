@@ -1150,7 +1150,7 @@ def test_force_remove_keeps_a_trusted_tmux_scope_file(cc_env, tmp_path, capsys):
     run.mkdir()
     registry._write_scope_file(str(run), "scope/S-00000abc")  # what bin/tmux/nm-run-state writes
     registry.trust(run, "old")
-    assert cli.main(["graph", "remove", "old", "--force"]) == 0
+    assert cli.main(["graph", "remove", "old", "--force", "--yes"]) == 0
     assert (run / "neptune-memory-state" / "scope-id").read_text() == "scope/S-00000abc\n"
     out = capsys.readouterr().out
     assert f"unbound {os.path.realpath(run)} (its scope-id file is kept" in out
@@ -2702,3 +2702,25 @@ def test_ensure_private_dir_never_recreates_a_chain_renamed_away_by_path(cc_env,
     with pytest.raises(fsutil.UnsafePath):
         fsutil.ensure_private_dir(base / "a" / "b" / "c")
     assert not (base / "a").exists()
+
+
+def test_force_remove_asks_before_unbinding(cc_env, tmp_path, monkeypatch, capsys):
+    """`graph remove --force` previews the directories it unbinds and asks."""
+    _two_graphs()
+    proj = _bound_proj(tmp_path, alias="old")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _q="": "n")
+    assert cli.main(["graph", "remove", "old", "--force"]) == cli.EX_USAGE
+    out = capsys.readouterr().out
+    assert f"unbind {os.path.realpath(proj)}" in out and "nothing changed" in out
+    assert "old" in cc_env.control_json()["graphs"]
+
+
+def test_force_remove_without_a_terminal_needs_yes(cc_env, tmp_path, monkeypatch):
+    _two_graphs()
+    _bound_proj(tmp_path, alias="old")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    assert cli.main(["graph", "remove", "old", "--force"]) == cli.EX_USAGE
+    assert "old" in cc_env.control_json()["graphs"]
+    assert cli.main(["graph", "remove", "old", "--force", "--yes"]) == 0
+    assert "old" not in cc_env.control_json()["graphs"]
