@@ -1,13 +1,13 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""FX-REPO-LOCAL: a small local git repo for the code-fetcher tests (test plan §2.8).
+"""FX-REPO-LOCAL: a small local git repo for the code-fetcher tests.
 
 ``build(tmp)`` makes a bare repository with 12 first-parent commits on
 ``main`` (``c01`` .. ``c12``, fixed author, committed at
 ``2026-01-01T00:00:00Z`` + k hours). ``c06``'s message holds
 ``DECISION: Use X? => Yes``; ``c11``'s message has a 6000-character body (the
-"no body slicing" case, test plan §3.4 ``test_fetch_unit_complete_or_raise``);
+"no body slicing" case, ``test_fetch_unit_complete_or_raise``);
 ``c08`` is a ``--no-ff`` merge of a 2-commit side branch started from ``c07``.
 
 ``rewrite_history(repo)`` is the force-push variant: ``c10`` .. ``c12`` are

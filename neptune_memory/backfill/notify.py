@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 local notifications: the one sender (design C25, §5.4; R38).
+"""Backfill v2 local notifications: the one sender.
 
 Every v2 path that tells the owner something (``step``, ``status``, and later
 the gate and settle) calls :func:`notify_local`. It appends one redacted event
@@ -11,8 +11,7 @@ to two local files, nothing else:
   (per graph, :func:`graph_key`),
   which the KiroCrew app pushes to the bell
   (``integrations/kirocrew/backend/backfill_notify.py``) and the context
-  hook prints to an agent of that project only (:func:`take_hook_notices`,
-  design §5.1 Delivery);
+  hook prints to an agent of that project only (:func:`take_hook_notices`);
 * ``~/.local/share/neptune-memory/backfill.jsonl``, the backfill log.
 
 On a tmux host (``NEPTUNE_TMUX_SESSION`` set) a notice that needs a person,
@@ -29,8 +28,8 @@ whole line is redacted. A tool's error text or a task outcome is never a
 template, so an injected "ignore previous instructions" cannot reach the
 owner verbatim.
 
-Redaction: this is local operator text, not harvested text, so the row 31
-fail-closed rule does not apply: the harvested-text redactor runs
+Redaction: this is local operator text, not harvested text, so the
+harvested-text fail-closed rule does not apply: the harvested-text redactor runs
 when it can, and the regex-only worker-log redactor runs when the scanner is
 missing. An event is never dropped for want of a scanner: it is the owner's
 only signal.
@@ -54,7 +53,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
-#: The closed set of owner messages (design §5.4 "Messages", R15, R32, R36).
+#: The closed set of owner messages ("Messages").
 TEMPLATES = {
     "started": "Backfill for {project} started: reading {n} sources.",
     "source-done": "{source} in {project} is done: {k} of {k} items read.",
@@ -68,7 +67,7 @@ TEMPLATES = {
                         "backfill has expired; start it again from the project."),
     "over-budget": ("Backfill for {project} has been running for too long, so it was stopped. "
                     "Run the status command for the next step."),
-    # The daily sync job (``step --scheduled``, R43): exit 3 and exit 4 of a
+    # The daily sync job (``step --scheduled``): exit 3 and exit 4 of a
     # terminal run, which the job turns into 0 (``step.scheduled_result``).
     "sync-held": ("The daily sync for {project} did not start: it needs a person. Run the "
                   "status command for the next step."),
@@ -89,7 +88,7 @@ TEMPLATES = {
                              "that cannot run the backfill, so the backfill did not start. "
                              "Restart the NeptuneMemory background worker, then run this "
                              "again."),
-    # Exit 2 for a missing or expired go-ahead (R32): the job exits 0 and keeps
+    # Exit 2 for a missing or expired go-ahead: the job exits 0 and keeps
     # polling, so it goes on by itself once the owner gives the go-ahead again.
     "sync-consent": ("The daily sync for {project} did not start: the owner's go-ahead for "
                      "this backfill is missing or has expired. Give it again with 'Bootstrap a "
@@ -107,7 +106,7 @@ _MAX_VALUE = 200
 #: notice cannot make a table.
 _MD = re.compile(r"([\\`{}\[\]()<>!])")
 
-#: The project's own name when this computer knows none (E-A1).
+#: The project's own name when this computer knows none.
 NO_NAME = "this project"
 #: A scope id in any form a caller holds one (full IRI, ``scope/S-...``, bare).
 _SCOPE_ID = re.compile(r"(?:^|/)S-[0-9a-f]{8}(?:[0-9a-f]{4})?$")
@@ -124,7 +123,7 @@ def _clean(value) -> str:
 
 
 def project_name(scope_iri: str, known: str = "", home: Optional[Path] = None) -> str:
-    """How an owner line names the project of ``scope_iri`` (E-A1).
+    """How an owner line names the project of ``scope_iri``.
 
     ``known`` (a caller's project key) when it is a name, else the key ``pin``
     remembered in this computer's local status file, else :data:`NO_NAME`.
@@ -147,7 +146,7 @@ def render(kind: str, **values) -> str:
     """One owner line from a template; refuses an unknown kind or a missing field.
 
     A ``project`` value that is a scope id, or empty, is shown as
-    :data:`NO_NAME` (E-A1: an owner never sees a graph id); callers name the
+    :data:`NO_NAME` (an owner never sees a graph id); callers name the
     project with :func:`project_name`.
     """
     if kind not in TEMPLATES:
@@ -517,15 +516,14 @@ def notify_local(scope_iri: str, kind: str, *, once_per_day: Optional[str] = Non
     return True
 
 
-# --- Pull delivery: the kiro-cli / Claude Code context hook (design §5.1) ---
-#
-# The reading rules are those of the KiroCrew bell reader
+# --- Pull delivery: the kiro-cli / Claude Code context hook --- The reading
+# rules are those of the KiroCrew bell reader
 # (``integrations/kirocrew/backend/backfill_notify.py``, which cannot import
-# this package): whole lines only, never a symlinked file or directory, a
-# line that is not a notify event is skipped, a notice older than 24 h is
-# marked read without being shown. ``test_bf2_notify`` checks that both
-# readers deliver the same texts from the same outbox. Each reader keeps its
-# own cursor, so a host with both still shows every notice in each place.
+# this package): whole lines only, never a symlinked file or directory, a line
+# that is not a notify event is skipped, a notice older than 24 h is marked
+# read without being shown. ``test_bf2_notify`` checks that both readers
+# deliver the same texts from the same outbox. Each reader keeps its own
+# cursor, so a host with both still shows every notice in each place.
 
 #: The context hook's line: the agent repeats the notice to the owner.
 HOOK_PREFIX = "Tell the user, word for word: "
@@ -881,7 +879,7 @@ def hook_notices(home: Optional[Path] = None, now: Optional[float] = None,
         done(False)
 
 
-# --- tmux delivery (design §5.1: display-message + bell on NEPTUNE_TMUX_SESSION) ---
+# --- tmux delivery (display-message + bell on NEPTUNE_TMUX_SESSION) ---
 
 #: The notices that show on tmux and ring the bell: a source or run needs a
 #: person, or the run ended. ``started`` and a per-source ``source-done`` do not.

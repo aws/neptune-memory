@@ -28,6 +28,8 @@ from neptune_memory.backfill.owner_text import owner_text_ok  # noqa: E402
 from neptune_memory.backfill.units import AuthExpired  # noqa: E402
 
 #: Rows that run.
+#: Lower than the tree this was ported from: no opt-in live GitHub case (it needs network and no CI
+#: lane runs it) and no package-root case (this repository does not support package roots).
 MIN_COLLECTED = 25
 
 GH_ROOT = "github.com/octo-org/hello.world"

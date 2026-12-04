@@ -3,14 +3,11 @@
 
 """Backfill v2 source registry: the dual reader and write shape 2.
 
-Design R11 and R41.
-
 A registration is **contract-2** when its ``dcterms:description`` ends in an
 ``nm-reg v2 | contract=2 | ...`` line (``nm_lines``). Contract-2 nodes are read
 strictly; every other ("untagged") node gets exactly the verdict
 ``registry-list`` gives today (``bootstrap_engine.sources.classify_rows``),
-plus one plain "needs migration" line. The strict legacy reader ships last
-(R41), after a team-graph dry run counts 0 untagged registrations.
+plus one plain "needs migration" line. The strict legacy reader ships last, after a team-graph dry run counts 0 untagged registrations.
 
 Strict rules (contract-2 only):
 
@@ -207,12 +204,12 @@ def nested_line(hit: dict, *, pinned: bool = False, status: bool = False) -> str
 
 def nested_detail(verb: str, hit: dict) -> str:
     """The operator line (stderr). No scope id: the bootstrap agent reads
-    stderr too and repeats ids it sees (E-A1); the key finds the scope."""
+    stderr too and repeats ids it sees; the key finds the scope."""
     from neptune_memory.backfill.owner_text import mask, owner_text_ok
     from neptune_memory.bootstrap_engine import PROJECT_KEY_RE
     key = hit.get("project_key")
     shown = (isinstance(key, str) and PROJECT_KEY_RE.match(key) and mask(key) == key
-             and owner_text_ok(key))     # review 3: only a key fit to show
+             and owner_text_ok(key))     # only a key fit to show
     what = (f"the project pinned as {key!r}" if shown else "a pinned project" if key
             else "an unpinned project with sources")
     return (f"[bf2-{verb}] this project {_WHERE.get(hit.get('relation'), 'is inside')} {what}; "
@@ -241,7 +238,7 @@ class Registry:
     untagged_enabled: list = field(default_factory=list)
 
     def lines(self) -> list[str]:
-        """One plain line per broken or unmigrated source (R11, R41)."""
+        """One plain line per broken or unmigrated source."""
         # Fall back to the node id (legacy rows carry no trusted source_key),
         # as registry-list does. A broken
         # old-format row keeps this one malformed line (named by node id) next
@@ -306,7 +303,7 @@ def _is_tagged(row: dict) -> bool:
 
 def _owner_name(row: dict) -> str:
     """What an owner report that can leave the host calls this registration
-    (``owner_text.source_name``; 12.27)."""
+    (``owner_text.source_name``)."""
     return source_name(row.get("source_key"), row.get("adapter"), row.get("root_id"),
                        row.get("description"))
 
@@ -330,8 +327,8 @@ def classify(rows: list[dict]) -> Registry:
     by_id = {short_id(r.get("id")): r for r in untagged}
     for m in legacy_bad:
         # registry-list's own verdict, kept as is (problems), plus a reason.
-        # ``name``/``plain`` are what an owner report shows (12.27): named from
-        # the row, never by node id, with the problem codes in plain words.
+        # ``name``/``plain`` are what an owner report shows: named from the
+        # row, never by node id, with the problem codes in plain words.
         reg.malformed.append(dict(m, source_key=None, reason="; ".join(m["problems"]),
                                   name=_owner_name(by_id.get(m["id"]) or {}),
                                   plain=plain_problems(m["problems"])))
@@ -374,7 +371,7 @@ def plannable(reg: Registry) -> list[Source]:
 
 
 def blocks_v2(reg: Registry) -> bool:
-    """R41: a v2 pin is planned only when every enabled registration is
+    """A v2 pin is planned only when every enabled registration is
     contract-2."""
     return bool(reg.untagged_enabled)
 

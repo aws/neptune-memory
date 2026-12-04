@@ -1,14 +1,14 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""``local_graph`` and ``disposable_scope`` (backfill v2 test plan §2.1, §2.2).
+"""``local_graph`` and ``disposable_scope`` (backfill v2).
 
 Graph-tier tests (``test_bf2_g_*``, ``test_bf2_c_*``, ``test_bf2_e2e_*``) use
 ONLY these fixtures to touch the graph, and never wipe it. ``local_graph``
 proves the sidecar; ``disposable_scope`` gives each test a fresh project scope
 and, at teardown, proves the test changed nothing outside its footprint.
 
-* **Footprint** (§2.2 v1.2/v1.4): the project subtree (``skos:narrower*``
+* **Footprint**: the project subtree (``skos:narrower*``
   plus everything ``dcterms:isPartOf`` it, transitively) ∪ every run scope
   whose ``memory:contextScope`` targets a footprint node ∪ every node
   ``isPartOf`` those run scopes ∪ every node with ``iana:version-history`` →
@@ -29,11 +29,11 @@ and, at teardown, proves the test changed nothing outside its footprint.
   ``memory:run_claimed`` on a run scope (one with ``memory:contextScope``)
   and ``memory:executionCount`` on a Procedure.
 * **Dispatch**: ProcedureRun Submits its tasks and no supervisor runs on a
-  G-tier test, so a test that runs one calls ``release_dispatch()``; any
+  G-tier test, so a test that runs one calls ``release_dispatch``; any
   pending/active entry left for a footprint task is a finding.
 
 Every local-only override here is honoured only when
-``graph._is_local_endpoint()`` is true.
+``graph._is_local_endpoint`` is true.
 """
 from __future__ import annotations
 
@@ -65,7 +65,7 @@ FOOTPRINT_LIMIT = 20000
 SNAPSHOT_LIMIT = 200000
 ROOT_TEST_SCOPE = "__test"
 
-# Design §9.1 D12 (test plan §2.2): the committed v2 tag list
+# The committed v2 tag list
 # (neptune_memory/backfill/tags.py): the ten lifecycle tags,
 # backfill-manifest, and their broader concept backfill-v2.
 from neptune_memory.backfill.tags import ALL_LABELS as _V2_TAGS  # noqa: E402
@@ -241,7 +241,7 @@ def footprint(scope_id: str, query_fn=None) -> set:
         new = {r["id"] for r in rows} - fp
         fp |= new
         frontier = new
-    # Version nodes of footprint concepts (v1.4, M-2).
+    # Version nodes of footprint concepts.
     vers = {r["id"] for r in q(
         f"MATCH (v)-[:`{V.IANA_VER_HISTORY}`]->(x) WHERE x.id IN $ids "
         f"RETURN DISTINCT v.id AS id LIMIT {lim}", {"ids": sorted(fp)})}
@@ -382,7 +382,7 @@ class DisposableScope:
                 out.append(f"removed edge ({s})-[{t}]->({dst}) outside the scope")
         return out
 
-    # The C18 writer token (row 12.11: memory:writerNonce,
+    # The explicit-@id writer token (memory:writerNonce,
     # graph._CREATE_GUARD_NONCE) is removed in the transaction that sets it, so
     # it never survives on a created node. It stays, by design, on the v/1 of
     # the four *Version types (ia_schema allows it only there).
@@ -409,12 +409,12 @@ class DisposableScope:
             if V.MEMORY_RESOURCE in labels and isinstance(src, str) and src.startswith("s3://"):
                 if self.s3_exists is not None and not self.s3_exists(src):
                     out.append(f"record {nid}: dcterms:source {src} names no object in FX-S3")
-        # A pass record (tag backfill-pass) created with a dcterms:source (G2).
-        # The pass's body is its lazy v/1 (ResourceUpdate(content_body,
+        # A pass record (tag backfill-pass) created with a dcterms:source. The
+        # pass's body is its lazy v/1 (ResourceUpdate(content_body,
         # expected_version=0)), whose copy-on-write sets the concept's source
-        # to v/1's S3 object: harmless (design §4.6 v3.2 "Pass record - write
-        # path"). Created WITH a source shows as a source and no version, or
-        # as S3-backed promotion (the latest version has a predecessor).
+        # to v/1's S3 object: harmless. Created WITH a source shows as a source
+        # and no version, or as S3-backed promotion (the latest version has a
+        # predecessor).
         if d["added"]:
             rows = _q(f"MATCH (r)-[:`{V.DCTERMS_SUBJECT}`]->(c) WHERE r.id IN $ids "
                       f"AND (c.`{V.SKOS_PREF_LABEL}` = 'backfill-pass' OR c.`{V.RDFS_LABEL}` = 'backfill-pass') "

@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Construer stub behind the ``Construer`` seam (design C8; test plan §2.4).
+"""Construer stub behind the ``Construer`` seam.
 
 Selected by ``NM_CONSTRUER=stub:<mode>`` and honoured ONLY on a local
 endpoint: constructing a stub against any other endpoint raises
@@ -13,7 +13,7 @@ Two entry points:
 * :meth:`StubConstruer.complete` implements the ``Construer`` seam of
   ``construal.py``: it answers a ``Prompt`` with a
   ``ConstrualBatch``-shaped JSON framed by that batch's nonce delimiters, in
-  every §2.4 mode: ``fixed``, ``invalid``, ``nojson``, ``hang``,
+  every mode: ``fixed``, ``invalid``, ``nojson``, ``hang``,
   ``ungrounded``, ``extra-keys``, ``inject-echo``, ``slow:<s>``,
   ``fail-once``, ``drift``, ``shuffle``, ``empty``, ``escape``;
 * :meth:`StubConstruer.construe` is the flat ``{"claims": [...]}`` helper
@@ -52,9 +52,9 @@ _QUESTION = re.compile(r"^\s*QUESTION:\s*(?P<q>.+?)\s*$")
 
 
 def _local() -> bool:
-    # The same predicate as faults._local() (design §7 R28, 11-M2): the
-    # configured endpoint AND the cached client that would send must both be
-    # local, so a local env over a team-graph client still refuses.
+    # The same predicate as faults._local: the configured endpoint AND the
+    # cached client that would send must both be local, so a local env over
+    # a team-graph client still refuses.
     from neptune_memory import graph as _graph
     return _graph._is_local_endpoint() and _graph._sending_graph_is_local()
 

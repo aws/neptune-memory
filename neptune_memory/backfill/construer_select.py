@@ -1,8 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Construer selection: Bedrock only, by account and region (design §4.2
-"Selection").
+"""Construer selection: Bedrock only, by account and region.
 
 The only selectable construer is Bedrock in the account and region the
 deployment approved; a provider that is not
@@ -38,7 +37,7 @@ from neptune_memory.backfill.construer_bedrock import BedrockConstruer, Construe
 from neptune_memory.backfill.owner_text import NOT_PERMITTED
 
 ENV = "NM_CONSTRUER"
-#: Harness binaries looked for, in the design's preference order.
+#: Harness binaries looked for, in preference order.
 HARNESS_KINDS = ("kiro-cli", "claude", "codex")
 #: Why a found harness is not selectable.
 HARNESS_HELD = ("not selectable: Bedrock is the only construer model backend until this "
@@ -62,7 +61,7 @@ class Selection:
     notes: tuple = field(default_factory=tuple)
 
     def as_status(self) -> dict:
-        """The selection as the status body records it (design §4.2)."""
+        """The selection as the status body records it."""
         return {"construer": self.kind, **self.construer.describe(),
                 "needs": list(self.needs), "not_selectable": list(self.notes)}
 

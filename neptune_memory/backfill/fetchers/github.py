@@ -13,7 +13,7 @@ the document fetcher interface: ``list_units`` /
 watermark kind ``iso-utc-us`` (an existing kind), and reuses ``docs_core``
 for the unit text and its comment threads.
 
-* **Stored command** (R39). ``neptune-memory-fetch github --
+* **Stored command**. ``neptune-memory-fetch github --
   github.com/<owner>/<repo>`` (:func:`canonical_fetch_command`), accepted
   only byte-equal to its canonical form; otherwise
   :class:`~fetchers.code.ArgvRejected` and nothing starts. The source key is
@@ -99,8 +99,8 @@ for the unit text and its comment threads.
   :data:`PER_PAGE` (10,000 rows). A list of exactly 10,000 is read whole;
   when GitHub has more, the unit says in one line that the rest was not read
   (:data:`NOT_ALL_READ`). The unit is complete either way, so it covers and
-  the watermark moves (re-review nit 3 removed the
-  listing-time skip of a long conversation, which dropped a readable item).
+  the watermark moves (an earlier listing-time skip of a long conversation
+  dropped a readable item and was removed).
   An item GitHub no longer shows is ``unreadable``.
 * **Dedupe** with the code family: a merged pull request's
   ``merge_commit_sha`` is in :attr:`Unit.linked_urls` as the code family's
@@ -111,10 +111,10 @@ for the unit text and its comment threads.
   ``dcterms:references`` edge to the linked unit when it exists
   (``Writer._link``). The timeline API (``cross-referenced`` and ``closed``
   events) is not read, so a closure made elsewhere is not linked.
-* **Redaction** (R38). Titles, bodies, logins, paths and comments go through
+* **Redaction**. Titles, bodies, logins, paths and comments go through
   ``redaction.redact_harvested`` (fail closed) before anything is hashed,
   cached or returned.
-* **Sign-in** (R40). A refused or missing gh login (401, "not logged in") is
+* **Sign-in**. A refused or missing gh login (401, "not logged in") is
   ``AuthExpired("github")``; a 403 that is not a rate limit (the
   organization's single sign-on, lost access to the repository) is
   :class:`GithubAccessRefused`, which a person fixes and signing in again
@@ -211,8 +211,7 @@ _AUTH = re.compile(r"(?i)HTTP 401|Bad credentials|gh auth login|not logged in|"
 #: gh could not reach GitHub at all: DNS, connection, proxy or TLS failure,
 #: as gh 2.95 prints it ("error connecting to <host>", "proxyconnect tcp: dial
 #: tcp ...: connection refused", "x509: ...") and its auth-status timeout entry.
-#: Preflight says "could not reach GitHub" for these, not "sign in" (re-review
-#: SHOULD 2).
+#: Preflight says "could not reach GitHub" for these, not "sign in".
 NETWORK = re.compile(r"(?i)error connecting to|check your internet connection|dial tcp|"
                      r"proxyconnect|no such host|connection refused|connection reset|"
                      r"i/o timeout|network is unreachable|TLS handshake|x509:|"
@@ -220,7 +219,7 @@ NETWORK = re.compile(r"(?i)error connecting to|check your internet connection|di
 #: ``gh auth status``'s own words for a host with no login at all.
 NOT_LOGGED_IN = re.compile(r"(?i)not logged in")
 #: gh's own status words only: a bare "Not Found" or "Gone" in a 5xx or 403
-#: body is not an item that is gone (security review nit 8).
+#: body is not an item that is gone.
 _NOT_FOUND = re.compile(r"\bHTTP 4(?:04|10)\b")
 _FORBIDDEN = re.compile(r"(?i)HTTP 403|Resource protected by organization SAML")
 _SSO = re.compile(r"(?i)SAML|single sign-on|\bSSO\b")
@@ -318,7 +317,7 @@ class GithubAccessRefused(GithubBlocked):
 
 class CallNotAllowed(GithubBlocked):
     """A path outside :data:`ALLOWED_PATHS` (never sent). No retry can make
-    it allowed, so the source stops for a person (security review nit 6)."""
+    it allowed, so the source stops for a person."""
 
     cause = "github-call-refused"
 
@@ -689,7 +688,7 @@ class GithubFetcher:
         """(the rows of a paged list's first ``cap`` pages, True when GitHub has
         more after them). After ``cap`` full pages one more page is read to
         tell a list of exactly ``cap`` pages from a longer one; its rows are
-        not kept (correctness review S1: a cut list is read, never skipped)."""
+        not kept (a cut list is read, never skipped)."""
         out: List[Mapping] = []
         sep = "&" if "?" in path else "?"
         for page in range(1, cap + 2):
@@ -866,9 +865,9 @@ class GithubFetcher:
             _need(_int(r.get("id")), "a review has no id")
             if is_bot(r.get("user")):
                 continue
-            # A fixed word, never GitHub's own string (security review nit 4).
-            # A state that is not a string (a GitHub shape change) is a plain
-            # comment too, never a TypeError (re-review nit 4).
+            # A fixed word, never GitHub's own string. A state that is
+            # not a string (a GitHub shape change) is a plain comment too,
+            # never a TypeError.
             raw = r.get("state")
             state = REVIEW_STATE.get(raw, "comment") if isinstance(raw, str) else "comment"
             who = self._who(r)

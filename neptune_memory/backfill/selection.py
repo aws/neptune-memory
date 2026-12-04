@@ -10,7 +10,7 @@ project-name conflict answer (``record-answers --question
 project_name_conflict``) for the existing project, and the project-name answer
 (``record-answers --question project_name``) for a new or resumed one. Every
 verb then takes ``--project <project_key>`` in place of ``--scope``, so no
-command the interview runs prints a scope id or needs one typed in (E-A1: the
+command the interview runs prints a scope id or needs one typed in (the
 agent echoed every scope id it was shown into owner text).
 
 It is a separate file from the local status file (``local_status``), under the

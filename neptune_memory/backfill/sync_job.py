@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The daily sync job of a Backfill v2 project (design R43).
+"""The daily sync job of a Backfill v2 project.
 
 "Enable scheduled sync for a project" (``sops/backfill-v2/enable-sync.sop.md``)
 makes one KiroCrew command job per v2 project, ``nm-<project_key>-sync``. It

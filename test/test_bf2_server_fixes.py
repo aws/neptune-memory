@@ -1,9 +1,9 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 server fixes, unit tier -- test plan rows 12.1, 12.2, 12.7, 12.8, 12.10.
+"""Backfill v2 server fixes, unit tier.
 
-Row 12.4b's cases live with that row's own tests.
+One more server fix has its cases in its own test module.
 """
 import json
 import os
@@ -29,8 +29,8 @@ for _k, _v in _SAVED.items():
     else:
         os.environ[_k] = _v
 
-# Floor: 78, the cases of rows 12.10, 12.1, 12.2, 12.7 and 12.8 (R23 and the one
-# bounded read per poll, row 27); later cases are not counted in the floor.
+# Floor: 78, the cases of the full-body, Submit, cascade-guard and run-await fixes
+# (with the one bounded read per poll); later cases are not counted in the floor.
 MIN_COLLECTED = 78
 
 QUEUE_FULL_RE = re.compile(r"(?i)queue (is )?full|could not (be )?queued")
@@ -50,7 +50,7 @@ def _no_graph(monkeypatch):
                         lambda var="t": f"{var}:`{V.MEMORY_TASK}`")
 
 
-# ── telemetry id regex (12.10) ──────────────────────────────────────────
+# ── telemetry id regex ──────────────────────────────────────────
 
 @pytest.mark.parametrize("value", [
     "T-0000ef123456", "task/T-0000ef123456", "https://g.example/task/T-0000ef123456",
@@ -122,7 +122,7 @@ class _Decompose:
         return self.stored[-1]["dcterms:description"]
 
 
-# ── R7: full body (12.1) ────────────────────────────────────────────────
+# ── full body ────────────────────────────────────────────────────
 
 def test_decompose_fetches_s3_body_although_abstract_is_local(monkeypatch):
     full = "x" * 5000 + TAIL
@@ -172,7 +172,7 @@ def test_procedurerun_releases_claim_when_body_unreadable(monkeypatch):
     assert len(released) == 1 and "s3://b/k" in r["error"], (released, r)
 
 
-# ── R8: Submit surfaced (12.2) ──────────────────────────────────────────
+# ── Submit surfaced ──────────────────────────────────────────────
 
 def test_decompose_queue_full_is_error(monkeypatch):
     f = _Decompose(monkeypatch, body="b", submit={"error": "queue_full", "message": "x"})
@@ -578,7 +578,7 @@ def test_resume_resubmit_failure_is_error(monkeypatch):
     assert QUEUE_FULL_RE.search(r.get("error", "")) and "decompose_in_progress" not in r, r
 
 
-# ── R22: TaskCancel cascade guard (12.7) ────────────────────────────────
+# ── TaskCancel cascade guard ─────────────────────────────────────
 
 T = "https://g.example/task/T-0000aa"
 _ST = {"done": V.STATUS_DONE, "failed": V.STATUS_FAILED, "active": V.STATUS_ACTIVE,
@@ -588,7 +588,7 @@ _ST = {"done": V.STATUS_DONE, "failed": V.STATUS_FAILED, "active": V.STATUS_ACTI
 
 def _skip_set(params):
     """Statuses the cascade write skips, from either cypher shape: ``$skip``
-    (row 12.7) or the pre-12.7 ``$done``/``$guard_failed``/``$guard_superseded``
+    or the pre-12.7 ``$done``/``$guard_failed``/``$guard_superseded``
     parameters, so the legacy pins below also run against the earlier server."""
     if "skip" in params:
         return set(params["skip"])
@@ -748,7 +748,7 @@ def test_cancel_finished_root_nothing_to_fail_writes_nothing(monkeypatch):
 
 
 def test_cancel_active_root_cascade_unchanged(monkeypatch):
-    """Legacy pin (row 12.7): an active root cascades as before; passes
+    """Legacy pin: an active root cascades as before; passes
     on the earlier server too."""
     g = _CancelGraph(monkeypatch, "a0", {"a0": ("active", []), "a1": ("active", ["a0"]),
                                          "a2": ("backlog", ["a1"])})
@@ -762,7 +762,7 @@ def test_cancel_active_root_cascade_unchanged(monkeypatch):
 
 
 def test_cancel_failed_root_cascades_active(monkeypatch):
-    """Legacy pin (row 12.7): a failed root still cascades its active
+    """Legacy pin: a failed root still cascades its active
     dependents; passes on the earlier server too."""
     g = _CancelGraph(monkeypatch, "a0", {"a0": ("failed", []), "a1": ("active", ["a0"]),
                                          "a2": ("backlog", ["a1"])})
@@ -783,7 +783,7 @@ def test_cancel_plan_write_passes_destructive_guard(monkeypatch):
     G._check_destructive(cypher)  # raises GraphError when unbounded
 
 
-# ── R23: TaskAwait(mode="run") (12.8) ───────────────────────────────────
+# ── TaskAwait(mode="run") ────────────────────────────────────────
 
 A, B, C = (f"https://g.example/task/T-0000b00{i}" for i in (1, 2, 3))
 
@@ -818,7 +818,7 @@ def test_run_verdict_waits_on_pending():
 
 
 def test_run_verdict_failed_outranks_blocked():
-    """Failed outranks blocked (design R23 does not say; this is the chosen order)."""
+    """Failed outranks blocked (no rule sets the order; this is the chosen order)."""
     v = server._run_await_verdict(A, _rows(a="failed", b="blocked"), final=False)
     assert v["status"] == "incomplete" and v["failed"] == [A] and v["blocked"] == [B], v
     assert "timed_out" not in v, v
@@ -885,7 +885,7 @@ def test_invalid_mode_names_run():
 
 
 def test_run_rows_one_bounded_read_per_poll(monkeypatch):
-    """Row 27 add-on 1 (§4.9): each poll is one bounded graph read -- root,
+    """Row 27 add-on 1: each poll is one bounded graph read -- root,
     transitive dependents and run peers in a single query with a LIMIT."""
     calls = []
 
@@ -1062,7 +1062,7 @@ def test_decompose_submit_timeout_is_an_error_naming_it(monkeypatch):
 
 def test_procedurerun_keeps_claim_when_decompose_submit_timed_out(monkeypatch):
     """The DECOMPOSE task exists, so a keyed re-call must resume it: the
-    claim is kept, as for any other Submit failure (R8)."""
+    claim is kept, as for any other Submit failure."""
     released = _procedure_run_fakes(monkeypatch, {
         "error": "The task was not confirmed as queued: Submit answered status 'timeout'",
         "submit_error": "unconfirmed_status", "submit_status": "timeout",

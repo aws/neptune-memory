@@ -19,7 +19,7 @@ vocabulary):
    ``disabled`` field (``decision`` when off, ``none`` when on), through
    :func:`registry.update_fields` (write shape 2, compare-and-set on the read
    command's sha, which does not change);
-2. then a DecisionRecord quoting the owner's reason (R11), as ``register
+2. then a DecisionRecord quoting the owner's reason, as ``register
    --update`` does for a changed command.
 
 Every reader that plans or runs a source already skips one that is not
@@ -156,7 +156,7 @@ def switch(scope_iri: str, key: str, on: bool, reason: str, project: str, *,
 
 
 def _decide(d, scope_iri, key, on, reason, line) -> tuple:
-    """The DecisionRecord quoting the owner's reason (R11), then ``line``."""
+    """The DecisionRecord quoting the owner's reason, then ``line``."""
     reply = d.decision_record(question=question(key), answer=answer(on),
                               human_statement=" ".join(reason.split()), scope_id=scope_iri)
     if not isinstance(reply, dict) or not reply.get("id"):

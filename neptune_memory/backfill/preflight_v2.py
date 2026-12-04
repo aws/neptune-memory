@@ -5,7 +5,7 @@
 
 The bootstrap preflight gains the v2-pin need map, the model-access check, the
 migrated-pin refusal for callers without ``"caller": "backfill-v2"`` and the
-v2 project checks (design R10, R12 "Project lookup contract", R42). They are
+v2 project checks ("Project lookup contract"). They are
 modes of the existing read (three reads, no new verb), so this
 module never writes to the graph: every graph touch is one bounded read
 through ``write_shapes.graph_read``.
@@ -14,14 +14,14 @@ What changes for whom:
 
 * **tv8 pins** (every pin made before the v2 template, because the first
   v2 number comes from the template ledger, never a constant): the reply is
-  mainline's, unchanged. :func:`apply` returns it as it came.
+  the existing preflight's, unchanged. :func:`apply` returns it as it came.
 * **A v2 pin and a request without the marker** (a leftover tv8 job, or the
   shipped bootstrap/enable-sync SOPs): ``ok: false``, ``project.migrated:
-  true``, ``project.bootstrapped: false``, the plain reason and the R42
+  true``, ``project.bootstrapped: false``, the plain reason and the
   moved-owner notice as one more ``human_steps`` item. This is the one
   legacy-visible change.
 * **A v2 pin and a marked request**: ``ok`` is computed only over the checks
-  the enabled sources need (the family need map, R10): an unneeded check
+  the enabled sources need (the family need map): an unneeded check
   never fails, a needed and absent credential fails, and the model-access
   check is one ``InvokeModel``. A failing reply carries exactly one plain
   owner line in ``reason``.
@@ -50,10 +50,10 @@ from neptune_memory.vocab import (
     MEMORY_PROJECT, MEMORY_PROJECT_KEY, MEMORY_TEMPLATE_VER, RDFS_LABEL, SKOS_NARROWER,
 )
 
-#: The request marker every v2 caller sends (design R42, C23).
+#: The request marker every v2 caller sends.
 MARKER = "backfill-v2"
 
-# ── the family need map (design R10, F21) ──────────────────────────────────
+# ── the family need map ──────────────────────────────────
 
 #: What each source family needs. ``bedrock`` is the model-access check:
 #: Bedrock is the only selectable construer, so no harness check replaces it.
@@ -63,7 +63,7 @@ NEED_MAP = {
     "github": frozenset({"github", "aws", "bedrock"}),
 }
 
-#: Seconds the ``git ls-remote`` probe may take (design R10 v3.2).
+#: Seconds the ``git ls-remote`` probe may take.
 GIT_PROBE_TIMEOUT_S = 20.0
 
 
@@ -79,12 +79,12 @@ def needs(family: str, *, reader: Optional[str] = None) -> Optional[frozenset]:
 
 # ── owner lines (each passes owner_text_ok; asserted by test_bf2_auth) ──────
 
-#: The migrated-pin refusal (test plan §3.31 ``test_tv8_request_on_v2_pin_not_ok``).
+#: The migrated-pin refusal.
 MIGRATED = "This project moved to the new backfill; its old scheduled job can be removed."
-#: The R42 moved-owner notice. It follows the design's canonical literal
+#: The moved-owner notice. It follows the original wording
 #: with two changes: it names the Ctrl+K entry by its title alone (the tv8 entry
 #: with the same title, which the quoted subtitle told it apart from, is gone from
-#: Ctrl+K); and, for R43, enable-sync makes the daily sync job too, so
+#: Ctrl+K); and enable-sync makes the daily sync job too, so
 #: the notice says it sets up both jobs and that the attended step syncs now.
 NOTICE = ("This project moved to the new backfill. To sync it now, run the attended step: "
           "~/.local/bin/neptune-memory-backfill step --project <project_key>. Replace "
@@ -140,9 +140,9 @@ TV8_LOOKUP = "This project uses the earlier backfill; ask the operator to move i
 CHOOSE = ("A project with this name or key already exists. Choose that project or another "
           "name before anything is set up.")
 
-# ── the project lookup (design R12 v3.4-v3.6) ──────────────────────────────
+# ── the project lookup ──────────────────────────────
 
-#: Rows per arm of the lookup read (the design's one bounded read, LIMIT 10).
+#: Rows per arm of the lookup read (one bounded read, LIMIT 10).
 LOOKUP_LIMIT = 10
 
 _ARM = (f"OPTIONAL MATCH (par)-[:`{SKOS_NARROWER}`]->(s) "
@@ -184,7 +184,7 @@ def existing(rows, first: Optional[int]) -> list:
 
 
 def verdict(hits: list, *, project_key: str, project_name: str) -> dict:
-    """Exactly one verdict over the lookup hits (design R12, J4, DA5-M4).
+    """Exactly one verdict over the lookup hits.
 
     ``resume`` needs this key on the scope's pin, a v2 pin and the same label;
     a name answer alone never adopts. A hit pinned under another key is shown
@@ -223,7 +223,7 @@ def adopt(project_key: str, project_name: str, *, deps: "Deps" = None) -> tuple:
     """The scope "use existing" means: ``(scope IRI, None)`` when exactly one
     lookup hit may be used (a ``resume`` verdict's own scope included), else
     ``(None, owner line)``. The same lookup preflight ran, read again, so the
-    agent never carries a scope id from the lookup to this answer (E-A1).
+    agent never carries a scope id from the lookup to this answer.
 
     @raises ValueError on a key or name the lookup refuses
     """
@@ -304,7 +304,7 @@ def name_scope(project_key: str, project_name: str, *, deps: "Deps" = None) -> t
 def agent_view(reply: dict) -> dict:
     """The preflight reply as the bootstrap CLI prints it: a
     project lookup's reply carries no scope id, since the agent reads every
-    byte printed and echoed each id it was shown into owner text (E-A1).
+    byte printed and echoed each id it was shown into owner text.
     ``run`` keeps them; ``adopt`` and :func:`name_scope` read the lookup again."""
     if not isinstance(reply, dict) or not isinstance(reply.get("lookup"), dict):
         return reply
@@ -321,12 +321,12 @@ def agent_view(reply: dict) -> dict:
 
 def key_taken(key: str, label, name: str) -> str:
     """The choose line when this key is already pinned under another project
-    (test plan §3.31 ``test_same_key_other_project_refused``: names both labels)."""
+    (``test_same_key_other_project_refused``: names both labels)."""
     return (f"The project key {key} already belongs to the project \"{label}\", not "
             f"\"{name}\". Choose that project or another key before anything is set up.")
 
 
-#: CLI exit per verdict (design R12: ``new``/``resume`` 0, ``tv8`` 2, ``choose`` 3;
+#: CLI exit per verdict (``new``/``resume`` 0, ``tv8`` 2, ``choose`` 3;
 #: ``nested`` 2, a resume of a project inside or above another one).
 _EXIT = {"new": 0, "resume": 0, "tv8": 2, "nested": 2, "choose": 3}
 
@@ -397,7 +397,7 @@ class Deps:
 
         Only a missing or refused login is :data:`GITHUB_SIGNIN`; a GitHub
         this computer cannot reach (DNS, connection, proxy or TLS) is
-        :data:`GITHUB_UNREACHABLE` (re-review SHOULD 2). gh 2.95's auth
+        :data:`GITHUB_UNREACHABLE`. gh 2.95's auth
         status prints "The token ... is invalid" for a network failure as
         well as for a bad token, so a failure that is not a plain "not logged
         in" is asked once more with ``gh api /rate_limit``, whose error text
@@ -488,7 +488,7 @@ def graph_env(environ) -> None:
     exports. With no graph id from either place, the request is invalid input
     (the bootstrap CLI's exit 2) with ``cli.NO_GRAPH`` as its one owner line;
     the v2 modes never run against an empty graph id (exit 0, ``ok: false`` and a boto ``ParamValidationError``).
-    Unmarked callers never come here: their preflight stays mainline's.
+    Unmarked callers never come here: their preflight stays as it was before backfill v2.
 
     @param environ The process environment (mutated: unset keys are filled)
     @raises InvalidRequest when no graph id is set or configured
@@ -517,7 +517,7 @@ def _mainline_line(check: dict) -> str:
 
 
 def _need_mode(reply: dict, scope_iri: str, deps: Deps) -> dict:
-    """``ok`` over the checks the enabled sources need (design R10)."""
+    """``ok`` over the checks the enabled sources need."""
     sources, problem = deps.sources(scope_iri)
     wants: dict = {}
     extra: list = []
@@ -556,8 +556,8 @@ def _need_mode(reply: dict, scope_iri: str, deps: Deps) -> dict:
         line = deps.model_check()
         extra.append(_check("bedrock_model", line is None, line or "the language model answered"))
         lines += [line] if line else []
-        # The output budget in use and where it came from (DevEx
-        # D3): reported, never refused; a low one is an operator warning.
+        # The output budget in use and where it came from:
+        # reported, never refused; a low one is an operator warning.
         budget, warn = deps.max_tokens()
         extra.append(_check("construer_max_tokens", warn is None, budget, needed=False))
         if warn:
@@ -585,7 +585,7 @@ def _need_mode(reply: dict, scope_iri: str, deps: Deps) -> dict:
 
 
 def _refuse(reply: dict) -> dict:
-    """A v2 pin and a request without the marker (design R42, J1)."""
+    """A v2 pin and a request without the marker."""
     reply["ok"] = False
     project = reply["project"]
     project.update(migrated=True, bootstrapped=False, detail=MIGRATED)
@@ -619,10 +619,10 @@ def _lookup(payload: dict, deps: Deps, first: Optional[int]) -> dict:
 
 
 def apply(payload: dict, reply: dict, *, deps: Deps = None) -> dict:
-    """The reply with the backfill v2 modes applied; mainline's reply when none applies.
+    """The reply with the backfill v2 modes applied; the existing reply when none applies.
 
     @param payload The preflight request
-    @param reply What mainline's preflight computed for it (not mutated)
+    @param reply What the existing preflight computed for it (not mutated)
     @raises InvalidRequest on a marked lookup request with a bad key or name
     """
     if not wanted(payload, reply):

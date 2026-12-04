@@ -51,7 +51,7 @@ from neptune_memory.graph import (  # noqa: F401
     _create_task_deferred, write_task_dag_atomic,
     _timing,
 )
-# Backfill v2 test seam (design §7.2 fault points; a no-op unless NM_FAULT_AT
+# Backfill v2 test seam (fault points; a no-op unless NM_FAULT_AT
 # names the point on a local graph): the v2 planner's crash before its batch.
 from neptune_memory.backfill.faults import fault_point as _bf2_fault_point
 
@@ -519,7 +519,7 @@ _TASK_ID_TOOLS = frozenset({"TaskAwait", "TaskGet", "Claim", "Submit",
 
 
 # 8 hex (random TaskCreate ids) or 12 hex (deterministic planner/run ids,
-# backfill v2 R6). Nothing in between: a 9-11
+# backfill v2). Nothing in between: a 9-11
 # hex tail is not a task id.
 _BARE_TASK_ID_RE = _tel_re.compile(r"T-[0-9a-f]{8}(?:[0-9a-f]{4})?")
 
@@ -3761,13 +3761,12 @@ _FENCED_TARGETS = {"done": STATUS_DONE, "blocked": STATUS_BLOCKED, "failed": STA
 @_audited
 def _task_update_fenced(task_id: str, *, gen: int, status: Optional[str] = None,
                         outcome: str) -> list:
-    """A task update that lands only while the caller still holds its lease
-    (backfill v2 design R35 F5 option (b); sheet row 24 option 2).
+    """A task update that lands only while the caller still holds its lease.
 
     Private and v2-only: the v2 executor (``neptune_memory.backfill.executor``)
     is its one caller, for every heartbeat and its terminal update. It shares
     only the audit wrapper with ``TaskUpdate``: the MCP tool's schema is
-    unchanged and mainline's hand-done branch (``_task_done_out_of_band``)
+    unchanged and the existing hand-done branch (``_task_done_out_of_band``)
     never runs fenced.
 
     One statement, a compare-and-set on the lease: the task is ``active`` and
@@ -3806,8 +3805,8 @@ def _task_update_fenced(task_id: str, *, gen: int, status: Optional[str] = None,
                   f"CREATE (t)-[:`{MEMORY_STATUS}`]->(s) "
                   f"SET t.`{DCTERMS_MODIFIED}` = datetime($ts), t.`{MEMORY_OUTCOME}` = $outcome, "
                   f"t.`{MEMORY_COMPLETED_AT}` = datetime($ts) RETURN t.id AS id")
-    # Not passed through the attempt fence (graph._raw_query, design R35):
-    # this statement is its own lease CAS, and its empty result is how the
+    # Not passed through the attempt fence (graph._raw_query): this
+    # statement is its own lease CAS, and its empty result is how the
     # heartbeat learns the lease was lost.
     from neptune_memory import graph as _g
     with _g._fence_exempt():
@@ -6013,7 +6012,7 @@ def _ext_for_type(ct: str) -> str:
     return _MIME_EXT.get(ct, "")
 
 
-# ── Submit outcome as a run reports it (R8) ──
+# ── Submit outcome as a run reports it ──
 _NO_SUPERVISOR_WORDS = ("No worker supervisor is running: the task is queued but "
                         "will not run until one is started.")
 
@@ -6068,8 +6067,7 @@ def _dispatch_file_present(task_iri: str, gen) -> bool:
     """A pending or active dispatch file exists for (task, dispatch_gen).
 
     With a supervisor that does not read generations (supervisor_reads_gen()
-    false) Submit writes the bare legacy name, so that name counts too
-    (design R8 v3.2, F25 / RE2-M14)."""
+    false) Submit writes the bare legacy name, so that name counts too."""
     from neptune_memory.dispatch import (list_active_entries, _entries,
                                          supervisor_reads_gen)
     gens = {g for _i, g, _n in _entries("pending", task_iri)}
@@ -6113,7 +6111,7 @@ def _submit_outcome(task_iri: str, resp: dict,
     if st == "submitted":
         if _dispatch_file_present(task_iri, resp.get("dispatch_gen")):
             return "submitted", None
-        # Review L4: a transient graph error here must not abort a run whose
+        # A transient graph error here must not abort a run whose
         # earlier tasks were already queued; it is reported for this task.
         try:
             rows = _query_read(
@@ -6140,18 +6138,17 @@ def _submit_outcome(task_iri: str, resp: dict,
     return status, _submit_status_words(status, resp)
 
 
-# ── Backfill v2 planner branch (design R6, R42) ──
-# A pin is v2 iff its latest ProcedureVersion's memory:template_version is an
-# integer >= the first v2 template number, read from the committed template
-# ledger, never a constant: the smallest key whose entry has
-# "engine": "backfill-v2". No ledger, or no such entry (a checkout without the
-# v2 template), makes every pin legacy, so the branch is dark.
-# A string (the tv8 pins write "8") or a bool is never v2.
+# ── Backfill v2 planner branch ── A pin is v2 iff its latest
+# ProcedureVersion's memory:template_version is an integer >= the first v2
+# template number, read from the committed template ledger, never a constant:
+# the smallest key whose entry has "engine": "backfill-v2". No ledger, or no
+# such entry (a checkout without the v2 template), makes every pin legacy, so
+# the branch is dark. A string (the tv8 pins write "8") or a bool is never v2.
 _TEMPLATE_LEDGER = (Path(__file__).resolve().parents[1]
                     / "resources" / "procedures" / "template-ledger.json")
-#: Most SourceRegistration nodes one plan reads (bounded read, R37). The read
-#: asks for one more: a project over the bound is refused, never planned from
-#: a partial list.
+#: Most SourceRegistration nodes one plan reads (bounded read). The read asks
+#: for one more: a project over the bound is refused, never planned from a
+#: partial list.
 # The registration read's bound lives with the registry reader.
 from neptune_memory.backfill.registry import LIMIT as _V2_SOURCE_LIMIT  # noqa: E402
 from neptune_memory.backfill.registry import MIGRATION_WORDS as _V2_MIGRATION_TEXT  # noqa: E402
@@ -6161,7 +6158,7 @@ _V2_TOO_MANY_WORDS = (f"This project has too many sources to plan in one run (mo
                       f"than {_V2_SOURCE_LIMIT}), so nothing was planned.")
 _V2_MIGRATION_WORDS = (f"{_V2_MIGRATION_TEXT[0].upper()}{_V2_MIGRATION_TEXT[1:]}: at least one "
                        f"of its sources is still registered the old way, so nothing was planned.")
-#: R42: a v2 pin is planned only for the ``engine_key`` that
+#: A v2 pin is planned only for the ``engine_key`` that
 #: ``neptune-memory-backfill step`` passes (``pin.engine_key``: the project's
 #: scope id and the pin's template digest). Anything else is refused.
 _V2_ENGINE_KEY_WORDS = ("This backfill can only be started with the backfill step command "
@@ -6196,9 +6193,9 @@ def _is_v2_pin(template_version) -> bool:
 def _decompose_v2(procedure_id: str, title: str, run_scope_iri: str,
                   project_scope_iri: str, echo: bool, *, engine_key=None,
                   template_digest: Optional[str] = None) -> str:
-    """Plan a v2 pin's run in code (design R6): no DECOMPOSE prompt, no model.
+    """Plan a v2 pin's run in code: no DECOMPOSE prompt, no model.
 
-    First (R42): ``engine_key`` must equal ``pin.engine_key(project
+    First: ``engine_key`` must equal ``pin.engine_key(project
     scope, the pin's template digest)``, the value ``step`` passes; otherwise
     the run is refused with one plain line before any read, and nothing is
     written (ProcedureRun releases its claim). Then a running
@@ -6230,16 +6227,16 @@ def _decompose_v2(procedure_id: str, title: str, run_scope_iri: str,
                         "cause": "worker-too-old",
                         "procedure_id": procedure_id, "planner": "backfill-v2"}, echo=echo)
 
-    # The registry dual reader (design R11, R41). One bounded,
-    # ordered read; contract-2 registrations are read strictly, untagged ones
-    # as registry-list reads them today.
+    # The registry dual reader. One bounded, ordered read; contract-2
+    # registrations are read strictly, untagged ones as registry-list reads
+    # them today.
     try:
         reg = registry.read(project_scope_iri, query_fn=lambda c, p: _query_read(c, p) or [])
     except registry.TooManySources:
         return _jsonld({"error": _V2_TOO_MANY_WORDS, "procedure_id": procedure_id,
                         "planner": "backfill-v2"}, echo=echo)
     if registry.blocks_v2(reg):
-        # R41: the code planner runs only when every enabled registration is
+        # The code planner runs only when every enabled registration is
         # contract-2; nothing is written.
         return _jsonld({"error": _V2_MIGRATION_WORDS, "cause": "needs-migration",
                         "procedure_id": procedure_id, "planner": "backfill-v2"}, echo=echo)
@@ -6351,13 +6348,12 @@ def _decompose(
                              engine_key=inputs_dict.get("engine_key"),
                              template_digest=ver_rows[0].get("template_digest"))
     body = ver_rows[0].get("body", "")
-    # If body is tiered to S3, fetch it. A tiered version stores the Bedrock
-    # ABSTRACT in memory:body (graph._tier_to_s3), so a non-empty body is no
-    # sign the full text is local: fetch whenever the source is s3:// (R7). A failed fetch fails the run (below).
+    # If body is tiered to S3, fetch it. A tiered version stores the Bedrock ABSTRACT in memory:body
+    # (graph._tier_to_s3), so a non-empty body is no sign the full text is local: fetch whenever the source is
+    # s3://. A failed fetch fails the run (below).
     source = ver_rows[0].get("source") or ""
     if source.startswith("s3://"):
-        # R7 fetch failure:
-        # the abstract is the alternative rejected, so a body
+        # Fetch failure: the abstract is the alternative rejected, so a body
         # that cannot be read FAILS the run instead of silently
         # decomposing the summary. Checked before any task is
         # written, so ProcedureRun releases its claim.
@@ -6443,9 +6439,9 @@ def _decompose(
     # Submit for execution via the dispatch queue
     submit_response = json.loads(Submit(task_id=task_id, echo=echo, validate=validate))
 
-    # R8: a Submit error is an error reply, never
-    # "submitted"; the task stays in backlog, so a keyed re-call can re-submit
-    # it (_resume_keyed_run). The no-supervisor warning reaches the caller.
+    # A Submit error is an error reply, never "submitted"; the task stays in
+    # backlog, so a keyed re-call can re-submit it (_resume_keyed_run). The
+    # no-supervisor warning reaches the caller.
     submit_status, submit_err = _submit_outcome(task_id, submit_response)
     if submit_err:
         reply = {
@@ -6649,7 +6645,7 @@ def _resume_keyed_run(run_scope_iri: str, run_key: str, run_hex: str,
                              f"and re-call with a new run_key",
                 }, echo=echo), None
             if status == "backlog" and not _dispatch_task_queued(dtid):
-                # R8 recovery: the first call's Submit failed (queue full,
+                # Recovery: the first call's Submit failed (queue full,
                 # enqueue error), so the task sits in backlog with no
                 # dispatch file and nothing will ever run it. Re-submit it
                 # now; a second failure is surfaced as an error again.
@@ -6900,13 +6896,13 @@ def _resume_keyed_run(run_scope_iri: str, run_key: str, run_hex: str,
                 task_id=r["id"].rsplit("/", 1)[-1],
                 echo=echo, validate=validate))
         except Exception as exc:  # noqa: BLE001 — reported, never raised
-            # A task cancelled meanwhile gets an error REPLY from Submit, not a
-            # raise; a raise is an enqueue/graph fault, so report it (R8) rather than drop the task silently.
+            # A task cancelled meanwhile gets an error REPLY from Submit, not a raise; a raise is an
+            # enqueue/graph fault, so report it rather than drop the task silently.
             logger.warning("ProcedureRun resume: Submit raised for %s: %s", r["id"], exc)
             submit_errors.append({"task_id": r["id"], "error": _submit_error_words({})})
             continue
-        # R8: only a queued task counts; an error is surfaced. A task that
-        # finished meanwhile is reported apart, never as an error (R-d).
+        # Only a queued task counts; an error is surfaced. A task that
+        # finished meanwhile is reported apart, never as an error.
         sub_status, sub_err = _submit_outcome(r["id"], sub, terminal_ok=True)
         if sub_err:
             submit_errors.append(_submit_error_entry(r["id"], sub_status, sub_err, sub))
@@ -6940,7 +6936,7 @@ def _resume_keyed_run(run_scope_iri: str, run_key: str, run_hex: str,
                 "(idempotent), await the roots",
     }
     if submit_errors:
-        # Never a top-level "error" on a resume (SHOULD 3): the
+        # Never a top-level "error" on a resume: the
         # run exists and its other tasks may be running; the failures are
         # listed in "submit_errors" and named in "submit_warning".
         reply["submit_warning"] = (f"{len(submit_errors)} task(s) could not be queued: "
@@ -7228,7 +7224,7 @@ def ProcedureRun(
     "Decomposition failed" — whose remediation discards the DAG and must
     never be reached by a run that is merely slow.
 
-    Submit failures are reported, never counted (R8): a task
+    Submit failures are reported, never counted: a task
     counts as submitted only when its dispatch file exists or it has
     already left backlog. If the DECOMPOSE task cannot be queued the reply
     is an "error" with "submit_error", "decompose_task_id" and
@@ -7248,7 +7244,7 @@ def ProcedureRun(
     "warning" carries the
     no-worker-supervisor notice. A tiered procedure whose S3 body cannot
     be read fails with an "error" naming the key before any task is
-    written (R7); the abstract is never decomposed.
+    written; the abstract is never decomposed.
 
     Use ProcedureGet(procedure_id, signature_only=True) to discover
     required parameters before calling this tool.
@@ -7349,9 +7345,9 @@ def ProcedureRun(
 
     if "error" in decompose_result:
         if decompose_result.get("submit_error"):
-            # The DECOMPOSE task exists (backlog) but could not be queued
-            # (R8). Keep the claim: a keyed re-call resumes and re-submits
-            # that task instead of decomposing a twin (_resume_keyed_run);
+            # The DECOMPOSE task exists (backlog) but could not be queued.
+            # Keep the claim: a keyed re-call resumes and re-submits that task
+            # instead of decomposing a twin (_resume_keyed_run);
             # _run_claim_release is only for a failure BEFORE the task exists.
             decompose_result["decompose_task_id"] = decompose_result.pop("task_id", None)
             decompose_result["run_scope_id"] = run_scope_id
@@ -7363,7 +7359,7 @@ def ProcedureRun(
         return _jsonld(decompose_result, echo=echo)
 
     decompose_task_id = decompose_result["task_id"]
-    # R8: the no-supervisor warning reaches the caller on every reply below.
+    # The no-supervisor warning reaches the caller on every reply below.
     run_warning = decompose_result.get("warning")
 
     def _with_warning(d: dict) -> dict:
@@ -7473,15 +7469,14 @@ def ProcedureRun(
         except Exception as exc:  # noqa: BLE001 — reported, never raised
             # Dependencies are checked at Claim, not Submit, so a raise here
             # is an enqueue/graph fault: the task was not queued. Report it
-            # (R8) instead of dropping it from the reply,
-            # or a caller would await a root nothing runs.
+            # instead of dropping it from the reply, or a caller would await
+            # a root nothing runs.
             logger.warning("ProcedureRun: Submit raised for %s: %s", tid, exc)
             submit_errors.append({"task_id": tid, "error": _submit_error_words({})})
             continue
-        # R8: count a task as submitted only when its dispatch file exists;
-        # an error reply is surfaced, never counted.
-        # A DAG task the decomposer (or a fast worker) already finished is
-        # not a queue failure.
+        # Count a task as submitted only when its dispatch file exists; an
+        # error reply is surfaced, never counted. A DAG task the decomposer
+        # (or a fast worker) already finished is not a queue failure.
         sub_status, sub_err = _submit_outcome(tid, sub_result, terminal_ok=True)
         if sub_err:
             submit_errors.append(_submit_error_entry(tid, sub_status, sub_err, sub_result))
@@ -10322,7 +10317,7 @@ def TaskAwait(task_id: str, mode: str = "self", timeout: int = 300,
         }, echo=echo)
 
     elif mode == "run":
-        # R23: one verdict for the whole run.
+        # One verdict for the whole run.
         polls = 0
         verdict = None
         while True:
@@ -10344,9 +10339,9 @@ def TaskAwait(task_id: str, mode: str = "self", timeout: int = 300,
                            "message": f"mode must be 'self', 'all', 'any', or 'run', got: {mode}"})
 
 
-# Row 27 add-on 1 (§4.9): cap on the tasks one TaskAwait(mode="run") poll
-# reads. The read asks for one more than the cap, so the verdict can tell a
-# run that fits from one that was cut short (see _run_await_verdict).
+# Cap on the tasks one TaskAwait(mode="run") poll reads.
+# The read asks for one more than the cap, so the verdict can tell a run
+# that fits from one that was cut short (see _run_await_verdict).
 _RUN_AWAIT_MAX_TASKS = 5000
 
 
@@ -10424,10 +10419,9 @@ def _run_await_verdict(task_id: str, rows: list, final: bool):
             by["failed"].append(r["id"])
         else:
             by["pending"].append(r["id"])
-    # Precedence failed > blocked > incomplete (timeout) > done. R23 is
-    # silent on a run holding both a failed and a blocked task; conductor
-    # ruling puts failed first. The verdict set
-    # stays R23's {done, incomplete, blocked}: a failed task makes the run
+    # Precedence failed > blocked > incomplete (timeout) > done: a run
+    # holding both a failed and a blocked task reads failed first. The
+    # verdict set stays {done, incomplete, blocked}: a failed task makes the run
     # "incomplete" (it cannot finish by unblocking alone), with every
     # blocked task still listed.
     # More rows than the cap means the read was cut short:
@@ -10457,7 +10451,7 @@ def _run_await_verdict(task_id: str, rows: list, final: bool):
 def _finished_root_dependents(task_id: str) -> list:
     """[{id, statuses, requires}] for every transitive dependent of
     ``task_id``: its status ids and the ids it requires directly. One read;
-    the R22 cascade plan is computed from it (_finished_root_cascade_plan)."""
+    the cascade plan is computed from it (_finished_root_cascade_plan)."""
     return _vlp_query_read(
         f"MATCH (target {{id: $id}}) "
         f"MATCH (dep)-[:`{DCTERMS_REQUIRES}`*1..{MAX_CASCADE_DEPTH}]->(target) "
@@ -10471,12 +10465,12 @@ def _finished_root_dependents(task_id: str) -> list:
 
 
 def _finished_root_cascade_plan(root_id: str, rows: list) -> tuple[list, list]:
-    """(fail_ids, left_running) for a cascade from a finished root (R22).
+    """(fail_ids, left_running) for a cascade from a finished root.
 
     Walks requires edges backwards from the root. An active task is reached
     (and reported in ``left_running``) but never walked through, so a
     dependent whose every path to the root passes through an active task is
-    not reached and is left as it is (ruling R-a: a two-level chain
+    not reached and is left as it is (a two-level chain
     A done <- X active <- Y backlog leaves Y backlog). A dependent with at
     least one active-free path is reached and, unless final or active,
     failed: in a diamond where Y also requires a non-active Z that is
@@ -10610,17 +10604,15 @@ def TaskCancel(task_id: str, cascade: bool = False,
     left_running = []
     if cascade:
         ts = _now()
-        # R22: a FINISHED root (done, or
-        # superseded, which satisfies requires exactly like done — conductor
-        # ruling R-b) has nothing left to cancel, so an in-flight
-        # (active) dependent of it is real work, not an orphan. The guard
-        # protects the whole path (ruling R-a): the
-        # active dependent is left running AND so is every dependent reachable
-        # from the root only through a left-running task, because failing
-        # those would leave the running task's downstream unable to finish
-        # (the same orphaning one level down). Only dependents with a path to the root free
-        # of active tasks are cascaded. An active (or backlog/blocked) root,
-        # and a failed root, cascade exactly as before.
+        # A FINISHED root (done, or superseded, which satisfies requires exactly like done)
+        # has nothing left to cancel, so an in-flight (active) dependent of it is real work,
+        # not an orphan. The guard protects the whole path: the active dependent is left
+        # running AND so is every dependent
+        # reachable from the root only through a left-running task, because failing those
+        # would leave the running task's downstream unable to finish (the same orphaning
+        # one level down). Only dependents with a path to the root free of active tasks are
+        # cascaded. An active (or backlog/blocked) root, and a failed root, cascade exactly
+        # as before.
         skip = [STATUS_DONE, STATUS_FAILED, STATUS_SUPERSEDED]
         cascade_cypher = (
             f"MATCH (target {{id: $id}}) "
@@ -10641,7 +10633,7 @@ def TaskCancel(task_id: str, cascade: bool = False,
                   "outcome": f"dependency cancelled: {task_id}",
                   "ts": ts}
         if status_iri in (STATUS_DONE, STATUS_SUPERSEDED):
-            # Two-phase (ruling R-a): read the dependent subgraph once, decide
+            # Two-phase: read the dependent subgraph once, decide
             # in Python which dependents a cascade may reach without passing
             # through an active task, then fail exactly those. The write still
             # re-checks each status (active stays in $skip), so a dependent

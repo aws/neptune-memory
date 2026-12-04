@@ -1,8 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 unit model, unit tier (design C1, R1, R4, R26, R40;
-test plan §3.1).
+"""Backfill v2 unit model, unit tier.
 
 ``neptune_memory.backfill.units``: the frozen, JSON-only ``UnitRef`` / ``Unit``
 / ``Window`` models every fetcher returns and the run core reads, and the typed
@@ -20,7 +19,7 @@ from neptune_memory.backfill import units  # noqa: E402
 from neptune_memory.backfill.units import (  # noqa: E402
     AuthExpired, IncompleteUnit, Unit, UnitGone, UnitRef, Window)
 
-# Plan §3.1 MIN 6 (met); +1 for Window.listing_since_us.
+# The planned floor of 6 is met; +1 for Window.listing_since_us.
 MIN_COLLECTED = 7
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
@@ -94,9 +93,9 @@ def test_schema_version_mismatch_rejected():
 
 
 def test_window_listing_since():
-    """The listing bound is the run core's, never the fetcher's (R4
-    Amended): the older of the watermark and the lookback edge; None on a
-    first run; a sha start has no time."""
+    """The listing bound is the run core's, never the fetcher's: the
+    older of the watermark and the lookback edge; None on a first run; a sha
+    start has no time."""
     day = 86_400 * 1_000_000
     w = Window(start=10 * day, until=30 * day, lookback_s=14 * 86_400)
     assert w.listing_since_us() == 10 * day

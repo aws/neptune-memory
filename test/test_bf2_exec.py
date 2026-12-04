@@ -3,7 +3,7 @@
 
 """The v2 executor, the fetcher contract and worker-loop's executor branch (U tier).
 
-Test plan §3.53 (``exec``) rows over an in-process executor: the in-memory
+Cases over an in-process executor: the in-memory
 graph double (``test/_bf2/mem_store.MemStore``, which answers the coverage
 query constants, so the real writer and the real coverage reads run), a fake
 task store with the fenced update's semantics, a fake code fetcher behind the
@@ -44,6 +44,8 @@ from neptune_memory.backfill.owner_text import owner_text_ok  # noqa: E402
 from neptune_memory.backfill.units import AuthExpired, Unit, UnitRef  # noqa: E402
 from neptune_memory.vocab import STATUS_ACTIVE  # noqa: E402
 
+# Lower than the tree this was ported from: its cases for source families this repository does not
+# ship (Slack, document folders, code reviews) are gone.
 MIN_COLLECTED = 320
 
 PROJECT = BASE + "scope/S-proj"
@@ -288,7 +290,7 @@ def _run(s, t, f, role="work", tmp=None, **kw):
     return ex.run(), d, ex
 
 
-# ── session, task identity (F1, F9) ──────────────────────────────────────
+# ── session, task identity ──────────────────────────────────────
 
 def test_executor_resolves_session_first(tmp_path):
     s, t, f, _ = _env()
@@ -356,7 +358,7 @@ def test_work_writes_manifest_then_units_and_marks_done(tmp_path):
     names = [c[0] for c in s.calls]
     manifest = R.manifest_id(RUN, KEY)
     creates = [c[1]["@id"] for c in s.calls if c[0] == "CreateEntity"]
-    assert creates[0] == BASE + manifest  # the manifest record before any unit (R1)
+    assert creates[0] == BASE + manifest  # the manifest record before any unit
     assert len(s.of_type("Decision")) == 2 and "DecisionCreate" in names
     assert t.updates[-1] == ("done", "read 3 of 3 items")
     ev = coverage.source_evidence(s.read, s.load_json, s.resolve, PROJECT, d.entry)
@@ -373,7 +375,7 @@ def test_work_resume_reads_manifest_never_lists_again(tmp_path):
     f.fetched.clear()
     res, d, _ = _run(s, t, f, tmp=tmp_path)
     assert res.status == "done"
-    assert f.listed == 1  # R36: a requeued attempt reads the manifest
+    assert f.listed == 1  # A requeued attempt reads the manifest
     assert f.fetched == []  # every unit is covered: nothing is fetched again
 
 
@@ -401,10 +403,10 @@ class _ProgressCode(FakeCode):
 
 
 def test_resume_from_the_manifest_keeps_fetch_progress_alive(tmp_path):
-    """R36 with a fetch-time wait: an attempt that
-    reuses the run's manifest lists nothing, yet its fetcher's progress hook
-    is the executor's alive() during fetch and a touch then writes the
-    executor's progress file (pinned until now only by source order)."""
+    """A fetch-time wait: an attempt that reuses the run's manifest lists
+    nothing, yet its fetcher's progress hook is the executor's alive() during
+    fetch and a touch then writes the executor's progress file (pinned until
+    now only by source order)."""
     s, t = _store(), Tasks()
     f = _ProgressCode((DEC, "no decision\n", DEC), tmp_path)
     f.fail = _sha(2)
@@ -414,7 +416,7 @@ def test_resume_from_the_manifest_keeps_fetch_progress_alive(tmp_path):
     row.update(status=STATUS_ACTIVE, dispatch_gen=2, claimed_gen=2)
     f.fail, f.on_progress, f.fetched, f.hooked = None, None, [], []
     res, _d, ex = _run(s, t, f, tmp=tmp_path)
-    assert ex._had_manifest is True and f.listed == 1  # R36: not listed again
+    assert ex._had_manifest is True and f.listed == 1  # Not listed again
     # Attempt 1 construed nothing before its stop (the writer batches), so
     # every unit is fetched again; each fetch's touch reached alive().
     assert res.status == "done" and f.fetched == [_sha(1), _sha(2), _sha(3)]
@@ -450,7 +452,7 @@ def test_resume_after_crash_mid_batch_writes_only_missing(tmp_path, monkeypatch)
 
 def test_requeued_attempt_makes_the_decision_a_died_attempt_left_out(tmp_path, monkeypatch,
                                                                        capsys):
-    """SE8-4 (valkey-github, 2026-11-29): an attempt that died between the
+    """An attempt that died between the
     resolve and DecisionCreate leaves the Issue resolved with no Decision. An
     attempt with gen 1 that finds one still waits one requeue, and the worker
     log names the item and why; the requeued attempt (gen 2) makes the
@@ -485,7 +487,7 @@ def test_requeued_attempt_makes_the_decision_a_died_attempt_left_out(tmp_path, m
 
 
 def test_stale_attempt_decision_is_fenced_and_the_requeue_makes_one(tmp_path):
-    """SE8-4 with the attempt fence (R35) modelled in the store: a gen-1
+    """The died-attempt case with the attempt fence modelled in the store: a gen-1
     writer that resolved the Issue stalls, the task is requeued and claimed
     at gen 2, and the gen-1 DecisionCreate then runs. Its guard runs after
     the gen-2 Claim, so it raises LeaseLost and writes no Decision; the gen-2
@@ -607,7 +609,7 @@ def test_fetch_refused_blocks_config_and_settles(tmp_path):
     assert owner_text_ok(res.reason)
 
 
-# ── single writer (R35) ─────────────────────────────────────────────────
+# ── single writer ─────────────────────────────────────────────────
 
 def test_tiebreak_lowest_claimed_at_then_id(tmp_path):
     s, t, f, _ = _env()
@@ -629,7 +631,7 @@ def test_tiebreak_ignores_stale_heartbeat(tmp_path):
     assert res.status == "done"
 
 
-# ── heartbeat and lease (R35 F5) ────────────────────────────────────────
+# ── heartbeat and lease ────────────────────────────────────────
 
 def test_fenced_update_zero_rows_means_lease_lost(tmp_path):
     s, t, f, _ = _env(texts=[DEC] * 30)
@@ -684,7 +686,7 @@ def test_host_id_made_once_0600(tmp_path):
     assert (p.stat().st_mode & 0o777) == 0o600
 
 
-# ── gate (R1, R2) ───────────────────────────────────────────────────────
+# ── gate ───────────────────────────────────────────────────────
 
 def test_gate_advances_watermark_and_settles(tmp_path):
     s, t, f, _ = _env()
@@ -784,8 +786,8 @@ def test_the_first_held_item_never_pushes_the_outcome_past_its_bound():
     more = "; skipped 12 the assistant could not read"
     line = EX._cut(EX.NEEDS_PERSON.format(b=1, n=11245) + more + tail)
     assert more in line and len(line.encode()) <= EX.OUTCOME_BYTES and owner_text_ok(line)
-    # A name with more capitals or digits keeps its case (N7); a plain word
-    # is lowered.
+    # A name with more capitals or digits keeps its case; a plain word is
+    # lowered.
     class B:
         unit_key = "github:valkey-io/valkey:pr/7"
         owner_line = "GitHub refused the read. More words."
@@ -826,7 +828,7 @@ def test_owner_lines_plain():
         assert owner_text_ok(line), line
 
 
-# ── the fetcher contract (R39) ──────────────────────────────────────────
+# ── the fetcher contract ──────────────────────────────────────────
 
 def test_argv_for_maps_only_argv0_to_this_checkout(tmp_path):
     argv = FP.argv_for(CMD, root=tmp_path)
@@ -884,7 +886,7 @@ def test_session_answers_list_fetch_and_typed_errors():
     assert sess.handle("not a dict")[1] == FP.EXIT_REFUSED
 
 
-# ── worker-loop's executor branch (C19) ─────────────────────────────────
+# ── worker-loop's executor branch ─────────────────────────────────
 
 def _worker_loop(monkeypatch):
     monkeypatch.setenv("NEPTUNE_GRAPH_ID", "local")
@@ -1188,7 +1190,7 @@ def test_a_non_backfill_task_is_not_checked(monkeypatch):
     assert wl._bf2_unrunnable({"title": "backfill-v2 work: code:pkg"}, True)
 
 
-# ── settle: the status record write verb (R20, §4.6) ────────────────────
+# ── settle: the status record write verb ────────────────────
 
 class SettleDeps(ST.Deps):
     """The status record as a versioned double with ResourceUpdate's CAS."""
@@ -1714,7 +1716,7 @@ def test_main_always_prints_the_result_line(tmp_path, err, code):
 _REJECTED = ("Credential retry failed: An error occurred (AccessDeniedException) "
              "when calling the ExecuteQuery operation (reached max retries: 0): "
              "Authentication Failed\nRun:\n  hint")
-#: A missing IAM permission: AccessDenied, but not a sign-in (R40 F21).
+#: A missing IAM permission: AccessDenied, but not a sign-in.
 _AUTHZ = ("An error occurred (AccessDeniedException) when calling the ExecuteQuery "
           "operation: User: arn:aws:sts::111122223333:assumed-role/R/s is not authorized "
           "to perform: neptune-graph:ReadDataViaQuery on resource: "
@@ -1794,7 +1796,7 @@ def test_rejected_keys_are_a_sign_in_failure_on_every_path(tmp_path, path, form)
 
 @pytest.mark.parametrize("path", ["task-read", "after-read", "escaped"])
 def test_a_missing_permission_is_still_not_a_sign_in_failure(tmp_path, path):
-    """R40 F21: an AccessDenied for a missing IAM permission ("... is
+    """An AccessDenied for a missing IAM permission ("... is
     not authorized to perform ...") is never [auth] / exit 4."""
     err = RuntimeError(f"Credential retry failed: {_AUTHZ}")
     s, t, f, _ = _env()
@@ -3398,10 +3400,8 @@ def test_an_attempt_that_was_all_pause_records_no_rate(tmp_path, capsys):
     assert "[bf2-exec] rate: " not in capsys.readouterr().err
 
 
-# ── automatic requeue: settle --sweep (R18 F6, R19 F11, R20, R32, R36) ──
-#
-# The sweep's decisions over a fake graph and a real requeue file (under the
-# test HOME).
+# ── automatic requeue: settle --sweep ── The sweep's decisions over a fake
+# graph and a real requeue file (under the test HOME).
 
 SPROJ = BASE + "scope/S-0000abcdef12"
 DAY = 86_400.0
@@ -3550,7 +3550,7 @@ def _work_gate(status, outcome, gen=1, gate="backlog", gate_outcome=""):
 
 
 def test_timeout_progress_is_requeued_while_coverage_increases():
-    """R36 F6: a [timeout-progress] stop whose attempt raised the covered
+    """A [timeout-progress] stop whose attempt raised the covered
     count in the graph is set back to backlog and submitted at once, without
     a cap: four stops, each with more items read, four requeues."""
     d = SweepFake(_work_gate("blocked", "[timeout-progress 1/3] the task stopped at the time "
@@ -3569,7 +3569,7 @@ def test_timeout_progress_is_requeued_while_coverage_increases():
 
 
 def test_timeout_progress_without_more_coverage_counts_toward_the_cap():
-    """F6: no coverage increase → the attempt counts (it waits its backoff
+    """No coverage increase → the attempt counts (it waits its backoff
     first), and the third such attempt is left for a person."""
     rq = _rq()
     d = SweepFake(_work_gate("blocked", "[timeout-progress 1/3] stopped"), covered=10)
@@ -3636,7 +3636,7 @@ def test_transient_count_resets_when_an_attempt_reads_more():
     ("failed", "dependency cancelled: x", "failed"),
 ])
 def test_auth_malformed_and_other_run_blocks_are_left_for_a_person(status, outcome, why):
-    """[auth], [config] (malformed), a plain block, the R35 loser and a
+    """[auth], [config] (malformed), a plain block, the loser of a source read and a
     failure that is not a worker crash are never set back by the sweep; the
     status line says why and what to do."""
     from neptune_memory.backfill import status as STA
@@ -3705,7 +3705,7 @@ def test_a_crashed_worker_that_read_nothing_new_waits_for_a_person():
 
 
 def test_nothing_is_requeued_after_the_run_budget_and_the_line_says_so():
-    """R36: a run older than its 7-day budget is not started again, however
+    """A run older than its 7-day budget is not started again, however
     much it read; status says the run was stopped."""
     from neptune_memory.backfill import status as STA
     d = SweepFake(_work_gate("blocked", "[timeout-progress 1/3] stopped"), covered=50,
@@ -3723,7 +3723,7 @@ def test_nothing_is_requeued_after_the_run_budget_and_the_line_says_so():
 
 
 def test_expired_consent_blocks_requeue():
-    """R32 (test plan exec::test_expired_consent_blocks_requeue): the owner's
+    """The owner's
     go-ahead is older than its TTL → no requeue."""
     rq = _rq()
     d = SweepFake(_work_gate("blocked", "[timeout-progress 1/3] stopped"), covered=50,
@@ -3755,7 +3755,7 @@ def test_a_task_moved_since_the_read_is_not_set_back_twice():
 
 
 def test_only_the_home_computer_requeues():
-    """R19 F11: a task whose list of items was made on another computer is
+    """A task whose list of items was made on another computer is
     left to that computer; nothing is written."""
     d = SweepFake(_work_gate("blocked", "[timeout-progress 1/3] stopped"), covered=50,
                   manifest_host="h-other")
@@ -3771,7 +3771,7 @@ def test_only_the_home_computer_requeues():
 
 
 def test_the_sweep_never_plans_lists_or_starts_a_run():
-    """R36 "never list twice in a run": a requeue is TaskUpdate + Submit on
+    """"Never list twice in a run": a requeue is TaskUpdate + Submit on
     the run's own task, so its manifest is reused; the module calls no
     ProcedureRun, planner, fetcher or Claim."""
     import ast
@@ -3837,7 +3837,7 @@ def test_settle_does_not_pause_a_source_whose_step_starts_again_on_its_own():
 
 
 def test_settle_ends_the_run_when_the_sweep_left_a_transient_block_for_a_person():
-    """R20: a [transient] block at its cap is source-terminal-blocked, so the
+    """A [transient] block at its cap is source-terminal-blocked, so the
     run end is reported (before, a requeue-class block kept the run open
     forever because nothing requeued it)."""
     rq = _rq()
@@ -4284,8 +4284,7 @@ def test_a_gate_nothing_picks_up_is_submitted_again_at_most_three_times():
 @pytest.mark.parametrize("case", ["queued", "fresh", "other-host", "consent", "over-budget",
                                   "no-age", "revoked", "work-blocked"])
 def test_a_waiting_gate_is_submitted_only_when_nothing_has_it(case):
-    """The stale-gate pass keeps the requeue sweep's rules: the home computer only (R19
-    F11), within the run budget (R36) with a current go-ahead (R32), never on
+    """The stale-gate pass keeps the requeue sweep's rules: the home computer only, within the run budget with a current go-ahead, never on
     a run stopped by hand, never while this computer's queue holds it, never
     for a gate touched recently, and never for a gate whose work task is not
     finished (the sweep's rule table decides those)."""
@@ -4375,12 +4374,11 @@ def test_revoke_keeps_parentheses_in_the_reason():
         "lookback too wide (365 days) for this repo"
 
 
-# ── the attempt fence on data writes (R35) and the request budget (F12) ──
-#
-# These run the real ``graph._raw_query`` / ``graph._send_query`` against a
-# fake Neptune client that applies the fence's guard prefix the way the
-# engine would: a guarded write runs only while the task row is ``active`` and
-# both of its generations equal the guard's.
+# ── the attempt fence on data writes and the request budget ── These run the
+# real ``graph._raw_query`` / ``graph._send_query`` against a fake Neptune
+# client that applies the fence's guard prefix the way the engine would: a
+# guarded write runs only while the task row is ``active`` and both of its
+# generations equal the guard's.
 
 from neptune_memory import server as _server  # noqa: E402
 from neptune_memory.vocab import MEMORY_TASK, STATUS_BLOCKED  # noqa: E402
@@ -4388,8 +4386,8 @@ from neptune_memory.vocab import MEMORY_TASK, STATUS_BLOCKED  # noqa: E402
 _REAL_RAW_QUERY = graph._raw_query  # captured before the autouse fixture patches it
 _REAL_QUERY = graph._query
 _REAL_QUERY_WRITE = graph._query_write
-#: The environment the fence uses (design R35); literal so this module collects on a
-#: tree without the fence.
+#: The environment the fence uses; literal so this module collects on a tree without
+#: the fence.
 _FENCE_KEYS = ("NM_BF2_FENCE", "NEPTUNE_TASK_ID", "NEPTUNE_DISPATCH_GEN")
 _W = "CREATE (n {id: $id}) RETURN n.id AS id"
 
@@ -4424,7 +4422,7 @@ class FenceGraph:
         q, p = kw["queryString"], dict(kw.get("parameters") or {})
         self.sent.append(q)
         if self.clock is not None:
-            self.clock.t += 0.17  # one measured round trip (F12: ~0.17 s)
+            self.clock.t += 0.17  # one measured round trip
         if self.raises:
             raise self.raises.pop(0)
         if q == graph._FENCE_READ:
@@ -4511,7 +4509,7 @@ def test_fence_guards_every_write_on_a_live_lease(fence_graph):
 
 
 def test_stale_attempt_write_is_refused_and_writes_nothing(fence_graph):
-    """R35: attempt 1 superseded by attempt 2's claim (gen 2): attempt 1's next
+    """Attempt 1 superseded by attempt 2's claim (gen 2): attempt 1's next
     write matches nothing, one bounded task read confirms, LeaseLost; every
     later write of attempt 1 is refused without a request."""
     t = Tasks()
@@ -4547,8 +4545,8 @@ def test_fence_refuses_a_task_that_is_no_longer_active(fence_graph):
 
 
 def test_fence_cas_miss_on_a_live_lease_is_not_lease_lost(fence_graph):
-    """Design R35 v3.5 (SE SE6-M1): zero rows from a fenced write on a live
-    lease (a watermark CAS miss) come back unchanged after one task read."""
+    """Zero rows from a fenced write on a live lease (a watermark CAS miss)
+    come back unchanged after one task read."""
     t = Tasks()
     g = fence_graph(t)
     cas = "MATCH (r {id: $id}) WHERE r.w = $old SET r.w = $new RETURN r.id AS id"
@@ -4685,7 +4683,7 @@ def _supersede_after_stamp(s, tasks, n):
 
 
 def test_superseded_attempt_next_write_batch_writes_nothing(tmp_path, fence_graph, capsys):
-    """R35: attempt 1 writes batch 1, attempt 2
+    """Attempt 1 writes batch 1, attempt 2
     claims the task (gen 2) between attempt 1's batches. Attempt 1's next
     write batch is refused by the fence with no graph write: no unit, pass or
     claim of batch 2, no terminal update, exit 3 lease lost."""
@@ -4713,7 +4711,7 @@ def test_superseded_attempt_next_write_batch_writes_nothing(tmp_path, fence_grap
 def test_fenced_attempt_happy_path_and_request_counts(tmp_path, fence_graph):
     """Every data write of a live attempt carries the guard and lands; the
     fence is off for the terminal update and the settle; the budget sees
-    every request once, and at ~0.17 s per request nothing waits (F12)."""
+    every request once, and at ~0.17 s per request nothing waits."""
     clock = _FakeClock()
     s, t = _routed(_store()), Tasks()
     g = fence_graph(t, clock=clock)
@@ -4759,8 +4757,8 @@ def test_fenced_attempt_happy_path_and_request_counts(tmp_path, fence_graph):
 
 
 def test_stale_gate_watermark_cas_writes_nothing(tmp_path, fence_graph):
-    """Design R35 (exec::test_env_fence_guards_graphquery_write): a watermark
-    CAS from a stale gate attempt raises LeaseLost; the watermark is unchanged."""
+    """A watermark CAS from a stale gate attempt raises LeaseLost; the
+    watermark is unchanged."""
     s, t, f, _ = _env()
     g = fence_graph(t)
     res, _d, _ = _run(s, t, f, tmp=tmp_path)
@@ -4780,7 +4778,7 @@ def test_stale_gate_watermark_cas_writes_nothing(tmp_path, fence_graph):
     assert d.settles == []
 
 
-# ── the request budget (F12) ──────────────────────────────────────────────
+# ── the request budget ──────────────────────────────────────────────
 
 def test_budget_requests_under_the_rate_never_wait():
     clock = _FakeClock()
@@ -4803,7 +4801,7 @@ def test_budget_burst_above_the_rate_is_delayed():
 
 
 def test_budget_one_token_per_request_retries_included(fence_graph, monkeypatch):
-    """F12 counts requests sent, once each: a conflict retry and a credential
+    """The request budget counts requests sent, once each: a conflict retry and a credential
     retry are second requests and take a second token; nothing else does."""
     clock = _FakeClock()
     g = fence_graph()

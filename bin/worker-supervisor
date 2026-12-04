@@ -1767,12 +1767,12 @@ def _launch_worker(task_iri: str, worker_agent: str, worker_options: str,
     return proc.pid
 
 
-# ── Backfill v2 requeue sweep (design R20 G5, R36 F6) ──────────
-# The supervisor only launches the sweep; every decision is in
-# neptune_memory/backfill/requeue.py. One detached child at a time, every
-# BF2_SWEEP_S (the first BF2_SWEEP_FIRST_S after start), output appended to
-# <dispatch root>/bf2-sweep.log. NM_BF2_SWEEP=0 turns it off. A launch
-# failure is logged and never fails the tick.
+# ── Backfill v2 requeue sweep ────────── The supervisor only launches the
+# sweep; every decision is in neptune_memory/backfill/requeue.py. One
+# detached child at a time, every BF2_SWEEP_S (the first BF2_SWEEP_FIRST_S
+# after start), output appended to <dispatch root>/bf2-sweep.log.
+# NM_BF2_SWEEP=0 turns it off. A launch failure is logged and never fails
+# the tick.
 BF2_SWEEP_S = 300.0
 BF2_SWEEP_FIRST_S = 60.0
 BF2_SWEEP_LOG_MAX = 1 << 20

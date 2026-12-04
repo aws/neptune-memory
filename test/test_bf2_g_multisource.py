@@ -99,6 +99,9 @@ from neptune_memory.backfill.fetchers import github as fg  # noqa: E402
 from neptune_memory.backfill.owner_text import owner_text_ok  # noqa: E402
 from neptune_memory.backfill.units import Unit, UnitRef  # noqa: E402
 
+# Lower than the tree this was ported from: the scenarios use GitHub and code sources only,
+# without the source families this repository does not ship (Slack, document folders, code
+# reviews), so 5 scenarios became 4.
 MIN_COLLECTED = 23
 
 #: 2026-04-02T00:00:00Z in seconds: every fake item's revision is after it.
@@ -463,7 +466,7 @@ def _item_nodes(ms: Multi) -> int:
 
 def _duplicate_answers(ms: Multi) -> int:
     """Decisions in the harvested scope whose question another Decision there
-    also answers (printed for the handoff; not asserted)."""
+    also answers (printed for a person to read; not asserted)."""
     rows = S._q(f"MATCH (d:`{V.MEMORY_DECISION}`)-[:`{V.DCTERMS_IS_PART_OF}`]->(h {{id: $h}}) "
                 f"RETURN d.`{V.MEMORY_QUESTION}` AS q LIMIT 500", {"h": ms.harvested})
     qs = [r["q"] for r in rows]

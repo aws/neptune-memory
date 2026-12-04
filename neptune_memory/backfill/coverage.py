@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 coverage reads: what the writer's records say about a source (design R9, §4.6).
+"""Backfill v2 coverage reads: what the writer's records say about a source.
 
 ``status`` (the read verb) decides done from these reads only; the
 gate re-reads the same. Every read is bounded, id-anchored or
@@ -19,9 +19,9 @@ pass whose construal record is this item's, :func:`own_pass`):
 3. has a complete claim chain: every id the stored construal implies exists
    and is not torn (no ``memory:writerNonce`` left), every Issue has a status
    edge, and every decided Issue is resolved with exactly one non-superseded
-   ``rationaleIn`` Decision (R24 items 5a, 5b).
+   ``rationaleIn`` Decision.
 
-Counters (R9; the gating set is ``status.GATING``): ``malformed`` (a line
+Counters (the gating set is ``status.GATING``): ``malformed`` (a line
 that fails the grammar, a sha mismatch, a torn node), ``duplicate_ids`` (a
 pass fork, two Decisions on one Issue), ``uncovered``, ``unembedded`` (the
 registry's ``unemb=`` field on a pass line; 0 when absent). The writer does
@@ -38,7 +38,7 @@ seeded (registration or migration), so it is ``seed`` and never coverage.
 
 The prior-claims reader (:func:`prior_claims`) serves delta construal: the
 claims already recorded for a canonical URL in the harvested child scope and
-the project scope (design R24 item 7). Asked for a unit's own URL it leaves
+the project scope. Asked for a unit's own URL it leaves
 out the claims of the unit's own concept, so
 another source of the project that read the same URL is shown its claims.
 
@@ -62,7 +62,7 @@ from neptune_memory.vocab import (
     PROV_PERSON, SKOS_NARROWER, STATUS_OPEN, STATUS_SUPERSEDED,
 )
 
-#: Rows per id-anchored read (PERF X-H2).
+#: Rows per id-anchored read.
 BATCH = 500
 #: Row bound of the multi-row reads (passes, issues). A read that returns
 #: more rows than this may have dropped some, so it is never trusted
@@ -165,7 +165,7 @@ def newest_passes(read: Callable, unit_iris: Sequence[str], counters: Optional[d
                 # Only passes derive from a unit concept (construal records and
                 # stamps derive from passes), so a record here without a valid
                 # nm-pass line is a pass whose line was overwritten or broken
-                # (e.g. a chat ResourceUpdate(summary=...), F28): malformed.
+                # (e.g. a chat ResourceUpdate(summary=...)): malformed.
                 counters["malformed"] = counters.get("malformed", 0) + 1
                 continue
             if line.fields.get("unit") != r["unit"]:
@@ -193,8 +193,8 @@ def record_unit(read: Callable, load_json: Callable, resolve: Callable, p: dict,
 
     A pass line names its unit concept, not its source; the record's batch
     names the item (``records.load_construal``). Two sources of a project
-    can write passes on one concept: a v1 Resource both adopted (design §4.6
-    adoption), or the writer's adoption of another source's unit concept.
+    can write passes on one concept: a v1 Resource both adopted, or
+    the writer's adoption of another source's unit concept.
 
     @param rows record id -> its ``RECORDS``/``RECORD`` row, already read
         (filled with what this call reads, so no record is read twice)
@@ -256,9 +256,9 @@ def own_pass(read: Callable, load_json: Callable, resolve: Callable, unit_key: s
     item's own newest pass cost no graph read beyond those status already
     makes. Other items' records are read only when an unknown pass is newer
     than the own one at another rev: first the passes walked, then, unless
-    ``own_home()`` says the concept is this source's own unit (review 6: a
+    ``own_home()`` says the concept is this source's own unit (a
     pass of another source sits there only after this source's own, as the
-    302e3b3d writer chained it, so the walk has met it), the rest."""
+    writer chained it, so the walk has met it), the rest."""
     if newest is None or not chain or len(chain) < 2:
         return newest
     owners: dict = {}
@@ -343,12 +343,11 @@ def adoption_map(read: Callable, project: str, urls: Sequence[str],
                  source_key: Optional[str] = None, *, load_json: Optional[Callable] = None,
                  resolve: Optional[Callable] = None) -> dict:
     """url -> the existing Resource whose https ``dcterms:source`` or
-    ``memory:uri`` is that url, in the project's tree (F12, once per source
+    ``memory:uri`` is that url, in the project's tree (once per source
     per run). Two candidates for one url adopt the lower id (stable).
 
     ``source_key``: the reading source. Another source's v2 unit concept (an
-    ``nm-unit`` line naming another source) is never adopted: adoption is for concepts that are not v2 units (design §4.6,
-    "adopted concepts keep their description, no ``nm-unit``"), and two
+    ``nm-unit`` line naming another source) is never adopted: adoption is for concepts that are not v2 units ("adopted concepts keep their description, no ``nm-unit``"), and two
     sources may read different parts of one item, so each keeps its own
     concept, pass and construal. With ``load_json`` and ``resolve`` also given, neither is
     a concept without ``nm-unit`` (a v1 Resource) that only another source
@@ -501,8 +500,7 @@ LINKED_ISSUES = (
 #: the Arguments that support or oppose them. Only a Position of ``$passes``
 #: (the linked units' newest stamped passes, through its record, as for
 #: :data:`LINKED_ISSUES`) counts, and none of a record in ``$skip``: a third
-#: unit's Position, or one of a torn or older pass, gets no handle (review of
-#: ). A Position the reading unit's own concept (``$unit``)
+#: unit's Position, or one of a torn or older pass, gets no handle. A Position the reading unit's own concept (``$unit``)
 #: recorded (an option it weighed for a linked Issue on an earlier read) is
 #: left out, as its own Issues are, so it is never enriched again by the unit
 #: that wrote it.
@@ -743,7 +741,7 @@ def _present_query() -> str:
             f"RETURN n.id AS id, n.`{_CREATE_GUARD_NONCE}` IS NOT NULL AS torn")
 
 
-#: id -> torn for the ids that exist (the C18 writer token still on a node).
+#: id -> torn for the ids that exist (the writer token still on a node).
 PRESENT = _present_query()
 
 #: description and source of the ids that exist (stamps, construal records).
@@ -855,7 +853,7 @@ def _manifest(read, load_json, reg_iri, project, counters, skip_runs=frozenset()
             counts["malformed"] = counts.get("malformed", 0) + 1
             return None
         if not line.fields.get("contiguous"):
-            return None  # a repair window reports coverage only (R9)
+            return None  # a repair window reports coverage only
         try:
             data = load_json(r.get("source") or "").decode("utf-8")
             if R.sha256_text(data) != line.fields["sha256"]:
@@ -876,13 +874,12 @@ def _manifest(read, load_json, reg_iri, project, counters, skip_runs=frozenset()
                               bool(line.fields.get("exhausted"))), units, r["id"], skipped)
 
     if by_id is not None and by_id[0] not in skip_runs:
-        # The newest run's own list, read by its id (status-slowness §5.5):
-        # MANIFESTS matches every Resource derived from the registration
-        # (11,236 on valkey-github) to find one, and the newest run's list
-        # is the newest one it would return. Only a valid list is taken
-        # here, and nothing is counted: anything else (no list yet, a repair
-        # window, a damaged list) goes to the list read below, which counts
-        # and passes over it as before.
+        # The newest run's own list, read by its id: MANIFESTS matches every
+        # Resource derived from the registration (11,236 on valkey-github)
+        # to find one, and the newest run's list is the newest one it would
+        # return. Only a valid list is taken here, and nothing is counted:
+        # anything else (no list yet, a repair window, a damaged list) goes
+        # to the list read below, which counts and passes over it as before.
         got = read(RECORD, {"nid": by_id[1]}) or []
         hit = parsed(dict(got[0], id=by_id[1]), {}) if got else None
         if hit is not None:
@@ -906,7 +903,7 @@ def _rev_covered(pass_rev: str, manifest_rev) -> bool:
 
 
 def chain_complete(read: Callable, plans: Sequence, counters: dict) -> bool:
-    """R24 5a/5b over one pass's claims: nodes present and not torn, Issue
+    """The chain check over one pass's claims: nodes present and not torn, Issue
     status present, decided Issues resolved with exactly one live Decision.
 
     An open issue whose Issue was not written is complete when its

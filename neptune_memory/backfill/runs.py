@@ -1,14 +1,13 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 runs of a project: what ``step`` resumes and what ``status`` budgets
-(design R15, R36, R37).
+"""Backfill v2 runs of a project: what ``step`` resumes and what ``status`` budgets.
 
 A run is a ``ProcedureRun(run_key)`` run scope: its id derives from (procedure,
 target scope, run_key) exactly as the server derives it (:func:`run_scope_hex`,
 pinned against ``server._procedure_run_keyed`` by test_bf2_planner), it carries
 ``memory:contextScope`` to the project and its label is ``run:<title>:<run_key>``.
-The read is anchored on the project id and bounded (R37); a second read counts
+The read is anchored on the project id and bounded; a second read counts
 each run's ``backfill-v2 `` tasks and their terminal statuses. Whether a run is
 *reported* comes from the status record's ``nm-status`` line, which the write
 verb writes (``settle.reported_key`` reads it). The line names
@@ -37,12 +36,12 @@ from neptune_memory.vocab import (
     MEMORY_STATUS, MEMORY_TASK, RDFS_LABEL,
 )
 
-#: Most runs read per project (newest first); R37 bounds every read.
+#: Most runs read per project (newest first); every read is bounded.
 LIMIT = 50
 TERMINAL = ("done", "superseded", "failed", "blocked")
 _V = "http://aws.amazon.com/neptune/memory/vocab#status-"
 #: The outcome ``revoke-run`` writes on every task it supersedes (the
-#: same words R33 puts on a revoked Decision's outcome).
+#: same words a revoked Decision's outcome gets).
 REVOKED_PREFIX = "revoked: "
 
 RUNS = (
@@ -82,7 +81,7 @@ class RunInfo:
 
 def settled(run: RunInfo) -> bool:
     """Every ``backfill-v2 `` task terminal (or source-blocked), and the status
-    record reports this key (R15, R20), or the run was stopped by hand
+    record reports this key, or the run was stopped by hand
     (``revoke-run``): a revoked run is settled once every task is
     terminal, before the status record says so."""
     if run.tasks <= 0 or run.terminal < run.tasks:

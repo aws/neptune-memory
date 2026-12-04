@@ -467,7 +467,7 @@ def test_a_finished_work_task_is_checked_and_coverage_forces_it(home, capsys):
 
 
 def test_the_fast_lines_are_written_before_the_check(home, capsys):
-    """Streaming (§4 B): the run line and every source the check leaves alone
+    """Streaming: the run line and every source the check leaves alone
     are on stdout before the check starts; the checked source comes after."""
     reg = _reg("stop", "pkg")
     rows = [_work("code:stop", "blocked", "[config] fix it"), _work("code:pkg", "done")]
@@ -487,8 +487,8 @@ def test_the_fast_lines_are_written_before_the_check(home, capsys):
     assert lines[3:] == ["code:pkg: done, 3 items read.",
                          ST.not_checked_line({"code:stop": "paused"}, "<project_key>")]
     assert code == cli.NEEDS_PERSON
-    # The local status file was written from the fast reads first (§5.7),
-    # then from the check.
+    # The local status file was written from the fast reads first, then
+    # from the check.
     from neptune_memory.backfill import local_status
     assert {s["source_key"]: s["verdict"] for s in local_status.read(SCOPE)["sources"]} == {
         "code:stop": "blocked", "code:pkg": "done"}
@@ -541,7 +541,7 @@ def test_default_progress_reads_the_list_by_id_and_one_count(monkeypatch):
 
 
 def test_runs_are_listed_once_per_status(monkeypatch):
-    """§5.6: runs.newest and the revoked-runs read shared one listing."""
+    """Runs.newest and the revoked-runs read shared one listing."""
     from neptune_memory import graph as G
     from neptune_memory.backfill import runs as RU
     from neptune_memory.backfill import write_shapes as WS
@@ -687,7 +687,7 @@ def test_progress_lines_shape_and_pace():
 
 
 def test_source_evidence_reads_the_newest_runs_list_by_id():
-    """§5.5: with the newest run named, its list is read by id; MANIFESTS (the
+    """With the newest run named, its list is read by id; MANIFESTS (the
     fan-out over every Resource of the registration) is not read. A run with
     no list yet still falls back to the list read."""
     import hashlib

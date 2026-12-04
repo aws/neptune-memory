@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""``local_graph`` / ``disposable_scope`` self-tests (test plan §3.42, G, MIN 17).
+"""``local_graph`` / ``disposable_scope`` self-tests (G tier).
 
 G tier: runs only against the local sidecar; the conftest
 collection guard refuses this file otherwise. Each case opens its OWN inner
@@ -67,7 +67,7 @@ def _findings_after_teardown(sc) -> list[str]:
 
 
 def test_stamp_and_versions_in_footprint(local_graph):
-    """v1.4 M-2: every version node of a footprint concept is in the footprint
+    """Every version node of a footprint concept is in the footprint
     via iana:version-history, and teardown succeeds with the delta unwidened.
     (A Procedure stands in for the pass Resource: same versioned-entity engine,
     no S3 for a short body. The construed-stamp half of this row runs over
@@ -294,7 +294,7 @@ def test_every_record_s3_source_exists(local_graph):
 
 
 def test_transaction_nonce_never_survives(local_graph):
-    """The C18 token is memory:writerNonce (row 12.11): flagged on
+    """The explicit-@id guard token is memory:writerNonce: flagged on
     a concept node, not on a *Version node, which keeps it by design."""
     sc = _open(local_graph)
     nid = _node(V.MEMORY_RESOURCE, {V.MEMORY_WRITER_NONCE: "nonce"}, part_of=sc.id)

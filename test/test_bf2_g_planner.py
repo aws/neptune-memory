@@ -1,8 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 code planner against the sidecar (test plan §3.27,
-design R6, R42; rows 21 / 12.3 and 28 / 12.9).
+"""Backfill v2 code planner against the sidecar (/ 12.3 and 28 / 12.9).
 
 G tier: runs only against the local sidecar, inside
 ``disposable_scope``, whose teardown fails the test on any write outside the
@@ -31,8 +30,7 @@ from neptune_memory import vocab as V  # noqa: E402
 from neptune_memory.backfill import pin as P  # noqa: E402
 from neptune_memory.backfill import planner  # noqa: E402
 
-# Plan §3.27 MIN 14(the rows tested
-# elsewhere).
+# The planned floor of 14 (cases tested elsewhere excluded).
 MIN_COLLECTED = 14
 
 V2 = 10
@@ -62,7 +60,7 @@ from neptune_memory.backfill.register import KIND as _KIND  # noqa: E402
 
 def _source(scope_id, key, enabled=True, tagged=True):
     """A registration; ``tagged`` gives it the contract-2 line the v2 planner
-    requires (design R41)."""
+    requires."""
     adapter = key.split(":", 1)[0]
     doc = {
         "@type": "memory:SourceRegistration",
@@ -119,8 +117,8 @@ def _signature(tasks):
 
 
 def _key(scope_id, digest=""):
-    """The inputs ``step`` passes for a pin with this digest (R42: the
-    v2 planner refuses a run without them). ``_proc`` writes no digest."""
+    """The inputs ``step`` passes for a pin with this digest (the v2
+    planner refuses a run without them). ``_proc`` writes no digest."""
     return {"engine_key": P.engine_key(scope_id, digest)}
 
 
@@ -192,7 +190,7 @@ def test_same_run_key_twice(disposable_scope):
 
 
 def test_replanning_the_same_run_scope_writes_nothing(disposable_scope):
-    """Row 28: a retry with the same caller ids is a replay, not a second plan."""
+    """A retry with the same caller ids is a replay, not a second plan."""
     sid = disposable_scope.id
     _source(sid, "code:github.com/example/pkg-a")
     pid = _proc(sid, V2)
@@ -315,8 +313,8 @@ def test_dag_atomic_legacy_shape(disposable_scope):
 
 
 def test_dag_partial_caller_ids_refused(disposable_scope):
-    """Row 28 option 3 (covered by option 2): an id another writer created is
-    never adopted; nothing of the plan is written."""
+    """An id another writer created is never adopted; nothing of the plan is
+    written."""
     sid = disposable_scope.id
     rs = S.full_iri(sid)
     w = G._resolve_id(planner.task_id(rs, "k", "work"))
@@ -336,7 +334,7 @@ def test_dag_partial_caller_ids_refused(disposable_scope):
 
 
 def test_v2_pin_with_untagged_registration_blocks(disposable_scope):
-    """(v1.2, F15) a v2 pin whose enabled registrations
+    """A v2 pin whose enabled registrations
     include one without the contract=2 line: 0 work tasks planned and one plain
     blocked line; the cause is needs-migration. Nothing outside the run's own
     bookkeeping is written."""
@@ -382,7 +380,7 @@ def _run_tasks_in_scope_count(sid):
 
 
 def test_step_passes_engine_key_and_planner_accepts(disposable_scope, tmp_path, monkeypatch):
-    """(v1.3, G9; design R42) The shipped v2 template pinned by ``pin``,
+    """The shipped v2 template pinned by ``pin``,
     then ``step``: ``step`` calls ProcedureRun with ``engine_key`` =
     sha256(scope id + template digest)[:16] (spy), and the v2 planner on this
     server checks it and plans one work and one gate task. A wrong

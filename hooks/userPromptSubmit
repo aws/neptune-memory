@@ -666,23 +666,17 @@ def main():
                 except OSError as exc:
                     _diag(f"Hook: injected ids not saved: {_sanitize_error(exc)}")
 
-    # Backfill notices (design §5.1 Delivery, C21): kiro-cli and Claude Code
-    # have no bell, so the owner notices the backfill wrote to its outbox are
-    # handed to the agent here, one line each to repeat word for word. They
-    # are marked read at the end of this hook, once all of its output is out:
-    # Claude Code drops the output of a hook it stops at its time limit. The
-    # notice text is the outbox text unchanged. Not on a worker's run or
-    # Claude Code's notice of a finished background task: no owner reads
-    # those turns. A worker's run is told by NEPTUNE_WORKER_MODE=1, which
-    # worker-loop sets for every worker child (strands-worker passes it on) and the
-    # `neptune-memory hook` launcher sets only on its own worker decision.
-    # NEPTUNE_MEMORY_SCOPE_ID is NOT a worker
-    # signal: the launcher exports it for every bound interactive turn too,
-    # so control-center sessions were never told their notices. Only this agent's project
-    # (the scope resolved above, from its run dir's scope-id file) and only
-    # its own place in that project's outbox: on a
-    # host where many agents share a graph, one agent's prompt must not take
-    # another project's notices. An agent with no scope is told none; the KiroCrew bell still shows every project's.
+    # Backfill notices (Delivery): kiro-cli and Claude Code have no bell, so the owner notices the backfill wrote to
+    # its outbox are handed to the agent here, one line each to repeat word for word. They are marked read at the
+    # end of this hook, once all of its output is out: Claude Code drops the output of a hook it stops at its time
+    # limit. The notice text is the outbox text unchanged. Not on a worker's run or Claude Code's notice of a
+    # finished background task: no owner reads those turns. A worker's run is told by NEPTUNE_WORKER_MODE=1, which
+    # worker-loop sets for every worker child (strands-worker passes it on) and the `neptune-memory hook` launcher
+    # sets only on its own worker decision. NEPTUNE_MEMORY_SCOPE_ID is NOT a worker signal: the launcher exports it
+    # for every bound interactive turn too, so control-center sessions were never told their notices. Only this
+    # agent's project (the scope resolved above, from its run dir's scope-id file) and only its own place in that
+    # project's outbox: on a host where many agents share a graph, one agent's prompt must not take another
+    # project's notices. An agent with no scope is told none; the KiroCrew bell still shows every project's.
     _backfill_lines, _backfill_done = [], (lambda _mark: None)
     _worker_run = os.environ.get("NEPTUNE_WORKER_MODE") == "1"
     if prompt and not notice and scope_id and not _worker_run:

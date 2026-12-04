@@ -3,10 +3,10 @@
 
 """The v2 writer and its coverage reads, over an in-memory store (U tier).
 
-Design R24 (deterministic ids, construal record first, parent-first claims,
-resolve CAS as the Decision token, id-keyed resume), R25 (unit concept never
-body-updated, pass body as v/1), R26 (a code commit's body cannot change), R9
-(coverage = stamp + construal record + complete chain), R38 (redaction).
+Covers deterministic ids, construal record first, parent-first claims,
+resolve CAS as the Decision token, id-keyed resume, the unit concept never
+body-updated, pass body as v/1, a code commit's body that cannot change,
+coverage (stamp + construal record + complete chain), and redaction.
 
 The store is ``test/_bf2/mem_store.MemStore``: it answers the coverage
 module's query constants by identity, so writer and reads run end to end.
@@ -34,6 +34,9 @@ from neptune_memory.backfill.owner_text import owner_text_ok  # noqa: E402
 from neptune_memory.backfill.units import Unit, UnitRef  # noqa: E402
 from neptune_memory.vocab import STATUS_RESOLVED, STATUS_SUPERSEDED  # noqa: E402
 
+# Lower than the tree this was ported from: attribution cases for source families this repository
+# does not ship (Slack, document folders, code reviews) are gone; GitHub cases replace some of
+# them.
 MIN_COLLECTED = 180
 
 RULES = construal.RULE_NO_CHOICE + "\n" + construal.RULE_ONE_DECISION
@@ -319,7 +322,7 @@ def test_crash_mid_chain_resumes_from_stored_record(point, monkeypatch, tmp_path
 
 
 def test_construal_record_loser_discards_own_batch():
-    """SE8-2: another writer created the construal record first with other
+    """Another writer created the construal record first with other
     output; this writer writes the claims of the stored record only."""
     s = _store()
     w = _writer(s)
@@ -426,7 +429,7 @@ def test_decision_found_by_preread_is_not_recreated():
     assert res.blocked is None and "DecisionCreate" not in s.tool_names()
 
 
-# ── body (R25, R26) ─────────────────────────────────────────────────────────
+# ── body ─────────────────────────────────────────────────────────
 
 def test_unit_never_versioned_and_resync_adds_pass_only():
     s = _store()
@@ -568,7 +571,7 @@ def test_code_same_commit_real_change_is_still_body_changed():
 
 
 def test_code_change_outside_ids_reads_no_stored_copy():
-    """PERF C-H2 kept: a changed text whose length no id lengths can explain
+    """A changed text whose length no id lengths can explain
     (lines added or cut, or no index line at all) is refused without an S3
     read."""
     s = _store()
@@ -726,7 +729,7 @@ def test_manifest_written_once_and_read_back():
 
 
 def test_a_construal_fetch_that_fails_is_repeated_or_raised_never_silently_malformed():
-    """Review S5: a construal object whose fetch fails transiently (S3
+    """A construal object whose fetch fails transiently (S3
     throttling, a dropped connection, expired keys; likelier with 12
     concurrent fetches) is fetched again; if the repeat fails the same way the
     check raises (coverage.FetchFailed) instead of counting the object
@@ -818,7 +821,7 @@ def test_overwritten_pass_line_is_malformed():
 
 
 def test_summary_overwrite_without_line_is_malformed():
-    """F28: a chat ResourceUpdate(summary=...) replaces the description with
+    """A chat ResourceUpdate(summary=...) replaces the description with
     no nm- line at all: still a pass of the unit, counted malformed."""
     s = _store()
     res = _manifested(s, [_unit(1, DEC)])
@@ -1110,7 +1113,7 @@ def test_a_revoked_runs_manifest_is_not_the_sources_list():
     assert len(got["code:pkg"].manifest.units) == 1
 
 
-# ── a write the attempt fence refused stops the writer (R35) ────────────────
+# ── a write the attempt fence refused stops the writer ────────────────
 
 def _lease_lost_at(s, method, when):
     """Make ``s.<method>`` raise ``graph.LeaseLost`` on the first call
@@ -3223,7 +3226,7 @@ def test_a_later_batch_of_a_resumed_attempt_adopts_its_v1_resource():
 
 
 def test_the_manifest_names_each_units_concept_on_a_resumed_attempt():
-    """The manifest is the run's frozen list (R36) and ``status`` reads each
+    """The manifest is the run's frozen list and ``status`` reads each
     item's passes on the concept its entry names: a resumed attempt seeded
     with it writes each unit there, with no adoption read, even when the
     graph would now answer otherwise (a v1 Resource planted after the
@@ -3236,7 +3239,7 @@ def test_the_manifest_names_each_units_concept_on_a_resumed_attempt():
     s.reads.clear()
     iris = [wa.unit_iri(u.canonical_url, u.ref.key, urls) for u in units]
     assert iris[1] == legacy and iris[2] != legacy
-    assert s.reads.count(coverage.ADOPTION) == 1           # the listing: one read (F12)
+    assert s.reads.count(coverage.ADOPTION) == 1           # the listing: one read
     entries = [{"key": u.ref.key, "unit": i} for u, i in zip(units, iris)]
     wa.run(units[:1])                                      # the first attempt stops here
     s.plant("resource/R-0legacy9", "Resource",             # after the listing

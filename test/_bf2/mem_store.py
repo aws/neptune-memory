@@ -18,7 +18,7 @@ the writer relies on them:
   resolved, has one adopted Position, an Argument supporting it with a
   warrant, and Evidence grounding that Argument (server.DecisionCreate).
 
-* the attempt fence (design R35), when ``fence`` is set to the test's task
+* the attempt fence, when ``fence`` is set to the test's task
   rows (``{tid: row}``) and the executor armed it (``NM_BF2_FENCE=1``): every
   graph write first checks that the armed task is active with both
   generations equal to the armed one, and raises ``graph.LeaseLost``

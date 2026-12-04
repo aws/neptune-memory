@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 automatic requeue: ``settle --sweep`` (design R18 F6, R19 F11, R20 G5, R32, R36 F6).
+"""Backfill v2 automatic requeue: ``settle --sweep``.
 
 Without it nothing starts a stopped backfill task again: a run over about 145
 items can need a person to run ``settle --retry`` several times. A stop can be
@@ -23,7 +23,7 @@ and exit 3, as ``step`` does. ``settle`` stays the one write verb
 status record's ``settle``, all typed tools.
 
 **Which projects.** The projects with a local status file or a requeue file on
-this computer, touched within the run budget (R37 F11: the requeue reads are
+this computer, touched within the run budget (the requeue reads are
 anchored on this host's projects). For each, the newest run that was not
 stopped by hand, and its ``backfill-v2`` tasks (one bounded read,
 ``settle.RUN_TASKS``).
@@ -32,18 +32,18 @@ stopped by hand, and its ``backfill-v2`` tasks (one bounded read,
 or failed, else the gate (``settle.stopped_tasks``'s rule). A source with a
 task in backlog or running is moving and is left alone, so a requeue never
 runs a second attempt beside one (and Submit's ``dispatch_gen`` lets one claim
-run, R35). Only the task's home computer requeues it (R19 F11): the manifest's
+run). Only the task's home computer requeues it: the manifest's
 ``host=`` is this computer's host id, or, before a manifest exists, this
 computer ran that attempt.
 
 **The rule** (:func:`decide`), for a task inside the 7-day run budget whose
-owner's go-ahead is current (R36, R32):
+owner's go-ahead is current:
 
 * ``[timeout-progress]``, ``[timeout]``, ``[lost]`` and ``[transient]``: started
   again at once when the attempt that stopped increased the source's covered
-  count in the graph (F6: measured from the graph, not self-reported), with
+  count in the graph (measured from the graph, not self-reported), with
   no cap; without an increase it counts toward :data:`verdict.CAP` attempts
-  without progress (counted from ``memory:dispatch_gen``, R18 F6) and is
+  without progress (counted from ``memory:dispatch_gen``) and is
   started again after a backoff of ``BACKOFF_S * 2**(n-1)``; at the cap it
   waits for a person. Progress resets the count.
 * ``failed`` ``worker_crashed`` (the worker process died: a sleep, an expired
@@ -51,7 +51,7 @@ owner's go-ahead is current (R36, R32):
   most once per :data:`CRASH_WINDOW_S`; without progress it waits for a
   person.
 * ``[auth]``, ``[config]``, a plain block, any other failure, and "another run
-  is reading this source" (the R35 loser) wait for a person; the status line
+  is reading this source" (the loser) wait for a person; the status line
   says why and what to do.
 
 **A gate nothing picks up**. A gate in backlog behind a
@@ -68,13 +68,13 @@ has been waiting to be picked up since <time> UTC" for such a gate.
 A requeue is ``TaskUpdate(backlog)`` plus ``Submit`` on the same task, the work
 task first and then its gate if the gate was blocked or failed with it (as
 ``settle --retry`` does). The run, its plan and its list of items stay: the
-next attempt reads the manifest and never lists again (R36).
+next attempt reads the manifest and never lists again.
 
 **Progress evidence.** The executor records, for each attempt (``gen``), the
 covered count it read from the graph when it started (:func:`record_start`).
 The sweep reads the source's coverage once when it decides and compares. An
 attempt with no start count that left a list of items where there was none
-made progress (listing is progress, F6). The count and the requeue history
+made progress (listing is progress). The count and the requeue history
 live in this computer's requeue file, ``~/.local/share/neptune-memory/
 backfill-requeue/<graph-key>/<scope-hex>.json`` (0600, written under a lock;
 per graph): only the home
@@ -105,8 +105,7 @@ from typing import Iterable, Optional
 
 from neptune_memory.backfill import verdict as V
 
-#: How often the supervisor launches a sweep, seconds (R20 G5 "the 300 s
-#: sweep"). The supervisor owns the timer; this is the documented value.
+#: How often the supervisor launches a sweep, seconds. The supervisor owns the timer; this is the documented value.
 SWEEP_S = 300
 #: First retry of an attempt that made no progress waits this long; each
 #: further one twice as long (``BACKOFF_S * 2**(n-1)``).
@@ -197,7 +196,7 @@ def kind(status: str, outcome: str) -> tuple:
     cls, reason = V.parse_outcome(outcome or "")
     from neptune_memory.backfill.executor import OTHER_RUN
     if reason.rstrip(".").startswith(OTHER_RUN):
-        # The R35 loser: another run's work task reads this source. Starting
+        # The single-writer loser: another run's work task reads this source. Starting
         # this one again would only lose again while the winner reads.
         return "other-run", cls
     if cls == V.AUTH:
@@ -209,7 +208,7 @@ def kind(status: str, outcome: str) -> tuple:
 
 def progressed(entry: dict, gen: int, covered: Optional[int], manifest: bool,
                role: str) -> bool:
-    """Whether attempt ``gen`` increased the source's coverage (F6). A gate
+    """Whether attempt ``gen`` increased the source's coverage. A gate
     reads no items, so it never progresses this way."""
     if role != "work":
         return False
@@ -219,8 +218,7 @@ def progressed(entry: dict, gen: int, covered: Optional[int], manifest: bool,
     base = start.get("covered")
     if not isinstance(base, int) or isinstance(base, bool):
         # Stopped before it read its coverage: listing is progress when it
-        # left a list of items where there was none (F6 "enumeration is
-        # progress").
+        # left a list of items where there was none.
         return bool(manifest) and not start.get("manifest")
     return isinstance(covered, int) and covered > base
 
@@ -229,7 +227,7 @@ def attempts(entry: dict, gen: int) -> int:
     """Attempts without progress up to ``gen`` (this one included):
     ``verdict.attempts_without_progress`` over ``memory:dispatch_gen``, from
     the newest progressing gen this computer recorded (else the gen before
-    the first attempt it saw), without the ``[auth]`` attempts (v3.3 M2)."""
+    the first attempt it saw), without the ``[auth]`` attempts."""
     entry = entry or {}
     gens = [int(g) for g in (entry.get("starts") or {}) if str(g).isdigit()]
     # The first attempt the sweep itself saw stop counts too: an attempt that
@@ -518,7 +516,7 @@ class Deps:
 
     def projects(self) -> list:
         """Scope ids (``scope/S-<hex>``) with a local status or requeue file
-        touched within :data:`KEEP_S` (R37 F11 anchor)."""
+        touched within :data:`KEEP_S` (anchor)."""
         from neptune_memory.backfill import local_status
         from neptune_memory.backfill.notify import data_dir, graph_dir, graph_key
         now, out = time.time(), []
@@ -869,7 +867,7 @@ def sweep_project(scope_id: str, d: Deps) -> SweepResult:
             changed = True
         # Not moved (the task changed since it was read, or TaskUpdate
         # refused): no decision is kept; the next sweep reads it again.
-    # The same R36 budget and R32 go-ahead rules as a requeue (``decide``).
+    # The same run budget and go-ahead rules as a requeue (``decide``).
     if age is None:
         unfit = "no-age"
     elif age > budget:
@@ -931,12 +929,12 @@ def _resubmit_gate(d: Deps, run: dict, key: str, g: dict, doc: dict, *,
     task with nothing queued for it on this computer. Returns
     (the sweep's keys for the gate's requeue-file entry or None, submitted).
 
-    Only on the source's home computer (R19 F11), inside the run budget with
-    a current go-ahead (R36, R32; ``unfit`` names the rule that fails), at
+    Only on the source's home computer, inside the run budget with
+    a current go-ahead (``unfit`` names the rule that fails), at
     most :data:`GATE_RESUBMITS` times per gate, and only after the task is
     read again and is still in backlog at the same attempt. The Submit is the
     typed tool, so a second Submit from elsewhere only makes a newer attempt
-    that the supervisor claims instead (R35; Claim checks the gate's
+    that the supervisor claims instead (Claim checks the gate's
     dependencies)."""
     tid = g["task"]
     entry = doc["tasks"].get(tid) if isinstance(doc["tasks"].get(tid), dict) else {}
@@ -1017,7 +1015,7 @@ def _apply(d: Deps, t: Stopped, roles: dict, dec: Decision, now: float) -> bool:
     return True
 
 
-#: Longest outcome the sweep writes (the executor's bound, design §4.6).
+#: Longest outcome the sweep writes (the executor's bound).
 V_OUTCOME_MAX = 512
 
 

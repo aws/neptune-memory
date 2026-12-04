@@ -237,5 +237,5 @@ def local_id(prefix: str, *parts: str) -> str:
 
 # This package is deliberately NOT called `bootstrap`: a package beats a
 # same-named module on sys.path, and `neptune_memory/bootstrap.py` is the graph
-# schema bootstrap that bin/setup, the Fargate shard runner and test/harness.py
+# schema bootstrap that bin/setup, the trusted CI shard runner and test/harness.py
 # import. The two are unrelated and must stay separately importable.

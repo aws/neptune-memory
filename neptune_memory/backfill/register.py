@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 ``register``: write a contract-2 source registration (design R11, R12).
+"""Backfill v2 ``register``: write a contract-2 source registration.
 
 ``register --scope S --adapter code --root github.com/<owner>/<repo> [--branch B]
 [--remote URL] [--lookback-days N] [--max-units N] [--commit-range BASE..TIP]
@@ -17,11 +17,11 @@ login first. ``--lookback-days`` (1..3650) and ``--max-units`` (1..100000)
 bound the source's first read (no watermark yet); they are part of the stored
 command.
 
-The only writer of registrations (R11):
+The only writer of registrations:
 
 * **Session.** Refused without the harness-written session file; nothing is
   written.
-* **Order** (R12): the owner has confirmed the reader for this family
+* **Order**: the owner has confirmed the reader for this family
   (``[answer reader_<family>]`` = yes) before anything is registered; a missing
   or "no" answer exits 3 and names the person's step.
 * **Nested project**: a scope inside, or above, another backfill project (a
@@ -30,7 +30,7 @@ The only writer of registrations (R11):
   the reader answer and any write. The project's own pin never counts, so a
   re-run is unchanged.
 * **Legacy pin**: exit 2, "this project needs to be moved to the new backfill
-  first" (R42); a registration written the old way is also exit 2, because
+  first"; a registration written the old way is also exit 2, because
   moving it is ``migrate-project``'s job, not a silent rewrite here.
 * **Command.** The stored ``memory:fetch_command`` is the committed fetcher's
   canonical argv (``fetchers.code.canonical_fetch_command``); its sha256 is
@@ -43,7 +43,7 @@ The only writer of registrations (R11):
 * **Update** (``--update``): a different command for an existing source is
   written by sanctioned shape 2, compare-and-set on the sha that was read (a
   run that changed it first wins and this call writes nothing), then one
-  DecisionRecord quoting the owner's words (R11).
+  DecisionRecord quoting the owner's words.
 * **A run still reading the source**: a changed command reaches only a run
   that lists the source after it, and ``step`` resumes the newest unfinished
   run, whose list is already made. So ``--update`` is refused, before any
@@ -119,7 +119,7 @@ RUN_STILL_READING = ("The run {run} is still reading this source, so a change wo
 NOT_SAVED = "The source could not be saved. Try again; if it keeps failing, ask the person who set this up."
 
 FAMILIES = ("code", "github")
-#: The watermark kind each family's registration carries (R2). A pull
+#: The watermark kind each family's registration carries. A pull
 #: request's or issue's revision is its update time (``iso-utc-us``).
 KIND = {"code": "git-sha", "github": "iso-utc-us"}
 #: The github family's refusal line (pull requests and issues of one repository).
@@ -690,7 +690,7 @@ def _answer(cmd: str) -> str:
 
 
 def _record_update(ctx, a, d, key, cmd, words=None) -> int:
-    """The DecisionRecord of a command change, quoting the owner (R11)."""
+    """The DecisionRecord of a command change, quoting the owner."""
     out = ctx.out
     words = words or (_statement(a.answer_file) if a.answer_file else None)
     if words is None:

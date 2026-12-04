@@ -671,8 +671,8 @@ def supervisor_keeps_future_gen() -> bool:
 
 #: The ``backfill_v2`` field bin/worker-supervisor writes in supervisor.meta:
 #: its checkout's worker-loop runs ``backfill-v2 ...`` tasks with the backfill
-#: executor, never as an assistant prompt. A protocol number, not a version, so a mainline release
-#: that predates backfill v2 never reads as one that runs it.
+#: executor, never as an assistant prompt. A protocol number, not a version,
+#: so a release that predates backfill v2 never reads as one that runs it.
 BACKFILL_V2_RUNNER = 1
 
 

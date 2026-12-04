@@ -1,10 +1,10 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 ``step``: start or resume a project's run (design R14, R15, R19, R32, R42).
+"""Backfill v2 ``step``: start or resume a project's run.
 
 ``step --scope S [--repair <source_key> --from <cursor> [--to <cursor>]]`` is
-the one byte-equal directive every v2 procedure carries (R15). It plans
+the one byte-equal directive every v2 procedure carries. It plans
 nothing itself: it checks, then hands the run to the worker-supervisor plane
 through ``ProcedureRun(run_key)``, whose v2 planner builds the DAG in code.
 
@@ -12,23 +12,22 @@ Checks, in order, each before any write:
 
 1. the pin: none (or half made) exits 2; a legacy pin exits 2 with "this
    project needs to be moved to the new backfill first" and notifies once a
-   day (R42);
+   day;
 2. the owner's yes to ``start``, no older than 90 days; an expired one exits 2
-   and notifies once a day (R32);
-3. the registry: a source still set up the old way exits 2 (R41); no source
+   and notifies once a day;
+3. the registry: a source still set up the old way exits 2; no source
    switched on exits 3;
-4. the model-access check, one ``InvokeModel`` (R10; ``model_check``);
+4. the model-access check, one ``InvokeModel`` (``model_check``);
 5. a live worker-supervisor (it holds ``supervisor.lock``). Without one,
    ``step`` exits 3 and starts nothing: it never forks or signals a
-   supervisor (R19), and the in-session fallback needs the executor (6-c-3).
+   supervisor, and the in-session fallback needs the executor (6-c-3).
    A running supervisor whose own graph calls fail on sign-in (its
    ``auth-failed`` marker) makes ``step`` exit 4 and hand nothing off.
    A supervisor whose ``supervisor.meta`` does not advertise ``backfill_v2``
    (an older checkout, whose worker-loop would run the tasks as an assistant
    prompt) makes ``step`` exit 3 and hand nothing off. One
    started from an older checkout after this check makes ``ProcedureRun``
-   refuse the run or its tasks, and ``step`` says the same and exits 3
-  .
+   refuse the run or its tasks, and ``step`` says the same and exits 3.
 
 When the run to resume cannot move (it has a blocked task and every other
 unfinished task is blocked or a gate waiting on one), ``step`` hands nothing
@@ -43,7 +42,7 @@ resumed: ``step`` hands nothing off, asks for ``revoke-run`` again and exits 3.
 
 Then ``run_key`` (``runs.next_run_key``) and ``engine_key``
 (``pin.engine_key``) go to ``ProcedureRun``; a refused Submit is surfaced as
-exit 1 (R8), read from the reply's ``error`` or ``submit_errors`` (a live
+exit 1, read from the reply's ``error`` or ``submit_errors`` (a live
 run with one unqueued task carries no ``error``). The first hand-off of a run notifies "started".
 
 ``--repair`` validates its source and cursors and derives a ``repair-`` key,
@@ -245,14 +244,14 @@ def add_options(p) -> None:
 
 
 #: The owner notice of a scheduled run that needs a person, by the exit a
-#: terminal would see (``notify.TEMPLATES``; R43).
+#: terminal would see (``notify.TEMPLATES``).
 SCHEDULED_NOTICE = {cli.NEEDS_PERSON: "sync-held", cli.PAUSED_SIGNIN: "sync-signin"}
 #: How a worker-held notice opens; the step's own line follows it.
 SCHEDULED_HELD_OPENING = "The daily sync for {project} needs a person. "
 #: The exit-3 causes the status command gives no next step for (the worker is
-#: down or too old, nm F1): their notice is :data:`SCHEDULED_HELD_OPENING`
-#: plus the step's own line, the line the dedupe key already hashes. Every
-#: other exit 3 keeps ``sync-held``, which sends the owner to ``status``.
+#: down or too old): their notice is :data:`SCHEDULED_HELD_OPENING` plus the
+#: step's own line, the line the dedupe key already hashes. Every other exit
+#: 3 keeps ``sync-held``, which sends the owner to ``status``.
 SCHEDULED_HELD_KIND = {NO_WORKER: "sync-held-no-worker", NO_WORKER_APP: "sync-held-worker-app",
                        WORKER_TOO_OLD: "sync-held-worker-old"}
 #: ``Context.cause`` values :func:`handler` sets for the daily sync job.
@@ -276,7 +275,7 @@ def _held_kind(line: str) -> str:
 
 def scheduled_result(scope_iri: Optional[str], project_key: str, code: int, line: str, *,
                      cause: Optional[str] = None, notify_fn=None) -> int:
-    """The exit of ``step --scheduled`` (the daily sync job, R43) for ``code``,
+    """The exit of ``step --scheduled`` (the daily sync job) for ``code``,
     the exit the same run returns in a terminal, and ``cause``, the
     ``Context.cause`` the handler set.
 
@@ -371,7 +370,7 @@ def handler(ctx: cli.Context, *, deps: Deps = None, today: Optional[str] = None)
         return cli.NEEDS_PERSON
 
     st = d.pin_state(ctx.scope_iri)
-    # Owners read the project key, never the scope id (E-A1).
+    # Owners read the project key, never the scope id.
     project = notify.project_name(ctx.scope_iri, st.project_key)
     if not st.pinned or not st.version_id:
         cli._say(out, NOT_SET_UP)
@@ -458,10 +457,10 @@ def handler(ctx: cli.Context, *, deps: Deps = None, today: Optional[str] = None)
                             inputs={"engine_key": pins.engine_key(ctx.scope_iri,
                                                                   st.template_digest)},
                             run_key=key)
-    # A task that could not be queued is not handed off (R8), whether the
+    # A task that could not be queued is not handed off, whether the
     # reply names it in "error" (nothing was queued) or only in
-    # "submit_errors" (the run is live, SHOULD 3): running step
-    # again resumes the run with the same key and re-submits it.
+    # "submit_errors" (the run is live): running step again
+    # resumes the run with the same key and re-submits it.
     if _refused_worker_too_old(reply):
         # The supervisor was restarted from an older checkout after the check
         # above: the server refused to plan or queue the tasks.

@@ -1,15 +1,15 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 ``settle``: the write verb of the status split (design R20, §4.6, §4.11).
+"""Backfill v2 ``settle``: the write verb of the status split.
 
 It splits ``backfill-status`` into a read verb (``status``, which
 writes only the local file) and a write verb, this one. ``settle`` is run
 by each gate for its own source, and by the executor when a work task stops
-on a block that will not be retried on its own (R20 v3.3 G5, per-source
+on a block that will not be retried on its own (per-source
 settle); ``settle --scope S [--source K]`` runs it by hand.
 
-What it writes is the project's one **status record** (design §4.6):
+What it writes is the project's one **status record**:
 
 * a ``memory:Resource`` with the deterministic id
   ``resource/R-<local_id(project, "backfill-status")>``, created once by
@@ -17,8 +17,8 @@ What it writes is the project's one **status record** (design §4.6):
   v/1, not an S3-backed promotion), ``isPartOf`` the project and tagged
   ``backfill-status``;
 * then every write is ``ResourceUpdate(content_body, summary, tags,
-  expected_version=v)``: a version swap, never a metadata-only update (v3.4
-  M-5), so two settlers holding the same version serialise and the loser gets
+  expected_version=v)``: a version swap, never a metadata-only update, so two
+  settlers holding the same version serialise and the loser gets
   ``version_conflict``, re-reads and stays silent. The body carries a
   monotonic ``seq``, so its sha always changes;
 * the body (< 4 KB) is the project verdict, one verdict per source, the
@@ -29,20 +29,19 @@ What it writes is the project's one **status record** (design §4.6):
   ``backfill-status`` plus one of ``backfill-done``/``-incomplete``/``-blocked``.
 
 The verdict is ``status.evaluate`` over ``coverage.read_evidence``: coverage
-is the only input (row 6 (a)).
+is the only input.
 
-Notifications (C25, closed templates) go out only from the write that won:
+Notifications (closed templates) go out only from the write that won:
 one per source whose verdict changed (``source-done``, ``paused``), and one
 run-end message from the write that moves ``reported=`` to the run's key, when
-every ``backfill-v2`` task of the run is terminal or source-terminal-blocked
-(R20). A settle that changed no verdict and moved nothing sends nothing.
+every ``backfill-v2`` task of the run is terminal or source-terminal-blocked. A settle that changed no verdict and moved nothing sends nothing.
 
-``settle --retry <source key>`` is the write half of the owner's retry (the
-test plan names it ``status --retry``): in the newest run that planned the source, its blocked or failed
+``settle --retry <source key>`` is the write half of the owner's retry:
+in the newest run that planned the source, its blocked or failed
 work and gate tasks go back to backlog (``TaskUpdate``) and are Submitted
 again; the other sources' tasks are not touched (``g_settle::
 test_retry_one_source_no_cascade``). The per-source skip ledger it would also
-clear is not built yet (R18 M5).
+clear is not built yet.
 
 Skipped units: a work task that skipped units the
 construer could not answer for settles with them; the body keeps them per
@@ -84,12 +83,12 @@ from neptune_memory.vocab import (
 TAG_STATUS = "backfill-status"
 TAG_VERDICT = {"done": "backfill-done", "incomplete": "backfill-incomplete",
                "blocked": "backfill-blocked"}
-#: The status body stays under 4 KB so it is never abstracted (§4.6 F12).
+#: The status body stays under 4 KB so it is never abstracted.
 BODY_MAX = 4000
 #: Owner lines kept in the body.
 LINES_MAX = 20
-#: Most tasks one run's settle reads (R37): two per source, and the planner
-#: plans at most ``registry.LIMIT`` sources, so a planned run never exceeds it.
+#: Most tasks one run's settle reads: two per source, and the planner plans at
+#: most ``registry.LIMIT`` sources, so a planned run never exceeds it.
 TASK_LIMIT = 2 * registry.LIMIT
 
 _V = "http://aws.amazon.com/neptune/memory/vocab#status-"
@@ -148,7 +147,7 @@ def _pinned_key(d, project_iri: str) -> str:
 
 
 def record_id(project_iri: str) -> str:
-    """The project's status record id (design §4.6)."""
+    """The project's status record id."""
     return "resource/" + local_id("R-", project_iri, "backfill-status")
 
 
@@ -156,7 +155,7 @@ def reported_key(project_iri: str, *, read: Callable = None,
                  resolve: Callable = None) -> Optional[str]:
     """The run key the status record reports (``reported=`` on its
     ``nm-status`` line), or None: no record yet, no line, a malformed line or
-    no ``reported`` field. One bounded read by id (R37). ``step`` and
+    no ``reported`` field. One bounded read by id. ``step`` and
     ``status`` read this to tell a settled run."""
     if read is None:
         from neptune_memory.backfill.write_shapes import graph_read as read
@@ -261,7 +260,7 @@ def run_state(rows: list, *, waiting=frozenset(), held=frozenset()) -> tuple:
     class that is not requeued (``[auth]`` waits for a sign-in, ``[config]``
     and a plain block for a person), or blocked on a requeue class that the
     requeue sweep left for a person (``held``). A gate still waiting
-    on a work task blocked that way is source-terminal-blocked (R20). A task
+    on a work task blocked that way is source-terminal-blocked. A task
     the sweep starts again on its own (``waiting``) keeps the run open, a
     failed one included.
     """
@@ -415,8 +414,8 @@ SKIPPED_LINE = "{source}: skipped {m} items the assistant could not read: {items
 
 def _merge_skipped(body: dict, prev: dict, rep, skipped: Optional[dict],
                    skipped_count: Optional[dict]) -> None:
-    """The run report's skipped units (design R18 "skipped units
-    are one per-source JSON object"): this settle's lists replace their
+    """The run report's skipped units (one per-source JSON
+    object): this settle's lists replace their
     sources' lists, the previous body's lists stay for the other sources, and
     a source that is done drops its list (every unit of it is covered). One
     owner line per source names the first units."""
@@ -486,7 +485,7 @@ def settle(project_iri: str, *, run_scope: Optional[str] = None, run_key: Option
         ``revoke-run`` stopped, kept in the body's ``revoked``
     """
     d = deps or Deps()
-    # Owners read the project key, never the scope id (E-A1).
+    # Owners read the project key, never the scope id.
     project = notify.project_name(project_iri, project_label)
     if project == notify.NO_NAME:
         # A worker computer has no local status file (pin ran on the owner's):
@@ -582,9 +581,9 @@ def settle(project_iri: str, *, run_scope: Optional[str] = None, run_key: Option
         body.pop("counts", None)
         text = json.dumps(body, sort_keys=True)
     if len(text.encode("utf-8")) > BODY_MAX:
-        # Still over: the record would be abstracted (§4.6 F12). Write nothing
-        # rather than an over-cap body; the
-        # per-source map in machine JSON is the follow-up (CR description).
+        # Still over: the record would be abstracted. Write nothing rather
+        # than an over-cap body; the per-source map in machine JSON is the
+        # follow-up (CR description).
         print(f"[bf2-settle] status body over {BODY_MAX} bytes; nothing written",
               file=sys.stderr)
         return Outcome(False, rep.verdict, version)
@@ -692,7 +691,7 @@ TASK_NOT_OURS = "That step is not part of this project's backfill, so nothing wa
 
 
 def retry_task(project_iri: str, task: str, *, deps: RetryDeps = None) -> Optional[int]:
-    """``status --retry T-<hex>`` (C15): the project's named stopped step back to
+    """``status --retry T-<hex>``: the project's named stopped step back to
     backlog and Submitted: 1 moved, 0 not stopped, None when no run of the
     project has it (legacy tasks' 6 h / ``--confirm`` path is not built)."""
     from neptune_memory.backfill import runs

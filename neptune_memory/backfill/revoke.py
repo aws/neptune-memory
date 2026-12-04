@@ -1,14 +1,14 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 ``revoke-run``: stop an unfinished run by hand (design R15, R20, R33).
+"""Backfill v2 ``revoke-run``: stop an unfinished run by hand.
 
 ``revoke-run --scope S --run <run key> --reason "<why>" [--dry-run]``
 
 A run that listed a source unbounded and then stopped kept being resumed, so ``register --update --lookback-days 14``
 could never reach it (the executor never lists twice in a run), and nothing
 could abandon it. This verb abandons it, so the next ``step`` plans a fresh
-run with a new key (R15) that reads the source as it is set up now.
+run with a new key that reads the source as it is set up now.
 
 What it writes, only through existing shapes (no new tool, node type or
 vocabulary):
@@ -24,8 +24,8 @@ vocabulary):
    to it (the 7a rule, so an older ``step`` sees the run settled too), and
    the body keeps who/when/why under ``revoked``. No run-end message is sent.
 
-Nothing is deleted (Floor 4). What the run already wrote (passes, claims)
-stays; the next run's idempotent writes find it. R33's undo of a run's
+Nothing is deleted. What the run already wrote (passes, claims)
+stays; the next run's idempotent writes find it. Undoing a run's
 writes (superseding passes and derived Decisions, resetting watermarks, a
 DecisionRecord) is not this verb's job yet (an open question).
 

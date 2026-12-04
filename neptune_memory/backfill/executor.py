@@ -1,34 +1,33 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 executor: ``exec --task <iri>`` runs one planned work or gate task
-(design R1, R17-R20, R35, R36, R38-R40, §4.7; C11).
+"""Backfill v2 executor: ``exec --task <iri>`` runs one planned work or gate task.
 
 The supervisor claims the task (only the supervisor claims; settled decision)
 and ``bin/worker-loop`` runs this module for a title that starts with
 ``backfill-v2 ``, with its cwd the worker run dir (where the Claim-minted
 session file was written) and ``NEPTUNE_TASK_ID`` set. The argv carries the
-task iri and nothing from the task's description (F9).
+task iri and nothing from the task's description.
 
 One attempt, in this order:
 
-1. **Session first** (R38 F1): ``graph._get_session_id()`` once, before
+1. **Session first**: ``graph._get_session_id`` once, before
    anything else; none means ``failed [config] no run session``.
 2. **The task**: one bounded read. It must be ``active``, claimed for its
    current generation (``memory:claimed_gen == memory:dispatch_gen``: that
    generation is this attempt's fence), titled ``backfill-v2 <role>:
    <source key>`` and carry the id the planner derives from (run scope, source
-   key, role); anything else is a forged task and nothing runs (F9).
+   key, role); anything else is a forged task and nothing runs.
 3. **The pin and the registration**: a v2 pin whose body has its
-   ``construal-rules`` block (R16 v3.3); an enabled contract-2 registration
+   ``construal-rules`` block; an enabled contract-2 registration
    for the source. Otherwise ``blocked [config]``.
-4. **Heartbeat** (R19, R35 F5): a thread writes ``[running] host=<h> v=<ver>
+4. **Heartbeat**: a thread writes ``[running] host=<h> v=<ver>
    <phase> k/N t0=<iso> [pg=<gen>]`` every 60 s through
    ``server._task_update_fenced``. A zero-row write means
    the lease was lost: the attempt writes nothing more and exits. The thread
    is joined before the terminal update, so a late beat cannot overwrite the
    verdict. Progress also touches ``<cwd>/neptune-memory-state/bf2-progress``,
-   which worker-loop's idle deadline watches (R36): after each
+   which worker-loop's idle deadline watches: after each
    unit listed or covered, and also after each unit fetched, before each
    model call attempt and every 20 store calls or 30 s of the graph-write
    phase (:meth:`Executor.alive`, :class:`_ActiveStore`). Each of those steps is
@@ -36,12 +35,12 @@ One attempt, in this order:
    model attempt by its read timeout), so only a step stuck past its own bound
    can let the deadline fire (one 12-unit batch
    fetched and construed with no touch at all until worker-loop killed it).
-5. **Work** (role ``work``): the single-writer check (R35 v3.3: among the
+5. **Work** (role ``work``): the single-writer check (among the
    claimed, active, heartbeating ``work`` tasks of the source the lowest
    ``(claimed_at, id)`` wins; a loser blocks ``[transient]``); the listing
    through the fetcher contract (``fetch_proc``: the committed
    ``bin/neptune-memory-fetch`` run from this checkout); the manifest record,
-   once per run (a requeued attempt reads it and never lists again, R36); then
+   once per run (a requeued attempt reads it and never lists again); then
    every uncovered unit is fetched and written by the writer in
    batches of at most 12, with the lease checked between batches and every
    write of the attempt behind the attempt fence (below). A unit the
@@ -55,21 +54,21 @@ One attempt, in this order:
    gate (``core.gate``) and the watermark CAS (``watermark.advance``, write
    shape 1), with fault points ``before_cas`` and ``after_cas``.
 7. **Terminal update** (fenced), then **settle** for the source (gate; or
-   work blocked on a class that will not be retried by itself), R20 v3.3.
+   work blocked on a class that will not be retried by itself).
 8. **Result line**: the last stdout line is ``NM-EXEC-RESULT <json>`` (status,
    verdict class, lease_lost), which worker-loop reads instead of the kiro
-   envelope (§4.7).
+   envelope.
 
 Exit: 0 the task's verdict is written; 3 it is written and needs a person (or
 the lease was lost: nothing written); 4 paused on sign-in; 1 an error: either
 before a verdict could be written (worker-loop classifies it), or an
 unexpected error after the task was read, for which the attempt writes the
-plain block that worker-loop's classifier would write for a crash (R18) and
+plain block that worker-loop's classifier would write for a crash and
 worker-loop, seeing the task terminal, writes nothing more.
 
-**Attempt fence** (R35 option (d)): from
-setup to the end of the work or gate step, every write-classified graph query
-of this process carries the phase-1 guard (``graph._fence_arm``; the hook is
+**Attempt fence**: from setup to the end of the work or gate step, every
+write-classified graph query of this process carries the phase-1 guard
+(``graph._fence_arm``; the hook is
 ``graph._raw_query``): the task ``active`` and both of its generations the one
 this attempt claimed. A stale attempt (reaped, requeued, superseded by a newer
 claim) therefore writes no claim node, pass or watermark: its next write batch
@@ -80,7 +79,7 @@ The heartbeat and the terminal update keep their own CAS
 (``_task_update_fenced``, not fenced twice), and the fence is off again before
 the terminal update and settle, which run once the task is no longer active.
 
-**Request budget** (F12): every graph request of the attempt, from
+**Request budget**: every graph request of the attempt, from
 any thread and retries included, takes one token of a per-task token bucket
 (:class:`RequestBudget`, ``NM_BF2_GRAPH_RPS``, default 10 per second, burst
 10) just before it is sent (``graph._send_query``, the one place requests
@@ -101,7 +100,7 @@ when above 1.
 
 Not here (each is recorded in the CR description): the lease reaper;
 the repair window (no carrier from ``step`` to here without a new property);
-agent fetch (C5, GA); a host-wide graph request cap across tasks.
+agent fetch (GA); a host-wide graph request cap across tasks.
 
 @module neptune_memory.backfill.executor
 """
@@ -134,11 +133,11 @@ from neptune_memory.vocab import (
 RESULT_PREFIX = "NM-EXEC-RESULT "
 HEARTBEAT_S = 60
 LEASE_S = 600
-#: Units per write batch (the construal batch bound, R36).
+#: Units per write batch (the construal batch bound).
 BATCH = 12
-#: Longest task outcome (design §4.6 size bound).
+#: Longest task outcome (size bound).
 OUTCOME_BYTES = 512
-#: Most competing work tasks the single-writer check reads (R37).
+#: Most competing work tasks the single-writer check reads.
 COMPETITOR_LIMIT = 50
 PROGRESS_FILE = Path("neptune-memory-state") / "bf2-progress"
 #: The graph-write phase touches progress after this many store calls or this
@@ -146,8 +145,8 @@ PROGRESS_FILE = Path("neptune-memory-state") / "bf2-progress"
 #: ~980 writes ran past the 900 s idle deadline with no touch and was killed).
 ALIVE_EVERY_CALLS = 20
 ALIVE_EVERY_S = 30.0
-#: F12 (design §4.7 "one writer thread per work task"): graph requests per
-#: second one task may send, and the burst it may send at once.
+#: One writer thread per work task: graph requests per second one
+#: task may send, and the burst it may send at once.
 GRAPH_RPS = 10.0
 GRAPH_RPS_ENV = "NM_BF2_GRAPH_RPS"
 #: Lowest rate the knob takes (a lower value is raised to it).
@@ -162,7 +161,7 @@ OTHER_RUN = "another run is reading this source"
 READ_DONE = "read {k} of {n} items"
 NOT_SAVED = "{b} of {n} items could not be saved yet; the next run tries them again"
 NEEDS_PERSON = "{b} of {n} items need a person before they can be saved"
-#: After NEEDS_PERSON: the first such item and why (status-slowness §5.2: the
+#: After NEEDS_PERSON: the first such item and why (the
 #: outcome named only a count, so neither status nor the SOP's "fix what it
 #: names" could say what to fix without the worker log).
 NEEDS_PERSON_FIRST = "; the first is {key}: {why}"
@@ -189,8 +188,8 @@ def first_held(person) -> str:
     first = why.split(" ", 1)[0]
     if not any(c.isupper() or c.isdigit() for c in first[1:]):
         # Lower the first letter of a plain word ("A newer copy"), not of a
-        # name written with more capitals or digits ("AWS", "GitHub", "S3":
-        # review N7). The writer's owner lines all start with a plain word.
+        # name written with more capitals or digits ("AWS", "GitHub",
+        # "S3"). The writer's owner lines all start with a plain word.
         why = why[:1].lower() + why[1:]
     text = NEEDS_PERSON_FIRST.format(key=key, why=why)
     return text if owner_text_ok(text) else ""
@@ -201,7 +200,7 @@ def held_tail(person) -> str:
     damaged item (``writer.DAMAGED_ITEM``, torn or untrusted) first, since
     no retry clears it, then :func:`first_held`, or, when that names no key
     (too long, or not owner text), :data:`NEEDS_PERSON_WHY` with the reason
-    alone. Review-2 M1: status (``diagnose.cause_of``) knows a torn item only
+    alone. Status (``diagnose.cause_of``) knows a torn item only
     by these words, and must not offer a Retry for it."""
     from neptune_memory.backfill import writer as W
     person = sorted(person or (), key=lambda b: 0 if getattr(b, "owner_line", "") ==
@@ -211,7 +210,7 @@ def held_tail(person) -> str:
         return tail
     why = str(getattr(person[0], "owner_line", "") or "").split(". ", 1)[0].strip().rstrip(".")
     if why and not any(c.isupper() or c.isdigit() for c in why.split(" ", 1)[0][1:]):
-        why = why[:1].lower() + why[1:]  # as first_held (N7)
+        why = why[:1].lower() + why[1:]  # as first_held
     text = NEEDS_PERSON_WHY.format(why=why) if why else ""
     from neptune_memory.backfill.owner_text import owner_text_ok
     return text if text and owner_text_ok(text) else ""
@@ -238,11 +237,11 @@ SKIPPED = "read {k} of {n} items; skipped {m} because {why}: {items}"
 SKIPPED_MORE = " and {r} more"
 #: The same when no key fits the outcome bound.
 SKIPPED_COUNT = "read {k} of {n} items; skipped {m} the assistant could not read"
-#: A construal failure that reached the attempt outside the batch loop.
-#: A construal object the coverage check could not fetch after a repeat
+#: A construal failure that reached the attempt outside the batch loop. A
+#: construal object the coverage check could not fetch after a repeat
 #: (``coverage.FetchFailed``: S3 throttling, a dropped connection). A
-#: transient stop, so the requeue sweep starts the step again with its backoff
-#: (review-2 M2), never the unclassified "unexpected error" block.
+#: transient stop, so the requeue sweep starts the step again with its
+#: backoff, never the unclassified "unexpected error" block.
 SAVED_UNREAD = "the saved items could not be read this time; the next run tries again"
 CONSTRUAL_STOPPED = ("the assistant's answers for some items could not be used; the next run "
                      "tries them again")
@@ -255,13 +254,13 @@ FETCH_LOG_BYTES = 8192
 #: recorded as its family's rate on this computer: one batch, so a
 #: daily run of a few items, mostly fixed cost, does not set the rate.
 RATE_MIN_UNITS = BATCH
-#: Most seconds per item a batch may take and still count toward the rate:
-#: 3x the measured code seed (24.7) and 2.5x the slowest 12-item batch one
-#: measured run logged (30.0 s per item). A batch slower than this held a
-#: pause, a host sleep or a stall between items (such as a laptop sleep), not
-#: reading, so it is left out of the sample: a 15-minute
-#: pause in a 12-item batch is always left out. A family that truly reads
-#: slower than this records no rate and keeps its seed.
+#: Most seconds per item a batch may take and still count toward the rate: 3x
+#: the measured code seed and 2.5x the slowest 12-item batch one measured run
+#: logged (30.0 s per item). A batch slower than this held a pause, a host
+#: sleep or a stall between items (such as a laptop sleep), not reading, so
+#: it is left out of the sample: a 15-minute pause in a 12-item batch is
+#: always left out. A family that truly reads slower than this records no
+#: rate and keeps its seed.
 RATE_ITEM_MAX_S = 75.0
 
 _TASK = (
@@ -323,7 +322,7 @@ def _parse_iso(text: str) -> Optional[float]:
 
 
 def host_id(home: Optional[Path] = None) -> str:
-    """This computer's backfill host id (design R19 v3.3 G20): a UUID made
+    """This computer's backfill host id: a UUID made
     once, 0600 and never through a symlink; the hostname is display only."""
     base = Path(home or Path.home()) / ".local" / "share" / "neptune-memory"
     try:
@@ -407,7 +406,7 @@ def skipped_line(k: int, n: int, failed: Sequence) -> str:
 def heartbeat_text(host: str, version: str, phase: str, k: int, n: int, t0: str,
                    pg: Optional[int], done: Optional[str] = None,
                    at: Optional[str] = None, parts: Optional[str] = None) -> str:
-    """The heartbeat outcome (design C27 grammar; ``pg=`` once progressed;
+    """The heartbeat outcome (``pg=`` once progressed;
     ``done=`` when this attempt last wrote an item, ``at=`` the item in hand:
     ``status`` names a stalled source from them; ``parts=`` the
     parts the unwritten items are read in, ``~`` when extrapolated)."""
@@ -461,10 +460,10 @@ class Result:
                                            "skipped": len(self.skipped)}, sort_keys=True)
 
 
-# ── request budget (F12) ───────────────────────────────────────────────────
+# ── request budget ───────────────────────────────────────────────────
 
 class RequestBudget:
-    """A token bucket over one task's graph requests (design F12).
+    """A token bucket over one task's graph requests.
 
     :meth:`take` is called once per request, from any thread, just before it
     is sent; it returns at once while a token is left and otherwise waits
@@ -604,7 +603,7 @@ class Deps:
         return concurrency_setting(os.environ)
 
     def pool(self):
-        """The host pool of construal calls (design §4.2)."""
+        """The host pool of construal calls."""
         return C.HostPool.default()
 
     def fetch(self, entry: dict):
@@ -668,7 +667,7 @@ class Deps:
         local_status.record_rate(family, units, seconds, parts=parts)
 
     def budget(self) -> Optional[RequestBudget]:
-        """This task's graph request budget (F12), or None for none."""
+        """This task's graph request budget, or None for none."""
         rate = graph_rps()
         return RequestBudget(rate) if rate is not None else None
 
@@ -746,7 +745,7 @@ class _ActiveStore:
 
 
 class Heartbeat:
-    """The fenced heartbeat thread (R19, R35 F5)."""
+    """The fenced heartbeat thread."""
 
     def __init__(self, ex: "Executor", interval: float):
         self.ex = ex
@@ -824,9 +823,9 @@ class Executor:
         #: Whether this run's list of items existed before this attempt (the
         #: requeue sweep counts making it as progress).
         self._had_manifest = False
-        #: The environment the attempt fence replaced while it is on (R35).
+        #: The environment the attempt fence replaced while it is on.
         self._fence_saved: Optional[dict] = None
-        #: This attempt's graph request budget (F12), once installed.
+        #: This attempt's graph request budget, once installed.
         self.budget: Optional[RequestBudget] = None
         #: When this attempt last wrote an item (UTC, the heartbeat's done=).
         self._last_done: Optional[str] = None
@@ -921,7 +920,7 @@ class Executor:
             self._drop_parts(kw.get("key"))
 
     def progressed(self) -> None:
-        """A unit was listed or covered: the idle deadline restarts (R36)."""
+        """A unit was listed or covered: the idle deadline restarts."""
         if self.task is not None and self.pg is None:
             self.pg = self.task.gen
         self._touch_progress()
@@ -954,7 +953,7 @@ class Executor:
 
     def _fence_on(self) -> None:
         """Every write of this attempt from here on passes the attempt fence
-        (R35 env fence hook): a stale attempt writes nothing."""
+        (env fence hook): a stale attempt writes nothing."""
         from neptune_memory import graph
         if self._fence_saved is None:
             self._fence_saved = graph._fence_arm(self.task.iri, self.task.gen)
@@ -1009,7 +1008,7 @@ class Executor:
             raise LeaseLost("the task is not claimed for this attempt")
         expected = self.d.resolve(planner.task_id(run, key, role))
         if expected != tid:
-            # F9: a task whose id is not the planner's for its run scope,
+            # A task whose id is not the planner's for its run scope,
             # source and role was not planned by the code planner.
             raise _ForgedTask(gen)
         label = r.get("run_label") or ""
@@ -1035,7 +1034,7 @@ class Executor:
         return rules, entry
 
     def single_writer(self) -> None:
-        """R35 v3.3: the lowest (claimed_at, id) among claimed, active, live
+        """The lowest (claimed_at, id) among claimed, active, live
         ``work`` tasks of this source wins; a loser blocks [transient]."""
         rows = self.d.read(_COMPETITORS, {"project": self.task.project, "title": self.task.title,
                                           "active": STATUS_ACTIVE}) or []
@@ -1074,7 +1073,7 @@ class Executor:
         # app's config.json (``construal_concurrency``, 1 to 4, default 1:
         # model calls one at a time, as before). With k > 1 the host pool
         # (``construal.HostPool.default()``, 4 per computer) bounds the calls
-        # across tasks too; the F12 request budget bounds the graph side for
+        # across tasks too; the request budget bounds the graph side for
         # any k. A bad value stops the task [config].
         raw = self.d.concurrency() if hasattr(self.d, "concurrency") else None
         try:
@@ -1082,11 +1081,11 @@ class Executor:
         except ValueError:
             raise Stop("blocked", V.CONFIG, BAD_CONCURRENCY, settle=True) from None
         pool = self.d.pool() if k > 1 and hasattr(self.d, "pool") else None
-        # SE8-4: an attempt with gen > 1 makes the Decision an Issue resolved
+        # An attempt with gen > 1 makes the Decision an Issue resolved
         # with none is missing, instead of waiting one requeue; the attempt
-        # fence (R35) refuses an earlier attempt's write whose guard runs
-        # after this attempt's Claim. Why, and the limits: Writer's
-        # token_requeued docs.
+        # fence refuses an earlier attempt's write whose guard runs after
+        # this attempt's Claim. Why, and the limits: Writer's token_requeued
+        # docs.
         return Writer(store, ctx, construer=_Active(construer, self.alive), rules=rules,
                       events=self._write_event, concurrency=k, pool=pool,
                       token_requeued=self.task.gen > 1)
@@ -1111,12 +1110,12 @@ class Executor:
             writer.use_manifest(units)
 
     def _manifest(self, store, writer, fetch, entry) -> List[dict]:
-        """This run's unit list: read when it exists (R36: never list twice in
+        """This run's unit list: read when it exists (never list twice in
         a run), else listed now and written once, before the first unit."""
         from neptune_memory.backfill import records as R
         # Each call a docs or review listing makes touches progress, and so does a fetch that waits (a GitHub rate
-        # limit): set before the manifest early return, so an attempt that
-        # reuses the manifest (R36) keeps its fetch-time waits alive too.
+        # limit): set before the manifest early return, so an attempt that reuses the manifest keeps its
+        # fetch-time waits alive too.
         try:
             fetch.on_progress = self.alive
         except AttributeError:
@@ -1156,9 +1155,9 @@ class Executor:
                     "lookback": listing.lookback[r.key],
                     "unit": writer.unit_iri(listing.urls[r.key], r.key, urls), "rev": r.rev}
                    for r in listing.refs]
-        # origin=code: listed by a committed fetcher (an agent-fetch listing,
-        # C5, is origin=agent and never gates done). ``until`` is frozen here
-        # (R1): the fetched head for code, the window's end for time kinds.
+        # origin=code: listed by a committed fetcher (an agent-fetch listing
+        # is origin=agent and never gates done). ``until`` is frozen
+        # here: the fetched head for code, the window's end for time kinds.
         until = listing.head if window is None or entry.get("watermark_kind") == "git-sha" \
             else window["until"]
         if until is None:
@@ -1193,7 +1192,7 @@ class Executor:
                 print(f"[bf2-exec] estimate: {line}", file=sys.stderr)
             if row["over_one_day"]:
                 print(f"[bf2-exec] estimate over 24 h for {self.task.source_key}; this task "
-                      f"stops at the R36 24 h wall cap and the requeue sweep starts it again "
+                      f"stops at the 24 h wall cap and the requeue sweep starts it again "
                       f"while it progresses (settle --sweep); the run budget is 7 days",
                       file=sys.stderr)
         except Exception as exc:  # noqa: BLE001 — an estimate is a log line only
@@ -1338,9 +1337,9 @@ class Executor:
             todo = [e for e in entries if e["key"] not in covered]
             self.phase, self.n, self.k = "write", len(entries), len(entries) - len(todo)
             # The graph's covered count this attempt starts from: the requeue
-            # sweep compares the count at the stop with it (R36 F6).
-            # An attempt that made the list itself has progressed already
-            # (listing is progress), so it records no count.
+            # sweep compares the count at the stop with it. An attempt that
+            # made the list itself has progressed already (listing is
+            # progress), so it records no count.
             if self._had_manifest:
                 self._record_start(len(covered & {e["key"] for e in entries}), True)
             mark = [0, 0.0, 0, 0]
@@ -1498,8 +1497,8 @@ class Executor:
         if failed:
             reason = skipped_line(n - len(skipped) - len(failed), n, failed)
             res = Result("done", None, reason, 0, units=n, covered=self.k, skipped=failed)
-            # The run report (the status record) names them (R18): settled now,
-            # since a done work task is otherwise not settled until its gate.
+            # The run report (the status record) names them: settled now, since
+            # a done work task is otherwise not settled until its gate.
             self._settle_skipped = failed
             return res
         reason = READ_DONE.format(k=n - len(skipped), n=n)
@@ -1522,7 +1521,7 @@ class Executor:
             faults.fault_point("after_cas")
             return rows
 
-        # The lookback is the vetted command's (R4): the manifest line has no
+        # The lookback is the vetted command's: the manifest line has no
         # field for it, and a time source's advance is capped by it.
         lookback_s = 0
         if kind != "git-sha":
@@ -1590,7 +1589,7 @@ class Executor:
                   file=sys.stderr)
 
     def run(self) -> Result:
-        """One attempt, under this task's graph request budget (F12)."""
+        """One attempt, under this task's graph request budget."""
         from neptune_memory import graph
         budget = getattr(self.d, "budget", None)
         try:
@@ -1608,7 +1607,7 @@ class Executor:
                 print(self.budget.line(), file=sys.stderr)
 
     def _attempt(self) -> Result:
-        # 1. Session first (R38 F1), before any other call.
+        # 1. Session first, before any other call.
         session = self.d.session()
         if os.environ.get("NEPTUNE_MEMORY_AUDIT") == "0":
             print("NM-BACKFILL WARN cause=audit-off", file=sys.stderr)
@@ -1627,8 +1626,8 @@ class Executor:
             return Result("", None, "lease lost", 3, lease_lost=True)
         except Exception as exc:  # noqa: BLE001 — the task read itself failed
             # Nothing is known about the task yet, so no verdict can be
-            # written: an expired sign-in is exit 4 (R40), anything else exit
-            # 1, and worker-loop classifies it.
+            # written: an expired sign-in is exit 4, anything else exit 1,
+            # and worker-loop classifies it.
             auth = _is_auth(exc)
             print(f"[bf2-exec] task read failed: {_error_text(exc)} "
                   f"verdict={V.AUTH if auth else 'none'}; nothing written", file=sys.stderr)
@@ -1697,7 +1696,7 @@ class Executor:
                 return self._finish(Stop("blocked", V.AUTH, SIGN_IN["aws"], code=4))
             from neptune_memory.backfill.coverage import FetchFailed
             if isinstance(exc, FetchFailed):
-                # Review-2 M2: after _is_auth, so expired keys behind it stay
+                # After _is_auth, so expired keys behind it stay
                 # [auth] (exit 4). Raised out of d.evidence in the work loop
                 # and the gate; transient, so the sweep requeues it (capped
                 # at 3 attempts) and nobody is asked to press Retry.
@@ -1718,8 +1717,9 @@ class Executor:
                 self._log_stop(exc, V.TRANSIENT, extra="(model busy)")
                 return self._finish(Stop("blocked", V.TRANSIENT, MODEL_BUSY))
             self._log_stop(exc, None)
-            # The classifier's plain block for an unclassified crash (R18,
-            # verdict.classify child-nonzero): not requeued by itself, exit 1.
+            # The classifier's plain block for an unclassified crash
+            # (verdict.classify child-nonzero): not requeued by itself, exit
+            # 1.
             return self._finish(Stop("blocked", None, STOPPED), code=1)
 
     def _log_stop(self, exc: BaseException, cls: Optional[str], extra: str = "") -> None:
@@ -1762,9 +1762,9 @@ class Executor:
         # once the task is no longer active: neither passes the fence.
         self._fence_off()
         if self.hb is not None:
-            # No beat starts after this (F5 item 2). A beat already in flight
-            # cannot overwrite the verdict: the fenced update needs the task
-            # active, so after the terminal update it writes nothing.
+            # No beat starts after this. A beat already in flight cannot
+            # overwrite the verdict: the fenced update needs the task active,
+            # so after the terminal update it writes nothing.
             self.hb.join()
         if isinstance(outcome, Stop):
             res = Result(outcome.status, outcome.cls, outcome.reason,
@@ -1873,7 +1873,7 @@ def _traceback_text(exc: BaseException) -> str:
 
 
 def _is_auth(exc: BaseException) -> bool:
-    """Only ExpiredToken / NoCredentials / no credentials are sign-in (R40 F21),
+    """Only ExpiredToken / NoCredentials / no credentials are sign-in,
     and keys the graph refused (AccessDenied "Authentication Failed",
     ``graph._is_rejected_keys``; 7p). Any other AccessDenied (a
     missing permission) is not."""
@@ -1921,7 +1921,7 @@ def main(argv: Optional[Sequence[str]] = None, *, deps: Deps = None, out=None) -
     ex = Executor(a.task, deps=deps, out=out)
     try:
         res = ex.run()
-    except Exception as exc:  # noqa: BLE001 — the result line is the contract (§4.7)
+    except Exception as exc:  # noqa: BLE001 — the result line is the contract
         # Anything that escaped the attempt (the session read, a forged
         # task's verdict write): no verdict was written; worker-loop
         # classifies it from the exit code.

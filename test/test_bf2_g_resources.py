@@ -1,21 +1,19 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""C18 explicit-@id MERGE guard on the sidecar (test plan §3.37, G; row
-12.11, sheet row 30).
+"""Explicit-@id MERGE guard on the sidecar (G tier).
 
 G tier: runs only against the local sidecar, inside
-``disposable_scope``. The two §3.37 rows of row 12.11 run here; the
-writer's rows (pass write order and body, unit concept never versioned, two
+``disposable_scope``. The two guard cases run here; the
+writer's cases (pass write order and body, unit concept never versioned, two
 output scopes, titles and lines, the code same-sha guard, the CreateEntity
 chain under IBISResolveIssue / DecisionCreate, pass forks) run through the
-writer, ``test/_bf2/writer_g.py``. The rows over adoption of the s3/file
+writer, ``test/_bf2/writer_g.py``. The cases over adoption of the s3/file
 shapes and refusal counts, the shipped tv8 adapters and the parity legs are
 not covered here.
 
-Adopted (row 30, design §4.4): "Adopt the guard now ...
-Propose option 2 as the token" -- memory:writerNonce, removed in the same
-transaction. The token carrier is still an open question (7.5);
+The guard's token is memory:writerNonce, removed in the same
+transaction. The token carrier is still an open question;
 these tests read it from ``graph._CREATE_GUARD_NONCE`` only.
 """
 import hashlib
@@ -40,7 +38,7 @@ from neptune_memory import vocab as V  # noqa: E402
 
 MIN_COLLECTED = 18
 
-# Rounds of the 8-writer race (plan: "looped up to 50 rounds on fresh ids").
+# Rounds of the 8-writer race (the target is up to 50 rounds on fresh ids).
 # 12 rounds keep the test run inside its time budget; the guard was measured over 25.
 ROUNDS = 12
 WRITERS = 8
@@ -163,9 +161,9 @@ def test_createentity_concurrent_same_id(disposable_scope, spy):
                 f"WHERE n.`{token}` IS NOT NULL RETURN count(n) AS c",
                 {"s": S.full_iri(disposable_scope.id)})
     assert left[0]["c"] == 0
-    # Whether the sidecar raised the conflict measured on a shared graph
-    # (design §4.4 known risk); a sidecar that serialises writes reports 0.
-    print(f"C18 race: {ROUNDS} rounds x {WRITERS} writers, engine conflicts={spy['conflicts']}")
+    # Whether the sidecar raised the conflict measured on a shared
+    # graph(known risk); a sidecar that serialises writes reports 0.
+    print(f"explicit-@id race: {ROUNDS} rounds x {WRITERS} writers, engine conflicts={spy['conflicts']}")
 
 
 # ── the writer's records ──────────────────────────────────────────────────
@@ -190,7 +188,7 @@ def _resource_get(iri):
 
 
 def test_pass_write_order_and_version(writer_env):
-    """G2: per unit the order is pass CreateEntity (no dcterms:source, tag by
+    """Per unit the order is pass CreateEntity (no dcterms:source, tag by
     IRI) -> ResourceUpdate(content_body, expected_version=0) -> construal
     record -> claims -> construed stamp, the stamp last; after the body the
     pass has current_version 1 and one ResourceVersion whose S3 object exists;
@@ -236,7 +234,7 @@ def test_pass_line_has_sha256(writer_env):
 
 
 def test_unit_never_versioned(writer_env):
-    """R25 (a): three resyncs (new revisions of the same item) leave the
+    """Three resyncs (new revisions of the same item) leave the
     v2-minted unit concept unversioned (current_version 0)."""
     env = writer_env
     first = None
@@ -249,7 +247,7 @@ def test_unit_never_versioned(writer_env):
 
 
 def test_two_projects_same_channel(writer_env):
-    """R24: two output scopes, one URL -> two unit concepts, each isPartOf
+    """Two output scopes, one URL -> two unit concepts, each isPartOf
     only its own scope."""
     env = writer_env
     proj2, harv2 = env.child_project("second")
@@ -263,7 +261,7 @@ def test_two_projects_same_channel(writer_env):
 
 
 def test_read_unit_url_and_latest_body(writer_env):
-    """R25: the unit's source is its https URL; the newest pass's body is
+    """The unit's source is its https URL; the newest pass's body is
     byte-equal to the redacted fetched body."""
     from neptune_memory.backfill.redaction import redact_harvested
     env = writer_env
@@ -275,7 +273,7 @@ def test_read_unit_url_and_latest_body(writer_env):
 
 
 def test_resync_adds_pass_only(writer_env):
-    """R25: a refetch with new content adds one pass linked by
+    """A refetch with new content adds one pass linked by
     memory:precededBy; the unit concept is unchanged; the new pass carries
     backfill-pass only (construed by its own stamp)."""
     env = writer_env
@@ -300,7 +298,7 @@ def test_human_titles_machine_line_last(writer_env):
 
 @pytest.mark.parametrize("case", ["same_sha", "sha_mismatch"])
 def test_pass_body_replay(writer_env, case):
-    """G2: a replayed body write on a pass already at v/1: the same sha is
+    """A replayed body write on a pass already at v/1: the same sha is
     already written (no S3 put, version count unchanged); another sha blocks
     the unit [config] and writes nothing."""
     from neptune_memory.backfill import writer as W
@@ -320,7 +318,7 @@ def test_pass_body_replay(writer_env, case):
 
 
 def test_code_same_sha_new_hash_refused(writer_env):
-    """R26: the same commit with different content is refused [config]; no
+    """The same commit with different content is refused [config]; no
     second pass; the guard reads no S3 object (test_shrink_guard_reads_no_s3)."""
     env = writer_env
     env.make().run([WG.unit(1, DEC)])
@@ -335,7 +333,7 @@ def test_code_same_sha_new_hash_refused(writer_env):
 
 
 def test_shrink_guard_reads_no_s3(writer_env):
-    """R26: the guard compares the previous pass's line, never
+    """The guard compares the previous pass's line, never
     its body: S3 GetObject count during a refused stage == 0."""
     env = writer_env
     env.make().run([WG.unit(2, ISS)])
@@ -402,7 +400,7 @@ def test_decisioncreate_on_open_createentity_issue_chain_incomplete(writer_env):
 
 
 def test_newest_pass_fork_counted(writer_env):
-    """F22: two passes of one unit with no precededBy between them -> the
+    """Two passes of one unit with no precededBy between them -> the
     coverage read counts the fork in duplicate_ids and the unit has no
     newest pass; passes are found by prov:wasDerivedFrom + the nm-pass line."""
     from neptune_memory.backfill import coverage, records as R
@@ -420,8 +418,7 @@ def test_newest_pass_fork_counted(writer_env):
 
 
 def test_writer_nodes_have_interaction(writer_env):
-    """R38 (writer half of g_provenance::test_every_run_node_has_interaction):
-    every node the writer created has prov:wasGeneratedBy -> an Interaction
+    """Every node the writer created has prov:wasGeneratedBy -> an Interaction
     isPartOf the pinned Session."""
     env = writer_env
     res = env.make().run([WG.unit(1, DEC), WG.unit(2, ISS)])

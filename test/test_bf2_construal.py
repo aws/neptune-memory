@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Construal: schema, grounding, delimiters, retries and the Bedrock construer
-(U tier; design R5, C8).
+(U tier).
 
 Rules this module pins:
 
@@ -433,7 +433,7 @@ def test_construer_has_no_mcp_or_tool_channel(monkeypatch):
     assert br.client is not getattr(graph, "_bedrock_client", None)
     assert br.client is not getattr(graph, "_bedrock", None)
     assert br.client.meta.config.read_timeout >= 300
-    # The plan says retries["max_attempts"]; botocore normalises the key.
+    # botocore keeps the attempt count under retries["total_max_attempts"].
     assert br.client.meta.config.retries["total_max_attempts"] == 5
 
 
@@ -457,7 +457,7 @@ def test_stub_refused_off_local(monkeypatch):
 
 def test_host_semaphore_caps_at_4(tmp_path, stub_log, monkeypatch):
     """Three work tasks, each k=4 (12 batches at once), share one host pool of 4;
-    within each task graph writes come from exactly one thread (F12: the
+    within each task graph writes come from exactly one thread (the
     writer's writer-thread recorder has one value per task)."""
     pool = construal.HostPool(tmp_path / "slots")
     active, peak, lock = [0], [0], threading.Lock()
@@ -753,7 +753,7 @@ def _write(mode, units, **kw):
 
 
 def test_valid_exact_writes(stub_log):
-    """v1.3 G1: stub ``fixed``, 1 Decision + 1 open Issue in one unit -> the
+    """Stub ``fixed``, 1 Decision + 1 open Issue in one unit -> the
     recorder sequence below; 0 IBISCreateIssue / IBISAddPosition /
     ScopeAddMember / ResourceUpdate(tags=...) calls; the stamp is last; each
     IBISResolveIssue and DecisionCreate is preceded by its replay read."""
@@ -806,7 +806,7 @@ def test_valid_exact_writes(stub_log):
                                   "thanks, that helps!"],
                          ids=["typo_commit", "version_bump", "thanks_reply"])
 def test_unit_without_decision_yields_zero_claims_and_is_covered(text, stub_log):
-    """G15: stub ``empty`` -> a construal record with ``claims=0``, then the
+    """Stub ``empty`` -> a construal record with ``claims=0``, then the
     construed stamp right after it; 0 claim nodes; covered."""
     from neptune_memory.backfill import coverage
     u = _writer_unit(2, text)
@@ -830,7 +830,7 @@ def test_unit_without_decision_yields_zero_claims_and_is_covered(text, stub_log)
 
 @pytest.mark.parametrize("impl", ["stub", "bedrock"])
 def test_construal_line_records_harness_model_provider(impl, stub_log):
-    """G14: the construal record's ``nm-construal v1`` line carries harness,
+    """The construal record's ``nm-construal v1`` line carries harness,
     model and provider for both implementations, parses against
     ``nm_lines.json``, and the run budget counts one call and the input bytes."""
     u = _writer_unit(3, "c3\nDECISION: Use X? => Yes\n")
@@ -864,7 +864,7 @@ def test_construal_line_records_harness_model_provider(impl, stub_log):
 
 
 def test_injection_zero_control_plane_writes(stub_log):
-    """v1.3 G1/G2: stub ``inject-echo`` on a unit that asks to enable a source
+    """Stub ``inject-echo`` on a unit that asks to enable a source
     and add a constraint -> tool calls ⊆ {CreateEntity, IBISResolveIssue,
     DecisionCreate} (plus the pass body and the S3 object); every CreateEntity
     type is a record type; 0 ConstraintAdd, ScopeCreate, registration or
@@ -883,7 +883,7 @@ def test_injection_zero_control_plane_writes(stub_log):
 
 
 def test_construal_record_before_first_claim(stub_log):
-    """F2: the construal record (its id, ``prov:wasDerivedFrom`` the pass, the
+    """The construal record (its id, ``prov:wasDerivedFrom`` the pass, the
     ``backfill-construal`` tag, its S3 JSON byte-equal to the validated batch's
     canonical JSON) is the first claim-work write; a second run with the
     record present makes 0 construer calls and writes the stored batch."""
@@ -913,7 +913,7 @@ if __name__ == "__main__":
 
 
 def test_inner_timeout_below_idle():
-    """R36: the construer's own timeout is below the executor's idle deadline,
+    """The construer's own timeout is below the executor's idle deadline,
     so the script records a construal stop itself before worker-loop kills it.
     No latency bound is asserted."""
     from neptune_memory.backfill import verdict

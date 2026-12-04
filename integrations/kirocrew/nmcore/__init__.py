@@ -2273,12 +2273,12 @@ _checkout_root = checkout_root
 
 
 #: The launchers the hooks, MCP wiring and backfill v2 call at runtime — what
-#: doctor() and install_gap() require. ``neptune-memory-backfill`` is here
-#: because every v2 prompt and the scheduled directive run it from
-#: ``~/.local/bin`` (design R15). ``neptune-memory-project`` is installed too
-#: (see LAUNCHER_NAMES, the teardown set) but only an interactive SOP uses it,
-#: and ``neptune-memory-fetch`` is run from its own checkout, never through
-#: PATH, so neither one's absence is an unusable install.
+#: doctor and install_gap require. ``neptune-memory-backfill`` is here because
+#: every v2 prompt and the scheduled directive run it from ``~/.local/bin``.
+#: ``neptune-memory-project`` is installed too (see LAUNCHER_NAMES, the
+#: teardown set) but only an interactive SOP uses it, and
+#: ``neptune-memory-fetch`` is run from its own checkout, never through PATH,
+#: so neither one's absence is an unusable install.
 RUNTIME_LAUNCHERS = ("neptune-memory-context", "neptune-memory-capture", "neptune-memory-mcp",
                      "neptune-memory-backfill")
 
@@ -3120,7 +3120,7 @@ def restart_supervisor_if_older(cfg: dict, force: bool = False, *,
 #: Longest ``detail`` the aws_credentials row shows from an edition's answer.
 CREDENTIALS_DETAIL_MAX = 500
 
-# ── Backfill v2: the app restarts its own supervisor (design C22, R19) ──
+# ── Backfill v2: the app restarts its own supervisor ──
 
 #: A supervisor started this recently is still starting (its first heartbeat
 #: can wait for the old workers' lease).

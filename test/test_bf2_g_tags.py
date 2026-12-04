@@ -1,8 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 tag identity against the sidecar (test plan §3.62,
-design §4.3 Tags).
+"""Backfill v2 tag identity against the sidecar.
 
 G tier: local sidecar only, inside ``disposable_scope``. The v2 concepts are
 graph-wide and outlive a test (``ALLOWED_TAGS`` in test/_bf2/scope.py), so a
@@ -32,7 +31,7 @@ from neptune_memory.backfill import tags as T  # noqa: E402
 from _bf2 import writer_g as WG  # noqa: E402
 from _bf2.writer_g import writer_env  # noqa: E402,F401  (fixture)
 
-# Plan §3.62 MIN 5: the 5 catalog rows plus 2 rows.
+# The 5 planned cases plus 2 more.
 MIN_COLLECTED = 7
 
 
@@ -108,7 +107,7 @@ def _manifest(env, units, results):
 
 
 def test_marker_written_by_label_matches_iri_read(writer_env):
-    """G2: the construed marker is the stamp's dcterms:subject, written by
+    """The construed marker is the stamp's dcterms:subject, written by
     IRI (the preflight's); the coverage read finds the stamp by id, so a
     label-resolved tag on another Resource is the same concept and is never
     what makes a unit covered."""
@@ -126,7 +125,7 @@ def test_marker_written_by_label_matches_iri_read(writer_env):
 
 
 def test_agent_tag_on_pass_without_chain_is_not_covered(writer_env):
-    """R9: a pass tagged backfill-construed by a plain ResourceUpdate, with
+    """A pass tagged backfill-construed by a plain ResourceUpdate, with
     no construal record, claim chain or stamp behind it -> not covered."""
     env = writer_env
     units = [WG.unit(1, DEC)]
@@ -141,7 +140,7 @@ def test_agent_tag_on_pass_without_chain_is_not_covered(writer_env):
 
 
 def test_backfill_manifest_reuses_existing_concept(writer_env):
-    """F30: a run tags its manifest with the one backfill-manifest concept
+    """A run tags its manifest with the one backfill-manifest concept
     (created by tags.ensure or pre-existing) and creates no second one; the
     gate's manifest read is structural (run scope + registration)."""
     from neptune_memory.backfill import coverage

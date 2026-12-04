@@ -1,8 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""R22 TaskCancel cascade guard and R23 TaskAwait(mode="run") (test plan
-§3.36, G, MIN 7; rows 12.7 and 12.8).
+"""TaskCancel cascade guard and TaskAwait(mode="run").
 
 G tier: runs only against the local sidecar. Task states are
 set with the server's own status writer; no worker runs.

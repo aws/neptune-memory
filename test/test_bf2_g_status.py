@@ -1,8 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 ``status`` and ``record-answers`` against the sidecar
-(test plan §3.30, design R9, R11, R12).
+"""Backfill v2 ``status`` and ``record-answers`` against the sidecar.
 
 G tier: local sidecar only, inside ``disposable_scope``; ``HOME`` is a temp
 dir (local status file, outbox).
@@ -220,7 +219,7 @@ def _units(n):
 
 
 def test_control_lists_12_keys(writer_env, capsys):
-    """R9: a manifest of 12 items and nothing read -> incomplete, all 12 keys
+    """A manifest of 12 items and nothing read -> incomplete, all 12 keys
     listed as missing."""
     units = _units(12)
     _manifest(writer_env, units)
@@ -248,7 +247,7 @@ def test_fetched_not_construed_not_covered(writer_env, capsys):
 
 
 def test_construed_stamp_is_coverage_marker(writer_env, capsys, monkeypatch):
-    """G2: a crash just before the stamp leaves the unit uncovered; the rerun
+    """A crash just before the stamp leaves the unit uncovered; the rerun
     writes only the stamp and the unit is covered."""
     u = WG.unit(1, DEC)
     _crash(monkeypatch, "before_construed_stamp")
@@ -265,7 +264,7 @@ def test_construed_stamp_is_coverage_marker(writer_env, capsys, monkeypatch):
 
 
 def test_partial_chain_not_covered(writer_env, capsys, monkeypatch):
-    """R24 5a: a stamp over an incomplete chain (crash after the first
+    """A stamp over an incomplete chain (crash after the first
     Argument, then a stamp planted by hand) is not coverage."""
     from neptune_memory.backfill import records as R
     u = WG.unit(1, DEC)
@@ -291,7 +290,7 @@ def _extra_decision(env):
 
 
 def test_duplicate_ids_counter_gates_done(writer_env, capsys):
-    """R24 5a/M-3: a second live Decision on one Issue counts in
+    """A second live Decision on one Issue counts in
     duplicate_ids and the unit is not covered."""
     units = _units(1)
     res = writer_env.make().run(units)
@@ -303,7 +302,7 @@ def test_duplicate_ids_counter_gates_done(writer_env, capsys):
 
 
 def test_superseded_extra_decision_restores_coverage(writer_env, capsys):
-    """The backstop repair (SE8-4): superseding the extra Decision restores
+    """The backstop repair: superseding the extra Decision restores
     coverage."""
     units = _units(1)
     res = writer_env.make().run(units)
@@ -316,7 +315,7 @@ def test_superseded_extra_decision_restores_coverage(writer_env, capsys):
 
 
 def test_summary_overwrite_makes_unit_malformed_not_covered(writer_env, capsys):
-    """F28: a chat ResourceUpdate(summary=...) on a pass overwrites its
+    """A chat ResourceUpdate(summary=...) on a pass overwrites its
     nm-pass line -> malformed, not covered."""
     units = _units(1)
     res = writer_env.make().run(units)

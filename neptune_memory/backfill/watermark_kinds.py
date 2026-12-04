@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Watermark kinds: the closed ``memory:watermark_kind`` dispatch (design R2, C7).
+"""Watermark kinds: the closed ``memory:watermark_kind`` dispatch.
 
 A watermark is compared by its source's kind, never as a byte string (a
 byte compare of ``...27.858019Z`` with ``...27.858Z`` never advances, and
@@ -14,8 +14,7 @@ byte compare of ``...27.858019Z`` with ``...27.858Z`` never advances, and
 * ``iso-utc-us``: an ISO 8601 time with up to 6 fractional digits, naive read
   as UTC, as integer microseconds.
 
-An absent or unknown kind is a malformed registration, never a guess
-(R2, R41). This module holds only the kinds; the compare-and-set that moves a
+An absent or unknown kind is a malformed registration, never a guess. This module holds only the kinds; the compare-and-set that moves a
 stored watermark is the watermark CAS.
 
 Pure apart from git ancestry, which runs through the code fetcher's hermetic
@@ -31,7 +30,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Union
 
-#: The closed set of watermark kinds (R2).
+#: The closed set of watermark kinds.
 KINDS = ("git-sha", "slack-ts", "iso-utc-us")
 
 _SHA = re.compile(r"[0-9a-f]{40}")

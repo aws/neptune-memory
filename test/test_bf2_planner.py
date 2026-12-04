@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 code planner, unit tier (design R6, R42).
+"""Backfill v2 code planner, unit tier.
 
 Covers:
 
@@ -302,7 +302,7 @@ class _Decompose:
 
     def run(self, engine_key=None, inputs=None):
         """``engine_key`` defaults to the one ``step`` passes for this pin
-        (the v2 planner refuses a run without it, design R42)."""
+        (the v2 planner refuses a run without it)."""
         if inputs is None:
             inputs = {"engine_key": engine_key if engine_key is not None
                       else P.engine_key(G._resolve_id(PROJECT), DIGEST)}
@@ -406,7 +406,7 @@ def test_v2_too_many_sources_refused_not_truncated(monkeypatch, ledger):
 
 
 def test_v2_string_enabled_is_not_enabled(monkeypatch, ledger):
-    """design R11: memory:enabled is a boolean; a string is malformed."""
+    """Memory:enabled is a boolean; a string is malformed."""
     f = _Decompose(monkeypatch, template_version=10, sources=_REGS)
     f.run()
     (tasks, _), = f.dag_calls
@@ -422,7 +422,7 @@ def test_v2_zero_enabled_reply(monkeypatch, ledger):
 
 
 def test_v2_pin_with_untagged_registration_blocks(monkeypatch, ledger):
-    """design R41/R42: an enabled registration without the contract=2
+    """An enabled registration without the contract=2
     line blocks the v2 plan with one plain line; nothing is written."""
     regs = _REGS + [_reg("https://g.example/entity/X-u", "code:github.com/example/legacy", True,
                          tagged=False)]
@@ -443,7 +443,7 @@ def test_v2_pin_untagged_but_disabled_does_not_block(monkeypatch, ledger):
     assert not any("code:legacy" in t["title"] for t in tasks)
 
 
-# ── engine_key (design R42; test plan g_planner::test_step_passes_engine_key_and_planner_accepts) ──
+# ── engine_key ──────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("inputs", [{}, {"engine_key": ""}, {"engine_key": "0" * 16},
                                     {"engine_key": 12345}, {"engine_key": "caf\u00e9" * 4}])
@@ -820,7 +820,7 @@ def test_dag_batch_passes_the_destructive_guard_on_a_shared_graph(monkeypatch):
     assert len(cap.batches) == 1
 
 
-# ── run_key rule (the step verb; design R15) ───────────────────────
+# ── run_key rule (the step verb) ───────────────────────
 
 def _runs(*specs):
     from neptune_memory.backfill.runs import RunInfo

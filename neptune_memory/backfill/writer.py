@@ -1,10 +1,10 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 writer: construal output to graph records (design R24, R25, R26, R38).
+"""Backfill v2 writer: construal output to graph records.
 
 Per source: the manifest record (once, when the listing is exhausted); per
-unit, in this order (design §4.3 v3.3):
+unit, in this order:
 
     unit concept (CreateEntity, adopted by URL when one exists)
       -> pass record (CreateEntity, no dcterms:source)
@@ -19,12 +19,12 @@ What makes it safe to retry and replay:
 
 * **Deterministic ids** (``records.py``) and 5-guard's explicit-``@id`` MERGE
   guard: a second create of an id is ``Entity already exists`` and is treated
-  as present (R24).
+  as present.
 * **The construal record is the transform.** A pass that has one is never
   sent to the model again; its claims are written from the stored JSON, so
   ordinals are stable whatever the model would say now. The loser of a
   concurrent construal-record create discards its own batch and loads the
-  winner's (R24 item 1).
+  winner's.
 * **Id-keyed resume.** An attempt that did not create the construal record
   reads which claim ids exist (one ``UNWIND``, with a torn flag) and writes
   only the missing ones; an attempt that created it skips the read.
@@ -35,19 +35,19 @@ What makes it safe to retry and replay:
   one requeue (:class:`TokenLost`) unless the caller says this attempt is
   that requeue.
 * **Single writer thread** per work task: construal calls run ``k`` at a time,
-  graph writes only on the calling thread (F12, PERF P2-M3). The next batch's
+  graph writes only on the calling thread. The next batch's
   model calls may run one batch ahead on one ``bf2-prefetch`` thread
   (:class:`Prefetch`); they share the ``k`` slots and write nothing.
 * **Reads a create already answers are not sent**: a unit
   concept, pass or Issue this call's own ``CreateEntity`` made has no
   newest pass, body, stamp, construal record, adopted Position or Decision
   yet, since each of those is written after it (parent first) and a stale
-  attempt's writes are refused (R35). Every read is still sent for a node
+  attempt's writes are refused. Every read is still sent for a node
   that existed before the call.
 * **Fail-closed redaction**: every harvested string the
   writer stores passes ``redact_harvested``; a missing scanner raises
   ``RedactionUnavailable`` before the first write.
-* **The attempt fence** (R35): a write the fence refused raises
+* **The attempt fence**: a write the fence refused raises
   ``graph.LeaseLost``. It is never one unit's block: it goes through every
   catch-all here to the executor, which writes nothing more.
 
@@ -79,12 +79,12 @@ from neptune_memory.backfill.units import Unit
 from neptune_memory.graph import LeaseLost
 
 #: Owner lines (each passes owner_text_ok; test_bf2_writer pins them). Each
-#: starts with a plain word: executor.first_held lowers that first letter
-#: (review-2 N7), and diagnose.cause_of matches DAMAGED_ITEM's first sentence.
-#: Neither body-changed line promises a retry: the pass's saved copy does not
-#: change, so the next run would stop on it again (valkey-github).
-#: BODY_CHANGED is any adapter's (a saved copy that is not the pass's text);
-#: BODY_CHANGED_CODE is a code re-read of the same commit (R26).
+#: starts with a plain word: executor.first_held lowers that first letter, and
+#: diagnose.cause_of matches DAMAGED_ITEM's first sentence. Neither
+#: body-changed line promises a retry: the pass's saved copy does not change,
+#: so the next run would stop on it again (valkey-github). BODY_CHANGED is any
+#: adapter's (a saved copy that is not the pass's text); BODY_CHANGED_CODE is
+#: a code re-read of the same commit.
 BODY_CHANGED = ("A newer copy of this item has the same version but different text, so it "
                 "was not saved. Its text differs from the saved copy and running again stops "
                 "here again, so ask the person who looks after NeptuneMemory on this computer "
@@ -137,7 +137,7 @@ class WriteBlocked(Exception):
 
 class TokenLost(WriteBlocked):
     """The Issue was resolved by another attempt and no Decision exists yet:
-    wait one requeue (design R24 3a)."""
+    wait one requeue."""
 
 
 class _Stopped(Exception):
@@ -336,18 +336,18 @@ class Prefetch:
 class Writer:
     """Writes one source's units. One instance per work task.
 
-    @param store The graph seam (``GraphStore()`` in production)
+    @param store The graph seam (``GraphStore`` in production)
     @param ctx Where the records go (``records.Context``; full IRIs)
     @param construer The selected construer (``construer_select.select``)
     @param rules The pin's Construal rules block
     @param redact ``redact_harvested``; tests may wrap it
     @param concurrency Construal calls in flight (``construal.concurrency``)
-    @param pool The host pool (``construal.HostPool.default()`` in production)
+    @param pool The host pool (``construal.HostPool.default`` in production)
     @param token_requeued True when this attempt is the requeue after a
         :class:`TokenLost` (the executor knows). The executor sets
         it on an attempt with ``dispatch_gen > 1``; an attempt with gen 1
         waits (a task Submitted twice before its first Claim starts at gen 2).
-        The attempt fence (R35) refuses an earlier attempt's write whose
+        The attempt fence refuses an earlier attempt's write whose
         guard runs after this attempt's Claim. Neptune Analytics checks that
         guard against a snapshot, so a batch of gen N-1 whose snapshot
         predates the gen N Claim can still commit (a window of about one
@@ -417,8 +417,8 @@ class Writer:
         #: map has no entry for was asked and has no concept, or was never
         #: asked; only the second kind is read.
         self._asked: set = set()
-        #: unit key -> the concept its manifest entry names: the run's frozen list (R36) decides the concept of
-        #: every unit it holds, on every attempt (:meth:`use_manifest`).
+        #: unit key -> the concept its manifest entry names: the run's frozen list decides the concept of every
+        #: unit it holds, on every attempt (:meth:`use_manifest`).
         self._manifest_units: dict = {}
         #: login -> Person IRI, read or created once per writer.
         self._actors: dict = {}
@@ -447,7 +447,7 @@ class Writer:
         try:
             reply = self.store.create(doc)
         except LeaseLost:
-            raise  # R35: the attempt stops, not this unit
+            raise  # The attempt stops, not this unit
         except Exception as exc:  # noqa: BLE001 — the tool raises GraphError on a duplicate
             if _is_already(exc):
                 self._event("exists", id=doc["@id"])
@@ -479,7 +479,7 @@ class Writer:
     def write_manifest(self, run_scope: str, units: Sequence[dict], fields: dict,
                        skipped: Optional[dict] = None) -> str:
         """The manifest record of this source for one run, written once,
-        when the listing is exhausted (design §4.6 Manifest record).
+        when the listing is exhausted (Manifest record).
 
         @param units ``[{key, cursor, lookback, unit, rev}]`` in cursor order
         @param fields The ``nm-manifest`` fields other than ``source_key``,
@@ -515,7 +515,7 @@ class Writer:
 
         Another source's unit concept is not adopted (two package sources of one review each keep theirs). The executor's
         first attempt asks every URL of its list at once (one read per source
-        per run, F12). A URL not asked yet is read when it is first met
+        per run). A URL not asked yet is read when it is first met
        : before, the map of the first call was kept
         for the whole run, so a later batch's URL a v1 Resource holds was
         minted a new concept. An entry already in the map is kept."""
@@ -535,7 +535,7 @@ class Writer:
         names.
 
         The manifest is written once, before the first unit, with the
-        concept :meth:`unit_iri` picked for every listed URL (R36: never
+        concept :meth:`unit_iri` picked for every listed URL (never
         listed twice in a run), and ``status`` reads each item's passes on
         that concept (``coverage.source_evidence``). A resumed attempt reads
         the stored manifest and asks no adoption read for its units, so a
@@ -544,8 +544,8 @@ class Writer:
         @param entries The manifest's ``[{key, unit, ...}]``; an entry with
             no ``unit`` is left to the adoption read
 
-        The entry is followed as written, without a new adoption read
-        (L2, accepted): another source writing on a v1 Resource
+        The entry is followed as written, without a new adoption read:
+        another source writing on a v1 Resource
         between this source's attempts is the concurrent shape the writer
         reads per item (``coverage.own_pass``), and a concept removed since
         the listing makes the pass write fail for that unit (a reference to
@@ -591,7 +591,7 @@ class Writer:
                 res.blocked = exc
                 self.blocked.append(res)
             except (RedactionUnavailable, LeaseLost):
-                raise  # row 31: nothing of this source may be written; R35: lease lost
+                raise  # Nothing of this source may be written; the lease is lost
             except Exception as exc:  # noqa: BLE001 — a graph/S3 error blocks this unit only
                 res.blocked = _failed(u.ref.key, exc)
                 self.blocked.append(res)
@@ -623,7 +623,7 @@ class Writer:
         the rest for units already written (``backfill.link``). A failed
         read or write is reported on stderr and leaves the unit as it is:
         links are not part of a unit's coverage. A lost lease still stops
-        the attempt (R35)."""
+        the attempt."""
         want = {st.unit_iri: [u for u in (st.unit.linked_urls or ()) if u != st.unit.canonical_url]
                 for st in staged if st.fresh and st.unit_iri and st.unit.linked_urls}
         want = {k: v for k, v in want.items() if v}
@@ -696,11 +696,11 @@ class Writer:
         sha = R.sha256_text(body)
         from neptune_memory.backfill.coverage import ReadTruncated
         if made_unit:
-            # This call created the unit concept, so no pass of it
-            # exists. A pass derives from its unit and is written after it
-            # (parent first), so an earlier attempt that wrote one would have
-            # made this create find the unit; a stale attempt's writes are
-            # refused by the fence (R35).
+            # This call created the unit concept, so no pass of it exists. A
+            # pass derives from its unit and is written after it (parent
+            # first), so an earlier attempt that wrote one would have made
+            # this create find the unit; a stale attempt's writes are refused
+            # by the fence.
             prev = None
         else:
             try:
@@ -713,9 +713,9 @@ class Writer:
         if prev is not None and prev.get("rev") == rev and prev.get("sha256") != sha \
                 and u.ref.adapter == "code":
             # A commit cannot change: a different hash for the same sha is a
-            # truncated or altered fetch (R26, code units). Code only: a
-            # document's rev is its update time, and a Slack thread's
-            # its newest reply, so neither is a content hash. A copy that
+            # truncated or altered fetch (code units). Code only: a
+            # document's rev is its update time, and a Slack thread's its
+            # newest reply, so neither is a content hash. A copy that
             # differs only in git's shortened blob ids is the same body
             # (valkey-github 2026-11-29): it continues under the existing
             # pass with the exact text that pass was made from.
@@ -788,7 +788,7 @@ class Writer:
             except (TypeError, ValueError):
                 nbytes = -1
             if not R.ids_could_explain(body, nbytes):
-                # Most real changes: no stored copy is read (PERF C-H2).
+                # Most real changes: no stored copy is read.
                 raise WriteBlocked(unit_key, "body-changed", BODY_CHANGED_CODE, "config",
                                    detail="its length differs by more than shortened ids")
             stored = self.store.body_text(prev["id"])
@@ -855,7 +855,7 @@ class Writer:
                 self._record_targets[rid] = targets
             return uc, dict(line.fields)
         except LeaseLost:
-            raise  # R35: the attempt stops, not this unit
+            raise  # The attempt stops, not this unit
         except Exception as exc:  # noqa: BLE001 — any unreadable record blocks the unit
             raise WriteBlocked(st.unit.ref.key, "construal-unreadable", CONSTRUAL_UNREADABLE,
                                detail=str(exc)[:200]) from None
@@ -1265,7 +1265,7 @@ class Writer:
         the URL (:meth:`_known`), else from ``ahead``, the uncached adoption
         read of the batch's URLs not asked yet that :meth:`_plan` makes (a
         resumed attempt prefetches its first batch before any adoption read,
-        since its manifest exists: review 1 M1). The prefetch never writes
+        since its manifest exists). The prefetch never writes
         the run's map."""
         if st.unit_iri:
             return st.unit_iri
@@ -1391,7 +1391,7 @@ class Writer:
                 st.result.blocked = exc
                 continue
             except LeaseLost:
-                raise  # R35: the attempt stops, not this unit
+                raise  # The attempt stops, not this unit
             except Exception as exc:  # noqa: BLE001 — a read error blocks this unit only
                 st.result.blocked = _failed(st.unit.ref.key, exc)
                 continue
@@ -1455,7 +1455,7 @@ class Writer:
                 except WriteBlocked as exc:
                     res.blocked = exc
                 except (RedactionUnavailable, LeaseLost):
-                    raise  # row 31: nothing of this source may be written; R35: lease lost
+                    raise  # Nothing of this source may be written; the lease is lost
                 except Exception as exc:  # noqa: BLE001 — a graph/S3 error blocks this unit only
                     res.blocked = _failed(key, exc)
             out.append(res)
@@ -1540,7 +1540,7 @@ class Writer:
         faults.fault_point("after_construal_record")
         stored = list(gaps)
         if not won:
-            # SE8-2: the loser discards its own batch and continues from the
+            # The loser discards its own batch and continues from the
             # stored record only, as a non-creating attempt.
             uc, fields = self._load_fields(st, self.store.record(rid) or {}, rid)
             stored = C.gap_keys(st.unit.ref.key, fields["gaps"]) if fields.get("gaps") else []
@@ -1565,15 +1565,15 @@ class Writer:
                               targets=self._record_targets.get(rid))
         have: dict = {}
         if not created_record:
-            # Id-keyed resume (R24 item 5): one read over the ids the stored
-            # record implies; the attempt that created the record skips it.
+            # Id-keyed resume: one read over the ids the stored record
+            # implies; the attempt that created the record skips it.
             ids = [i for p in plans for i in p.node_ids()]
             have = self.store.present(ids) if ids else {}
             torn = sorted(i for i, t in have.items() if t)
             if torn:
-                # The repair form (R24 item 5) needs a raw write shape the
-                # sanctioned shapes (write_shapes.SHAPES) do not include: not covered, needs
-                # a person (CR description, deferred).
+                # The repair form needs a raw write shape the sanctioned shapes
+                # (write_shapes.SHAPES) do not include: not covered, needs a person (CR
+                # description, deferred).
                 raise WriteBlocked(st.unit.ref.key, "torn", DAMAGED_ITEM, "config",
                                    detail=",".join(torn[:3]))
         recorded = None
@@ -1655,8 +1655,7 @@ class Writer:
                                                 R.citation(quote, st.citation), url), res)
 
     def _repeat(self, st: Staged, p: R.ClaimPlan, rid: str, have: dict, hit: tuple) -> None:
-        """An open issue another unit of the source already has (M1
-        and M2): its Arguments and Evidence, under this pass's own ids, are
+        """An open issue another unit of the source already has: its Arguments and Evidence, under this pass's own ids, are
         written onto that Issue's Positions with the same options; its own
         Issue and Positions are not written, and the repeat's quotes are kept."""
         issue, _question, options = hit
@@ -1685,7 +1684,7 @@ class Writer:
                 return self._create(doc, res)
             return False
 
-        # Parent-first (R24 item 4): every node is reachable when it commits.
+        # Parent-first: every node is reachable when it commits.
         made_issue = put(R.issue_doc(ctx, p, rid))
         faults.fault_point("after_issue", p.k)
         for q in p.positions:
@@ -1746,7 +1745,7 @@ class Writer:
         if found:
             return  # sequential replay: done
         if not moved and not self.token_requeued:
-            # SE8-4: another attempt moved the Issue and no Decision exists
+            # Another attempt moved the Issue and no Decision exists
             # yet: wait one requeue (the requeue sweep's delay; the executor
             # sets token_requeued on an attempt with gen > 1).
             raise TokenLost(st.unit.ref.key, "decision-token", WAITING_FOR_DECISION)
@@ -1928,7 +1927,7 @@ class Writer:
 
     def run_listed(self, run_scope: str, entries: Sequence[dict], fields: dict,
                    units: Sequence[Unit], citations: Optional[dict] = None) -> list:
-        """The work task's order (R1): the manifest record first, written once
+        """The work task's order: the manifest record first, written once
         the listing is exhausted, then the units. Returns ``run``'s result."""
         self.write_manifest(run_scope, entries, fields)
         return self.run(units, citations)
@@ -1978,12 +1977,12 @@ def _keys_read_again(call):
 
 
 class GraphStore:
-    """``Store`` over the typed tools, in-process (R38): every write is a
+    """``Store`` over the typed tools, in-process: every write is a
     ``CreateEntity``, ``ResourceUpdate``, ``IBISResolveIssue`` or
     ``DecisionCreate`` call; reads use the plain read path, bounded and
     id-anchored (query constants in ``coverage.py``). Machine JSON is
     uploaded by ``graph._upload_resource_to_s3`` under a content-addressed
-    name (v3.4 M-6)."""
+    name."""
 
     def __init__(self, read_fn: Optional[Callable] = None):
         from neptune_memory.backfill.write_shapes import graph_read
@@ -2034,7 +2033,7 @@ class GraphStore:
         return dict(rows[0]) if rows else None
 
     def present(self, ids: Sequence[str]) -> dict:
-        """id -> torn (the C18 writer token still on the node) for the ids
+        """id -> torn (the writer token still on the node) for the ids
         that exist; one ``UNWIND`` per 500 ids."""
         from neptune_memory.backfill import coverage
         out: dict = {}
@@ -2093,7 +2092,7 @@ class GraphStore:
     def by_url(self, project: str, urls: Sequence[str],
                source_key: Optional[str] = None) -> dict:
         """url -> existing Resource id whose https ``dcterms:source`` or
-        ``memory:uri`` is one of ``urls``, in the project's tree (F12);
+        ``memory:uri`` is one of ``urls``, in the project's tree;
         never another source's unit concept nor a v1 Resource another source
         already wrote on (``source_key``)."""
         from neptune_memory.backfill import coverage

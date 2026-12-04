@@ -91,7 +91,7 @@ class ExecEnv:
                               runner=fc.GitRunner(allow_file=True, source_key="code:pkg"))
 
     def plan(self, run_key: str) -> dict:
-        # The engine_key step passes (R42); this pin carries no digest.
+        # The engine_key step passes; this pin carries no digest.
         from neptune_memory.backfill import pin
         r = json.loads(server.ProcedureRun(procedure_id=self.procedure,
                                            scope_id=self.w.scope.id, run_key=run_key,

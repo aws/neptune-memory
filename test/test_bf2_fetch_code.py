@@ -1,12 +1,11 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 code fetcher, unit tier (design C2, R3, R26, R30, R39, R40;
-test plan §3.4).
+"""Backfill v2 code fetcher, unit tier.
 
 ``neptune_memory.backfill.fetchers.code`` on FX-REPO-LOCAL. A run that sets
 ``NM_REQUIRE_GIT=1`` FAILs every git row when git is missing; without the
-flag those rows skip with ``git not available`` (R30).
+flag those rows skip with ``git not available``.
 ``test_argv0_resolved_to_own_checkout`` drives the executor's side of the
 fetcher contract (``fetch_proc``).
 """
@@ -32,7 +31,7 @@ from neptune_memory.backfill.owner_text import owner_text_ok  # noqa: E402
 from neptune_memory.backfill.units import AuthExpired, IncompleteUnit, UnitRef  # noqa: E402
 from neptune_memory.backfill.watermark_kinds import HistoryRewritten  # noqa: E402
 
-# The number of cases this file runs (test plan §3.4 asks for at least 19).
+# The number of cases this file runs (asks for at least 19).
 MIN_COLLECTED = 47
 
 #: A GitHub root as an owner registers it, and its ssh remote.
@@ -271,7 +270,7 @@ def test_double_dash_before_positionals(repo, tmp_path):
     """Every git argv separates options from refs: ``--end-of-options`` precedes
     the first ref, remote or path argument. (git's own ``--`` would make
     rev-list and show read the refs as paths, so the option-only separator is
-    the one used; R39.)"""
+    the one used.)"""
     f = _fetcher(repo, tmp_path)
     f.list_units(wm=repo.commits["c04"])
     f.fetch_unit(f.list_units()[0])
@@ -408,7 +407,7 @@ def test_register_writes_the_canonical_code_command():
 
 
 def test_argv0_resolved_to_own_checkout(tmp_path, monkeypatch):
-    """R39 F17: a stale ``neptune-memory-fetch`` on PATH (an "old checkout")
+    """A stale ``neptune-memory-fetch`` on PATH (an "old checkout")
     is never run; the executor runs ``<own root>/bin/neptune-memory-fetch``
     (absolute), and every other argument is the stored command's."""
     from neptune_memory.backfill import fetch_proc

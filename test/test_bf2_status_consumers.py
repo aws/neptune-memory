@@ -1,8 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 ``status``: the single done predicate and its consumers
-(test plan §3.8; design R9, R40).
+"""Backfill v2 ``status``: the single done predicate and its consumers.
 
 U tier: no graph. The registry rows and per-source evidence are injected; the
 local status file lives under a temp ``HOME``.
@@ -11,8 +10,8 @@ Not covered here: preflight's ``backfilled`` key, report-emit's
 status line and the enable-sync gate read the status *record*, which the write
 verb (settle) writes (status splits into a read verb and a write verb); the
 observed-version replay and ``--operator`` lines land with it;
-"as of"/stale-after-two-intervals needs a sync schedule, which R43 does not
-ship; ``--project`` and ``--retry`` resolution land with ``--retry``.
+"as of"/stale-after-two-intervals needs a sync schedule, which this change does
+not ship; ``--project`` and ``--retry`` resolution land with ``--retry``.
 """
 import json
 import stat
@@ -88,7 +87,7 @@ def test_update_merges_and_records_attempt(home):
                                         "result": 3, "reason": "needs a person"}
 
 
-# ── the done predicate (R9) ─────────────────────────────────────────────────
+# ── the done predicate ─────────────────────────────────────────────────
 
 #: The stored command of a test's code source: the registry reads it as an
 #: opaque string, so ``{root}`` may be any name.
@@ -247,7 +246,7 @@ def test_lines_pass_owner_text():
 
 
 def test_run_budget_breach_blocks(home):
-    """R36: a run older than its budget blocks every unfinished source, with
+    """A run older than its budget blocks every unfinished source, with
     one notify event; construer and token counters are in --json."""
     run = {"key": "initial", "started": "2026-11-02T07:00:00Z", "settled": False}
     ev = _ev(covered=1, watermark=SHAS[0], construer_calls=4, tokens=900)
@@ -460,7 +459,7 @@ def test_status_budget_breach_notifies_once(home):
     assert _status(d) == 3 and d.notes == ["over-budget"]
 
 
-# ── every entry point: the local file first (R40, R43) ────────────────────
+# ── every entry point: the local file first ────────────────────
 
 def test_local_file_before_graph(home, capsys):
     from neptune_memory.backfill import verbs
@@ -905,7 +904,7 @@ def test_a_failed_step_with_its_own_verdict_keeps_that_reason():
 # s/unit, measured on a real run).
 
 NOT_COUNTED = "making the list of items, the final check and any stops are not counted."
-#: A requirement number (R36) is design vocabulary, not owner words.
+#: A requirement number is design vocabulary, not owner words.
 _REQ_NO = re.compile(r"\bR\d{1,3}\b")
 
 
@@ -1294,7 +1293,7 @@ def test_status_over_a_day_names_the_run_budget_for_the_operator(home, capsys):
     assert _status(d) == 3
     cap = capsys.readouterr()
     assert "one reading step stops after 24 hours" in cap.out
-    assert ("[bf2-status] code:pkg: estimate over 24 h; a work task stops at the R36 24 h wall "
+    assert ("[bf2-status] code:pkg: estimate over 24 h; a work task stops at the 24 h wall "
             "cap and the requeue sweep starts it again while it progresses (settle --sweep); "
             "the run budget is 7 days") in cap.err
     assert "a person must start" not in cap.out
@@ -1366,7 +1365,7 @@ def test_a_rate_file_of_the_wrong_shape_reads_as_no_rates_and_is_replaced(home, 
 def test_estimate_lines_name_no_requirement_and_say_items(n):
     """Owner lines say "items" (as the status lines above them do), never
     "units" or a requirement number like R36, and owner_text_ok enforces the
-    second (R13), so a later line cannot slip one in."""
+    second, so a later line cannot slip one in."""
     for rows, workers in (([("code:a", n, 0)], 4), ([("code:a", n, 0), ("slack:C1", n, 3)], 1)):
         for line in ST.estimate(rows, learned={}, workers=workers)["lines"]:
             assert not _REQ_NO.search(line) and owner_text_ok(line), line
@@ -1380,7 +1379,7 @@ def test_status_owner_output_names_no_requirement(home, capsys):
     assert _status(d) == 3
     cap = capsys.readouterr()
     assert cap.out.strip() and not _REQ_NO.search(cap.out)
-    assert "R36" in cap.err  # the operator keeps the design's name
+    assert "the run budget is 7 days" in cap.err
 
 
 def test_small_daily_samples_cannot_outvote_a_first_read():
@@ -1904,7 +1903,7 @@ def test_sweep_ignores_scope_of_other_operator_dir(home, tmp_path, monkeypatch):
     assert any(other in x and "operator dir" in x for x in logs)
 
 
-# ── status --diagnose and status --retry (design R27, R12, C15) ─────────
+# ── status --diagnose and status --retry ─────────
 
 _DRUN = {"key": "initial", "id": "https://g.example/scope/S-run"}
 _RETRY_LINE = ("Retry code:pkg: ~/.local/bin/neptune-memory-backfill status --project "
@@ -2035,7 +2034,7 @@ def _row(role, key, status, n):
 
 
 def test_status_retry_moves_only_that_source(home, capsys, monkeypatch):
-    """R12: A's stopped work and gate are Submitted again; B is not touched."""
+    """A's stopped work and gate are Submitted again; B is not touched."""
     from neptune_memory.backfill import answers
     monkeypatch.setattr(answers, "session_id", lambda: "s-0000abcdef12")
     rows = [_row("work", "code:a", "blocked", 1), _row("gate", "code:a", "blocked", 2),
@@ -3333,8 +3332,7 @@ def test_endpoint_folder_files_with_no_status_are_not_taken(home, monkeypatch):
     assert (root / f"backfill-requeue/local/{HEX7}.json").exists()
 
 
-# ── The daily sync job on this computer (R43) ─────────────────────────────
-#
+# ── The daily sync job on this computer ─────────────────────────────
 # ``status --diagnose`` names a v2 project with no armed nm-<key>-sync job
 # (``sync-not-armed``) and a tv8 nm-<key>-daily-sync still enabled here
 # (``legacy-run-on-v2-pin``), read from KiroCrew's crons.json; off a KiroCrew

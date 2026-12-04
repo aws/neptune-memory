@@ -1,16 +1,16 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 watermark kinds, unit tier (design R2, C7; test plan §3.3).
+"""Backfill v2 watermark kinds, unit tier.
 
 ``neptune_memory.backfill.watermark_kinds``: the closed ``memory:watermark_kind``
 dispatch (``git-sha`` by first-parent ancestry, ``slack-ts`` and ``iso-utc-us``
-by integer microseconds). The kind rows of §3.3 come first; the four CAS-query
+by integer microseconds). The kind rows come first; the four CAS-query
 rows (``test_cas_*``) and the ``advance`` rows below cover
 ``neptune_memory.backfill.watermark`` (write shape 1).
 
 The ``git-sha`` rows run git on FX-REPO-LOCAL: with ``NM_REQUIRE_GIT=1`` a
-missing git FAILs them, otherwise they skip with ``git not available`` (R30).
+missing git FAILs them, otherwise they skip with ``git not available``.
 """
 import os
 import subprocess
@@ -36,8 +36,8 @@ from neptune_memory.backfill import write_shapes as WS  # noqa: E402
 
 PREFIXED = re.compile(r"`(?:skos|memory|dcterms|prov|iana|ibis|oa|rdfs):\w+`")
 
-# The number of cases this file runs (plan §3.3 asks for at least 11): the
-# kind rows, the CAS and advance rows, and the first-parent / mirror-failure rows.
+# The number of cases this file runs (asks for at least 11): the kind rows, the
+# CAS and advance rows, and the first-parent / mirror-failure rows.
 MIN_COLLECTED = 31
 
 
@@ -101,7 +101,7 @@ def test_git_sha_force_push_reported(tmp_path):
 
 
 def test_git_sha_second_parent_only_not_on_line(repo):
-    # s1/s2 reach the head only through c08's second parent: R2 compares by
+    # s1/s2 reach the head only through c08's second parent: the watermark compares by
     # first-parent ancestry, so they are not on the branch's line
     # (``merge-base --is-ancestor`` walks every parent and said yes).
     runner = GitRunner()

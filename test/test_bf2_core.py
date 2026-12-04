@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 run core, unit tier (design C6, R1, R4, R9; test plan §3.2).
+"""Backfill v2 run core, unit tier.
 
 ``neptune_memory.backfill.core``: the gate's decision over one run's manifest
 (contiguous covered prefix, advance target, forward-only, done/incomplete/
@@ -32,7 +32,7 @@ from neptune_memory.backfill.owner_text import owner_text_ok  # noqa: E402
 from neptune_memory.backfill.units import Window  # noqa: E402
 from neptune_memory.backfill.watermark_kinds import format_us, to_us  # noqa: E402
 
-# Plan §3.2 MIN 16 (met); 4 catalog rows are tested elsewhere.
+# The planned floor of 16 is met; 4 planned cases are tested elsewhere.
 MIN_COLLECTED = 22
 
 DAY = 86_400 * 1_000_000
@@ -89,7 +89,7 @@ def test_full_coverage_newest_cursor():
 
 
 def test_repair_window_gate_exit0_no_cas():
-    """Core half of ``test_repair_window_exit0_no_cas`` (the catalog row also
+    """Core half of ``test_repair_window_exit0_no_cas`` (the full case also
     plans the repair through ``step --repair``)."""
     m, cov = _slack({1, 2, 4}, contiguous=False)
     cas = Cas()
@@ -273,7 +273,7 @@ _FIELDS = {"origin": "code", "until": "0" * 40, "contiguous": True, "exhausted":
 
 
 def test_replay_batch_counts_unchanged(monkeypatch, tmp_path):
-    """R1, R24: run a batch, count the entities; replay -> the count is the
+    """Run a batch, count the entities; replay -> the count is the
     same and the second run creates nothing (0 create calls)."""
     s, run, make = _writer_env(monkeypatch, tmp_path)
     units = _git_units(5)
@@ -287,7 +287,7 @@ def test_replay_batch_counts_unchanged(monkeypatch, tmp_path):
 
 
 def test_manifest_before_first_construal(monkeypatch, tmp_path):
-    """R1: in the work task's event log the manifest is written before the
+    """In the work task's event log the manifest is written before the
     first construer call."""
     s, run, make = _writer_env(monkeypatch, tmp_path)
     events = []

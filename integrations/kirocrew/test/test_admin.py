@@ -1085,8 +1085,8 @@ class TestLauncherSetsAreDistinct:
         assert "neptune-memory-bootstrap" not in names
 
 
-#: The two backfill v2 launchers (design F17). Every v2 prompt and
-#: the R15 directive call ``~/.local/bin/neptune-memory-backfill``.
+#: The two backfill v2 launchers. Every v2 prompt and the step
+#: directive call ``~/.local/bin/neptune-memory-backfill``.
 BF2_LAUNCHERS = ("neptune-memory-backfill", "neptune-memory-fetch")
 REPO_ROOT = APP_ROOT.parents[1]
 
@@ -1145,8 +1145,8 @@ class TestBackfillV2Launchers:
             assert (REPO_ROOT / "bin" / name).is_file(), f"{name} has no bin/ script"
             if name not in not_runtime:
                 assert name in nmcore.RUNTIME_LAUNCHERS, f"the doctor does not require {name}"
-        # The internal edition's neptune-memory-bootstrap is torn down too, but
-        # the public tree does not ship it.
+        # Teardown also removes neptune-memory-bootstrap, which this repository
+        # does not ship.
         assert set(nmcore.LAUNCHER_NAMES) - {"neptune-memory-bootstrap"} <= launchers, \
             "teardown removes a link install never makes"
 
@@ -1179,7 +1179,7 @@ class TestBackfillV2Launchers:
         assert mode == "update" and "neptune-memory-backfill" in reason
 
     def test_app_json_dependencies_commands_no_agents(self):
-        """The dependencies.commands half of the lint row (test plan R15, G11):
+        """The dependencies.commands half of the lint row:
         both launchers declared, the app ships no agent, one skill."""
         manifest = json.loads((APP_ROOT / "app.json").read_text(encoding="utf-8"))
         assert set(BF2_LAUNCHERS) <= set(manifest["dependencies"]["commands"])

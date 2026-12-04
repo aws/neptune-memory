@@ -11,10 +11,10 @@ the owner's answers through ``record-answers``, the code source through
 for the work and gate tasks ``step`` hands off, ``status --json`` polled to
 done, ``settle``, and the next ``step`` starting an ``inc-`` run that reads
 nothing new. The only stand-ins are GitHub's sshd (``operator_e2e.SSH_SHIM``,
-because a test has no GitHub sign-in and R39 refuses a ``file:`` remote) and
-the stub construer (``NM_CONSTRUER=stub:fixed``, local endpoint only); S3 is
-the real bucket. See ``test/_bf2/operator_e2e.py`` for how the operator's shell
-is built.
+because a test has no GitHub sign-in and the code fetcher refuses a
+``file:`` remote) and the stub construer (``NM_CONSTRUER=stub:fixed``, local
+endpoint only); S3 is the real bucket. See ``test/_bf2/operator_e2e.py``
+for how the operator's shell is built.
 
 Rows: done by status within the budget; covered == enumerated == 12 with the
 watermark at the head; units listed = fetched = construed = written; claims
@@ -98,7 +98,7 @@ def _evidence_chains(harvested):
 
 def _construals(harvested):
     """(model, provider) of every construal record in the harvested scope: the
-    model is recorded on each construal (row 8, records.construal_doc)."""
+    model is recorded on each construal (records.construal_doc)."""
     rows = S._q(f"MATCH (r:`{V.MEMORY_RESOURCE}`)-[:`{V.DCTERMS_IS_PART_OF}`]->(h {{id: $h}}) "
                 f"RETURN r.`{V.DCTERMS_DESC}` AS d LIMIT 500", {"h": harvested})
     lines = [nm_lines.parse(r["d"]) for r in rows]
@@ -125,7 +125,7 @@ def _run_keys(env):
 
 
 def _inc_key(project):
-    """The key the next ``step`` must mint (R15: ``inc-<today>-<n>``, n = 1 +
+    """The key the next ``step`` must mint (``inc-<today>-<n>``, n = 1 +
     runs settled today, ``initial`` included), with ``today`` read right
     before that ``step`` so a UTC midnight during the first run cannot make
     the expectation stale."""

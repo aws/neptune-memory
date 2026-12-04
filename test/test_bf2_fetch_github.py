@@ -1120,8 +1120,8 @@ def test_local_fetch_forwards_fetch_progress():
 
 
 def test_the_executor_hooks_progress_before_reusing_a_manifest():
-    """Round 2 finding 1: a requeued attempt (R36) takes the manifest early
-    return, so the hook must be set before it, or its fetch waits are silent."""
+    """A requeued attempt takes the manifest early return, so the hook must
+    be set before it, or its fetch waits are silent."""
     import inspect
     from neptune_memory.backfill import executor
     src = inspect.getsource(executor.Executor._manifest)

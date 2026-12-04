@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 code planner (design R6, R42).
+"""Backfill v2 code planner.
 
 For a v2 pin, ``ProcedureRun(run_key)`` does not ask a model for the task
 graph: ``server._decompose`` calls :func:`plan` on the project's enabled
@@ -38,14 +38,14 @@ class ShapeError(ValueError):
 
 
 class NoEnabledSources(ValueError):
-    """No source is switched on for the project (design R9)."""
+    """No source is switched on for the project."""
 
 
 @dataclass(frozen=True)
 class Source:
     """One SourceRegistration as the planner sees it.
 
-    ``enabled`` must be the boolean ``True``: design R11 makes a string in
+    ``enabled`` must be the boolean ``True``: a string in
     ``memory:enabled`` malformed, and a malformed registration is never
     planned.
     """
@@ -67,9 +67,8 @@ class PlannedTask:
 
 
 def task_id(run_scope_iri: str, source_key: str, role: str) -> str:
-    """``T-<md5("backfill-v2\\x1f{run_scope_iri}\\x1f{source_key}\\x1f{role}")[:12]>``
-    (design R6). 12 hex: the telemetry and dispatch validators accept it
-   ."""
+    """``T-<md5("backfill-v2\\x1f{run_scope_iri}\\x1f{source_key}\\x1f{role}")[:12]>``.
+12 hex: the telemetry and dispatch validators accept it."""
     raw = _SEP.join(("backfill-v2", run_scope_iri, source_key, role)).encode()
     return "T-" + hashlib.md5(raw).hexdigest()[:12]  # noqa: S324 - an id, not security
 
@@ -83,7 +82,7 @@ def title(role: str, source_key: str) -> str:
 
 
 def brief(task_iri: str, version: str) -> str:
-    """The task description (design §4.3 Tasks row; R42 version check).
+    """The task description (Tasks row; version check).
 
     The first line lets an older worker refuse a newer brief; the fenced
     command is what the worker-loop executor branch runs.
@@ -120,7 +119,7 @@ def plan(sources: Iterable[Source], run_scope_iri: str) -> list[PlannedTask]:
 
 
 def validate_shape(tasks: list[PlannedTask], run_scope_iri: str) -> None:
-    """Raise :class:`ShapeError` unless ``tasks`` is exactly the R6 shape."""
+    """Raise :class:`ShapeError` unless ``tasks`` is exactly the planned shape."""
     refs = [t.ref for t in tasks]
     if len(set(refs)) != len(refs):
         raise ShapeError("duplicate task ref")

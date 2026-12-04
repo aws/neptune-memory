@@ -1,8 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The Bedrock construer: a direct ``InvokeModel`` call with no tool channel
-(design C8 §4.2 "Bedrock (S0a)").
+"""The Bedrock construer: a direct ``InvokeModel`` call with no tool channel.
 
 Rules:
 
@@ -13,7 +12,7 @@ Rules:
 * Bedrock, by account and region, is the only provider. The account check lives in
   ``construer_select``; the region check is here.
 
-The call shape follows spike S0a: the inference-profile id, no sampling
+The call shape follows an early trial: the inference-profile id, no sampling
 parameters (the 5.5 models reject ``temperature``), a ``max_tokens`` output
 budget, the first ``text`` block of the answer (never ``content[0]``: a
 thinking block may come first), ``read_timeout`` >= 300 s, and an explicit
@@ -21,7 +20,7 @@ thinking block may come first), ``read_timeout`` >= 300 s, and an explicit
 client is this construer's own, never the graph layer's Bedrock client, and
 the request carries no ``tools`` or ``toolConfig``.
 
-Output budget: S0a's ``max_tokens`` 4096 per
+Output budget: the trial's ``max_tokens`` 4096 per
 12-unit batch cut off the first 12-commit batch twice. The budget is now
 ``construer_max_tokens`` in the app's ``config.json`` (default
 :data:`DEFAULT_MAX_TOKENS`, at most :data:`MAX_OUTPUT_TOKENS`, the model
@@ -56,8 +55,8 @@ from neptune_memory.backfill.construal import (
 )
 
 ANTHROPIC_VERSION = "bedrock-2023-05-31"
-#: The design's original output budget per batch of at most MAX_UNITS units
-#: (design §4.2, S0a). Kept as the floor of the configurable budget.
+#: The original output budget per batch of at most MAX_UNITS
+#: units. Kept as the floor of the configurable budget.
 MAX_TOKENS = 4096
 #: Default output budget per batch: 24576. A run with ``construer_max_tokens``
 #: 8192 in its config had 16 of its 37 calls cut off. It stays far below the cap
@@ -73,10 +72,10 @@ DEFAULT_MAX_TOKENS = 24576
 #: Claude Sonnet 5.5's output cap on Bedrock ("Max output tokens: 128K",
 #: model card, read 2026-11-03). A configured budget above it is refused.
 MAX_OUTPUT_TOKENS = 128_000
-#: S0a: the 12-unit p95 was 11.5 s; the floor leaves room for a slow region.
+#: The 12-unit p95 was 11.5 s; the floor leaves room for a slow region.
 MIN_READ_TIMEOUT_S = 300
-#: Output tokens per second the budget check assumes (test review
-#: T4): about 2/3 of the slowest rate run 6 measured (150 to 163 tokens/s, at
+#: Output tokens per second the budget check assumes: about 2/3 of the
+#: slowest rate one test run measured (150 to 163 tokens/s, at
 #: per-task concurrency 1 and from batch averages). A ``construer_max_tokens``
 #: above ``read_timeout`` x this rate (30,000 at the 300 s floor) is refused
 #: by :func:`check_config`: a non-streamed answer that long may not arrive in
@@ -116,7 +115,7 @@ class ConstruerConfig:
 
 
 def check_config(cfg: ConstruerConfig) -> None:
-    """Refuse a configuration rows 8 and 13 do not allow, before any request.
+    """Refuse a configuration the model and region rules do not allow, before any request.
 
     @raises ConstruerUnavailable (``[config]``) naming the rule broken
     """
@@ -126,9 +125,9 @@ def check_config(cfg: ConstruerConfig) -> None:
     if not _PROFILE.match(cfg.model_id or ""):
         refuse("construer_model_id must be a US regional inference profile id "
                "(us.<vendor>.<model>); a bare foundation-model id or the global. "
-               "profile is refused (row 8)")
+               "profile is refused")
     if not _US_REGION.match(cfg.region or ""):
-        refuse("construer_region must be a US region for the us. profile (row 8)")
+        refuse("construer_region must be a US region for the us. profile")
     if not _ACCOUNT.match(cfg.account or ""):
         refuse("construer_account must be the 12-digit account Bedrock is approved in")
     if not isinstance(cfg.max_attempts, int) or not 1 <= cfg.max_attempts <= 10:
@@ -254,7 +253,7 @@ class BedrockConstruer:
         """The construer exactly as production builds it.
 
         @param session A ``boto3.Session``; default one for ``cfg.region``
-        @raises ConstruerUnavailable for a configuration rows 8 and 13 refuse
+        @raises ConstruerUnavailable for a configuration the model and region rules refuse
         """
         check_config(cfg)
         import boto3
@@ -270,7 +269,7 @@ class BedrockConstruer:
         return cls(client, cfg, session, new_session=new_session)
 
     def describe(self) -> dict:
-        """What the construal record names (row 8: the model on each construal)."""
+        """What the construal record names (the model on each construal)."""
         return {"harness": "none", "model": self.cfg.model_id,
                 "provider": f"bedrock:{self.cfg.account}:{self.cfg.region}"}
 

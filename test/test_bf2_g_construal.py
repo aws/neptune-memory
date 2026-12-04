@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Construal against the sidecar, with the stub:fixed construer (design R5).
+"""Construal against the sidecar, with the stub:fixed construer.
 
 G tier: runs only against the local sidecar, inside
 ``disposable_scope``, whose teardown fails the test on any write outside the

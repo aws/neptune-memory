@@ -1,8 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 ``step``: the one directive (test plan §3.56; design R14, R15, R19,
-R32, R42, R10).
+"""Backfill v2 ``step``: the one directive.
 
 U tier: no graph, no supervisor, no model. The pin, answers, registry,
 supervisor probe, model check and ``ProcedureRun`` are injected (the Bedrock
@@ -12,7 +11,7 @@ construer client).
 Not covered here: the in-session fallback and its exit 6 need
 the executor; the KiroCrew queue/partition/credential rows read
 ``supervisor.meta`` fields; the command-job rows land with the daily sync job
-(R43; ``step --scheduled``, at the end of this file), except the
+(``step --scheduled``, at the end of this file), except the
 closed-template stdout masking and the verdict-change notice rule, still
 lowered; ``--retry`` and the previous-run line read the status record the
 write verb writes.
@@ -271,7 +270,7 @@ def test_the_supervisor_writes_the_backfill_field():
 def test_a_live_run_with_an_unqueued_task_is_not_handed_off(capsys):
     """ProcedureRun no longer sets a top-level
     error when some tasks were queued; step still reads the unqueued task in
-    submit_errors as not handed off (R8, exit 1) and sends no "started"."""
+    submit_errors as not handed off (exit 1) and sends no "started"."""
     d = StepDeps(reply={"run_scope_id": "S-run", "submitted": 1,
                         "submit_errors": [{"task_id": "task/T-1", "error": "queue full"}],
                         "submit_warning": "1 of 2 tasks could not be queued: queue full"})
@@ -511,7 +510,7 @@ def test_list_runs_reads_how_many_tasks_were_revoked(monkeypatch):
 def test_a_revoked_run_starts_a_new_run_with_a_new_key(monkeypatch, capsys):
     """An unbounded run was stopped by hand; the next step plans a
     fresh run (new key: the revoked run counts as settled today) and never
-    resumes it, whether or not the status record reports it yet. R15: n = 1 +
+    resumes it, whether or not the status record reports it yet. The key's n = 1 +
     runs settled today, and the revoked run (created today) is one."""
     _real_runs(monkeypatch, [_run_row(RUN_A, "initial", "2026-11-02T07:00:00Z")],
                [{"id": RUN_A, "tasks": 2, "terminal": 2, "revoked": 2, "closed": 2}])
@@ -640,7 +639,7 @@ def test_pause_refuses_a_bad_scope(tmp_path, monkeypatch, capsys):
     assert verbs.main(["resume"], environ={}) == cli.ERROR
 
 
-# ── status --retry argument form (test plan §3.56, design C15) ───────────
+# ── status --retry argument form ───────────
 
 _VS = "http://aws.amazon.com/neptune/memory/vocab#status-"
 _WORK = "https://g.example/task/T-0000abcdef12"
@@ -735,8 +734,7 @@ def test_hand_off_never_names_the_scope_id(capsys, tmp_path, monkeypatch):
     assert "S-0123" not in out and SP.HANDED_OFF.format(project="this project") in out, out
 
 
-# ── The daily sync job: step --scheduled (R43) ────────────────────────────
-#
+# ── The daily sync job: step --scheduled ────────────────────────────
 # KiroCrew runs nm-<project_key>-sync's command with no marker of its own and
 # counts every non-zero exit as a failure (5 in a row pause the job), so the
 # job runs ``step --scheduled``: 3 and 4 exit 0 with an owner notice, 1 and 2
@@ -768,7 +766,7 @@ def _outbox(tmp_path):
 
 @pytest.mark.parametrize("code,want,kind", [
     (cli.OK, cli.OK, None), (cli.ERROR, cli.ERROR, None), (cli.REFUSED, cli.REFUSED, None),
-    # A worker that is down gets the notice that carries its line (r5, nm F1).
+    # A worker that is down gets the notice that carries its line.
     (cli.NEEDS_PERSON, cli.OK, "sync-held-no-worker"), (cli.PAUSED_SIGNIN, cli.OK, "sync-signin"),
     (cli.PROGRESSED, cli.OK, None)])
 def test_command_job_exit_codes_only_0_1_2(code, want, kind, monkeypatch, tmp_path, capsys):
@@ -982,7 +980,7 @@ def test_started_record_names_the_verb_that_runs(scheduled, monkeypatch, tmp_pat
 
 
 def test_later_command_keeps_the_scheduled_runs_result(monkeypatch, tmp_path):
-    """Every verb records ``last_sync_attempt`` (R40), so a later
+    """Every verb records ``last_sync_attempt``, so a later
     ``status`` replaced the daily job's record. The scheduled run's own
     record is kept in ``last_scheduled_attempt``, at its ``started`` point
     too."""
@@ -1036,7 +1034,7 @@ def test_unscheduled_step_writes_no_scheduled_attempt(monkeypatch, tmp_path):
     (SP.NO_WORKER_APP.format(project="pkg"), "sync-held-worker-app"),
     (SP.WORKER_TOO_OLD, "sync-held-worker-old")])
 def test_worker_down_notice_carries_the_steps_own_next_step(line, kind, monkeypatch, tmp_path):
-    """nm F1: for a worker that is down or too old, ``status`` prints no next
+    """For a worker that is down or too old, ``status`` prints no next
     step, so the notice carries the step's own line (the one its dedupe key
     hashes) instead of only "run the status command". The key is unchanged."""
     from neptune_memory.backfill import notify as N

@@ -471,8 +471,7 @@ asserting the registered entry does not carry it.
    stores nothing from that request. An unchanged field is not sent, and an
    emptied one is removed from `config.json`. Until a model id and an account
    are set, every backfill stops with `[config]`. `construer_max_tokens` has
-   no field; set it in `config.json` by hand (see
-   `docs/backfill-v2/SOP.md`).
+   no field; set it in `config.json` by hand.
 8. **Activity log** — the tail of the app log, where hook failures land.
 
 Every save merges over `config.json`: a key the save does not carry, and any
@@ -594,9 +593,9 @@ all three for the bootstrap, and every `record-answers` command for enable-sync.
 2. **Interview.** The agent asks only the questions in `resources/interview.json`, in their
    written words, and records each answer with `record-answers`. Answered is final: a
    changed answer is recorded with `--supersede`.
-3. **Register.** One `register` per source the owner confirmed. Code repositories are read
-   by the committed fetcher; code reviews, Slack channels and document folders through the
-   one connection on this computer the owner named for that family.
+3. **Register.** One `register` per source the owner confirmed. Every source is a GitHub
+   repository: its commits are read with `git`, and its pull requests and issues with the
+   `gh` CLI. No other source family is supported.
 4. **Start.** One start question shows the plan of what will be read. After the owner's yes,
    `pin` renders and pins the project's procedure, and the directive
    `neptune-memory-backfill step --project <project_key>` hands the run to the background
@@ -635,8 +634,8 @@ goes in this install's config (`PUT /settings`).
 
 ### Keeping a project current
 
-“Enable scheduled sync for a project” makes the **daily sync job**, `nm-<project_key>-sync`
-(design R43): a KiroCrew *command* job, so no assistant runs and no language
+“Enable scheduled sync for a project” makes the **daily sync job**, `nm-<project_key>-sync`:
+a KiroCrew *command* job, so no assistant runs and no language
 model turn is spent. Every day at 03:00 UTC (plus KiroCrew's spread of up to an hour) it
 runs, with `timeout=1800` (room past the server's 600 s decomposition await):
 

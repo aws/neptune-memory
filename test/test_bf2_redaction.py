@@ -2,20 +2,18 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Redaction: extended patterns for every caller, fail-closed for v2 harvested
-text (test plan §3.19, U, plan MIN 10; design R38; row 31 / 12.12).
+text (U tier).
 
-Row 31 (option 2, adopted 2026-10-29, provisional): extra regex patterns
-(GitHub tokens, JWTs, Slack app tokens) apply to every caller of
-``graph._redact_secrets``; refusing to write when the detect-secrets scanner is
-missing applies only to v2 harvested text; legacy callers log a warning and
-emit telemetry when the scanner is missing, and still write.
+Extra regex patterns (GitHub tokens, JWTs, Slack app tokens) apply to every
+caller of ``graph._redact_secrets``; refusing to write when the detect-secrets
+scanner is missing applies only to v2 harvested text; legacy callers log a
+warning and emit telemetry when the scanner is missing, and still write.
 
-The §3.19 rows that drive the v2 writer (``test_secrets_absent_after_write``,
+The cases that drive the v2 writer (``test_secrets_absent_after_write``,
 ``test_every_free_text_field_redacted``, and the writer-recorder half of
 ``test_scanner_absent_blocks_source``) run over
 the in-memory store ``test/_bf2/mem_store.py``; the preflight half of the
-last one (the scanner as a needed check) lands with the preflight need map
-(row 33 / 12.22).
+last one (the scanner as a needed check) lands with the preflight need map.
 
 Every fake secret is assembled at run time, so this file holds none whole.
 """
@@ -75,7 +73,7 @@ GRAPH_PATTERNS = [
      "xapp-1 is the app-level token prefix"),
 ]
 
-#: Test plan §3.19 test_redaction_patterns, on neptune_memory.redact.
+#: Redaction pattern cases, on neptune_memory.redact.
 REDACT_PATTERNS = [
     ("aws_key", f"id {AWS_KEY} ok", AWS_KEY, "AKIA is the access key prefix"),
     ("aws_secret", f"aws_secret_access_key={AWS_SECRET}", AWS_SECRET,
@@ -121,7 +119,7 @@ needs_scanner = pytest.mark.skipif(not _has_detect_secrets(),
                                    reason="detect-secrets not installed")
 
 
-# ── row 31: the new patterns reach every caller of graph._redact_secrets ───
+# ── the new patterns reach every caller of graph._redact_secrets ───────────
 
 @pytest.mark.parametrize("name,text,secrets,near_miss", GRAPH_PATTERNS,
                          ids=[p[0] for p in GRAPH_PATTERNS])
@@ -160,7 +158,7 @@ def test_graph_kiro_key_still_redacted():
     assert key not in out and "[REDACTED:Kiro API Key]" in out
 
 
-# ── test plan §3.19 test_redaction_patterns (neptune_memory.redact) ────────
+# ── redaction patterns (neptune_memory.redact) ─────────────────────────────
 
 @pytest.mark.parametrize("name,text,secret,near_miss", REDACT_PATTERNS,
                          ids=[p[0] for p in REDACT_PATTERNS])
@@ -232,8 +230,8 @@ def test_legacy_scanner_missing_no_log_in_hook_process(no_scanner, fresh_scanner
 
 
 def test_legacy_episode_create_uses_extended_patterns(monkeypatch):
-    # Test plan §3.19 test_legacy_paths_use_extended_patterns, EpisodeCreate leg
-    # (local storage: no graph call).
+    # The EpisodeCreate leg of the legacy-path check (local storage: no graph
+    # call).
     written = []
     monkeypatch.setenv("NEPTUNE_MEMORY_EPISODE_STORAGE", "local")
     monkeypatch.setattr(server, "episode_write", written.append)
@@ -363,7 +361,7 @@ def test_cli_refusal_exits_3_with_owner_line(monkeypatch, capsys):
     assert "RedactionUnavailable" in out.err
 
 
-# ── which mode each write path uses (row 31: "a test pins the mode") ───────
+# ── which mode each write path uses ("a test pins the mode") ───────
 
 def _redact_calls(path: Path):
     tree = ast.parse(path.read_text())
@@ -445,7 +443,7 @@ def _strings(store):
 
 @needs_scanner
 def test_secrets_absent_after_write(local_stub):
-    """§3.19: unit text holding an AWS key, an AWS secret and a
+    """Unit text holding an AWS key, an AWS secret and a
     cookie-jar line, cited by the construer -> none of the three in any
     string property of any record, nor in any stored object (pass body,
     construal JSON)."""
@@ -461,7 +459,7 @@ def test_secrets_absent_after_write(local_stub):
 
 
 def test_every_free_text_field_redacted(local_stub):
-    """§3.19: the writer's redactor is applied once to every free-text field
+    """The writer's redactor is applied once to every free-text field
     it writes (WRITER_TEXT_FIELDS: titles, pass bodies, questions, answers,
     position text, claims, warrants, rebuttals, quotes)."""
     seen = []
@@ -510,9 +508,9 @@ def test_citation_metadata_redacted(local_stub):
 
 
 def test_scanner_absent_blocks_source(no_scanner, fresh_scanner_warning, local_stub):
-    """F14 (writer half): with the scanner missing nothing harvested is
+    """Writer half: with the scanner missing nothing harvested is
     written (writer recorder == []) and the source is refused with the plain
-    line; the preflight half lands with the preflight need map (row 33)."""
+    line; the preflight half lands with the preflight need map."""
     s = _store()
     with pytest.raises(redaction.RedactionUnavailable) as exc:
         _writer(s).run([_unit("c1\nDECISION: Use X? => Yes\n")])

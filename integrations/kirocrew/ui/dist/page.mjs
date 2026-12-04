@@ -129,7 +129,7 @@ const BACKFILL_GROUPS = [
   ['needs attention', 'Needs attention'],
   ['completed', 'Completed'],
 ];
-/** The SOP's warning before a retry (docs/backfill-v2/SOP.md, the [config] row). */
+/** The warning shown before a retry of a [config] stop. */
 const RETRY_WARNING = 'Retrying without a fix fails the same way. Fix what it names first, then confirm.';
 
 async function call(path, method = 'GET', body) {

@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 owner answers: ``record-answers`` (design R12, R32, C15).
+"""Backfill v2 owner answers: ``record-answers``.
 
 Every owner answer is one DecisionRecord in the project scope whose question
 starts ``[answer <question_id>] `` (the ``answer_prefix`` marker in
@@ -11,7 +11,7 @@ starts ``[answer <question_id>] `` (the ``answer_prefix`` marker in
   ``LIMIT 2``): the *current* answer is the one no later answer names as its
   precedent; two current answers are malformed and the question is re-asked.
   The read never walks down into the project's ``harvested`` child, so a
-  harvested Decision can never pose as an owner answer (STM S4-H1);
+  harvested Decision can never pose as an owner answer;
 * **replayed**: the same answer again writes no Decision, and re-adds the
   three scaffold nodes (Position, Argument, Evidence) that DecisionRecord does
   not scope itself, so a crash between the two steps heals on the next call;
@@ -19,7 +19,7 @@ starts ``[answer <question_id>] `` (the ``answer_prefix`` marker in
   ``precedent`` is the old one; an answer that differs without it is refused.
 
 ``consent`` reads the ``start`` answer: ``pin`` and ``step`` run only on a yes
-no older than 90 days (R32).
+no older than 90 days.
 
 Write verbs take their Session from the harness-written session file, never
 argv or env, and refuse without one.
@@ -56,21 +56,21 @@ from neptune_memory.vocab import (
 #: The question id grammar of the ``answer_prefix`` marker.
 QUESTION_ID = re.compile(r"^[a-z][a-z0-9_:-]{0,63}$")
 
-#: The owner's go-ahead lapses after this many days (R32).
+#: The owner's go-ahead lapses after this many days.
 CONSENT_TTL_DAYS = 90
 
 _YES_NO = re.compile(r"^(?:yes|no)$")
 _CHANNEL = re.compile(r"^(?:[CGD][A-Z0-9]{6,20}|none)$")
 
-#: Value rules for the answers v2 code reads (R12). Any other question id takes
-#: one plain line of at most 200 characters (``_MAX`` raises a few).
+#: Value rules for the answers v2 code reads. Any other question id takes one
+#: plain line of at most 200 characters (``_MAX`` raises a few).
 _RULES = {
     # "not now" is the interview's decline; "no" stays accepted.
     "start": re.compile(r"^(?:yes|no|not now)$"),
     "report_channel": _CHANNEL,
     # done | none | later (interview.json); the older yes and no still read.
     "old_jobs_removed": re.compile(r"^(?:done|none|later|yes|no)$"),
-    # yes, no, or a five-field cron expression (R12 weekly_report wording);
+    # yes, no, or a five-field cron expression (weekly_report wording);
     # crontab(5) allows names in the month and day-of-week fields.
     "weekly_report": re.compile(
         r"^(?:yes|no|(?:[0-9*/,-]+ +){3}[0-9*/,A-Za-z-]+ +[0-9*/,A-Za-z-]+)$"),
@@ -107,7 +107,7 @@ MALFORMED = ("The recorded answer to this question cannot be used. Ask the owner
              "record the answer as a replacement.")
 BAD_INPUT = "That answer could not be read. Check the answer file, then retry."
 #: The owner's words are under the 10 characters a DecisionRecord keeps (a
-#: one-word "Yes."); BAD_INPUT sent the agent into the source (E-A3).
+#: one-word "Yes."); BAD_INPUT sent the agent into the source.
 SHORT_WORDS = ("The owner's words in that answer file are too short to record. Write the "
                "question with the owner's reply as the owner's words, then retry.")
 MIN_WORDS = 10
@@ -515,7 +515,7 @@ def _record_doc(out, scope_iri: str, qid: str, doc: dict, *, supersede: bool,
     try:
         check_value(qid, doc.get("answer"))
     except BadAnswer:
-        # An answer outside the question's rule is asked again (R12, C15).
+        # An answer outside the question's rule is asked again.
         cli._say(out, REASK)
         return cli.NEEDS_PERSON, None
     try:

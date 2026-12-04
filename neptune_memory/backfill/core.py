@@ -1,10 +1,10 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 run core: the gate's decision over one run of one source (design C6; R1, R4, R9).
+"""Backfill v2 run core: the gate's decision over one run of one source.
 
 Every source run follows enumerate -> manifest -> bounded construal batches ->
-verify coverage -> advance watermark (R1). This module is the last two steps,
+verify coverage -> advance watermark. This module is the last two steps,
 as pure functions over the run's frozen manifest and the covered set the gate
 re-read from the graph:
 
@@ -12,24 +12,24 @@ re-read from the graph:
   ``P`` is the cursor of the last unit of the covered run that starts at the
   first unit; a gap stops it (a skipped unit is a gap too).
 * **Advance target** ``max(W, min(P, oldest_uncovered + lookback - margin))``
-  for time kinds with a lookback (Slack, R4); ``P`` otherwise (code). A
+  for time kinds with a lookback (Slack); ``P`` otherwise (code). A
   lookback unit (an older parent re-read for late replies) gates ``done`` but
   never blocks the advance.
 * **Forward only.** A target older than ``W`` raises
   :class:`ForwardOnlyViolation` before the CAS is called; the only backward
-  move is the operator's ``reset-watermark`` (R33).
+  move is the operator's ``reset-watermark``.
 * **Verdict.** ``done`` only when the listing is exhausted and every unit,
-  lookback units included, is covered (R9). First unit uncovered: exit 3, no
+  lookback units included, is covered. First unit uncovered: exit 3, no
   advance. A later gap: advance to ``P``, exit 0, ``incomplete``. A repair
   manifest (``contiguous=False``) reports coverage only. An empty listing
   without the exhausted signal after a non-empty one blocks the source.
 * **Exhausted** iff the last page read says ``hasMore == false``; a page with
   ``hasMore == true`` and no ``nextCursor``, or no ``hasMore`` at all, is a
-  listing that cannot be trusted (:class:`ListingBlocked`, R4).
+  listing that cannot be trusted (:class:`ListingBlocked`).
 
 The CAS is injected (``cas(expected, new) -> rows``): the watermark CAS query
 is ``watermark.advance``'s. Imports nothing from the server, the graph or a
-harness (design §9.4 PC X4).
+harness.
 
 @module neptune_memory.backfill.core
 """
@@ -42,7 +42,7 @@ from typing import Callable, Collection, List, Optional, Sequence, Union
 from neptune_memory.backfill import watermark_kinds as wk
 from neptune_memory.backfill.units import Window
 
-#: One run interval (R1 ``margin``): late replies newer than this are re-read.
+#: One run interval: late replies newer than this are re-read.
 DEFAULT_MARGIN_S = 86_400
 
 Cursor = Union[int, str]
@@ -77,7 +77,7 @@ class ManifestEntry:
 
 @dataclass(frozen=True)
 class Manifest:
-    """The run's frozen list of units for one source (R1)."""
+    """The run's frozen list of units for one source."""
 
     source_key: str
     kind: str
@@ -184,7 +184,7 @@ def gate(manifest: Manifest, covered: Collection[str], watermark: Optional[str],
 
 
 def in_lookback(window: Window, parent_us: int) -> bool:
-    """True when a parent is young enough to be re-read for late replies (R4)."""
+    """True when a parent is young enough to be re-read for late replies."""
     return window.in_lookback(parent_us)
 
 

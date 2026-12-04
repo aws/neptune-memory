@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""One crash classifier, unit tier (backfill v2; design R18, R36, R40, C16).
+"""One crash classifier, unit tier (backfill v2).
 
 U tier: no graph, no AWS, no environment changes. The module under test is
 pure (neptune_memory/backfill/verdict.py); the worker plane and the
@@ -28,6 +28,8 @@ from neptune_memory import vocab as V  # noqa: E402
 from neptune_memory.backfill import verdict as vd  # noqa: E402
 from neptune_memory.backfill.verdict import Observation as Obs  # noqa: E402
 
+# Lower than the tree this was ported from: its 35 cases that check model-checking evidence for
+# the formal (TLA+) model are gone; that model is not in this repository.
 MIN_COLLECTED = 84
 
 WL, CE, SL, TO, RF = (vd.WORKER_LOOP_LOST, vd.CHILD_EXIT, vd.SLOT_LOST,
@@ -158,8 +160,8 @@ def test_detail_is_redacted_before_the_outcome():
 
 
 def test_live_timeout_ignores_progressed():
-    """The live slot timeout is [timeout] either way; only the R36 idle
-    timeout splits on progress."""
+    """The live slot timeout is [timeout] either way; only the idle timeout
+    splits on progress."""
     assert vd.classify(Obs(TO, "live-timeout", progressed=True)).cls == "timeout"
 
 
@@ -170,8 +172,8 @@ def test_render_count_clamped_to_cap():
 
 
 def test_pre_run_rows_are_exactly_the_refusals():
-    """The pre-run set the worker wiring skips is rows 5, 6, 9, 14, 15-busy;
-    every other row is post-run and every table event is in one set."""
+    """The pre-run set the worker wiring skips is the five refusals below;
+    every other event is post-run and every table event is in one set."""
     assert vd.PRE_RUN_EVENTS == {"dependency-failed", "named-no-session",
                                  "previous-pump-attached", "live-dispatch-failed",
                                  "slot-busy"}
@@ -238,8 +240,8 @@ def test_timeout_progress_uncapped():
 
 def test_transient_cap_3():
     g0 = 7
-    # Both heartbeat shapes (design C27 lease outcome); pg= in any other text
-    # is not read.
+    # Both heartbeat shapes (lease outcome); pg= in any other text is not
+    # read.
     for outcome in ("[running] host=h pg=7 1/4",
                     "[running] host=h v=2 list 1/4 | 1/4 t0=2026-10-27T00:00:00Z pg=7 try=transient:1"):
         pg = vd.last_progress_gen(outcome, (), 1, g0 + 3)
@@ -265,8 +267,8 @@ def test_attempt_count_from_dispatch_gen():
 def test_pg_overwrite_fails_safe(caplog):
     # heartbeat recorded pg=8; a foreign TaskUpdate(outcome="x") erases it →
     # fall back to the first claim (gen 5): every gen from the first claim on
-    # counts, 5..9 = 5 attempts, so the count can only grow (design R18/R24
-    # count the first attempt as 1.)
+    # counts, 5..9 = 5 attempts, so the count can only grow (the first
+    # attempt counts as 1.)
     with_pg = vd.attempts_without_progress(9, vd.last_progress_gen("[running] host=h pg=8", (), 5, 9))
     erased = vd.attempts_without_progress(9, vd.last_progress_gen("x", (), 5, 9))
     assert (with_pg, erased) == (1, 5) and erased >= with_pg
@@ -289,9 +291,9 @@ def test_pg_overwrite_fails_safe(caplog):
     "[running] pg=9",
 ], ids=["note", "classifier_shape", "heartbeat_not_first", "no_host"])
 def test_outside_pg_never_lowers_the_count(outside, caplog):
-    """R18 F6: "an overwrite can only make the
+    """"an overwrite can only make the
     count larger". A ``pg=`` is read only from the executor's own heartbeat
-    shape (``[running] host=<h> ...``, design C27); in any other outcome it is
+    shape (``[running] host=<h> ...``); in any other outcome it is
     ignored, so an outside write carrying ``pg=<dispatch_gen>`` cannot reset
     the count to 0. First claim gen 7, dispatch_gen 9: the records give 3."""
     from_records = vd.attempts_without_progress(9, vd.last_progress_gen("x", (), 7, 9))
@@ -315,10 +317,9 @@ def test_last_progress_gen_from_pass_lines():
 
 
 def test_never_progressing_task_runs_3_attempts():
-    """A task that never makes progress gets exactly 3 attempts (design R18
-    F6; R24 torn-node correction: "[transient 1/3]" after the first, "after
-    attempt 3 the unit is not requeued"). First claim
-    is gen 1, each Submit is one gen; attempt 4 never happens."""
+    """A task that never makes progress gets exactly 3 attempts ("[transient
+    1/3]" after the first; after attempt 3 the unit is not requeued). First
+    claim is gen 1, each Submit is one gen; attempt 4 never happens."""
     seen = []
     for dg in range(1, 4):
         n = vd.attempts_without_progress(dg, vd.last_progress_gen("[lost] x", [], 1, dg))
@@ -386,7 +387,7 @@ def test_role_deadline_from_title():
                   "backfill-v2 report: k", "backfill-v2 work k", "", None):
         assert vd.deadline_for(other) is None
     assert list(inspect.signature(vd.deadline_for).parameters) == ["title"]
-    assert vd.WALL_CAP_S == 24 * 3600  # R36 wall cap, read by the worker's deadline
+    assert vd.WALL_CAP_S == 24 * 3600  # the wall cap, read by the worker's deadline
 
 
 def test_auth_expired_class():
@@ -418,7 +419,7 @@ def test_procedurerun_same_vocab():
 
 
 @pytest.mark.parametrize("outcome", [
-    "Live dispatch failed",                      # row 14, no class
+    "Live dispatch failed",                      # live dispatch, no class
     "dependency cancelled: T-1",                 # cascade cancellation
     "the agent reported the task cannot be done",  # agent's own failed verdict
 ], ids=["row14", "cascade", "agent_failed"])

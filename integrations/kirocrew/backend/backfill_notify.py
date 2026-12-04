@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 owner notices on the KiroCrew bell (design §4.8 S0h-1, C25).
+"""Backfill v2 owner notices on the KiroCrew bell.
 
 The backfill verbs (``step``, ``status``, the settle, ``pin``, ``register``)
 write every owner notice to one outbox per project,
@@ -19,7 +19,7 @@ The guards copy the ops-mission-control precedent
 (``kiro_crew/apps/builtins/ops_mission_control/backend/notify_out.py``
 ``_push``), in the HTTP handler's order: the app is enabled, the channel is
 declared in the INSTALLED manifest, the channel is registered lazily once,
-``payload.validate()`` runs before the shared
+``payload.validate`` runs before the shared
 ``notification_rate_limiter.allow`` (one 30-per-300 s budget). A push that is
 refused stays unread and is tried again on the next tick; it is never counted
 as delivered. Nothing here raises.

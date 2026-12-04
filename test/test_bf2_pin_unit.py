@@ -1,8 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 ``pin`` and the pin state every v2 verb checks
-(test plan §3.16; design R16, R42, R12).
+"""Backfill v2 ``pin`` and the pin state every v2 verb checks.
 
 U tier: no graph. The pin read, the template ledger, the template and the
 typed tools are injected.
@@ -38,7 +37,7 @@ def _state(**over):
     return s
 
 
-# ── pin state (R42) ───────────────────────────────────────────────────────
+# ── pin state ───────────────────────────────────────────────────────
 
 def _st(raw, first=12, **over):
     return P.state(SCOPE, project_state=lambda s: _state(**over), raw_version=lambda vid: raw,
@@ -60,7 +59,7 @@ def test_legacy_line_passes_owner_text():
     assert P.LEGACY_LINE.lower().startswith("this project needs to be moved to the new backfill first")
 
 
-# ── the pin verb (R16, R12 Order) ─────────────────────────────────────────
+# ── the pin verb ─────────────────────────────────────────
 
 import argparse  # noqa: E402
 import re  # noqa: E402
@@ -384,9 +383,9 @@ def test_pin_decision_failure_is_healed_on_replay(capsys):
     _lines_ok(capsys)
 
 
-# ── the shipped v2 template and its ledger entry (R16, R42, R15) ──────────
-# These rows read the committed files through the real ``Deps.ledger``
-# and ``Deps.read_template``.
+# ── the shipped v2 template and its ledger entry ────────── These rows read
+# the committed files through the real ``Deps.ledger`` and
+# ``Deps.read_template``.
 
 STOP_LINE = "Stop: this project needs a newer NeptuneMemory on this computer."
 ENGINE_KEY_DESC = "set by neptune-memory-backfill; never fill it by hand"
@@ -443,7 +442,7 @@ def test_shipped_ledger_matches_template():
     # unit). Key 14 (rules 13 and 14: a choice or open question stated without
     # a reason is recorded, quoting the sentence that records it). Key 15
     # (step 1 is the directive by project key, step --project <project_key>).
-    # R43 under key 16 ("After the first run" names the daily nm-<key>-sync job).
+    # Key 16 ("After the first run" names the daily nm-<key>-sync job).
     # Key 17 (rule 15: the enrich rule; the "Run key" section is dropped and
     # two lines shortened to keep the body under 4 KB).
     assert tv == 17 and min(int(k) for k, e in ledger.items() if e.get("engine") == P.ENGINE) == 10
@@ -452,7 +451,7 @@ def test_shipped_ledger_matches_template():
 
 
 def test_shipped_template_body_contract():
-    """R16, R42, R15: the rendered body passes ``check_body`` (no leftover
+    """The rendered body passes ``check_body`` (no leftover
     token, construal-rules block, under 4 KB); its first line is the stop line
     an old decomposer reads; it declares ``engine_key`` required with its fixed
     description; it carries ``template_version: <ledger key>`` and the one
@@ -497,7 +496,7 @@ def test_pin_uses_package_template(tmp_path, monkeypatch):
 
 # ── a project still pinned at template 14 ───────────────────────────────────
 
-#: The "After the first run" line R43 changed under key 16, and the line of 15
+#: The "After the first run" line key 16 changed, and the line of 15
 #: and earlier it replaced.
 AFTER_16 = "Enable-sync's daily nm-<project_key>-sync job syncs the project; so does running step 1 again."
 AFTER_15 = "The project syncs when a person runs step 1 again; this release schedules no daily job."
@@ -542,8 +541,8 @@ def _template_16():
 
 def _template_15():
     """Template 15's bytes, rebuilt from 16 (itself rebuilt from the shipped
-    17, :func:`_template_16`): R43 changed only the "After the first run"
-    line. The ledger's key-15 sha256 proves the rebuild is byte-exact."""
+    17, :func:`_template_16`): key 16 changed only the "After the first
+    run" line. The ledger's key-15 sha256 proves the rebuild is byte-exact."""
     t16 = _template_16()
     assert t16.count(AFTER_16) == 1
     t15 = t16.replace(AFTER_16, AFTER_15)
@@ -605,7 +604,7 @@ def test_a_template_14_pin_is_v2_and_its_rules_are_template_15s():
     P.check_body(body14)
     assert P.rules_block(body14) == P.rules_block(shipped) is not None
     diff = [a for a, b in zip(body14.splitlines(), shipped.splitlines()) if a != b]
-    # 4 lines differ from 15; 16 also changes "After the first run" (R43).
+    # 4 lines differ from 15; 16 also changes "After the first run".
     assert len(body14.splitlines()) == len(shipped.splitlines()) and len(diff) == 5, diff
     assert AFTER_15 in diff, diff
     assert diff[0] == "template_version: 14", diff
@@ -613,7 +612,7 @@ def test_a_template_14_pin_is_v2_and_its_rules_are_template_15s():
 
 
 def test_a_template_15_pin_is_v2_and_its_rules_are_template_16s():
-    """R43 (key 16) changed only "After the first run", which no verb runs: a
+    """Key 16 changed only "After the first run", which no verb runs: a
     15 pin, the version projects pinned after key 15 shipped hold, reads as v2 with
     its own digest, and its construal-rules block is template 16's byte for
     byte, so its runs construe as a 16 pin's."""
@@ -696,7 +695,7 @@ def test_status_and_diagnose_never_read_the_pin_template():
 
 
 def test_render_with_max_params_under_threshold():
-    """R16 G15: the worst-case render pins; a template one byte over the
+    """The worst-case render pins; a template one byte over the
     threshold at the worst case is refused and writes no version."""
     tv, _entry, data = _shipped()
     d = ShippedDeps()

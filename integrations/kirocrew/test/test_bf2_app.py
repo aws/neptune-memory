@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 over the KiroCrew app (design R15, C23, S0h-1, D2).
+"""Backfill v2 over the KiroCrew app.
 
 The ``bootstrap-project-v2`` and ``enable-sync-v2`` Ctrl+K commands, and the
 ``backfill`` notification channel. The app has no other bootstrap or sync
@@ -95,7 +95,7 @@ def test_seed_command_has_directive_and_never_autosends():
 
 
 def test_bootstrap_creates_no_jobs():
-    """D2: the v2 bootstrap makes no schedule and arms no loop. The prompt names
+    """The v2 bootstrap makes no schedule and arms no loop. The prompt names
     no scheduling or keep-the-turn tool, and the manifest declares no cron."""
     prompt = _commands()["bootstrap-project-v2"]["prompt"]
     for banned in ("cron_add", "cron_update", "cron_trigger", "monitor_start", "monitor_stop",
@@ -119,7 +119,7 @@ def test_v2_prompt_passes_the_chat_session():
 
 
 def test_app_json_declares_backfill_notification_channel():
-    """S0h-1: exactly one channel, ``backfill`` (so the full name is
+    """Exactly one channel, ``backfill`` (so the full name is
     ``neptune-memory.backfill``), kebab-case, at most 8 per app."""
     channels = MANIFEST.get("notifications", {}).get("channels", [])
     assert channels == [{"id": "backfill", "name": "Backfills", "icon": "Database"}]
@@ -127,7 +127,7 @@ def test_app_json_declares_backfill_notification_channel():
     assert MANIFEST["name"] + "." + channels[0]["id"] == "neptune-memory.backfill"
 
 
-# ── The outbox reaches the bell in-process (design §4.8 S0h-1) ─────────────
+# ── The outbox reaches the bell in-process ─────────────
 
 import ast  # noqa: E402
 import asyncio  # noqa: E402
@@ -250,8 +250,7 @@ def test_backend_notifies_in_process_on_declared_channel(data):
 
 
 def test_backend_push_makes_no_http_call():
-    """S0h finding 3: the in-gateway path is the bus, never
-    ``POST /api/notifications/push``. The module imports no HTTP client."""
+    """The in-gateway path is the bus, never ``POST /api/notifications/push``. The module imports no HTTP client."""
     tree = ast.parse(Path(BN.__file__).read_text())
     mods = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     mods |= {n.module.split(".")[0] for n in ast.walk(tree)
@@ -399,7 +398,7 @@ def test_symlinked_outbox_directory_is_not_followed(data):
     assert asyncio.run(BN.drain(_state(bus), data / "data", home=real, kc=_kc(), now=NOW))["sent"] == 1
 
 
-# ── The /backfill/* routes and the page buttons (design C22, R19, R27) ──────
+# ── The /backfill/* routes and the page buttons ──────
 
 import collections  # noqa: E402
 import fcntl  # noqa: E402

@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 watermark CAS advance (design R2, C7).
+"""Backfill v2 watermark CAS advance.
 
 The kinds (``git-sha``, ``slack-ts``, ``iso-utc-us``), their comparison and
 their errors live in :mod:`neptune_memory.backfill.watermark_kinds`;
@@ -27,7 +27,7 @@ from neptune_memory.vocab import (
     MEMORY_SOURCE_REGISTRATION, MEMORY_WATERMARK, PROV_INFLUENCED_BY, SKOS_NARROWER,
 )
 
-#: source_key adapter shape on a contract-2 registration (design R11).
+#: source_key adapter shape on a contract-2 registration.
 ADAPTER_RE = re.compile(r"^[a-z][a-z0-9-]{1,40}$")
 
 

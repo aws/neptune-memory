@@ -1,8 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 registry dual reader and write shape 2 against the sidecar
-(test plan §3.32, design R11, R41).
+"""Backfill v2 registry dual reader and write shape 2 against the sidecar.
 
 G tier: local sidecar only, inside ``disposable_scope``.
 
@@ -33,7 +32,7 @@ from neptune_memory.backfill import registry as R  # noqa: E402
 from neptune_memory.backfill import write_shapes as WS  # noqa: E402
 from neptune_memory.bootstrap_engine import sources as legacy  # noqa: E402
 
-# Plan §3.32 MIN 10: 2 catalog rows land here, 8 are lowered; plus 3 rows.
+# 2 planned cases land here and 8 run at a lower tier; plus 3 more cases.
 MIN_COLLECTED = 8
 
 # What register writes (fetchers.code.canonical_fetch_command), as literals.

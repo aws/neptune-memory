@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The executor <-> fetcher process contract (design R39, C2, C3).
+"""The executor <-> fetcher process contract.
 
 A source's stored ``memory:fetch_command`` is a committed fetcher's canonical
 argv, ``neptune-memory-fetch <family> <options> -- <root>``. The executor runs
@@ -44,8 +44,7 @@ it like this:
   ``"skipped"``, a map of reason to a count >= 0. The executor writes
   :func:`skip_line` to the worker log and keeps the counts in the manifest, so
   ``status`` shows them. They used to be printed to the fetcher's stderr,
-  which the executor keeps only for a failure, so no live run showed them
- .
+  which the executor keeps only for a failure, so no live run showed them.
 
   ``bin/neptune-memory-fetch`` writes each ``fetch`` answer line as soon as
   that unit is read (:meth:`Session.serve`), so the executor sees every unit
@@ -91,7 +90,7 @@ from typing import Callable, Iterable, Iterator, List, Mapping, Optional, Sequen
 from neptune_memory.backfill.units import AuthExpired, IncompleteUnit, Unit, UnitGone, UnitRef, Window
 
 VERSION = 1
-#: The bare entry name every stored fetch command starts with (R39).
+#: The bare entry name every stored fetch command starts with.
 ENTRY = "neptune-memory-fetch"
 #: Exit codes of ``bin/neptune-memory-fetch``.
 EXIT_OK, EXIT_ERROR, EXIT_REFUSED, EXIT_NEEDS_PERSON, EXIT_AUTH = 0, 1, 2, 3, 4
@@ -207,7 +206,7 @@ def parse(stored: str):
 def argv_for(stored: str, root: Optional[Path] = None) -> List[str]:
     """The argv the executor runs for ``stored``: argv[0] mapped to this
     checkout's ``bin/neptune-memory-fetch``, every other argument the stored
-    one (R39). Validated first; nothing runs here."""
+    one. Validated first; nothing runs here."""
     parse(stored)
     argv = shlex.split(stored)
     return [str((root or own_root()) / "bin" / ENTRY), *argv[1:]]
@@ -228,8 +227,8 @@ def child_env(environ: Optional[Mapping[str, str]] = None) -> dict:
 
 #: The owner line of a source whose history was rewritten (or whose
 #: registration is malformed). ``diagnose.cause_of`` matches its first
-#: sentence to name ``history-rewritten``, so the panel offers no Retry
-#: (review-2 M1): keep the two in step through this constant.
+#: sentence to name ``history-rewritten``, so the panel offers no
+#: Retry: keep the two in step through this constant.
 HISTORY_REWRITTEN = ("The history of this source was rewritten, so it was not read. Ask the "
                      "person who set it up to check it.")
 

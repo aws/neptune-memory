@@ -1721,8 +1721,7 @@ _CONFLICT_MAX_RETRIES = 3       # up to 3 retries (4 total attempts)
 _CONFLICT_BASE_DELAY  = 0.100   # 100 ms base; backoff: base * 2^attempt + jitter
 
 # ---------------------------------------------------------------------------
-# Backfill v2 attempt fence and request budget (backfill v2 design R35 "env
-# fence hook" and F12)
+# Backfill v2 attempt fence (an env-armed fence hook) and request budget
 # ---------------------------------------------------------------------------
 # Both are off unless a backfill v2 executor turns them on in its own process
 # (``neptune_memory.backfill.executor``): without NM_BF2_FENCE=1 the query is
@@ -1731,7 +1730,7 @@ _CONFLICT_BASE_DELAY  = 0.100   # 100 ms base; backoff: base * 2^attempt + jitte
 class LeaseLost(Exception):
     """The backfill v2 attempt this process runs has lost its lease: its task
     is no longer ``active`` or its generation moved past the one the attempt
-    claimed (reaped, requeued, finished elsewhere; design R35).
+    claimed (reaped, requeued, finished elsewhere).
 
     Not a :class:`GraphError`, so the tools' error wrapper
     (``server._handle_graph_errors``) lets it through to the executor, which
@@ -1739,9 +1738,9 @@ class LeaseLost(Exception):
     """
 
 
-#: Turns the fence on (design R35 option (d)); set only by the v2 executor.
+#: Turns the fence on; set only by the v2 executor.
 FENCE_ENV = "NM_BF2_FENCE"
-#: The task and the generation the fence guards (design R35: the task id and
+#: The task and the generation the fence guards (the task id and
 #: its ``memory:dispatch_gen``).
 FENCE_TASK_ENV = "NEPTUNE_TASK_ID"
 FENCE_GEN_ENV = "NEPTUNE_DISPATCH_GEN"
@@ -1752,17 +1751,17 @@ FENCE_GEN_ENV = "NEPTUNE_DISPATCH_GEN"
 _RE_FENCE_MAY_WRITE = _re.compile(
     r'\b(CREATE|MERGE|SET|DELETE|REMOVE|DROP|LOAD|CALL|FOREACH)\b', _re.IGNORECASE)
 _RE_FENCE_UNION = _re.compile(r'\bUNION\b', _re.IGNORECASE)
-#: The phase-1 guard prefixed to a fenced write (design R35 env fence hook):
-#: zero rows when the lease is gone, so nothing after it runs. The task must
-#: be ``active`` with both generations equal to the attempt's, the same CAS
-#: as ``server._task_update_fenced``.
+#: The phase-1 guard prefixed to a fenced write (env fence hook): zero rows
+#: when the lease is gone, so nothing after it runs. The task must be
+#: ``active`` with both generations equal to the attempt's, the same CAS as
+#: ``server._task_update_fenced``.
 _FENCE_GUARD = (
     f"MATCH (nmFenceT {{id: $nmFenceTid}})-[:`{MEMORY_STATUS}`]->({{id: $nmFenceActive}}) "
     f"WHERE coalesce(nmFenceT.`{MEMORY_DISPATCH_GEN}`, 0) = $nmFenceGen "
     f"AND coalesce(nmFenceT.`{MEMORY_CLAIMED_GEN}`, 0) = $nmFenceGen "
     f"WITH 1 AS nmFence\n")
-#: The one bounded task read after a fenced write returned zero rows
-#: (design R35 v3.5, SE SE6-M1: zero rows alone is ambiguous).
+#: The one bounded task read after a fenced write returned zero
+#: rows (zero rows alone is ambiguous).
 _FENCE_READ = (
     f"MATCH (t {{id: $nmFenceTid}}) OPTIONAL MATCH (t)-[:`{MEMORY_STATUS}`]->(s) "
     f"RETURN coalesce(t.`{MEMORY_DISPATCH_GEN}`, 0) AS g, "
@@ -1775,7 +1774,7 @@ _fence_lock = threading.Lock()
 #: write of that attempt is refused without a round trip.
 _fence_lost: Optional[tuple] = None
 
-#: F12: called once before every graph request this process sends (each
+#: Called once before every graph request this process sends (each
 #: ``execute_query``, retries included); it may wait. None = no budget.
 _request_budget = None
 
@@ -1861,7 +1860,7 @@ def _fence_lose(tid: str, gen: int) -> None:
 
 
 def _fenced_query(cypher: str, params: Optional[dict], tid: str, gen: int) -> list[dict]:
-    """A write of a fenced attempt (design R35 env fence hook): the guard is
+    """A write of a fenced attempt (env fence hook): the guard is
     prefixed, so a stale attempt's batch writes nothing. Zero rows -> one
     bounded task read; :class:`LeaseLost` only if the guard no longer holds,
     else the zero rows are the query's own result (a CAS miss)."""
@@ -1873,7 +1872,7 @@ def _fenced_query(cypher: str, params: Optional[dict], tid: str, gen: int) -> li
         raise GraphError("query parameters collide with the attempt fence")
     if _RE_FENCE_UNION.search(_strip_non_code(cypher)):
         # A prefix would guard the first branch only. Checked first instead:
-        # the same one-batch window as the guard's own snapshot (design R35).
+        # the same one-batch window as the guard's own snapshot.
         if not _fence_holds(tid, gen):
             _fence_lose(tid, gen)
         return _send_query(cypher, params)
@@ -1895,7 +1894,7 @@ def _raw_query(cypher: str, params: Optional[dict] = None) -> list[dict]:
 
 
 def _send_query(cypher: str, params: Optional[dict] = None) -> list[dict]:
-    """Send one query (``_raw_query``'s body; every request passes the F12
+    """Send one query (``_raw_query``'s body; every request passes the
     request budget, when one is installed, just before it is sent)."""
     _echo_ops.append(_re.sub(r'\[[-\d.,e+ ]{100,}\]', '[...]', cypher))
     client, graph_id = _get_client()
@@ -1921,7 +1920,7 @@ def _send_query(cypher: str, params: Optional[dict] = None) -> list[dict]:
         kw["graphIdentifier"] = graph_id
         try:
             if _request_budget is not None:
-                _request_budget()  # the retry is a second request (F12)
+                _request_budget()  # the retry is a second request
             result = json.loads(client.execute_query(**kw)["payload"].read()).get("results", [])
         except Exception as e:
             raise RuntimeError(
@@ -2743,13 +2742,12 @@ def _validate_jsonld_doc(doc: dict, ctx: dict) -> list[str]:
     return errors
 
 
-# Explicit-@id create guard (C18).
-# The one-time writer token the guarded MERGE sets ON CREATE and removes in the
-# same transaction: the existing memory:writerNonce, which the
-# versioned-entity engine already uses for the same first-create race.
-# The carrier is still an open point (open question 7.5), so it
-# lives in this one constant. On a non-Version node it never survives a
-# committed write (test/_bf2/scope.py flags one that does).
+# Explicit-@id create guard. The one-time writer token the guarded MERGE sets
+# ON CREATE and removes in the same transaction: the existing
+# memory:writerNonce, which the versioned-entity engine already uses for the
+# same first-create race. The carrier is still an open point (open question
+# 7.5), so it lives in this one constant. On a non-Version node it never
+# survives a committed write (test/_bf2/scope.py flags one that does).
 _CREATE_GUARD_NONCE = MEMORY_WRITER_NONCE
 
 
@@ -2884,10 +2882,9 @@ def _store_jsonld(doc: dict, validate: bool, embed: bool = True) -> dict:
 
     nonce = uuid.uuid4().hex if explicit_id else None
     if explicit_id:
-        # C18 MERGE guard. The
-        # dedup pre-read above and a blind CREATE run in separate
-        # transactions, so two writers racing one explicit @id both CREATE
-        # (S0c: 2 -> 16 nodes per id, ~24k duplicate edges in one round).
+        # MERGE guard. The dedup pre-read above and a blind CREATE run in
+        # separate transactions, so two writers racing one explicit @id both
+        # CREATE(2 -> 16 nodes per id, ~24k duplicate edges in one round).
         # Instead: one labelled MERGE on the id, reference targets matched in
         # the same statement, and the writer token set ON CREATE. The next
         # statement keeps only the row whose node carries OUR token, so a
@@ -2895,7 +2892,7 @@ def _store_jsonld(doc: dict, validate: bool, embed: bool = True) -> dict:
         # after it: zero-row propagation stops every later statement. The
         # engine raising a conflict on the losing concurrent MERGE is what
         # makes it exactly-once; the batch retries on conflict and the retry
-        # matches (S0c: 1 node per id over 200 ids).
+        # matches (1 node per id over 200 ids).
         merge_params = {"nid": node_id, "props": props, "ts": ts, "nonce": nonce}
         match_clause = ""
         if all_ref_targets:
@@ -2996,7 +2993,7 @@ def _store_jsonld(doc: dict, validate: bool, embed: bool = True) -> dict:
             {"rid": node_id, "epid": opening_episode_id})
 
     if explicit_id:
-        # C18 tail: the embedding is the mid-batch form (CypherBatch.embed
+        # Guard tail: the embedding is the mid-batch form (CypherBatch.embed
         # must be last), then the creator removes its token, re-anchored on
         # the id (a REMOVE chained off the ref-matching MERGE through WITH is
         # refused by on non-local graphs), and the batch ends
@@ -3056,7 +3053,7 @@ def _store_jsonld(doc: dict, validate: bool, embed: bool = True) -> dict:
 
 
 def _create_guard_zero_row(node_id: str, nonce: str, has_refs: bool) -> str:
-    """Decide a C18 write that returned no ``won`` row (design §4.3 C18).
+    """Decide a guarded explicit-id write that returned no ``won`` row.
 
     One bounded read by id:
 
@@ -3462,8 +3459,8 @@ def _create_task_deferred(batch: CypherBatch, *, node_id: str,
     return node_id
 
 
-#: Statuses a planned task may be created with. ``done`` is
-#: the v2 planner's bookkeeping task (design R6); every other task is backlog.
+#: Statuses a planned task may be created with. ``done`` is the v2 planner's
+#: bookkeeping task; every other task is backlog.
 _DAG_STATUSES = ("backlog", "done")
 
 #: The suffix a guarded writer adds to its token once every structural
@@ -4430,7 +4427,7 @@ def _redact_extra_tokens(text: str, warnings: list[str]) -> str:
 def _redact_secrets(text: str, *, fail_closed: bool = False) -> tuple[str, list[str]]:
     """Scan text for secrets, redact them, return (clean_text, warnings).
 
-    Row 31 (12.12): without detect-secrets a legacy caller still
+    Row 31: without detect-secrets a legacy caller still
     gets the regex patterns and its text is written (one warning and one
     telemetry record per process). ``fail_closed=True`` is for v2 harvested
     text only (``neptune_memory.backfill.redaction``): a missing scanner, or one

@@ -1,8 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""R7: the full procedure body reaches the DECOMPOSE worker (test plan §3.28,
-G + FX-S3, MIN 4; row 12.1).
+"""The full procedure body reaches the DECOMPOSE worker (G + FX-S3).
 
 G tier: runs only against the local sidecar; every case
 requests ``local_graph`` through ``disposable_scope``. FX-S3 here is an

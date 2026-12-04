@@ -9,7 +9,7 @@ Emits CloudWatch Embedded Metric Format (EMF) JSON to two sinks:
      NEPTUNE_MEMORY_TELEMETRY_QUIET=1, QUIET_STDERR_ENV)
   2. Local JSONL file (what the cron uploader bin/telemetry-upload reads) at:
      ~/.local/share/neptune-memory/telemetry/{graph}/{user}/{host}/{YYYY-MM-DD}/{bucket}/{session}.jsonl
-     ({bucket} = first two hex chars of the session id, or ``xx`` — F6)
+     ({bucket} = first two hex chars of the session id, or ``xx`` —)
 
 Design doc:  features/telemetry-design.md §"Module: neptune_memory/telemetry.py"
 Constraints: stderr not stdout, no background threads,

@@ -1,8 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Redaction of v2 harvested text: refuse to write rather than write unscanned
-(design R38).
+"""Redaction of v2 harvested text: refuse to write rather than write unscanned.
 
 Harvested text (commit messages, review comments, Slack threads) comes from
 people who did not choose to put it in the memory graph, so it gets the
@@ -27,7 +26,6 @@ from __future__ import annotations
 from typing import Optional
 
 #: Owner lines (each passes ``owner_text_ok``; asserted by test_bf2_redaction).
-#: The first sentence is the design's R38 wording.
 SCANNER_MISSING = ("The secret scanner is not installed on this computer, so nothing "
                    "from this source was saved. Reinstall NeptuneMemory, then retry.")
 SCANNER_FAILED = ("The secret scanner on this computer could not check this text, so "

@@ -1,8 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Crash points and replay of the v2 writer on the sidecar (test plan §3.48, C + FX-S3;
-design R24, F2, G1, G2).
+"""Crash points and replay of the v2 writer on the sidecar (C + FX-S3).
 
 C tier, local sidecar only, inside ``disposable_scope``. The writer runs
 in-process with the stub construer; a crash point is armed with
@@ -48,8 +47,8 @@ MIN_COLLECTED = 14
 
 DEC = "c1 body\nDECISION: Use X? => Yes\nQUESTION: Keep Y?\n"
 
-#: Points the writer owns (test plan §2.6); after the construal record the
-#: rerun must not call the model.
+#: Points the writer owns; after the construal record the rerun must not
+#: call the model.
 POINTS = [("after_unit_create", False), ("after_pass_create", False),
           ("after_pass_body", False), ("after_evidence:1", True), ("after_argument:1", True),
           ("after_decision:1", True), ("before_construed_stamp", True), ("after_manifest", False),
@@ -119,7 +118,7 @@ def test_fault_point_matrix(writer_env, monkeypatch, request, tmp_path, point, a
 
 
 def test_evidence_commits_first(writer_env, monkeypatch):
-    """F2 (parent-first): a crash after claim 1's Evidence leaves its Issue,
+    """Parent-first: a crash after claim 1's Evidence leaves its Issue,
     Position, Argument and Evidence, each reachable from the Issue, and no
     resolve or Decision; the rerun completes it without re-creating any."""
     env = writer_env

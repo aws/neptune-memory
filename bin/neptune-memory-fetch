@@ -2,7 +2,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""neptune-memory-fetch: the committed reader of one backfill source (design R39, C2, C3).
+"""neptune-memory-fetch: the committed reader of one backfill source.
 
     neptune-memory-fetch code --branch <b> [--remote <url>] \
         [--lookback-days <n>] [--max-units <n> | --commit-range <base>..<tip>] \

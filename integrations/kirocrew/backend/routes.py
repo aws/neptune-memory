@@ -563,8 +563,8 @@ async def put_config(request: web.Request, ctx) -> web.Response:
             cfg["construal_concurrency"] = None
         else:
             try:
-                # bool and float are refused before int(): int(True) is 1 and
-                # int(2.5) is 2, both silent rewrites of what was typed.
+                # bool and float are refused before int: int(True) is 1 and
+                # int is 2, both silent rewrites of what was typed.
                 if isinstance(raw, (bool, float)):
                     raise ValueError
                 iv = int(str(raw).strip())
@@ -2200,11 +2200,11 @@ def apply_selection() -> dict:
 
 
 # ============================================================================
-# Backfill v2 page buttons (design C22, R19, R27). Owner-scoped by
-# AppRoute registration like every route here, outside CORE_OWNED_SUBPATHS;
-# refused in the disable window. ``project`` must be a key this computer's
-# backfill pinned, ``source`` one of its sources; the CLI runs as a fixed argv
-# list (``nmcore.run_backfill``). GET never starts or restarts a supervisor.
+# Backfill v2 page buttons. Owner-scoped by AppRoute registration like every
+# route here, outside CORE_OWNED_SUBPATHS; refused in the disable window.
+# ``project`` must be a key this computer's backfill pinned, ``source`` one of
+# its sources; the CLI runs as a fixed argv list (``nmcore.run_backfill``).
+# GET never starts or restarts a supervisor.
 # ============================================================================
 
 _BF_SOURCE_RE = re.compile(r"^[a-z][a-z0-9-]{1,40}:[A-Za-z0-9._/@+=~-]{1,200}$")
@@ -2312,7 +2312,7 @@ async def _backfill_target(request: web.Request, *, post: bool, source: bool = F
 
     ``source`` is checked against this computer's status file, which the last
     status run wrote: a source registered since is refused until a Status
-    press rewrites it (review-2 N4)."""
+    press rewrites it."""
     refusal = _refuse_when_stopped()
     if refusal is not None:
         return refusal
@@ -2361,7 +2361,7 @@ async def get_backfill_status(request: web.Request, ctx) -> web.Response:
 async def post_backfill_retry(request: web.Request, ctx) -> web.Response:
     """``status --retry <source>``, on the app's own session file, for a
     source ``status`` offers a Retry for (:func:`_retry_refusal`, the same
-    rule as :func:`post_backfill_settle_retry`; review-2 S5). No page button
+    rule as :func:`post_backfill_settle_retry`). No page button
     calls it; the panel's Retry is ``/backfill/settle-retry``."""
     got = await _backfill_target(request, post=True, source=True)
     if not isinstance(got, tuple):

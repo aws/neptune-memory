@@ -9,7 +9,7 @@ this tree's binaries as separate processes and nothing in-process but reads:
 * ``bin/neptune-memory-backfill`` verbs (``record-answers``, ``register``,
   ``pin``, ``step``, ``status``, ``settle``) run as subprocesses from an
   operator run directory whose ``neptune-memory-state/session-id`` was written
-  by ``session_identity.write_session_file(mint_session_id())`` -- the call
+  by ``session_identity.write_session_file(mint_session_id)`` -- the call
   ``bin/setup`` and the KiroCrew MCP shim make before an agent shell runs.
   The shard plays the launcher; the verbs read the file as they always do;
 * this tree's ``bin/worker-supervisor`` (started in the foreground on the
@@ -21,7 +21,7 @@ this tree's binaries as separate processes and nothing in-process but reads:
 * FX-REPO-LOCAL registered through ``register --adapter code --root
   github.com/<owner>/<repo> --remote ssh://git@github.com/<owner>/<repo>.git``:
   the shipped command for an ssh remote. A test has no GitHub sign-in and the
-  fetcher refuses a ``file:`` remote (R39), so ``build`` puts a small ``ssh``
+  fetcher refuses a ``file:`` remote, so ``build`` puts a small ``ssh``
   stand-in (``SSH_SHIM``) first on PATH. It serves only ``git-upload-pack`` of
   that repository's path on ``github.com``, from the fixture's bare repo, and
   logs each call. The fetcher, its URL rules and its git environment are the

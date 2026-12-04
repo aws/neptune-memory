@@ -31,6 +31,9 @@ from neptune_memory.backfill.owner_text import SIGNIN_GIT, owner_text_ok  # noqa
 from neptune_memory.bootstrap_engine import InvalidRequest  # noqa: E402
 from neptune_memory.bootstrap_engine import preflight as PF  # noqa: E402
 
+# Lower than the tree this was ported from: its cases for corporate sign-in and for source
+# families this repository does not ship (Slack, document folders, code reviews) are gone; GitHub
+# cases replace some of them.
 MIN_COLLECTED = 83
 
 SCOPE = "scope/S-0000abcd"
@@ -41,7 +44,7 @@ REMOTE = f"https://{REPO}.git"
 
 
 def _reply(*, pinned=True, steps=()):
-    """A base preflight reply (the shape preflight._run_mainline returns)."""
+    """A base preflight reply (the shape preflight._run_base returns)."""
     return {
         "ok": True,
         "graph_id": "g-test",
@@ -362,7 +365,7 @@ def test_preflight_broken_line_caps_and_never_echoes_a_raw_reason():
     assert owner_text_ok(line) and owner_text_ok(raw)
 
 
-def test_mainline_failure_reason_first():
+def test_base_failure_reason_first():
     rep = _reply()
     rep["checks"][1].update(ok=False, detail="g-test unreachable")
     r = PV.apply(MARK, rep, deps=Fake(sources=[_src()], git=SIGNIN_GIT))
@@ -371,7 +374,7 @@ def test_mainline_failure_reason_first():
                           "Sign in again, then retry."
 
 
-def test_tv8_pin_reply_is_mainline():
+def test_tv8_pin_reply_is_the_base_reply():
     """A tv8 pin's reply is the base preflight's, unchanged and unread past
     the pin."""
     for tv in ("8", 8, True, None, 9):
@@ -540,25 +543,25 @@ def test_lookup_read_is_one_bounded_read():
 
 # ── the preflight entry point and the CLI ──────────────────────────────────
 
-def _mainline(monkeypatch, reply):
-    monkeypatch.setattr(PF, "_run_mainline", lambda payload: copy.deepcopy(reply))
+def _base_reply(monkeypatch, reply):
+    monkeypatch.setattr(PF, "_run_base", lambda payload: copy.deepcopy(reply))
 
 
 def test_run_without_marker_or_pin_never_imports_v2(monkeypatch):
-    _mainline(monkeypatch, _reply(pinned=False))
+    _base_reply(monkeypatch, _reply(pinned=False))
     monkeypatch.setattr(PV, "apply", lambda *a, **k: pytest.fail("v2 mode applied"))
     assert PF.run(BARE) == _reply(pinned=False)
 
 
 def test_run_applies_v2_modes(monkeypatch):
-    _mainline(monkeypatch, _reply())
+    _base_reply(monkeypatch, _reply())
     monkeypatch.setattr(PV, "Deps", lambda: Fake())
     r = PF.run(BARE)
     assert r["ok"] is False and r["project"]["migrated"] is True
 
 
 def test_run_degrades_unmarked_to_mainline_and_fails_marked_closed(monkeypatch):
-    _mainline(monkeypatch, _reply())
+    _base_reply(monkeypatch, _reply())
 
     def boom(*a, **k):
         raise RuntimeError("v2 bug")
@@ -578,7 +581,7 @@ def test_cli_exit_code_follows_the_verdict(monkeypatch, capsys):
     loader.exec_module(mod)
     for rows, code in (([], 0), ([_hit("S-0000000a", "Proxy", "proxy-b", "8")], 2),
                        ([_hit("S-0000000a", "Proxy")], 3)):
-        _mainline(monkeypatch, _reply(pinned=False))
+        _base_reply(monkeypatch, _reply(pinned=False))
         monkeypatch.setattr(PV, "Deps", lambda rows=rows: Fake(rows=rows))
         monkeypatch.setattr(mod, "_read_payload", lambda: dict(LOOK))
         with pytest.raises(SystemExit) as e:
@@ -600,7 +603,7 @@ def _load_cli(name):
     return mod
 
 
-def _seen_by_mainline(monkeypatch):
+def _seen_by_base(monkeypatch):
     """Replace the base probes; record the graph settings they would read."""
     import os
     seen = {}
@@ -608,7 +611,7 @@ def _seen_by_mainline(monkeypatch):
     def fake(payload):
         seen.update(gid=os.environ.get("NEPTUNE_GRAPH_ID"), region=os.environ.get("AWS_REGION"))
         return _reply(pinned=False)
-    monkeypatch.setattr(PF, "_run_mainline", fake)
+    monkeypatch.setattr(PF, "_run_base", fake)
     return seen
 
 
@@ -625,7 +628,7 @@ def test_marked_preflight_reads_graph_id_from_app_config(monkeypatch, tmp_path, 
     graph id and region (the backfill CLI's ``fill_env``), and the lookup runs."""
     _unset(monkeypatch, *_GRAPH_VARS)
     _app_config(tmp_path, graph_id="g-cfg", aws_region="us-east-1")
-    seen = _seen_by_mainline(monkeypatch)
+    seen = _seen_by_base(monkeypatch)
     monkeypatch.setattr(PV, "Deps", lambda: Fake(rows=[]))
     code, out = _cli_preflight(monkeypatch, capsys, LOOK, "nm_bootstrap_cli_gid_cfg")
     assert seen == {"gid": "g-cfg", "region": "us-east-1"}
@@ -639,7 +642,7 @@ def test_marked_preflight_without_graph_id_exits_2_with_one_line(monkeypatch, tm
     ``ok: false`` and a ParamValidationError."""
     from neptune_memory.backfill import cli
     _unset(monkeypatch, *_GRAPH_VARS)
-    monkeypatch.setattr(PF, "_run_mainline", lambda p: pytest.fail("probed without a graph"))
+    monkeypatch.setattr(PF, "_run_base", lambda p: pytest.fail("probed without a graph"))
     monkeypatch.setattr(PV, "Deps", lambda: pytest.fail("v2 mode ran without a graph"))
     code, out = _cli_preflight(monkeypatch, capsys, LOOK, "nm_bootstrap_cli_gid_none")
     assert code == 2
@@ -658,7 +661,7 @@ def test_marked_preflight_exported_env_wins_over_config(monkeypatch, tmp_path):
     monkeypatch.setenv("NEPTUNE_GRAPH_ID", "g-env")
     monkeypatch.setenv("AWS_REGION", "us-west-2")
     _app_config(tmp_path, graph_id="g-cfg", aws_region="us-east-1")
-    seen = _seen_by_mainline(monkeypatch)
+    seen = _seen_by_base(monkeypatch)
     monkeypatch.setattr(PV, "Deps", lambda: Fake(rows=[]))
     PF.run(LOOK)
     assert seen == {"gid": "g-env", "region": "us-west-2"}
@@ -669,7 +672,7 @@ def test_unmarked_preflight_stays_mainline_and_reads_no_config(monkeypatch, tmp_
     config read, the base preflight's reply, exit 0 (tv8 stays byte-equal)."""
     _unset(monkeypatch, *_GRAPH_VARS)
     _app_config(tmp_path, graph_id="g-cfg", aws_region="us-east-1")
-    seen = _seen_by_mainline(monkeypatch)
+    seen = _seen_by_base(monkeypatch)
     code, out = _cli_preflight(monkeypatch, capsys, BARE, "nm_bootstrap_cli_gid_bare")
     assert seen == {"gid": None, "region": None}
     assert code == 0 and json.loads(out.out) == _reply(pinned=False)
@@ -834,7 +837,7 @@ def test_preflight_deps_asks_the_registry_check(monkeypatch):
 def test_printed_lookup_names_no_scope_id(rows, monkeypatch, capsys):
     """An agent repeats every scope id it is shown. The bootstrap CLI prints
     a lookup reply with none; ``run`` keeps them for in-process callers."""
-    _mainline(monkeypatch, dict(_reply(pinned=False), project={"scope_id": "S-0000e0e0"}))
+    _base_reply(monkeypatch, dict(_reply(pinned=False), project={"scope_id": "S-0000e0e0"}))
     monkeypatch.setattr(PV, "Deps", lambda rows=rows: Fake(rows=rows))
     code, out = _cli_preflight(monkeypatch, capsys, LOOK, "nm_bootstrap_cli_noid")
     assert "S-" not in out.out and "scope/" not in out.out, out.out

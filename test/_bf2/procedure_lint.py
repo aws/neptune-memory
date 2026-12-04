@@ -1,38 +1,38 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Static procedure lints P1-P5 and P7-P12 (design R34).
+"""Static procedure lints P1-P5 and P7-P12.
 
 Each ``check_pN(text, ...)`` returns a list of human-readable
-violations; an empty list is a pass. The rules are the design's (R34 and its
-v3.2-v3.6 corrections), read as follows where the design leaves a choice:
+violations; an empty list is a pass. Where a rule's wording leaves a choice,
+it is read as follows:
 
 - P1: steps are numbered ``### N. Title`` headings (else top-level ``N.`` list
   items); a step body runs to the next ``#``-``###`` heading. Per step at most
   one fence and two non-blank prose lines; at most 12 steps and 150 lines per
   file; a numbered list inside a step is sub-procedure level 1 and a nested one
   level 2, deeper fails; a step fence that sets ``AWS_PROFILE=``/``AWS_REGION=``
-  fails (v3.5: ``preflight`` resolves the graph env itself).
+  fails (``preflight`` resolves the graph env itself).
 - P5: Cypher fences are ``cypher``/``opencypher`` fences or fences holding
   ``GraphQuery(`` or a ``MATCH``.
 - P11: a scheduling call is a ``cron_add(``/``cron_update(``/``cron_trigger(``
   call shape or a ``crontab``/``launchctl``/``systemctl`` fence line; a
   negated mention ("MUST NOT call `cron_add`", a doctrine string) is not a
   call. enable-sync may hold command-mode jobs whose command is the directive
-  (the daily sync job, R43) and at most one agent job
+  (the daily sync job) and at most one agent job
   ``nm-<project_key>-weekly-report`` naming ``weekly-report.sop.md``.
 - P12 runs over Python test source, not procedures: a test whose every assert
   is ``"<literal>" in x`` pins a sentence.
 
-- P4b (design R34 v3.3-v3.6): every fence's info string is
+- P4b: every fence's info string is
   ``bash nm-run expect-exit=<n>(|<n>)* [expect-nonempty] [params=a,b]`` or
   ``<lang> nm-norun reason=<slug>``; languages {bash, mcp, text,
   construal-rules}; exit codes from the table 0-6; an ``mcp`` fence is always
   ``nm-norun``; the ``construal-rules`` fence is ``reason=model-prompt``.
-- P5b (design R34 v3.3, v3.5): inside an ``nm-run`` fence a
+- P5b: inside an ``nm-run`` fence a
   ``<placeholder>`` is a whole argv token or a redirect target, its name is in
   ``PLACEHOLDERS`` and in the fence's ``params=``. ``PLACEHOLDERS`` adds
-  ``adapter`` and ``root_id`` to the design's four: ``register`` takes them as
+  ``adapter`` and ``root_id`` to the other four: ``register`` takes them as
   required options at the tip (``register.py`` ``--adapter``, ``--root``).
 
 P6 (the fence runner on ``disposable_scope``) is not here; it needs a graph.
@@ -46,12 +46,12 @@ import re
 from pathlib import Path
 
 DIRECTIVE = "~/.local/bin/neptune-memory-backfill step --project <project_key>"
-#: The daily sync job's command (R43): the directive plus
-#: ``--scheduled``, which makes ``step`` exit only 0, 1 or 2 and notify the
-#: owner. KiroCrew passes a command job no marker of its own (no env, no
-#: argument), so the flag is the only way ``step`` can tell it runs as the job.
-#: It is the job's command, never a person's: it may appear only in
-#: enable-sync's job calls and the enable-sync-v2 prompt (P7, R15).
+#: The daily sync job's command: the directive plus ``--scheduled``, which
+#: makes ``step`` exit only 0, 1 or 2 and notify the owner. KiroCrew passes a
+#: command job no marker of its own (no env, no argument), so the flag is the
+#: only way ``step`` can tell it runs as the job. It is the job's command,
+#: never a person's: it may appear only in enable-sync's job calls and the
+#: enable-sync-v2 prompt.
 JOB_DIRECTIVE = DIRECTIVE + " --scheduled"
 #: The daily sync job's name and schedule (``neptune_memory.backfill.sync_job``).
 SYNC_JOB = {"name": "nm-<project_key>-sync", "cron_expr": "0 3 * * *", "timezone": "UTC"}
@@ -134,7 +134,7 @@ def steps(text: str):
 
 
 def check_p1(text: str, *, size_waived: bool = False) -> list:
-    """The R34 bound. ``size_waived`` (INDEX.md, by name) keeps only nesting."""
+    """The step and size bounds. ``size_waived`` (INDEX.md, by name) keeps only nesting."""
     bad, lines = [], text.splitlines()
     fences = split_fences(text)[1]
     st = steps(text)
@@ -366,7 +366,7 @@ def check_p11(text: str, *, enable_sync: bool = False) -> list:
         call = _call_text(text, pos)
         cmd = re.search(r"command\s*=\s*[\"']([^\"']*)[\"']", call)
         # cron_update only reshapes the daily sync job in place, by the id
-        # ``status --sync-job`` printed (R43: idempotent enable-sync); KiroCrew's
+        # ``status --sync-job`` printed (idempotent enable-sync); KiroCrew's
         # cron_update takes no command. Any other scheduling call is refused.
         if name == "cron_update":
             if _kw(call, "job_id") != "<sync_job>" or cmd:
@@ -405,7 +405,7 @@ def check_p12(source: str) -> list:
     return bad
 
 
-# ── Doctrine strings (test_manifest.py:741-746, 749-755, 764-768; design R34 v3.3) ──
+# ── Doctrine strings (test_manifest.py:741-746, 749-755, 764-768) ──
 
 DOCTRINE = {
     "bootstrap-project.sop.md": (["This SOP creates NO jobs"], ["cron_add", "cron_trigger"]),
@@ -449,7 +449,7 @@ def human_only_sections(text: str) -> list:
 
 
 #: Remedies that send the owner to an app page that must be open
-#: (``test_no_open_app_page_restart_remedy``; design O9-5).
+#: (``test_no_open_app_page_restart_remedy``).
 APP_PAGE_RE = re.compile(r"(?i)open the NeptuneMemory app page|open the app page|"
                          r"app page is open|the app page or")
 
@@ -514,7 +514,7 @@ def fresh_consent_problems(text: str) -> list:
     for p in step_parts(text):
         if p["n"] < a and {sh, jb} & {int(n) for n in _REF.findall(p["prose"])}:
             bad.append(f"step {p['n']}: reaches the --show read or the job before the write")
-        # The daily sync job's step (R43) makes the one job the weekly
+        # The daily sync job's step makes the one job the weekly
         # consent does not gate; it is checked by sync_step_problems.
         if p["n"] not in (jb, (r["sync"] or {}).get("n")) and "cron_add(" in p["code"] + p["prose"]:
             bad.append(f"step {p['n']}: cron_add outside the step that creates the job")
@@ -576,7 +576,7 @@ def preflight_scope_problems(text: str) -> list:
 
 
 def sync_step_problems(text: str) -> list:
-    """R43: after the old jobs are removed and after the weekly
+    """After the old jobs are removed and after the weekly
     job step, one step reads ``status --sync-job`` and the next, the final
     step, creates the daily sync job only on ``sync_job=none`` and updates it
     by id otherwise."""
@@ -599,7 +599,7 @@ def no_path_problems(text: str) -> list:
     if r["ask"] is None:
         return ["no weekly_report write"]
     fin = r["final"]["n"]
-    # A no still makes the daily sync job (R43): it goes to that job's
+    # A no still makes the daily sync job: it goes to that job's
     # --sync-job read, the step before the final one (sync_step_problems).
     to = r["syncread"]["n"] if r["syncread"] is not None else fin
     refs = {int(n) for n in re.findall(r"\bstep (\d+)'s scope id line", text)}
@@ -618,7 +618,7 @@ def _kw(call: str, key: str):
 def _sync_job_bad(c: str, *, update: bool) -> bool:
     """The daily sync job's create call (``name``, :data:`JOB_DIRECTIVE`) or
     in-place update (``job_id="<sync_job>"``, no ``command``: KiroCrew's
-    cron_update cannot change one) is not exactly R43's command job
+    cron_update cannot change one) is not exactly the expected command job
     (:data:`SYNC_JOB`, ``agent="NeptuneMemory"``, ``timeout=1800``, no
     ``timeout_secs``). The update passes no ``cron_expr`` and no
     ``timezone``, so a time the owner set in the Schedule view survives a
@@ -636,7 +636,7 @@ def _sync_job_bad(c: str, *, update: bool) -> bool:
 
 
 def enable_sync_job_problems(text: str) -> list:
-    """R43 job shapes: at most one daily sync command job (created, or updated
+    """Job shapes: at most one daily sync command job (created, or updated
     in place by ``job_id``) and at most one weekly agent job. No
     call sets ``approval_mode``: KiroCrew refuses ``auto`` from an agent, so
     the owner sets it in the Schedule view."""
@@ -658,7 +658,7 @@ def enable_sync_job_problems(text: str) -> list:
     return bad + (["a call sets approval_mode"] if any("approval_mode" in c for _, c in found) else [])
 
 
-# ── Unlisted exits and the R42 moved-owner notice ─────────────────────────
+# ── Unlisted exits and the moved-owner notice ─────────────────────────────
 
 #: The two INDEX.md "Rules" lines, verbatim.
 EXIT_RULE = ("An exit code that a step's `expect-exit` fence does not list stops the SOP with the "
@@ -706,13 +706,13 @@ def notice_segments(text: str) -> list:
 
 def notice_problems(text: str, canon: str) -> list:
     """A notice that is not the canonical text, or that says "paused until"."""
-    bad = [f"notice differs from the R42 text: {s[:60]!r}" for s in notice_segments(text)
+    bad = [f"notice differs from the moved-owner text: {s[:60]!r}" for s in notice_segments(text)
            if not s.startswith(canon)]
     return bad + [f"says 'paused until': {s[:60]!r}" for s in notice_segments(text) if "paused until" in s]
 
 
 def notice_command_problems(text: str) -> list:
-    """Each notice names the R15 directive, and no other ``neptune-memory-backfill step``."""
+    """Each notice names the step directive, and no other ``neptune-memory-backfill step``."""
     bad = []
     for s in notice_segments(text):
         got = directives(s)
@@ -737,7 +737,7 @@ def owner_line_problems(text: str) -> list:
     clause of a line that starts with one, holds no scope-id placeholder and
     no exit-code text: exit branches are instructions to the agent, on lines
     of their own. Enable-sync's closing ``SCOPE_LINE`` is shown by design
-    (O9-2) and is the one exemption."""
+    and is the one exemption."""
     bad = []
     for no, line in split_fences(text)[0]:
         body = line.strip().lstrip("-*>0123456789.) ").replace(SCOPE_LINE, "")
@@ -767,7 +767,7 @@ def scope_free_problems(text: str, exempt=(SCOPE_LINE,)) -> list:
     body) of ``text`` names no scope id: an agent repeats to the owner every
     scope id it reads, whatever the SOP says about it. ``exempt`` lines are
     removed first: enable-sync's closing ``SCOPE_LINE`` shows the scope id by
-    design (O9-2) and is the one exemption."""
+    design and is the one exemption."""
     lines = text.splitlines()
     seen = {i for s in steps(text) for i in s["lines"]}
     for f in split_fences(text)[1]:

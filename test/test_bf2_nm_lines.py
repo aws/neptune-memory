@@ -1,14 +1,13 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 ``nm-*`` line grammar (test plan §3.58, design §4.3 C27).
+"""Backfill v2 ``nm-*`` line grammar.
 
 U tier. ``neptune_memory/backfill/nm_lines.json`` is the one registry of the
-machine lines v2 records carry in ``dcterms:description`` (the
-working carrier of design D13). ``nm_lines.parse`` reads only the
-last ``nm-`` line of a description and fails closed: an unknown field, a bad
-type, a missing required field or an oversize line is ``Malformed``, never a
-partial dict.
+machine lines v2 records carry in ``dcterms:description``.
+``nm_lines.parse`` reads only the last ``nm-`` line of a description and
+fails closed: an unknown field, a bad type, a missing required field or an
+oversize line is ``Malformed``, never a partial dict.
 
 ``test_every_writer_field_in_registry`` (an AST scan over every v2 writer,
 ``files_scanned >= 14``) covers the writer.
@@ -25,7 +24,7 @@ sys.path.insert(0, str(ROOT))
 from neptune_memory.backfill import nm_lines as N  # noqa: E402
 from neptune_memory.backfill import planner, verdict  # noqa: E402
 
-# Plan §3.58 MIN 7. The 4 fail-closed params + 4 catalog rows + the rows below.
+# The 4 fail-closed params + 4 planned cases + the cases below.
 MIN_COLLECTED = 25
 
 KINDS = {"nm-unit": 2, "nm-pass": 2, "nm-manifest": 2, "nm-construal": 1,
@@ -90,7 +89,7 @@ def test_registry_lists_every_kind():
 
 
 def test_v3_3_fields_registered():
-    """Design C27 v3.3 fields, each with a type, each example round-tripping."""
+    """The registered fields, each with a type, each example round-tripping."""
     reg = N.registry()["kinds"]
     names = {k: {f["name"]: f for f in v["fields"]} for k, v in reg.items()}
     assert {"run", "reported", "ledger_sha256", "last_sync_attempt"} <= set(names["nm-status"])
@@ -200,7 +199,7 @@ def test_text_refuses_every_line_boundary(ch):
 
 #: Rendered call sites in V2_CODE today: the writer's four record lines
 #: (records.py: nm-unit, nm-pass, nm-construal, nm-manifest) and register's
-#: nm-reg. The plan's ">= 6" also counts settle's nm-status, which does
+#: nm-reg. A floor of 6 would also count settle's nm-status, which does
 #: not exist yet.
 MIN_RENDER_SITES = 5
 _LINE_LITERAL = __import__("re").compile(r"^nm-[a-z]+ v[0-9]+ \|")
@@ -274,7 +273,7 @@ def _scan(paths):
 
 
 def test_every_writer_field_in_registry():
-    """D13 working carrier (C27): every ``nm-`` line a v2 writer emits is
+    """Every ``nm-`` line a v2 writer emits is
     rendered by ``nm_lines.render(<kind literal>, {<literal keys>})`` with
     every key in that kind's registry entry; no v2 module hand-writes an
     ``nm-`` line; the brief marker is built only by ``planner.brief``, and the

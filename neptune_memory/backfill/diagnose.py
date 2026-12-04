@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 ``status --diagnose``: why a run is stuck, in plain words (design R27, §5.4).
+"""Backfill v2 ``status --diagnose``: why a run is stuck, in plain words.
 
 Every source that waits for a person maps to one cause of the closed enum
 :data:`CAUSES` (:func:`cause_of`): the requeue sweep's reason when it left
@@ -18,8 +18,8 @@ from __future__ import annotations
 import re
 from typing import Optional
 
-#: The remedy every cause about the background worker ends with (design
-#: O8-H1, O9-1; pinned by owner_text::test_cause_table_pinned).
+#: The remedy every cause about the background worker ends with (pinned
+#: by owner_text::test_cause_table_pinned).
 RESTART = "Press Diagnose on the NeptuneMemory app page; it restarts the background worker."
 #: Where a retried source's command is printed (the last line of the output).
 RETRY_BELOW = "run the retry command below"
@@ -74,8 +74,8 @@ CAUSES = {
                         "person who looks after the backfill to move it."),
     "consent-expired": ("The owner's go-ahead for this backfill has expired, so nothing in it "
                         "is started again. Start the backfill again from the project."),
-    # Printed for every v2 project with no armed nm-<key>-sync job here (R43),
-    # moved or bootstrapped on v2, so it names no move.
+    # Printed for every v2 project with no armed nm-<key>-sync job here, moved
+    # or bootstrapped on v2, so it names no move.
     "sync-not-armed": ("this project has no daily sync job switched on on this computer; run "
                        "'Enable scheduled sync for a project', or resume the job in the Schedule "
                        "view"),
@@ -144,7 +144,7 @@ def render(cause: str, **fields: str) -> str:
 
 
 def legacy_line(key: str, job_host: Optional[str], this_host: Optional[str]) -> str:
-    """The ``legacy-run-on-v2-pin`` line (design R27 v3.4, H5): "this
+    """The ``legacy-run-on-v2-pin`` line: "this
     computer" only when the job's host id is this computer's."""
     here = bool(job_host) and job_host == this_host
     return render("legacy-run-on-v2-pin", key=key,
@@ -154,7 +154,7 @@ def legacy_line(key: str, job_host: Optional[str], this_host: Optional[str]) -> 
 
 def sync_lines(key: str, environ=None) -> list:
     """(cause, None, owner line) for the project's scheduled jobs on this
-    computer (R43, R27 H5): ``legacy-run-on-v2-pin`` while the tv8
+    computer: ``legacy-run-on-v2-pin`` while the tv8
     ``nm-<key>-daily-sync`` job is enabled, ``sync-not-armed`` while no enabled
     ``nm-<key>-sync`` job runs the scheduled step. None of them when the key is
     unknown or KiroCrew's job store cannot be read (``sync_job.jobs``)."""
@@ -228,7 +228,7 @@ def cause_of(row: dict, *, over_budget: bool = False) -> Optional[str]:
     if k == "requeue":
         return "torn-node" if "torn-node" in outcome else _BY_CLASS.get(cls, "stalled")
     if _names(outcome, writer.DAMAGED_ITEM):
-        # Review-2 M1: the executor words a torn (or untrusted) item as a
+        # The executor words a torn (or untrusted) item as a
         # needs-a-person stop whose held item is writer.DAMAGED_ITEM
         # ("[config] 1 of N items need a person ...; the first is <key>: a
         # record of this item was left half written ..."); no repair exists.
@@ -236,8 +236,8 @@ def cause_of(row: dict, *, over_budget: bool = False) -> Optional[str]:
     if reason.startswith(executor.NOT_PERMITTED):
         return "not-permitted"
     if "history was rewritten" in reason or _names(outcome, fetch_proc.HISTORY_REWRITTEN):
-        # fetch_proc's own words (review-2 M1); the first test also keeps a
-        # shorter wording ("the repository history was rewritten").
+        # fetch_proc's own words; the first test also keeps a shorter
+        # wording ("the repository history was rewritten").
         return "history-rewritten"
     if "cli.json" in outcome:
         return "construer-config"

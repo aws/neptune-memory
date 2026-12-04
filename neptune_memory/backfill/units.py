@@ -1,13 +1,13 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 unit model (design C1; R1, R4, R26, R40).
+"""Backfill v2 unit model.
 
 A *unit* is one item of a source: a commit of a code repo, a pull request or
 an issue of a GitHub repository. Every fetcher returns ``Unit`` values and the run core reads only
 ``UnitRef`` keys and cursors, so these models are the contract between them.
 
-* ``UnitRef.key`` is identity only, ``adapter:root_id:unit_id`` (R1): it never
+* ``UnitRef.key`` is identity only, ``adapter:root_id:unit_id``: it never
   carries a revision. ``rev`` is the coverage revision (a commit sha, or the
   newest reply time of a thread, or a document's update time, in integer
   microseconds); two refs that
@@ -17,12 +17,12 @@ an issue of a GitHub repository. Every fetcher returns ``Unit`` values and the r
   it is listed. ``schema_version`` is closed; another version is rejected,
   never coerced.
 * A fetcher that cannot deliver a complete unit raises (``IncompleteUnit``,
-  ``UnitGone``, ``AuthExpired``); it never returns an empty or shortened body
-  (R26). They share ``FetchError`` so a caller can catch "the fetch did not
+  ``UnitGone``, ``AuthExpired``); it never returns an empty or shortened body.
+They share ``FetchError`` so a caller can catch "the fetch did not
   produce a unit" in one place.
 
 Pure: imports nothing from the server, the graph or a harness, so
-the run core can import it (design §9.4).
+the run core can import it.
 
 @module neptune_memory.backfill.units
 """
@@ -59,21 +59,21 @@ class UnitRef(BaseModel):
 
     @property
     def key(self) -> str:
-        """The unit key ``adapter:root_id:unit_id`` (R1); never includes ``rev``."""
+        """The unit key ``adapter:root_id:unit_id``; never includes ``rev``."""
         return f"{self.adapter}:{self.root_id}:{self.unit_id}"
 
 
 class Unit(BaseModel):
-    """One fetched unit, complete by construction (R26).
+    """One fetched unit, complete by construction.
 
     @property ref The unit's identity and revision
-    @property canonical_url The https URL a person opens (R25)
+    @property canonical_url The https URL a person opens
     @property title One line, e.g. ``"<repo>: <commit subject>"``
     @property body The full fetched text, before redaction
     @property complete Always True for a returned unit; a fetcher that cannot
         deliver all of it raises IncompleteUnit instead
     @property source_id The reader's own id of the item, when it differs from
-        ``ref.unit_id`` (agent fetch, design C5); None otherwise
+        ``ref.unit_id`` (agent fetch); None otherwise
     @property former_source Where the item came from before this source held
         it (a document imported from another system keeps its old id there);
         the unit concept records it as ``memory:formerSource``. None otherwise
@@ -100,9 +100,9 @@ class Window(BaseModel):
     """The time window of one run of one source, frozen at plan time.
 
     ``until`` is fixed when the run is planned and never moves during it, so
-    every attempt of the run reads the same window (R1: the manifest freezes
+    every attempt of the run reads the same window (the manifest freezes
     ``until``). ``lookback_s`` bounds how old a Slack parent may be and still
-    be re-read for late replies (R4; default 14 days in the Slack fetcher).
+    be re-read for late replies (default 14 days in the Slack fetcher).
 
     @property start The watermark the run started from (µs, a sha) or None
     @property until Integer microseconds, UTC
@@ -127,7 +127,7 @@ class Window(BaseModel):
         """The oldest parent time a listing must read (integer µs UTC).
 
         The watermark or the lookback edge (``until - lookback_s``), whichever
-        is older, so new parents and lookback parents are both listed (R4).
+        is older, so new parents and lookback parents are both listed.
         None before the first run: the listing starts at the beginning.
 
         @raises TypeError when ``start`` is not a time (a sha watermark has no time)
@@ -163,7 +163,7 @@ class UnitGone(FetchError):
 
 
 class AuthExpired(FetchError):
-    """A credential the fetch needs is missing or expired (R40, Floor 7).
+    """A credential the fetch needs is missing or expired (Floor 7).
 
     @param credential Which one (``git-ssh``, ``git-https``, ``github``, ...)
     @param source_key The source that needs it

@@ -1,16 +1,16 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 local notifications: one sender, the outbox (test plan §3.55, design C25).
+"""Backfill v2 local notifications: one sender, the outbox.
 
 U tier: no graph. ``HOME`` is a temp dir.
 
 Not covered here: the scheduled-run quiet rule's 7-day
 repeat lands with settle. The readers for kiro-cli
 and Claude Code (the context hook, ``hooks/userPromptSubmit``) and tmux
-(``display-message`` + bell): the plan named ``bin/neptune-memory-context``,
-but that is the stateless KiRoom context CLI; the per-turn kiro-cli/Claude
-Code context hook is ``hooks/userPromptSubmit``. They are tested here too.
+(``display-message`` + bell): the per-turn kiro-cli/Claude Code context
+hook is ``hooks/userPromptSubmit``, not ``bin/neptune-memory-context`` (the
+stateless KiRoom context CLI). They are tested here too.
 """
 import ast
 import json
@@ -248,7 +248,7 @@ def _run_hook(home, cwd, prompt="what next?", **extra):
 
 
 def test_context_hook_line_from_status_file(home):
-    """Design §5.1 Delivery: with one unread paused notice in the outbox, the
+    """Delivery: with one unread paused notice in the outbox, the
     real prompt hook prints exactly one line with that text and marks it read;
     the next prompt gets none."""
     text = _paused(home, now=None)

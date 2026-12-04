@@ -1,8 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""The one module that spells the v2 prompt delimiters (design C5 "Delimiters";
-test plan §3.6, §3.21 ``test_one_delimiter_module``).
+"""The one module that spells the v2 prompt delimiters.
 
 Untrusted text (a unit's body, a reader's output) is wrapped between an
 opening and a closing delimiter that carry a per-batch random nonce. The

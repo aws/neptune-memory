@@ -5,7 +5,7 @@
 
 ``pause --scope S [--reason "<why>"]`` and ``resume --scope S``.
 
-DevEx review D4: chunked runs (re-vend the credentials between chunks) are
+Chunked runs (re-vend the credentials between chunks) are
 the normal way to read a backfill past a 60-minute credential window, and
 nothing parked a run at that horizon. Run 6 was stopped with ``kill`` and its
 task became ``[lost]``; two hours later run 7's supervisor swept it and read

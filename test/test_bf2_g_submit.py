@@ -1,8 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""R8: a Submit failure is surfaced, never reported as submitted (test plan
-§3.29, G, no supervisor, MIN 6; row 12.2).
+"""A Submit failure is surfaced, never reported as submitted (G, no supervisor).
 
 G tier: runs only against the local sidecar. No worker
 supervisor runs, so a queued task stays queued and its dispatch file can be

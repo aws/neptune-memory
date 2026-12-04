@@ -1,8 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 watermark CAS against the sidecar (test plan §3.26,
-design R2, R38).
+"""Backfill v2 watermark CAS against the sidecar.
 
 G tier: local sidecar only, inside ``disposable_scope``. The
 CAS is write shape 1, sent through ``server.GraphQuery`` (audited) and stamped
@@ -32,7 +31,7 @@ from neptune_memory.backfill import registry as R  # noqa: E402
 from neptune_memory.backfill import watermark as W  # noqa: E402
 from neptune_memory.backfill import write_shapes as WS  # noqa: E402
 
-# Plan §3.26 MIN 7: 2 catalog rows land here, 5 are lowered; plus 2 rows on
+# 2 planned cases land here and 5 run at a lower tier; plus 2 cases on
 # the audited shape and the first advance from an absent watermark.
 MIN_COLLECTED = 4
 
@@ -106,7 +105,7 @@ def test_cas_has_influenced_by_stamp(disposable_scope):
 
 
 def test_cas_audited_with_shape_and_checked_at(disposable_scope, monkeypatch):
-    """R38: the write lands in the local GraphQuery audit as shape 1, and
+    """The write lands in the local GraphQuery audit as shape 1, and
     memory:checked_at is set (GraphQuery itself is not @_audited)."""
     seen = []
     real = server.audit_write

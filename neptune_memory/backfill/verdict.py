@@ -1,35 +1,35 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""One crash classifier for every post-run path (backfill v2 design R18, C16).
+"""One crash classifier for every post-run path (backfill v2).
 
 The classifier is a pure module: it reads an ``Observation`` of
 how an attempt stopped and returns the one ``Verdict`` every path must write
-(DEC B4 rows 1-4, 7-8, 10-12, 13 and the pane-destroyed / session-ended /
-timeout part of 15). The worker plane (bin/worker-loop,
+(every post-run stop in ``_EVENTS``, a closed window, an ended session and a
+timeout included). The worker plane (bin/worker-loop,
 bin/worker-supervisor, live_dispatch.py) and the ProcedureRun / TaskAwait
-replies are wired to it, behind decision D9 (the v4 "crash = failed" becomes
-"crash = blocked" for backfill run tasks).
+replies are wired to it: for backfill run tasks a crash is ``blocked``, where
+it was ``failed`` before.
 
-Rules (design R18, R36, R40):
+Rules:
 
 * Any stop without an agent verdict is ``blocked`` (resumable). "worker-loop
   lost" gives the same status as "child exited".
-* Configuration errors (DEC B4 row 13: malformed session, agent config,
+* Configuration errors (malformed session, agent config,
   backend refused) stay ``failed [config]``.
-* Pre-run / dispatch refusals (rows 5, 6, 9, 14 and the busy / not-ready
-  part of 15) keep today's mainline verdicts unchanged; they are listed here
+* Pre-run / dispatch refusals (:data:`PRE_RUN_EVENTS`) keep the verdicts
+  they had before backfill v2, unchanged; they are listed here
   only so every automated writer of blocked/failed reads one table.
 * The outcome text is ``[<class> <n>/<cap>] <plain reason>``. The prefix is
   for display: the requeue cap is counted from ``memory:dispatch_gen`` and
-  the last-progress gen (v3.2 F6), never parsed back from the outcome, because
+  the last-progress gen, never parsed back from the outcome, because
   any caller can overwrite the outcome. An overwrite can only make the count
   larger (fail safe): ``pg=`` is read only from the executor's own heartbeat
   shape ``[running] host=<h> ...``, so an outside write that carries a
   ``pg=`` cannot reset it. A write that forges
   the heartbeat itself is not detected here.
 * Attempts that ended with executor exit 4 (``[auth]``) are excluded from the
-  cap (v3.3 M2): a graph sign-in pause never consumes the ``[lost]`` cap.
+  cap: a graph sign-in pause never consumes the ``[lost]`` cap.
 
 The classifier writes only ``memory:outcome`` (plus the status edge); no
 property outside ``ia_schema.allowed_properties(memory:Task)``.
@@ -47,8 +47,8 @@ log = logging.getLogger(__name__)
 
 # ── vocabulary ──────────────────────────────────────────────────────────────
 
-#: Outcome prefix classes (design C16). ``None`` (no prefix) is a plain block
-#: that waits for a person.
+#: Outcome prefix classes. ``None`` (no prefix) is a plain block that waits
+#: for a person.
 TRANSIENT = "transient"
 TIMEOUT = "timeout"
 TIMEOUT_PROGRESS = "timeout-progress"
@@ -62,40 +62,39 @@ CLASSES = frozenset({TRANSIENT, TIMEOUT, TIMEOUT_PROGRESS, AUTH, LOST, CONFIG})
 #: ``[auth]`` and ``[config]`` wait for a person, so neither is in this set.
 REQUEUE_CLASSES = frozenset({TRANSIENT, TIMEOUT, TIMEOUT_PROGRESS, LOST})
 
-#: Attempts without progress before a requeueable block stays blocked (R18 F6,
-#: R20, R36).
+#: Attempts without progress before a requeueable block stays blocked.
 CAP = 3
 
-#: Executor exit code of an attempt that stopped on expired sign-in (design
-#: §4.9 error table: ``AuthExpired`` → exit 4 → ``[auth]``).
+#: Executor exit code of an attempt that stopped on expired sign-in
+#: (``AuthExpired`` → exit 4 → ``[auth]``).
 EXIT_AUTH = 4
 
-#: Observers (R18).
+#: Observers.
 CHILD_EXIT = "child-exit"
 WORKER_LOOP_LOST = "worker-loop-lost"
 SLOT_LOST = "slot-lost"
 OBSERVED_TIMEOUT = "timeout"
-#: Not a post-run observer: a dispatch / pre-run refusal (rows 5, 6, 9, 14,
-#: 15-busy) or a configuration check reported by the writer.
+#: Not a post-run observer: a dispatch / pre-run refusal
+#: (:data:`PRE_RUN_EVENTS`) or a configuration check reported by the writer.
 REFUSAL = "refusal"
 OBSERVERS = frozenset({CHILD_EXIT, WORKER_LOOP_LOST, SLOT_LOST, OBSERVED_TIMEOUT, REFUSAL})
 
-#: Deterministic title prefixes of generated tasks (R36: the deadline is set
-#: per role in code, keyed on the title; no task property carries it, V-4).
+#: Deterministic title prefixes of generated tasks (the deadline is set
+#: per role in code, keyed on the title; no task property carries it).
 TITLE_PREFIX = "backfill-v2 "
-#: Idle timeout per role, seconds (R36 default 900 s). The wall cap is 24 h.
+#: Idle timeout per role, seconds (default 900 s). The wall cap is 24 h.
 IDLE_TIMEOUT_S = {"work": 900, "gate": 900}
-#: Wall cap (R36, design §9.1 "idle 900 s, wall 24 h"), applied per attempt
-#: by worker-loop's executor branch (``_bf2_deadlines``); a task it stops
-#: after progress is ``[timeout-progress]`` and the requeue sweep starts it
-#: again. Pinned by test_role_deadline_from_title.
+#: Wall cap ("idle 900 s, wall 24 h"), applied per attempt by worker-loop's
+#: executor branch (``_bf2_deadlines``); a task it stops after progress is
+#: ``[timeout-progress]`` and the requeue sweep starts it again. Pinned by
+#: test_role_deadline_from_title.
 WALL_CAP_S = 24 * 3600
 
 @dataclass(frozen=True)
 class Observation:
     """What the observing process saw when an attempt stopped.
 
-    ``event`` names the DEC B4 trigger the writer detected (see ``_EVENTS``);
+    ``event`` names the trigger the writer detected (see ``_EVENTS``);
     ``exit_code`` is the child's exit code (negative = signal, as subprocess
     reports it); ``shutdown`` is the worker-loop shutdown flag; ``transient``
     is this attempt's log-tail TRANSIENT verdict (``_crash_was_transient``)
@@ -136,50 +135,49 @@ class Verdict:
         return self.status == "blocked"
 
 
-# Event -> (observer, status, class, reason, human step). Row numbers are
-# DEC B4, the design's crash table.
+# Event -> (observer, status, class, reason, human step).
 _STEP_RESUME = ("Read the outcome, fix what it names if anything, then set the "
                 "task back to backlog and submit it; the run resumes from what "
                 "is already covered.")
 _STEP_CONFIG = ("Fix the configuration the outcome names, then retry the task; "
                 "retrying without a fix fails the same way.")
 _EVENTS = {
-    # rows 1-2: worker-supervisor reaps a dead worker-loop (was failed
-    # worker_crashed[_no_pid]; D9 reverses it to blocked [lost]).
+    # worker-supervisor reaps a dead worker-loop (was failed
+    # worker_crashed[_no_pid]; now blocked [lost]).
     "no-pid": (WORKER_LOOP_LOST, "blocked", LOST,
                "the worker stopped before it recorded its process", _STEP_RESUME),
     "loop-dead": (WORKER_LOOP_LOST, "blocked", LOST,
                   "the worker process was lost (killed, out of memory, or the "
                   "computer slept or restarted)", _STEP_RESUME),
-    # rows 3-4: staging slot, named worker-loop dead.
+    # Staging slot, named worker-loop dead.
     "pre-break": (SLOT_LOST, "blocked", LOST,
                   "the worker stopped before its window was opened", _STEP_RESUME),
     "staging-recovered": (SLOT_LOST, "blocked", LOST,
                           "the worker stopped and its window was recovered",
                           _STEP_RESUME),
-    # row 7: the child exited nonzero (class decided in classify()).
+    # The child exited nonzero (class decided in classify).
     "child-nonzero": (CHILD_EXIT, "blocked", None,
                       "the assistant process exited with an error", _STEP_RESUME),
-    # row 7: the child did not die after SIGTERM + SIGKILL ("unkillable");
-    # a stop, not a verdict on the work.
+    # The child did not die after SIGTERM + SIGKILL ("unkillable"); a
+    # stop, not a verdict on the work.
     "child-unkillable": (CHILD_EXIT, "blocked", None,
                          "the assistant process could not be stopped", _STEP_RESUME),
-    # row 8: the child exited 0 three times without a terminal status.
+    # The child exited 0 three times without a terminal status.
     "no-terminal-3x": (CHILD_EXIT, "blocked", None,
                        "the assistant exited 3 times without finishing the task",
                        _STEP_RESUME),
-    # row 10: shutdown between attempts.
+    # Shutdown between attempts.
     "shutdown-between-attempts": (CHILD_EXIT, "blocked", None,
                                   "the worker stopped before the task finished",
                                   _STEP_RESUME),
-    # row 11: any exception in worker-loop main.
+    # Any exception in worker-loop main.
     "loop-exception": (CHILD_EXIT, "blocked", None,
                        "the worker hit an unexpected error", _STEP_RESUME),
-    # row 12: _finalize_task sees a non-terminal task.
+    # _finalize_task sees a non-terminal task.
     "finalize-nonterminal": (CHILD_EXIT, "blocked", None,
                              "the assistant exited without finishing the task",
                              _STEP_RESUME),
-    # row 13: configuration refused (failed) vs session I/O / assignee
+    # Configuration refused (failed) vs session I/O / assignee
     # (blocked).
     "malformed-session": (REFUSAL, "failed", CONFIG,
                           "the assistant's saved session is not valid", _STEP_CONFIG),
@@ -191,7 +189,7 @@ _EVENTS = {
                    "the assistant's session could not be read", _STEP_RESUME),
     "unresolved-assignee": (REFUSAL, "blocked", None,
                             "the task's assignee could not be found", _STEP_RESUME),
-    # row 15, post-run part: the live slot was lost or timed out.
+    # Post-run: the live slot was lost or timed out.
     "pane-destroyed": (SLOT_LOST, "blocked", LOST,
                        "the assistant's window was closed", _STEP_RESUME),
     "session-ended": (SLOT_LOST, "blocked", LOST,
@@ -199,13 +197,13 @@ _EVENTS = {
     "live-timeout": (OBSERVED_TIMEOUT, "blocked", TIMEOUT,
                      "the assistant made no progress before the time limit",
                      _STEP_RESUME),
-    # Idle / wall timeout of a work or gate task (R36); class decided in
-    # classify() from ``progressed``.
+    # Idle / wall timeout of a work or gate task; class decided in
+    # classify from ``progressed``.
     "idle-timeout": (OBSERVED_TIMEOUT, "blocked", TIMEOUT,
                      "the task made no progress before the time limit", _STEP_RESUME),
-    # Pre-run / dispatch refusals: mainline verdicts, unchanged (rows 5, 6,
-    # 9, 14, 15-busy). The classifier is not called for these by the
-    # wiring; they are listed so the table is complete and a test pins them.
+    # Pre-run / dispatch refusals: the verdicts they had before backfill v2,
+    # unchanged. The classifier is not called for these by the wiring; they
+    # are listed so the table is complete and a test pins them.
     "dependency-failed": (REFUSAL, "blocked", None, "Dependency failed", ""),
     "named-no-session": (REFUSAL, "blocked", None, "Named agent not dispatched", ""),
     "previous-pump-attached": (REFUSAL, "blocked", None,
@@ -214,15 +212,15 @@ _EVENTS = {
     "slot-busy": (REFUSAL, "blocked", None, "No assistant window is free", ""),
 }
 
-# Row 15 triggers with no event yet: agent not ready,
-# agent starting, EBUSY, SIGTERM during dispatch, health check failed. DEC B4
-# does not split row 15 into pre- and post-run, and R18 names only
-# pane-destroyed / session-ended / timeout as post-run, so these are read as
-# PRE-RUN refusals that keep their mainline live_dispatch verdicts; the
-# wiring adds them to PRE_RUN_EVENTS with those verdicts.
+# Live-slot triggers with no event yet: agent not ready, agent starting,
+# EBUSY, SIGTERM during dispatch, health check failed. Only pane-destroyed,
+# session-ended and timeout are post-run, so these are read as PRE-RUN
+# refusals that keep the live_dispatch verdicts they had before backfill v2;
+# the wiring adds them to PRE_RUN_EVENTS with those verdicts.
 
-#: Pre-run / dispatch refusals: their mainline verdicts are unchanged. Every
-#: other event is a post-run row the wiring sends to ``classify``.
+#: Pre-run / dispatch refusals: the verdicts they had before backfill v2 are
+#: unchanged. Every other event is a post-run row the wiring sends to
+#: ``classify``.
 PRE_RUN_EVENTS = frozenset({"dependency-failed", "named-no-session",
                             "previous-pump-attached", "live-dispatch-failed",
                             "slot-busy"})
@@ -230,7 +228,7 @@ POST_RUN_EVENTS = frozenset(_EVENTS) - PRE_RUN_EVENTS
 
 
 def classify(obs: Observation) -> Verdict:
-    """The verdict for one stopped attempt (R18)."""
+    """The verdict for one stopped attempt."""
     if obs.observer not in OBSERVERS:
         raise ValueError(f"unknown observer {obs.observer!r}")
     row = _EVENTS.get(obs.event)
@@ -240,7 +238,7 @@ def classify(obs: Observation) -> Verdict:
     if observer != obs.observer:
         raise ValueError(f"event {obs.event!r} is observed by {observer!r}, "
                          f"not {obs.observer!r}")
-    # An executor exit 4 is expired sign-in wherever it is seen (R40).
+    # An executor exit 4 is expired sign-in wherever it is seen.
     if obs.event == "child-nonzero" and obs.exit_code == EXIT_AUTH:
         return Verdict("blocked", AUTH, "sign-in has expired",
                        "Sign in again on this computer; the run continues on its own.")
@@ -260,8 +258,8 @@ def classify(obs: Observation) -> Verdict:
         reason = "the task stopped at the time limit after making progress"
     if obs.detail:
         # Redacted here, not by each writer: the outcome is written by several
-        # paths (worker-loop, supervisor, live_dispatch) and R18 exists
-        # so that they share one rule.
+        # paths (worker-loop, supervisor, live_dispatch), and they must
+        # share one rule.
         reason = f"{reason}: {redact_text(obs.detail)}"
     return Verdict(status, cls, reason, step)
 
@@ -275,7 +273,7 @@ _PREFIX = re.compile(r"^\[(?P<cls>[a-z-]+)(?: (?P<n>\d+)/(?P<cap>\d+))?\] ?(?P<r
 def render_outcome(v: Verdict, n: int) -> str:
     """``[<class> <n>/<cap>] <reason>``; a plain block carries no prefix. ``n``
     is the attempts-without-progress count from ``attempts_without_progress``
-    (display only, R18 F6)."""
+    (display only)."""
     if v.cls is None:
         return v.reason
     if v.cls in REQUEUE_CLASSES:
@@ -297,14 +295,14 @@ def parse_outcome(outcome: str) -> tuple[Optional[str], str]:
 
 def task_update_args(v: Verdict, n: int) -> dict:
     """The only write the classifier asks for: the status edge and
-    ``memory:outcome`` (no ``memory:attempt``, V-5)."""
+    ``memory:outcome`` (no ``memory:attempt``)."""
     return {"status": v.status, "outcome": render_outcome(v, n)}
 
 
-# ── attempt count (R18 F6, v3.3 M2) ─────────────────────────────────────────
+# ── attempt count ─────────────────────────────────────────
 
 _PG = re.compile(r"(?:^|\s)pg=(\S*)")
-#: The executor's heartbeat outcome (design C27 lease:
+#: The executor's heartbeat outcome (lease:
 #: ``[running] host=<h> v=<ver> ... pg=<gen> try=<class>:<n>``). ``pg=`` is
 #: read only from an outcome of this shape.
 _HEARTBEAT = re.compile(r"\[running\] host=\S+(?:\s|$)")
@@ -328,9 +326,9 @@ def last_progress_gen(outcome: str, pass_gens: Iterable[int],
     The first-claim source is the gen BEFORE the first claim
     (``first_claim_gen - 1``): the first attempt is itself an attempt that
     may make no progress, so a task that never progresses counts 1, 2, 3 on
-    its attempts 1, 2, 3 and attempt 3 is the last (design R18 F6 "capped at
-    3"; R24 torn-node correction v3.6.7 SE11-2 "[transient 1/3]" after the
-    first, "after attempt 3 the unit is not requeued")."""
+    its attempts 1, 2, 3 and attempt 3 is the last (capped at
+    3; a torn node reads "[transient 1/3]" after the first attempt, and after
+    attempt 3 the unit is not requeued)."""
     cands = [_own_gen("first-claim gen", first_claim_gen, dispatch_gen) - 1]
     cands += [_own_gen("pass-line gen", g, dispatch_gen) for g in pass_gens]
     # Only the heartbeat shape carries a trusted pg=: an operator
@@ -357,8 +355,7 @@ def _own_gen(what: str, g, dispatch_gen: int) -> int:
     forever, an unbounded requeue (the
     classifier rule that unknown input raises). Generations start at 1
     (Submit bumps an absent ``dispatch_gen`` 0 to 1), so 0 is malformed too:
-    accepting it as a first-claim gen counted a phantom attempt -1..0
-    (re-review 7daeb3eb L-b)."""
+    accepting it as a first-claim gen counted a phantom attempt -1..0."""
     if isinstance(g, bool):
         raise ValueError(f"malformed {what}: {g!r}")
     if isinstance(g, str) and g.isascii() and g.isdigit():
@@ -386,7 +383,7 @@ def requeue(cls: Optional[str], count: int, *, process_gone: bool) -> bool:
     ``[timeout-progress]`` is uncapped only while coverage increases: an
     attempt that progressed moves the progress gen, so its count stays 0.
 
-    ``process_gone`` (amends D8): the worker side kills
+    ``process_gone``: the worker side kills
     its own child at the deadline, and the supervisor requeues only after
     that process is gone; a supervisor on another machine, which cannot see
     the process, only marks the task lost. It is keyword-only with no
@@ -404,7 +401,7 @@ def human_step(v: Verdict, count: int) -> str:
     return v.human_step or _STEP_RESUME
 
 
-# ── role deadline (R36, V-4) ────────────────────────────────────────────────
+# ── role deadline ───────────────────────────────────────────────────────
 
 def idle_timeout_s(role: str) -> int:
     return IDLE_TIMEOUT_S[role]
@@ -422,7 +419,7 @@ def deadline_for(title: str) -> Optional[int]:
     return idle_timeout_s(role)
 
 
-# ── one vocabulary for the readers (R18: ProcedureRun, TaskAwait, SOPs) ─────
+# ── one vocabulary for the readers (ProcedureRun, TaskAwait, SOPs) ─────
 
 def run_reply(status: str, outcome: str, run_key: Optional[str]) -> dict:
     """How a reader reports a stopped task: blocked is resumable with the SAME

@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Code-repo fetcher (design C2; R3, R26, R30, R39, R40).
+"""Code-repo fetcher.
 
 Reads one branch of one GitHub repository into units, one per first-parent
 commit, without an agent and without a shell:
@@ -23,29 +23,29 @@ commit, without an agent and without a shell:
   Anything else (a legacy ``git clone ... && git log`` pipeline, an option
   smuggled into a value, an ``ext::`` remote, a host off the allowlist) is
   :class:`ArgvRejected` with the plain line "this source needs to be set up
-  again", and no git process starts (R39).
+  again", and no git process starts.
 * **Git.** Every git call goes through :class:`GitRunner`: an argv list (never
   a shell), ``--end-of-options`` before the first ref or remote name, and a
   hermetic environment (no system or global config, no prompts, BatchMode
   ssh, only the https and ssh transports). Nothing from the host git config
   is carried over.
 * **Mirror.** A bare, partial (``--filter=blob:none``) mirror per remote is
-  updated with ``git fetch``, never cloned again (R3).
+  updated with ``git fetch``, never cloned again.
 * **Units.** ``list_units`` is ``rev-list --first-parent --reverse`` from the
   watermark (or the first-read bound) to the fetched head; a watermark that is not on the head's
   first-parent line (history rewritten) raises ``HistoryRewritten`` and the
   source blocks; a mirror git cannot read is ``GitError`` and is retried.
   ``fetch_unit`` is ``git show --diff-merges=first-parent`` (a merge's body is
-  its first-parent diff, R4) with ``--full-index`` (blob ids whole, so the text
+  its first-parent diff) with ``--full-index`` (blob ids whole, so the text
   does not change as the mirror grows) and is checked for completeness: a cut diff
-  raises ``IncompleteUnit``, never a shorter body (R26). Nothing in this path
+  raises ``IncompleteUnit``, never a shorter body. Nothing in this path
   slices a body. Each ``show`` is bounded by :data:`UNIT_TIMEOUT_S`: on the
   ``blob:none`` mirror it fetches the commit's blobs over the network, and an
   unbounded fetch once hung ~15 min until worker-loop's idle deadline killed
   the attempt. The ssh command bounds the connect and
   probes a silent server for the same reason.
 * **Sign-in.** An ssh ``publickey`` refusal is ``AuthExpired("git-ssh")``; an
-  https credential failure is ``AuthExpired("git-https")`` (R40). v2 never
+  https credential failure is ``AuthExpired("git-https")``. v2 never
   runs a sign-in tool.
 * **GitHub.** A root ``github.com/<owner>/<repo>`` reads that repository on
   github.com only (https by default, or ``ssh://git@github.com/...`` with the
@@ -74,15 +74,15 @@ from urllib.parse import urlsplit
 from neptune_memory.backfill.units import AuthExpired, IncompleteUnit, Unit, UnitGone, UnitRef
 from neptune_memory.backfill.watermark_kinds import HistoryRewritten
 
-#: Remote hosts a code source may read from (R39). A committed constant: never
-#: read from the environment, a config file or the graph (test_allowlist_is_constant).
+#: Remote hosts a code source may read from. A committed constant: never read from the
+#: environment, a config file or the graph (test_allowlist_is_constant).
 HOST_ALLOWLIST = frozenset({"github.com"})
 #: The one code host. A source's root is ``github.com/<owner>/<repo>``, its
 #: remote that repository on this host, and its sign-in the gh CLI's own login
 #: (:class:`GitRunner` ``github``).
 GITHUB_HOST = "github.com"
 
-#: Where a person opens a commit (R3, R25; ``{repo}`` is ``<owner>/<repo>``).
+#: Where a person opens a commit (``{repo}`` is ``<owner>/<repo>``).
 GITHUB_COMMIT_URL = "https://github.com/{repo}/commit/{sha}"
 
 
@@ -131,7 +131,7 @@ def pull_links(text: str, repo: Optional[str]) -> List[str]:
     hit = _PULL_MERGE.match(subject) or _PULL_PAREN.search(subject)
     return [GITHUB_PULL_URL.format(repo=repo, n=int(hit.group(1)))] if hit else []
 
-#: argv[0:2] of every code fetch command; argv[0] maps to <own root>/bin (R39).
+#: argv[0:2] of every code fetch command; argv[0] maps to <own root>/bin.
 ENTRY = ("neptune-memory-fetch", "code")
 DEFAULT_BRANCH = "main"
 WATERMARK_KIND = "git-sha"
@@ -149,7 +149,7 @@ _BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
 _SHA = re.compile(r"[0-9a-f]{40}")
 _HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 
-#: git's own sign-in failures, by credential (R40).
+#: git's own sign-in failures, by credential.
 _AUTH = (
     (re.compile(r"Permission denied \(publickey|Host key verification failed"), "git-ssh"),
     (re.compile(r"could not read Username|Authentication failed|terminal prompts disabled",
@@ -255,7 +255,7 @@ def validate_root(root_id: str) -> str:
 
 
 def validate_branch(branch: str) -> str:
-    """A branch name git accepts and no option can hide in (R39)."""
+    """A branch name git accepts and no option can hide in."""
     if (not isinstance(branch, str) or not _BRANCH.fullmatch(branch) or ".." in branch
             or "//" in branch or branch.endswith(("/", ".", ".lock"))):
         raise ArgvRejected(f"branch {branch!r} is not a plain branch name")
@@ -263,7 +263,7 @@ def validate_branch(branch: str) -> str:
 
 
 def validate_remote(url: str, root_id: Optional[str] = None) -> str:
-    """An https or ssh URL on an allowlisted host (R39); never ``ext::`` or ``file:``.
+    """An https or ssh URL on an allowlisted host; never ``ext::`` or ``file:``.
 
     With ``root_id``, the remote must be the root's own repository on
     :data:`GITHUB_HOST`, with no port, query or sign-in in the URL
@@ -482,7 +482,7 @@ def _host_of(url: str) -> str:
 
 
 class GitRunner:
-    """Runs git with an argv list in a hermetic environment (R39).
+    """Runs git with an argv list in a hermetic environment.
 
     @param ssh The ssh program; BatchMode is always appended
     @param config_pairs ``(key, value)`` pairs passed as ``-c key=value``
@@ -575,7 +575,7 @@ class GitRunner:
         raise GitError(tail[-400:] if len(tail) > 400 else tail)
 
     def is_ancestor(self, git_dir: str, a: str, b: str) -> bool:
-        """``a`` is on ``b``'s first-parent line (or equal to ``b``) in ``git_dir`` (R2).
+        """``a`` is on ``b``'s first-parent line (or equal to ``b``) in ``git_dir``.
 
         A commit reachable only through a merge's second parent is not:
         ``merge-base --is-ancestor`` walks every parent, so ``b``'s
@@ -605,7 +605,7 @@ def runner_for(remote: str, source_key: str) -> GitRunner:
 
 def _check_complete(text: str, sha: str, key: str) -> None:
     """A ``git show`` text is complete: it starts with this commit and every
-    hunk holds as many lines as its header says (R26)."""
+    hunk holds as many lines as its header says."""
     lines = text.split("\n")
     if not lines or lines[0] != f"commit {sha}":
         raise IncompleteUnit(key, missing=["header"])
@@ -750,7 +750,7 @@ class CodeFetcher:
     def is_ancestor(self, a: str, b: str) -> bool:
         return self.runner.is_ancestor(str(self.mirror), a, b)
 
-    # the fetcher contract (R3) --------------------------------------------
+    # the fetcher contract --------------------------------------------
 
     def list_units(self, wm: Optional[str] = None, horizon_us: Optional[int] = None) -> List[UnitRef]:
         """First-parent commits after ``wm`` up to the fetched head, oldest first.

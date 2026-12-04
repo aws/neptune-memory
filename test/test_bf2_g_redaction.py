@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Row 31 redaction against the sidecar (design R38).
+"""Row 31 redaction against the sidecar.
 
 G tier: runs only against the local sidecar, inside
 ``disposable_scope``, whose teardown fails the test on any write outside the
@@ -44,7 +44,7 @@ def _short(iri: str) -> str:
 def test_legacy_write_stores_markers_without_scanner(disposable_scope, monkeypatch):
     monkeypatch.setattr(G, "_get_secrets_scanner", lambda: False)
     monkeypatch.setattr(G, "_scanner_missing_reported", set())
-    r = json.loads(server.TaskCreate(title="row 31 legacy write",
+    r = json.loads(server.TaskCreate(title="legacy write",
                                      description=f"token {GHP} jwt {JWT}",
                                      scope_id=disposable_scope.id))
     assert "id" in r, r

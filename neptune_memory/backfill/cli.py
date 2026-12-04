@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""``neptune-memory-backfill``: the skeleton every v2 verb runs under (design §4.6, C15).
+"""``neptune-memory-backfill``: the skeleton every v2 verb runs under.
 
 This module owns what all verbs share and nothing a verb does:
 
@@ -48,7 +48,7 @@ from neptune_memory.backfill.owner_text import (
 
 PROG = "neptune-memory-backfill"
 
-# ── exit table (design §4.6) ───────────────────────────────────────────────
+# ── exit table ───────────────────────────────────────────────
 OK = 0             # handed off, done, or nothing to do
 ERROR = 1          # error
 REFUSED = 2        # refused (no consent, legacy pin, worker context)
@@ -77,7 +77,7 @@ def scheduled_exit(code: int) -> int:
     return OK if code in (NEEDS_PERSON, PAUSED_SIGNIN, PROGRESSED) else code
 
 
-#: Every verb of design §4.6, in its order. Options beyond ``--scope`` and
+#: Every verb, in its order. Options beyond ``--scope`` and
 #: ``--project`` belong to each verb and reach it in ``ctx.extra``.
 VERBS = ("step", "status", "exec", "settle", "register", "pin",
          "record-answers", "revoke-run", "pause", "resume", "disable", "enable",
@@ -251,7 +251,7 @@ def _full_help(verb: str, add_options: Callable) -> type:
             super().__init__(option_strings, dest=dest, default=default, nargs=0, help=help)
 
         def __call__(self, parser, namespace, values, option_string=None):
-            full = _Parser(prog=f"{PROG} {verb}", description=f"{verb} (see design §4.6)")
+            full = _Parser(prog=f"{PROG} {verb}", description=f"{verb}")
             _shared_options(full, verb)
             add_options(full)
             full.print_help()
@@ -262,11 +262,11 @@ def _full_help(verb: str, add_options: Callable) -> type:
 def _parser(options: Mapping[str, Callable] | None = None) -> argparse.ArgumentParser:
     """The top-level parser. ``options``: verb -> its ``add_options(parser)``,
     used only by that verb's ``--help`` (:func:`_full_help`)."""
-    p = _Parser(prog=PROG, description="NeptuneMemory backfill v2 (design §4.6).")
+    p = _Parser(prog=PROG, description="NeptuneMemory backfill v2.")
     sub = p.add_subparsers(dest="verb", metavar="{" + ",".join(VERBS) + "}")
     for verb in VERBS:
         adder = (options or {}).get(verb)
-        sp = sub.add_parser(verb, help=f"{verb} (see design §4.6)", add_help=adder is None)
+        sp = sub.add_parser(verb, help=f"{verb}", add_help=adder is None)
         if adder is not None:
             sp.add_argument("-h", "--help", action=_full_help(verb, adder),
                             help="show this help message and exit")

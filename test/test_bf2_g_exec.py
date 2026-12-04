@@ -8,7 +8,7 @@ with a decision) is planned by the real code planner (``ProcedureRun`` on a v2
 pin), claimed as the supervisor claims, and run by the real executor
 in-process: listing and fetching through the fetcher contract, the manifest,
 the writer (stub construer: no Bedrock in CI), the coverage reads, the gate's
-watermark CAS (write shape 1), the fenced terminal update (row 24) and settle's
+watermark CAS (write shape 1), the fenced terminal update and settle's
 status record. Every case runs inside ``disposable_scope`` and its teardown
 must find nothing.
 
@@ -90,13 +90,13 @@ def test_full_pipeline_code_source_reaches_done(exec_env, tmp_path):
     assert w.reason == "read 12 of 12 items"
     assert env.task(run["work"])["status"] == V.STATUS_DONE
     assert env.task(run["gate"])["status"] == V.STATUS_DONE
-    # Done by the mechanical predicate (status.evaluate over coverage), R9.
+    # Done by the mechanical predicate (status.evaluate over coverage).
     rep = _status(env)
     assert rep.verdict == "done", rep.lines
     assert registry.read(env.w.project).sources[0]["watermark"] == env.repo.head
     assert _units_and_passes(env) == (12, 12)
     assert _count(V.MEMORY_DECISION, env.w.harvested) == 1
-    # The status record: settle wrote it and reported this run (R20).
+    # The status record: settle wrote it and reported this run.
     _rid, line = _record(env)
     assert line.kind == "nm-status" and line.fields["reported"] == "initial"
     assert line.fields["run"] == run["run"]
@@ -152,7 +152,7 @@ def test_step_mints_inc_key_after_settle_reports_the_run(exec_env, tmp_path):
     """``step``'s real runs read
     takes ``reported=`` from the status record settle wrote, so once a run is
     settled the next ``step`` starts an ``inc-`` run; an unsettled run is
-    resumed. R15: n = 1 + runs settled today, and ``initial`` itself settled
+    resumed. The key's n = 1 + runs settled today, and ``initial`` itself settled
     today here, so the keys are ``inc-<today>-2`` then ``inc-<today>-3`` (the
     earlier settled runs still count; no key is used twice)."""
     from datetime import datetime, timezone
@@ -217,7 +217,7 @@ def test_revoke_run_abandons_an_unfinished_run_and_the_next_run_reads_again(exec
     assert revoke.revoke(env.w.project, "initial", why) == \
         (0, revoke.ALREADY.format(run="initial"))
     assert json.loads(server.ResourceGet(rid))["current_version"] == version
-    # The next step plans a new run: R15, n = 1 + runs settled today.
+    # The next step plans a new run: n = 1 + runs settled today.
     key = runs.next_run_key(step.Deps().runs(env.w.project), today=today)
     assert key == f"inc-{today}-2"
     calls = env.construer_calls()

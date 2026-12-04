@@ -1,5 +1,5 @@
 {
-  "comment": "Backfill v2 nm-* machine-line registry (design §4.3 C27, the working carrier; the carrier itself is the open point D13). One human sentence first, then one nm- line last in dcterms:description; the parser reads only the last nm- line.",
+  "comment": "Backfill v2 nm-* machine-line registry. One human sentence first, then one nm- line last in dcterms:description; the parser reads only the last nm- line.",
   "limits": {"line_bytes": 512, "fields": 16, "description_bytes": 1024, "outcome_bytes": 512},
   "kinds": {
     "nm-unit": {

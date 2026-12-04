@@ -1028,16 +1028,15 @@ def _save_worker_prompt(run_dir: Path, agent: str, prompt: str, task_id: str,
     return hook_dir
 
 
-# ── Backfill v2 executor branch (design §4.7, C19) ─────────────
-# A task titled "backfill-v2 <role>: <source>" is a script task: no agent,
-# no kiro-cli, no RETRY prompt. worker-loop runs the committed executor from
-# this checkout with the task iri alone (nothing from the description reaches
-# its argv, F9), cwd = the run dir (the session file is there) and
-# NEPTUNE_TASK_ID set. The executor writes its own verdict (fenced);
-# worker-loop only classifies an attempt that ended without one (R18), and it
-# owns the idle deadline: it kills its own child when no progress was
-# recorded for the role's idle timeout, then the verdict is [timeout] or
-# [timeout-progress] (R36).
+# ── Backfill v2 executor branch ───────────── A task titled "backfill-v2
+# <role>: <source>" is a script task: no agent, no kiro-cli, no RETRY prompt.
+# worker-loop runs the committed executor from this checkout with the task
+# iri alone (nothing from the description reaches its argv), cwd = the run
+# dir (the session file is there) and NEPTUNE_TASK_ID set. The executor
+# writes its own verdict (fenced); worker-loop only classifies an attempt
+# that ended without one, and it owns the idle deadline: it kills its own
+# child when no progress was recorded for the role's idle timeout, then the
+# verdict is [timeout] or [timeout-progress].
 BF2_RESULT_PREFIX = "NM-EXEC-RESULT "
 BF2_PROGRESS = Path("neptune-memory-state") / "bf2-progress"
 BF2_KILL_GRACE_S = 10
@@ -1165,7 +1164,7 @@ def _bf2_result(log_path: Path):
 
 
 def _bf2_verdict(rc, timed_out: bool, progressed: bool, shutdown: bool):
-    """The verdict of an attempt that ended without its own (R18)."""
+    """The verdict of an attempt that ended without its own."""
     from neptune_memory.backfill import verdict as _V
     if timed_out:
         return _V.classify(_V.Observation(_V.OBSERVED_TIMEOUT, "idle-timeout",
@@ -1310,7 +1309,7 @@ def _run_bf2_executor(task_id: str, task_data: dict) -> None:
         _dispatch_result = "lease-lost"
         return
     if rc == 4 and not timed_out:
-        # R40 F8: exit 4 means the graph sign-in expired; do not write the graph.
+        # Exit 4 means the graph sign-in expired; do not write the graph.
         print(f"[worker] executor paused on sign-in; the task is left for the supervisor: "
               f"{task_id}")
         _dispatch_result = "auth"
@@ -1437,9 +1436,9 @@ def execute_task(task_id: str, agent: str, cli_options: str = "", task_data: dic
     # even if an unexpected exception escapes the loop body (PC#4 balance).
     try:
       if _bf2_named(task_data):
-          # A backfill v2 task never takes the agent path below (§4.7). The
-          # old `and not _nw_worker_cwd` sent one with a named-worker dir to
-          # the agent path, against this rule.
+          # A backfill v2 task never takes the agent path below. The old
+          # `and not _nw_worker_cwd` sent one with a named-worker dir to the
+          # agent path, against this rule.
           _bf2_why = _bf2_unrunnable(task_data, bool(_nw_worker_cwd))
           if _bf2_why:
               _refuse_bf2(task_id, _bf2_why)
@@ -2033,10 +2032,9 @@ def main():
         assigned_iri = assigned[0].get("id") if assigned else None
         assigned_name = assigned[0].get("name") if assigned else None
 
-        # A backfill v2 task never reaches an assistant (§4.7): before any assignee is resolved or dispatched, one
-        # this worker cannot run (assigned to a named agent, an unknown
-        # role, no launcher) is blocked [config]. A crash inside the check
-        # is caught below and blocks the task too; neither path prompts.
+        # A backfill v2 task never reaches an assistant: before any assignee is resolved or dispatched, one this
+        # worker cannot run (assigned to a named agent, an unknown role, no launcher) is blocked [config]. A crash
+        # inside the check is caught below and blocks the task too; neither path prompts.
         _bf2_why = _bf2_unrunnable(task_data, bool(assigned_iri or assigned_name))
         if _bf2_why:
             _refuse_bf2(args.task, _bf2_why)

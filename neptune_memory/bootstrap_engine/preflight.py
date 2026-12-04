@@ -157,13 +157,13 @@ def _project_block(scope_id) -> dict:
 
 
 def run(payload: dict) -> dict:
-    """Mainline's preflight, then the backfill v2 modes.
+    """The existing preflight, then the backfill v2 modes.
 
     The v2 modes (``neptune_memory.backfill.preflight_v2``) apply only to a
     request carrying ``"caller": "backfill-v2"`` or to a pinned project whose
-    pin is v2 by the template ledger; every other reply is mainline's, and the
-    v2 module is not even imported for an unmarked request on an unpinned
-    scope. Like mainline, they only read.
+    pin is v2 by the template ledger; every other reply is the existing
+    preflight's, and the v2 module is not even imported for an unmarked
+    request on an unpinned scope. Like the existing preflight, they only read.
 
     A marked request first takes its graph id and region from the app's
     ``config.json`` when the environment does not export them, and with no
@@ -174,7 +174,7 @@ def run(payload: dict) -> dict:
     from neptune_memory.bootstrap_engine import InvalidRequest
     if preflight_v2.marked(payload):
         preflight_v2.graph_env(os.environ)
-    reply = _run_mainline(payload)
+    reply = _run_base(payload)
     if not preflight_v2.wanted(payload, reply):
         return reply
     try:
@@ -184,7 +184,7 @@ def run(payload: dict) -> dict:
     except Exception as exc:  # noqa: BLE001 — degrade, never discard (fail closed)
         if not preflight_v2.marked(payload):
             # An unmarked caller on a pin the v2 modes could not classify: the
-            # mainline reply, as before this row (the gate only ever reads).
+            # existing reply, as before backfill v2 (the gate only ever reads).
             return reply
         out = dict(reply)
         out["ok"] = False
@@ -194,7 +194,7 @@ def run(payload: dict) -> dict:
 
 
 def exit_code(reply: dict) -> int:
-    """The CLI exit for a preflight reply: 0, or the v2 lookup verdict's (R12)."""
+    """The CLI exit for a preflight reply: 0, or the v2 lookup verdict's."""
     lookup = reply.get("lookup") if isinstance(reply, dict) else None
     if not lookup:
         return 0
@@ -202,7 +202,7 @@ def exit_code(reply: dict) -> int:
     return preflight_v2.exit_code(reply)
 
 
-def _run_mainline(payload: dict) -> dict:
+def _run_base(payload: dict) -> dict:
     """Probe every dependency a bootstrap needs. Pure diagnosis, no mutation.
 
     ``ok`` is readiness, not "the command worked" — the shape mirrors

@@ -755,7 +755,7 @@ def _read_pr_again(s, rev=1711584000000009):
 
 
 def test_enrich_of_a_new_pass_does_not_ask_an_earlier_passs_follow_up_again():
-    """Enriched under pass P1, read again since (P2, no table): P2 is a
+    """Enriched under pass P1, read again since (no table): P2 is a
     candidate, and its enrich pass is shown P1's enrich record's follow-up as
     its own, so it is not written twice."""
     s, p_res = _read_before_enrich()
@@ -775,7 +775,7 @@ def test_enrich_of_a_new_pass_does_not_ask_an_earlier_passs_follow_up_again():
 
 
 def test_table_shows_only_the_linked_units_newest_stamped_pass():
-    """The PR read with a decision (P1), then read again with none (P2): a
+    """The PR read with a decision, then read again with none: a
     commit linking the PR is shown no table, since the PR's newest pass
     recorded nothing; P1's claims get no handle."""
     s = _store()

@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 record shapes: ids, JSON-LD documents and description lines (design R24, §4.6).
+"""Backfill v2 record shapes: ids, JSON-LD documents and description lines.
 
 Pure: no graph access, no model. The writer (``writer.py``) sends what this
 module builds; the coverage reads (``coverage.py``) re-derive the same ids.
@@ -28,10 +28,11 @@ guard makes the create exactly-once:
 then open issues, each in the stored order); ``j`` is the 1-based position
 of the claim (a decision's adopted answer is ``j = 1``, and its rejected
 alternatives, are ``j >= 2`` in stored order). Ids never derive
-from model text: the stored construal record fixes the ordinals (R24 item 1).
+from model text: the stored construal record fixes the ordinals.
 An argument is written ``ibis:supports`` or ``ibis:opposes`` by the stance
-the model gave it; a rejected option's argument keeps its stance too (architecture review M4: forcing ``opposes`` there would invert a true
-reason for the option, "B was faster, but we chose A for cost").
+the model gave it; a rejected option's argument keeps its stance too (forcing
+``opposes`` there would invert a true reason for the option, "B was faster,
+but we chose A for cost").
 
 A pass some of whose pieces could not be read has its construal
 record name them (``gaps``); a later run reads those pieces only and stores
@@ -64,7 +65,7 @@ from neptune_memory.backfill import nm_lines
 from neptune_memory.bootstrap_engine import local_id
 
 #: Tag labels the records reference (``tags.py``); resolved to IRIs by
-#: the caller's tag preflight, never matched by label (design §4.6 Tags).
+#: the caller's tag preflight, never matched by label.
 TAG_UNIT = "backfill-unit"
 TAG_PASS = "backfill-pass"
 TAG_CONSTRUAL = "backfill-construal"
@@ -77,7 +78,7 @@ STATUS_EXPLORING = "http://aws.amazon.com/neptune/memory/vocab#status-exploring"
 STATUS_REJECTED = "http://aws.amazon.com/neptune/memory/vocab#status-rejected"
 
 #: Every free-text field the writer stores, each passed through the
-#: harvested redactor once (R38; test_bf2_redaction).
+#: harvested redactor once (test_bf2_redaction).
 WRITER_TEXT_FIELDS = ("title", "body", "question", "answer", "position", "claim", "warrant",
                       "rebuttal", "quote", "citation_who", "citation_alias", "citation_where",
                       "citation_when")
@@ -134,7 +135,7 @@ def ids_could_explain(text: str, nbytes: int) -> bool:
     ``index`` lines' blob ids only: its length lies between ``text`` with
     every id cut to :data:`CANON_ABBREV` characters and that plus every id
     whole. Lets the writer refuse most changed texts without reading the
-    stored copy (the R26 guard reads no S3 object for them, PERF C-H2)."""
+    stored copy (the guard reads no S3 object for them)."""
     ids = sum(len(_HEX.findall(m.group(2) + m.group(3) + m.group(4)))
               for m in _INDEX_LINE.finditer(text))
     if not ids:
@@ -170,7 +171,7 @@ def same_code_body(text: str, sha: str) -> Optional[str]:
 
 def unit_id(output_scope: str, source_key: str, unit_key: str) -> str:
     """The v2-minted unit concept id; the output scope is in it, so two
-    projects that share a source never share a concept (STM A-2)."""
+    projects that share a source never share a concept."""
     return "resource/" + local_id("R-", output_scope, source_key, unit_key)
 
 
@@ -402,7 +403,7 @@ def plan_claims(pass_iri: str, g, unit_construal,
 # ── machine lines ──────────────────────────────────────────────────────────
 
 def _describe(sentence: str, line: str) -> str:
-    """One human sentence, then the ``nm-`` line last (design §4.6 Placement).
+    """One human sentence, then the ``nm-`` line last.
 
     ``line`` is ``nm_lines.render(<kind literal>, {<literal keys>})`` at the
     call site, so ``test_every_writer_field_in_registry`` can check every field
@@ -484,7 +485,7 @@ def unit_identity(ref, former_source: Optional[str] = None) -> dict:
 def unit_doc(ctx: Context, unit_iri: str, unit_key: str, url: str, title: str, *,
              ref=None, former_source: Optional[str] = None) -> dict:
     """The unit concept: https URL in ``dcterms:source`` and ``memory:uri``,
-    never body-updated (R25 (a)); plus the family's identity fields
+    never body-updated; plus the family's identity fields
     (:func:`unit_identity`) when ``ref`` or ``former_source`` is given."""
     doc = {"@type": "memory:Resource", "@id": unit_iri, "dcterms:title": title,
            "dcterms:source": url, "memory:uri": url,
@@ -520,7 +521,7 @@ class PassLine:
 
 def pass_doc(ctx: Context, pass_iri: str, line: PassLine, title: str,
              previous: Optional[str] = None, *, when: Optional[str] = None) -> dict:
-    """The pass record: no ``dcterms:source`` at create (G2); the body is its
+    """The pass record: no ``dcterms:source`` at create; the body is its
     first version, written by ``ResourceUpdate(expected_version=0)``."""
     doc = {"@type": "memory:Resource", "@id": pass_iri,
            "dcterms:title": f"{title} (copy of {when or today()})",
@@ -536,7 +537,7 @@ def pass_doc(ctx: Context, pass_iri: str, line: PassLine, title: str,
 def construal_doc(ctx: Context, record_iri: str, pass_iri: str, s3_uri: str, sha: str,
                   claims: int, meta: dict) -> dict:
     """The construal record: the validated batch for this pass, stored before
-    any claim (R24 item 1); the model is recorded on it.
+    any claim; the model is recorded on it.
 
     ``meta`` may also carry ``calls`` and ``tokens`` (whole numbers): the
     model calls and input plus output tokens of the batch this pass was
@@ -570,7 +571,7 @@ def construal_doc(ctx: Context, record_iri: str, pass_iri: str, s3_uri: str, sha
 
 def stamp_doc(ctx: Context, stamp_iri: str, pass_iri: str) -> dict:
     """The construed stamp: the LAST write of a pass's claim work; no string
-    property, so no vector is written for it (v3.4 M-2)."""
+    property, so no vector is written for it."""
     return {"@type": "memory:Resource", "@id": stamp_iri, "prov:wasDerivedFrom": pass_iri,
             "dcterms:isPartOf": ctx.harvested, "dcterms:subject": ctx.tag(TAG_CONSTRUED)}
 
@@ -842,7 +843,7 @@ def person_doc(iri: str, author: Author) -> dict:
 def redacted_construal(unit_construal, redact: Callable[[str], str]):
     """A copy of one ``UnitConstrual`` with every free-text field redacted
     (claims, warrants, rebuttals, quotes, questions, answers, position text;
-    R38 ``WRITER_TEXT_FIELDS``). The stored record and every claim written
+    ``WRITER_TEXT_FIELDS``). The stored record and every claim written
     from it carry only redacted text."""
     from neptune_memory.backfill import construal as C
 

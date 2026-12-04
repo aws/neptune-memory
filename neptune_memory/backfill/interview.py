@@ -1,8 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 owner interview: the closed question list and its rendering
-(design R12, R34 P9, C15).
+"""Backfill v2 owner interview: the closed question list and its rendering.
 
 The questions live in the KiroCrew bootstrap skill's
 ``resources/interview.json``; this module loads them, expands the per-family
@@ -36,14 +35,14 @@ RESOURCES = ROOT / "integrations" / "kirocrew" / "skills" / "neptune-memory-boot
 INTERVIEW_PATH = RESOURCES / "interview.json"
 FLOORS_PATH = RESOURCES / "floors.json"
 
-#: The closed category set (design R12): the owner-level list plus
+#: The closed category set: the owner-level list plus
 #: reader-confirmation, the sync categories and weekly-report.
 CATEGORIES = frozenset({
     "project-name", "purpose", "design-links", "people", "sources", "horizon", "priority",
     "standing-instructions", "start-consent", "sign-in", "human-only-fix",
     "reader-confirmation", "sync-schedule", "sync-consent", "sync-incomplete", "weekly-report"})
 
-#: Owner text never names the machinery (design R12 acceptance, PC10-6).
+#: Owner text never names the machinery.
 DENY = re.compile(r"(?i)fetch[_ ]command|mcp server|\breader\b|re-?pin|\bpin\b|template|drift"
                   r"|digest|watermark|cursor|canonical[- ]id|recorded yes")
 
@@ -63,10 +62,10 @@ _LINK_LABEL = {"code": "{root}", "github": "{root}"}
 _LINK = re.compile(r"\b(code|github)[ \t]+(github\.com/[A-Za-z0-9][A-Za-z0-9-]{0,38}"
                    r"/[A-Za-z0-9._-]{1,100})")
 
-#: The weekly report's suggested time, Mondays 08:00 UTC (R12).
+#: The weekly report's suggested time, Mondays 08:00 UTC.
 DEFAULT_WEEKLY = "0 8 * * 1"
 
-#: The project's place, said in the start question. Not asked (R12: the
+#: The project's place, said in the start question. Not asked (the
 #: workspace defaults to standalone).
 WHERE = "standalone"
 

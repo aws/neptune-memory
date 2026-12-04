@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "note": "Plain rendering of each canonical human-only action (design R13). Path: integrations/kirocrew/skills/neptune-memory-bootstrap/resources/floors.json (the installed app carries only the skill tree). lint::test_human_only_list_matches_canonical asserts set-equality with the '## Human-only actions' list in both sops/backfill-v2/bootstrap-project.sop.md and sops/backfill-v2/daily-sync.sop.md. The constraint ids are stable names of the actions; no graph needs to hold them.",
+  "note": "Plain rendering of each canonical human-only action. Path: integrations/kirocrew/skills/neptune-memory-bootstrap/resources/floors.json (the installed app carries only the skill tree). lint::test_human_only_list_matches_canonical asserts set-equality with the '## Human-only actions' list in both sops/backfill-v2/bootstrap-project.sop.md and sops/backfill-v2/daily-sync.sop.md. The constraint ids are stable names of the actions; no graph needs to hold them.",
   "items": [
     {"constraint_id": "CN-00000001", "text": "Weaken or skip a verify gate, compare-and-set, dedup rule, provenance requirement or batch limit."},
     {"constraint_id": "CN-00000002", "text": "Change a scheduled job: its schedule, kind, agent, timeout or approval mode."},

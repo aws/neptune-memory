@@ -1,11 +1,10 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 ``nm-*`` machine lines (design §4.3 C27).
+"""Backfill v2 ``nm-*`` machine lines.
 
 Machine fields that have no allowlisted property travel in ONE line at the
-end of a record's ``dcterms:description``: ``nm-<kind> v<n> | key=value | ...``
-(the working carrier; the carrier itself is D13). ``nm_lines.json`` beside this module is the only grammar: per kind the
+end of a record's ``dcterms:description``: ``nm-<kind> v<n> | key=value | ...``(the working carrier; the carrier itself is). ``nm_lines.json`` beside this module is the only grammar: per kind the
 version, the ordered fields, each field's type and whether it is required,
 plus the markers (answer prefix, claim marker, task outcome, brief header).
 

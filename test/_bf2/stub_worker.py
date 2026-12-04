@@ -2,7 +2,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""FX-STUB: a scripted worker for chaos tests (backfill v2 test plan §2.7).
+"""FX-STUB: a scripted worker for chaos tests (backfill v2).
 
 Run by ``bin/worker-loop`` through the local-only override::
 
@@ -60,10 +60,9 @@ TRANSIENT_LINE = ('Error: backend request failed (code -32000): '
 
 
 def _local() -> bool:
-    # The same predicate as faults._local() and _stub_construer._local()
-    # (design §7 R28): the configured endpoint AND the cached client that
-    # would send must both be local, so a local env over a team-graph client
-    # still refuses.
+    # The same predicate as faults._local and _stub_construer._local: the
+    # configured endpoint AND the cached client that would send must both be
+    # local, so a local env over a team-graph client still refuses.
     from neptune_memory import graph as _graph
     return _graph._is_local_endpoint() and _graph._sending_graph_is_local()
 

@@ -1957,10 +1957,10 @@ def test_sign_in_count_ignores_other_errors_and_idle_ticks(monkeypatch):
     _auth_clean()
 
 
-#: Dogfood run 4 row 12: what every graph call of a supervisor
-#: signing with keys Neptune Analytics does not accept raised, verbatim from
-#: supervisor.jsonl. A read with made-up keys returns the same
-#: AccessDeniedException "Authentication Failed" (cr7o handoff, step 1).
+#: What every graph call of a supervisor signing with keys Neptune Analytics
+#: does not accept raised, verbatim from supervisor.jsonl. A read with
+#: made-up keys returns the same AccessDeniedException "Authentication
+#: Failed".
 _AUTHN = ("Credential retry failed: An error occurred (AccessDeniedException) "
           "when calling the ExecuteQuery operation (reached max retries: 0): "
           "Authentication Failed\nRun:\n  hint")

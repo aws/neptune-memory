@@ -331,7 +331,7 @@ class TestContributedCommands:
         """Whether this KiroCrew keeps a contributed command's ``agent``.
 
         Per-command ``agent`` lands with kirodotdev/KiroCrew#11015; the public
-        KiroCrew the Fargate gate installs ("latest") predates it.
+        KiroCrew the trusted CI lane installs ("latest") predates it.
         """
         program = (
             "import dataclasses\n"
@@ -446,7 +446,7 @@ class TestContributedCommands:
         its prompt points at the installed v2 SOP plus the gates between a
         click and a standing schedule — the old jobs removed first, the weekly
         job only after the owner's yes in this chat and a named channel, and
-        the daily sync command job (R43), made once and updated in place. The
+        the daily sync command job, made once and updated in place. The
         SOP itself carries the consent, the identity read from command
         replies, and the ownership disclosure."""
         command = self._command("enable-sync-v2")

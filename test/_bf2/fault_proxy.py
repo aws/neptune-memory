@@ -10,8 +10,7 @@ test at the proxy instead::
 
     with FaultProxy(os.environ["NEPTUNE_ANALYTICS_ENDPOINT_URL"]) as proxy:
         monkeypatch.setenv("NEPTUNE_ANALYTICS_ENDPOINT_URL", proxy.url)
-        proxy.http_error(403, {"__type": "ExpiredTokenException"})
-        ...
+        proxy.http_error(403, {"__type": "ExpiredTokenException"})...
 
 It speaks just enough HTTP/1.1 to see request and response boundaries (the
 sidecar runs with ``SERVER_SSL_ENABLED=false``; the graph client sends one
@@ -44,7 +43,7 @@ is not local) AND the process's own configured endpoint passes
 * ``hold_write(match, seconds, count=1)`` — the next ``count`` requests whose
   body contains ``match`` are forwarded at once, but their responses are
   withheld for ``seconds``: the write commits while the client times out
-  (design R19 v3.3 "verify after timeout"). ``seconds=None`` withholds until
+  ("verify after timeout"). ``seconds=None`` withholds until
   ``release()`` ("hold until event", e.g. the r35_off c_fence rows' "until
   the second writer's request has been sent"); ``count=None`` holds every
   match until ``clear()``. The default is ``count=1``, like ``http_error``

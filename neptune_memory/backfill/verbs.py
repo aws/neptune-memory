@@ -4,9 +4,9 @@
 """The verbs ``bin/neptune-memory-backfill`` runs, and the local-file wrapper.
 
 :func:`main` is the launcher's entry: before :func:`cli.main` makes its first
-graph call it records the attempt in the project's local status file (R40),
-and after the verb returns it records how it ended (``last_sync_attempt``,
-R43; ``step --scheduled`` also writes ``last_scheduled_attempt``), so a
+graph call it records the attempt in the project's local status file,
+and after the verb returns it records how it ended (``last_sync_attempt``;
+``step --scheduled`` also writes ``last_scheduled_attempt``), so a
 sign-in that expired, or a graph that cannot be reached, still leaves a
 current local answer. ``settle`` is the write verb of the status
 split. ``exec --task <iri>`` is worker-loop's executor branch: it
@@ -25,7 +25,7 @@ resume touch
 only the local status file, so they run here without a graph read and work
 after the memory service's sign-in has expired;
 ``reset-watermark`` and ``migrate-project`` land with their CRs (10).
-``step --scheduled`` is the daily sync job's command (R43): this wrapper
+``step --scheduled`` is the daily sync job's command: this wrapper
 records the terminal exit, then returns ``step.scheduled_result`` of it
 and of the handler's ``Context.cause`` (0, with an owner notice, for 3, 4
 and a missing or expired go-ahead; 0 with none for a project its owner
@@ -107,7 +107,7 @@ def _project_scope(argv, environ=None) -> Optional[str]:
 
 
 def _record(scope, verb, code, reason, scheduled=False) -> None:
-    # Every verb writes ``last_sync_attempt`` (R40); the daily sync job also
+    # Every verb writes ``last_sync_attempt``; the daily sync job also
     # writes ``last_scheduled_attempt``, which no other verb touches, so a
     # later ``status`` cannot erase the job's result.
     key = ("last_sync_attempt", "last_scheduled_attempt") if scheduled else "last_sync_attempt"
@@ -165,17 +165,17 @@ def main(argv=None, *, environ: Optional[MutableMapping[str, str]] = None,
     # caller's environment has no NEPTUNE_GRAPH_ID, as in a KiroCrew command
     # job. A local file read only; no graph call. Only for a call cli.main
     # (or the local pause/resume) will run: --help, an unknown verb or
-    # arguments its parser refuses leave the caller's environment as it was
-    # (swe L7), as cli.main fills only after its own checks.
+    # arguments its parser refuses leave the caller's environment as it was:
+    # cli.main fills only after its own checks.
     import os
     if not helping and (verb in active or verb in ("pause", "resume")) and _parses(argv):
         cli.fill_env(os.environ if environ is None else environ)
     if verb in ("pause", "resume") and handlers is None and not helping:
         return _local_verb(verb, argv[1:], environ)
     scope = (_scope_of(argv) or _project_scope(argv, environ)) if verb in active else None
-    # The daily sync job runs ``step --scheduled`` (R43): exits are mapped
-    # after the run, including a sign-in failure cli.main reports before the
-    # verb starts, so the mapping lives here and not in the handler.
+    # The daily sync job runs ``step --scheduled``: exits are mapped after
+    # the run, including a sign-in failure cli.main reports before the verb
+    # starts, so the mapping lives here and not in the handler.
     scheduled = verb == "step" and "--scheduled" in argv[1:] and not helping
     # Both records name the scheduled verb, so a run the job's timeout ended
     # (only ``started`` written) is told apart from a person's ``step``.

@@ -166,7 +166,7 @@ _PIN_TORN = ("Some items from <source> could not be saved cleanly, so they were 
 
 
 def test_cause_table_pinned():
-    """Every line passes owner_text_ok, filled or not; the design's literals
+    """Every line passes owner_text_ok, filled or not; the expected literals
     are byte-equal; none says "open the app page"."""
     from neptune_memory.backfill import diagnose as DG
     assert len(DG.CAUSES) >= 21

@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 local status file (design R40, R43).
+"""Backfill v2 local status file.
 
 Every v2 entry point writes ``~/.local/share/neptune-memory/backfill-status/<graph-key>/<scope-hex>.json``
 before its first graph call (``<graph-key>`` is the graph's dispatch partition
@@ -382,7 +382,7 @@ def _replace(p: Path, text: str) -> None:
 def _file_lock(p: Path):
     """One read-merge-write of the status file ``p`` at a time, across
     processes and threads: ``fcntl.flock`` on the sidecar ``<name>.lock``
-    (graph MEDIUM-3, swe M3: the daily sync job's records and a person's
+    (the daily sync job's records and a person's
     ``pause`` both rewrite the file). The write itself stays a rename
     (:func:`_replace`), so a reader never sees a part-written file."""
     private_dir(p.parent)
@@ -465,7 +465,7 @@ def set_paused(scope_iri: str, record: Optional[dict], home: Optional[Path] = No
 def record_attempt(scope_iri: str, *, verb: str, code: int, reason: str,
                    now: Optional[str] = None, home: Optional[Path] = None,
                    key: Union[str, Tuple[str, ...]] = "last_sync_attempt") -> Path:
-    """Record how a verb ended (R43 ``last_sync_attempt``).
+    """Record how a verb ended.
 
     ``key`` names the field, or fields, the record is written to; several
     get the same record in one locked write. The daily sync job also writes

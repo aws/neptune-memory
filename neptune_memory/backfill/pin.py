@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 ``pin`` and the pin state every v2 verb checks (design R16, R42).
+"""Backfill v2 ``pin`` and the pin state every v2 verb checks.
 
 A project is on v2 when its pin's latest ProcedureVersion carries an integer
 ``memory:template_version`` at or above the first v2 template number of the
@@ -10,7 +10,7 @@ the raw property is read, because ``pinning.project_state`` casts it and the
 tv8 pins wrote the string ``"8"``, which is never v2. ``register``, ``pin``
 and ``step`` on a legacy pin exit 2 with :data:`LEGACY_LINE`.
 
-``pin --scope S --project-key K`` (R16, R12 Order) renders the committed v2
+``pin --scope S --project-key K`` renders the committed v2
 template only, and writes the pin with typed tools plus sanctioned shape 3:
 
 1. refusals before any write: inside a running task (Floor 5), no session
@@ -54,7 +54,7 @@ from neptune_memory.backfill import registry
 from neptune_memory.backfill.registry import MIGRATION_WORDS
 from neptune_memory.vocab import MEMORY_TEMPLATE_VER
 
-#: The owner line of every v2 verb refused on a legacy pin (R15, R42).
+#: The owner line of every v2 verb refused on a legacy pin.
 LEGACY_LINE = (f"{MIGRATION_WORDS[0].upper()}{MIGRATION_WORDS[1:]}: ask the person who looks "
                f"after NeptuneMemory on this computer to move it.")
 
@@ -117,7 +117,7 @@ PROCEDURES = Path(__file__).resolve().parents[2] / "resources" / "procedures"
 LEDGER = PROCEDURES / "template-ledger.json"
 ENGINE = "backfill-v2"
 #: Bodies at or above this are tiered to S3 and an old server would see only an
-#: abstract (R16, RE2-H1), so pin refuses them.
+#: abstract, so pin refuses them.
 MAX_BODY_BYTES = 4096
 QUESTION = "Which backfill procedure does this project run?"
 PROJECT_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{1,48}$")
@@ -199,7 +199,7 @@ def find_template(ledger, read: Callable) -> tuple[int, bytes]:
 def rules_block(body: str) -> Optional[str]:
     """The pinned body's ``construal-rules`` block, or None when it has none
     (or it is longer than the contract allows). The executor reads its rules
-    from here (design R16 v3.3 G15: one authority, the pinned body)."""
+    from here (one authority, the pinned body)."""
     m = _RULES.search(body or "")
     if not m or len(m.group(1).splitlines()) > _RULES_MAX_LINES:
         return None
@@ -372,7 +372,7 @@ def _pin(ctx, a, d: Deps) -> int:
 
 
 def _record(ctx, d: "Deps", pid: str, tv: int) -> int:
-    """The pin DecisionRecord, quoting the owner's ``start`` words (R16)."""
+    """The pin DecisionRecord, quoting the owner's ``start`` words."""
     from neptune_memory.backfill.answers import _scope_scaffold
     reply = d.decision_record(question=QUESTION,
                               answer=f"{pid} rendered from backfill template version {tv}",
@@ -424,7 +424,7 @@ def _remember_key(scope_iri: str, project_key: str) -> None:
 
 
 def engine_key(scope_iri: str, template_digest: str) -> str:
-    """The ``engine_key`` input ``step`` passes and the v2 planner checks (R42):
+    """The ``engine_key`` input ``step`` passes and the v2 planner checks:
     ``sha256(<scope id> + <pin template digest>)[:16]``. The v2 template
     declares it "set by neptune-memory-backfill; never fill it by hand", so a
     v2 pin is planned only when started by this command for this project."""

@@ -6,7 +6,7 @@
 Several existing suites wipe the graph with ``MATCH (n) DETACH DELETE n``
 (``harness._clear`` before every ``@test``, plus three self-wiping files).
 Their only protection was an import-time hostname check, which misses two
-cases (test plan §2.1):
+cases:
 
 1. the endpoint changed after import (a test mutating ``os.environ`` or
    reassigning ``graph._endpoint``) and is never re-checked;
@@ -14,7 +14,7 @@ cases (test plan §2.1):
    hostname check cannot tell apart from the sidecar.
 
 ``guarded_wipe`` re-checks, at CALL time, all three of: the shared local
-predicate ``graph._is_local_endpoint()`` and the endpoint of the client that
+predicate ``graph._is_local_endpoint`` and the endpoint of the client that
 will send the query; the graph id the query uses is ``local``;
 and the presence of the **sidecar sentinel** scope. The sentinel is written
 only by test infrastructure right after it starts a sidecar (start the
@@ -22,9 +22,9 @@ local graph container, then run ``python test/_wipe.py write-sentinel``), never 
 product code and never by ``test_all.py`` — so a tunnelled real graph never
 carries one and is never wiped. The wipe preserves the sentinel.
 
-The sentinel's authority is a nonce held OUTSIDE the graph (design R28):
+The sentinel's authority is a nonce held OUTSIDE the graph:
 the writer keeps a random value in a 0600 file in the run
-dir (``nonce_path()``) and stores the same value in the sentinel node's
+dir (``nonce_path``) and stores the same value in the sentinel node's
 ``dcterms:description``. A node counts only when its value equals the
 file's. ``CreateEntity(validate=False)`` with an explicit ``@id``, or a raw
 ``GraphQuery``, can make a node with the sentinel's id but cannot know the

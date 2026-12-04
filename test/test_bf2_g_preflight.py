@@ -10,7 +10,7 @@ replaced as ``test_bootstrap_engine`` replaces them; the project block, the
 pin read, the registry read and the project lookup run on the sidecar. Every
 case asserts that preflight wrote nothing (whole-graph snapshot before/after).
 
-The in-tree half of the tv8 rule is ``test_bf2_auth::test_tv8_pin_reply_is_mainline``.
+The in-tree half of the tv8 rule is ``test_bf2_auth::test_tv8_pin_reply_is_the_base_reply``.
 """
 import json
 import sys
@@ -147,14 +147,14 @@ def test_v2_marked_request_reads_the_registry(disposable_scope, monkeypatch):
 
 def test_no_v2_ledger_entry_all_pins_tv8(disposable_scope, tmp_path, monkeypatch):
     """Without a ``backfill-v2`` ledger entry every pin is tv8: the reply is
-    the base preflight's (``_run_mainline``), ``project.migrated`` absent. One entry at
+    the base preflight's (``_run_base``), ``project.migrated`` absent. One entry at
     N flips only a pin at or above N."""
     _ledger(tmp_path, monkeypatch, {"8": {"engine": "llm"}, "9": {"engine": "llm"}})
     sid = _short(disposable_scope.id)
     _pin(disposable_scope.id, 10 ** 6)
     payload = {"contract_version": 2, "scope_id": sid}
     r = _preflight(payload)
-    assert r == PF._run_mainline(payload) and "migrated" not in r["project"]
+    assert r == PF._run_base(payload) and "migrated" not in r["project"]
     _ledger(tmp_path, monkeypatch, {"8": {"engine": "llm"}, str(10 ** 6 + 1): {
         "engine": "backfill-v2"}})
     assert "migrated" not in _preflight(payload)["project"]
@@ -167,7 +167,7 @@ def test_string_template_version_is_tv8(disposable_scope):
     """The tv8 pins write the string "8": never v2, whatever the ledger says."""
     _pin(disposable_scope.id, "12")
     payload = {"contract_version": 2, "scope_id": _short(disposable_scope.id)}
-    assert _preflight(payload) == PF._run_mainline(payload)
+    assert _preflight(payload) == PF._run_base(payload)
 
 
 # ── project lookup ─────────────────────────────────────────────────────────

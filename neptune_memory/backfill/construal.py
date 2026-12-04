@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Construal: the one judgement step of backfill v2 (design R5, C8 §4.2).
+"""Construal: the one judgement step of backfill v2.
 
 A batch of at most 12 units goes to a construer (a model with no tool, MCP or
 user-context channel) and comes back as a :class:`ConstrualBatch`: per unit,
@@ -25,8 +25,8 @@ What this module guarantees:
   back with the error, at most twice; a third failure raises
   :class:`ConstrualRejected`. A cut-off answer (``stop_reason`` other than
   ``end_turn``) raises :class:`ConstrualTruncated` (cause
-  ``construer-truncated``) at once: the same prompt would be cut off again
- , so it is never sent twice at the same size.
+  ``construer-truncated``) at once: the same prompt would be cut off again,
+so it is never sent twice at the same size.
 * **Item-level failures**:
   :func:`construe_halving` splits a batch that was cut off or rejected in two
   and construes each half, down to one unit. A single unit whose answer ran
@@ -66,8 +66,8 @@ from neptune_memory.backfill import delimiters
 
 # ── limits ─────────────────────────────────────────────────────────────────
 
-#: Units per batch (design §4.2: ``max_tokens`` 4096 per ≤ 12 units; S0a
-#: measured 12-unit batches at p95 11.5 s). The Bedrock output budget is now
+#: Units per batch (``max_tokens`` 4096 per ≤ 12 units; an early measurement
+#: put 12-unit batches at p95 11.5 s). The Bedrock output budget is now
 #: ``construer_bedrock.DEFAULT_MAX_TOKENS`` and configurable; a batch whose
 #: answer is still cut off is halved (:func:`construe_halving`).
 MAX_UNITS = 12
@@ -125,8 +125,8 @@ BATCH_TOKEN_BUDGET = 24 * CALL_TOKENS
 #: Without it the bound was about 530 calls for a batch of 12.
 BATCH_CALL_BUDGET = 64
 
-#: The two construal rules the design states verbatim (design §4.2 "Prompt and
-#: output"; test plan lint ``test_construal_rules_block_contract`` rule 0).
+#: The two construal rules, stated verbatim (the lint test
+#: ``test_construal_rules_block_contract`` checks them as its rule 0).
 #: The pinned template's ``Construal rules`` block carries them; callers
 #: pass that block as ``rules``.
 RULE_NO_CHOICE = ("A unit that records no choice and weighs no option yields no claims; "
@@ -143,9 +143,9 @@ REJECTED_HEADER = "Your previous answer was rejected for this reason:"
 PRIOR_HEADER = ("Already recorded for item {uid} (read-only; do not repeat these, record "
                 "only what the item adds):")
 
-#: Closed owner-line template for a cut-off answer (design §4.9, cause
-#: ``construer-truncated``; test plan §3.6 H9-3). A cut-off answer is never
-#: asked for again at the same size.
+#: Closed owner-line template for a cut-off answer (cause
+#: ``construer-truncated``). A cut-off answer is never asked for again at
+#: the same size.
 TRUNCATED_TEMPLATE = (
     "The assistant's answer for {n} items from {source} was cut off, so nothing "
     "from them was saved. They will be tried again on the next run; an item that keeps "
@@ -554,7 +554,7 @@ class SentUnit:
     """A unit as it was sent: its prompt label (``u1``…), key and sent text.
 
     ``prior`` holds the claims already recorded for the unit (delta construal,
-    design R24 "Late Slack replies" and item 7): shown to the model read-only,
+    for late Slack replies): shown to the model read-only,
     redacted and wrapped as data, never grounded against.
     """
 
@@ -675,7 +675,7 @@ def _token(content: str, users: Mapping[str, str]) -> Optional[str]:
 
 
 def normalise(text: str, users: Optional[Mapping[str, str]] = None) -> str:
-    """Slack markup to readable text (design §4.2 normaliser N), in this order:
+    """Slack markup to readable text (normaliser N), in this order:
 
     1. one left-to-right pass over ``<…>`` tokens (mentions, ``@here``,
        ``@channel``, user groups, dates, ``mailto:``, channels, links); any
@@ -696,7 +696,7 @@ def _ws(text: str) -> str:
 
 
 def grounded(quote: str, unit_text: str, users: Optional[Mapping[str, str]] = None) -> bool:
-    """True iff N(quote) ⊆ N(unit) or ws(quote) ⊆ N(unit) (design §4.2)."""
+    """True iff N(quote) ⊆ N(unit) or ws(quote) ⊆ N(unit)."""
     n_unit = normalise(unit_text, users)
     q = normalise(quote, users)
     if q and q in n_unit:
@@ -1344,8 +1344,8 @@ _DIFF_START = re.compile(r"^diff --git ", re.MULTILINE)
 
 
 def marker_text(text: str) -> str:
-    """The part of an item's text :func:`looks_decided` reads (test
-    review T5): everything before the first ``diff --git`` line. A commit as
+    """The part of an item's text :func:`looks_decided` reads:
+    everything before the first ``diff --git`` line. A commit as
     sent is its message, then its diff (``git show --patch``); a document
     has no such line and is read whole. On one measured run, 14 of 32 commits
     that looked decided did so only because of words in their diff. A later
@@ -1974,7 +1974,7 @@ def merge_parts(unit_key: str, parts: Sequence[UnitConstrual]) -> UnitConstrual:
     and it is not recorded twice. A position the earlier one already
     has keeps the later part's reason too: its quotes are added to the
     earlier argument (same quote once, at most 4, the argument's bound), or
-    its argument is taken when the earlier position has none (architecture review M2: before, the later part's quotes were dropped).
+    its argument is taken when the earlier position has none (before, the later part's quotes were dropped).
     A later part's decision that asks :func:`same_question` as an earlier
     part's decision or open issue is a repeat and is dropped.
     Claims within one part are kept as the model gave them. The merge
@@ -2285,7 +2285,7 @@ class HostPool:
 
     @classmethod
     def default(cls) -> "HostPool":
-        """The host pool under ``~/.local/share/neptune-memory/`` (design §4.2)."""
+        """The host pool under ``~/.local/share/neptune-memory/``."""
         return cls(Path.home() / ".local" / "share" / "neptune-memory" / "construer-slots")
 
     def held(self) -> int:

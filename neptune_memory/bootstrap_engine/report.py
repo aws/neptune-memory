@@ -36,7 +36,7 @@ from neptune_memory.vocab import (
 _ROW_LIMIT = 50
 _TEXT_MAX = 240
 
-#: Every string this module renders came out of Slack, a CR or a wiki. It is
+#: Every string this module renders came out of Slack, a code review or a wiki. It is
 #: data, so the characters that would let it break out of the markdown or Block
 #: Kit context it is rendered into are dropped rather than escaped.
 _STRIP_RE = re.compile(r"[`\x00-\x1f\x7f]|\$[{(]")
@@ -49,11 +49,10 @@ def _trim(value, limit: int = _TEXT_MAX) -> str:
 
 def _shown(value, limit: int = _TEXT_MAX) -> str:
     """Quoted graph text as this report shows it: trimmed, then masked
-    (``owner_text.mask``: no internal id and no Slack key or channel id,
- ruling (c) and add-on 5). Masked before the trim: a cut
-    through a whole id would leave a fragment the mask no longer matches,
-    while a cut through the placeholder shows nothing. Not for links
-    (``uri``)."""
+    (``owner_text.mask``: no internal id and no Slack key or channel id).
+    Masked before the trim: a cut through a whole id would leave a fragment
+    the mask no longer matches, while a cut through the placeholder shows
+    nothing. Not for links (``uri``)."""
     # Masked again after the cut: a token the mask did not match (a
     # 10-hex D-...) can become id-shaped once cut; neither placeholder can.
     return mask(_trim(mask(value), limit))
@@ -77,7 +76,7 @@ def _in_window(label_iri: str, scope_iri: str, since: str, props: dict) -> list[
 
 
 #: The heading's name when the scope has no label: the report's text never
-#: shows the scope id (ruling (c)).
+#: shows the scope id.
 _NO_LABEL = "This project"
 #: Broken sources named one by one, then a count (the Slack block's cap).
 _BROKEN_SHOWN = 10
@@ -114,10 +113,10 @@ def _slack_source(resource: dict):
 
 def _slack_item(resource: dict, public: set) -> bool:
     """True when an ingested item came from Slack and its source is not a
-    recorded public channel (add-on 5): shown
-    as the neutral label, with no title and no link. Slack is read from the
+    recorded public channel: shown as the
+    neutral label, with no title and no link. Slack is read from the
     item's ``nm-unit`` line (a backfill v2 unit) or its link (any other);
-    an item with no v2 source key has no recorded privacy (ruling (a))."""
+    an item with no v2 source key has no recorded privacy."""
     key = _slack_source(resource)
     slack = bool(key) or bool(_SLACK_URI.search(str(resource.get("uri") or "")))
     return slack and not (key and key in public)
@@ -147,7 +146,7 @@ def _bookkeeping(resource: dict) -> bool:
 def _link(uri, public_slack: bool = False) -> str:
     """`` (<uri>)`` for a link an owner can open that shows no id, else
     nothing: a link is never masked (that would break it), so one that holds
-    an id or a Slack id is left out (ruling (c), add-on 5). The channel id
+    an id or a Slack id is left out. The channel id
     in a recorded public channel's permalink is allowed (``public_slack``)."""
     link = _trim(uri, 512)
     if not link or not re.match(r"(?i)https?://", link) or not owner_text_ok(link) \
@@ -158,7 +157,7 @@ def _link(uri, public_slack: bool = False) -> str:
 
 def _broken(rows: list[dict], malformed: list[dict]) -> list[str]:
     """``<name> — <plain reason>`` per malformed registration, named from its
-    own row (the verdict carries only the node id, ruling (c))."""
+    own row (the verdict carries only the node id)."""
     by_id = {short_id(r.get("id")): r for r in rows}
     return [f"{_name(by_id.get(m['id']) or {})} — {plain_problems(m['problems'])}"
             for m in malformed]
@@ -236,7 +235,7 @@ def run(payload: dict) -> dict:
         # newline/backtick here lands verbatim in a report that is posted to
         # Slack and read by unattended agents. The owner wording says "read up
         # to" where it said "watermark" (owner_text_ok), and a private
-        # Slack source is the neutral label, not its key (add-on 5).
+        # Slack source is the neutral label, not its key.
         label = _name(dict(s, description=descriptions.get(s.get("_iri"))))
         shown = f"`{label}`" if label == _trim(s["source_key"], 120) else label
         md.append(f"- {shown} — {state}, "

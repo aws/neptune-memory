@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 registry dual reader (design R11, R41), the write shapes, and
+"""Backfill v2 registry dual reader, the write shapes, and
 the ``register`` verb.
 
 U tier: rows are fed to the pure classifier; shape 2 runs against a recorder.
@@ -137,7 +137,7 @@ def test_untagged_free_text_kind_reads_as_today(kind):
 
 def test_unapproved_builtin_source_refused_plain():
     """owner_text::test_refusal_plain's subject: a builtin source with no
-    approved command (design R13)."""
+    approved command."""
     reg = _one(_row(fetch_command=None, fetch_command_sha256=None))
     assert re.search(r"(?i)not approved|no approved way to read", _reason(reg))
 
@@ -420,7 +420,7 @@ def test_scope_walk_depth_is_one_constant():
 
 
 
-# ── the register verb (design R11, R12 Order) ──────────────────────────────
+# ── the register verb ──────────────────────────────
 
 import argparse  # noqa: E402
 import json  # noqa: E402
@@ -682,7 +682,7 @@ def test_register_refuses_a_private_option(adapter, value, capsys):
 
 
 def test_status_red_when_enabled_malformed():
-    """R11: an enabled registration that fails the strict reader makes the
+    """An enabled registration that fails the strict reader makes the
     project's status blocked, exit 3, and names the source."""
     from neptune_memory.backfill import status as ST
     reg = R.classify([_row(), _row(id="https://g.example/entity/X-b", source_key="code:github.com/example/b",

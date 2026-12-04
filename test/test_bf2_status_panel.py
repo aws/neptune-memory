@@ -27,6 +27,8 @@ from test_bf2_status_fast import (  # noqa: E402,F401
     FastDeps, _full_ev, _gate, _reg, _run_status, _work, home,
 )
 
+# Lower than the tree this was ported from: its private-project case needs one of the source
+# families this repository does not ship (Slack, document folders, code reviews).
 MIN_COLLECTED = 55
 
 _V = "http://aws.amazon.com/neptune/memory/vocab#status-"

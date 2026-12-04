@@ -1,10 +1,10 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Owner text: the plain-language check and tool-error translation (design C13).
+"""Owner text: the plain-language check and tool-error translation.
 
 Every line ``bin/neptune-memory-backfill`` shows an owner must pass
-:func:`owner_text_ok` (R13): no Floor or phase numbers, no graph ids, no
+:func:`owner_text_ok`: no Floor or phase numbers, no graph ids, no
 internal terms and no operator vocabulary. Owners reported exactly these as
 the jargon that made the old backfill unreadable.
 
@@ -12,9 +12,9 @@ the jargon that made the old backfill unreadable.
 It never echoes the raw text, because raw errors carry ids, ARNs and paths;
 the caller keeps the raw text for operator output.
 
-The patterns are test plan §1.5 J (jargon) and OPS (operator terms), with one
-strengthening: J's ``Floor\\s*\\d\\b`` lets ``Floor 12`` through, so this reads
-``\\d+``. The diagnose cause table and the wording table land with diagnose.
+The patterns are jargon (``_JARGON``) and operator terms (``_OPS``). The Floor
+pattern reads ``\\d+``, not ``\\d\\b``, so ``Floor 12`` does not pass. The diagnose cause table and the wording table land with
+diagnose.
 
 @module neptune_memory.backfill.owner_text
 """
@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import re
 
-#: Test plan §1.5 J. Ids are case-sensitive (graph ids are minted with these
+#: Jargon. Ids are case-sensitive (graph ids are minted with these
 #: exact prefixes and lowercase hex); the term list is case-insensitive.
 _JARGON = (
     re.compile(r"\bFloor\s*\d+\b", re.IGNORECASE),
@@ -42,17 +42,17 @@ _JARGON = (
                re.IGNORECASE),
 )
 
-#: Test plan §1.5 OPS: operator vocabulary. Owner lines must not use it;
+#: Operator vocabulary. Owner lines must not use it;
 #: ``status --operator`` output is exempt and is not checked here.
 _OPS = re.compile(
     r"(?i)\b(?:supervisor|partition|keep-?alive|lease|dispatch|version[- ]skew|heartbeat)\b")
 
 
 def owner_text_ok(text: str) -> bool:
-    """True when ``text`` is fit to show an owner (R13).
+    """True when ``text`` is fit to show an owner.
 
     @param text One or more lines of owner-facing text
-    @returns False on any J or OPS match
+    @returns False on any jargon or operator-term match
     @raises TypeError if ``text`` is not a string (a None here is a caller bug,
         not "nothing to show")
     """
@@ -124,8 +124,8 @@ def _slack_public(root, description) -> bool:
     """True only when the registration records the channel as not private
     (an ``nm-reg`` line with ``private=false``) and its id is not a direct
     message or a legacy private channel (``D``/``G``). Anything else, the
-    privacy not recorded included, reads as private (conductor ruling (a),
-    fail closed). ``register`` writes no ``private`` field today, so every
+    privacy not recorded included, reads as private (fail
+    closed). ``register`` writes no ``private`` field today, so every
     Slack source reads as private until it does."""
     if not isinstance(root, str) or not root or root[0].upper() in "DG":
         return False
@@ -141,9 +141,9 @@ def source_name(source_key=None, adapter=None, root_id=None, description=None) -
 
     A Slack source is :data:`PRIVATE_SLACK` unless its registration records
     a public channel (:func:`_slack_public`); this holds for a broken source
-    too (ruling (b)). Any other source is named by its key, or by
+    too. Any other source is named by its key, or by
     ``adapter:root_id`` when the key is missing; a name that is missing or
-    fails :func:`owner_text_ok` is :data:`UNNAMED` (ruling (c): no internal
+    fails :func:`owner_text_ok` is :data:`UNNAMED` (no internal
     ids, and the node id is never a fallback).
 
     @param source_key The registration's ``memory:source_key`` (may be None)
@@ -228,9 +228,9 @@ def _mask_once(text: str) -> str:
 
 def mask(text) -> str:
     """Quoted graph text (a decision, constraint or title) for a report that
-    leaves the host: each internal id is :data:`INTERNAL_REF` (ruling (c))
-    and each Slack key or channel id is :data:`PRIVATE_SLACK` (add-on 5,
-    ruling (a): its privacy is not known here). Line separators become
+    leaves the host: each internal id is :data:`INTERNAL_REF`
+    and each Slack key or channel id is :data:`PRIVATE_SLACK` (its privacy
+    is not known here). Line separators become
     spaces; other invisible format characters are dropped. Other words are
     kept: a report does not rewrite what people wrote.
 

@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 ``status``: the single done predicate, read-only (design R9, R36, R40).
+"""Backfill v2 ``status``: the single done predicate, read-only.
 
 ``status --scope S [--json] [--coverage]``. ``status`` is the read verb of's
 split: it reads the graph and writes only the local status file; the status
@@ -17,7 +17,7 @@ repair``) only when a :data:`REPAIR` counter is above zero. A row
 lists at most :data:`MISSING_SHOWN` missing unit keys; ``missing_count`` is the
 full number. Coverage is the
 only input: a work task marked done by hand without coverage stays
-``incomplete`` (row 6 (a)). A seed watermark is not coverage;
+``incomplete``. A seed watermark is not coverage;
 depth counters never gate. A source with no manifest yet is ``not started``.
 
 A source whose newest run has a stopped task that the requeue sweep starts
@@ -52,9 +52,8 @@ the final check has been waiting to be picked up since <time> UTC." (state
 
 The **project** is ``blocked`` when no source is switched on, when a
 registration is malformed, or when an enabled registration is still in the
-old format (``needs-migration``, R41); ``done`` when every enabled source is
-done; otherwise ``incomplete``. A run older than its budget (default 7 days,
-R36) blocks every unfinished source and notifies once.
+old format (``needs-migration``); ``done`` when every enabled source is
+done; otherwise ``incomplete``. A run older than its budget (default 7 days) blocks every unfinished source and notifies once.
 
 Exit: 0 done, 3 not done (incomplete or blocked), 4 paused on sign-in, 1 error.
 
@@ -66,21 +65,20 @@ computer), status prints ``step.WORKER_TOO_OLD`` and
 :data:`WORKER_TOO_OLD_TASKS` with their count first and exits 3, even for a
 project that reads done; ``--json`` adds ``worker_too_old``.
 
-``--diagnose`` (R27): one plain cause line per source that waits
+``--diagnose``: one plain cause line per source that waits
 for a person (``diagnose``), the counts and each one's retry command; exit 3
-when any cause line is printed. ``--retry <adapter>:<root_id> | T-<hex>`` (C15)
+when any cause line is printed. ``--retry <adapter>:<root_id> | T-<hex>``
 checks the form before any graph read, then ``settle`` writes on the shell's
 session, or, with no session file in the current directory, on the project's
 assistant session whose run directory is on this computer.
 ``--diagnose`` also names a project with no armed daily sync job
 (``sync-not-armed``) and a tv8 daily job still enabled on this computer
-(``legacy-run-on-v2-pin``), read from KiroCrew's job store (``sync_job``,
-R43); off a KiroCrew computer neither line is printed. ``--sync-job`` prints
+(``legacy-run-on-v2-pin``), read from KiroCrew's job store (``sync_job``); off a KiroCrew computer neither line is printed. ``--sync-job`` prints
 ``sync_job=<id|none|unknown>`` for the enable-sync SOP; it reads nothing
 from the graph beyond the project lookup every verb makes.
 ``--json``, ``--diagnose``, ``--retry`` and ``--sync-job`` exclude each other.
 
-**Fast first, coverage only when it can change the verdict** (status-slowness §4; the full check took 850-1,300 s on valkey-github and the
+**Fast first, coverage only when it can change the verdict** (the full check took 850-1,300 s on valkey-github and the
 verb printed nothing before it). The run line, then each source's line and
 fix command, are printed and flushed from a few reads (:meth:`Deps.progress`:
 the newest run's list by id, the items read so far). The coverage check
@@ -108,7 +106,7 @@ stops it, at 24.7 s per item (code, measured)`` (``<k> of <n> items left`` once
 some are read), and the project a ``Total:`` line: the longest source when the
 sources are read side by side (at most the worker count at once), their sum
 one after another, and the worker count's packing when there are more sources
-than workers. Each source is read by one worker, one item at a time (R6, R35),
+than workers. Each source is read by one worker, one item at a time,
 which the total line says. The estimate is reading time only: making the list
 of items, the final check (the gate) and any stop (a sign-in, a sleep, the
 24 h cap on one work task) are not in it, and every line says "if nothing
@@ -122,8 +120,8 @@ cap, ``verdict.WALL_CAP_S``, then the requeue sweep; named on stderr);
 over 7 days it says the run will be stopped before it finishes (a run older than
 its budget blocks every unfinished source, above). The total says the same
 when its wall clock passes 24 h although no single source does. Owner lines
-carry no requirement numbers (``owner_text_ok`` rejects ``R36``); stderr
-names R36 for the operator.
+carry no requirement numbers (``owner_text_ok`` rejects them); stderr
+names the wall cap for the operator.
 ``--json`` carries the same under ``estimate``. These lines are printed by the
 verb only: ``evaluate`` (and so the status record ``settle`` writes) is
 unchanged.
@@ -148,7 +146,7 @@ from neptune_memory.vocab import (DCTERMS_CREATED, DCTERMS_IS_PART_OF, DCTERMS_T
                                   MEMORY_OUTCOME, MEMORY_PROCEDURE, MEMORY_PROJECT_KEY,
                                   MEMORY_STATUS, MEMORY_TASK, RDFS_LABEL)
 
-#: Counters that keep a source from done (R9).
+#: Counters that keep a source from done.
 GATING = ("malformed", "uncovered", "unembedded", "shrink_refused_unresolved",
           "clobbered_sources", "unscoped_derived", "duplicate_ids")
 #: The gating counters that mean "needs a repair". ``uncovered`` is not one:
@@ -157,8 +155,8 @@ REPAIR = tuple(c for c in GATING if c != "uncovered")
 #: Most missing unit keys one source row lists; ``missing_count`` has them all.
 MISSING_SHOWN = 20
 
-#: Default run budget (R36); ``NM_TEST_RUN_WALL_BUDGET_S`` overrides it on a
-#: local endpoint only.
+#: Default run budget; ``NM_TEST_RUN_WALL_BUDGET_S`` overrides it on a local
+#: endpoint only.
 RUN_BUDGET_S = 7 * 86_400
 
 NO_SOURCE = "No source is switched on for this project, so there is nothing to read."
@@ -248,13 +246,12 @@ class SourceEvidence:
     #: Items read again alone for low yield, and the ones still empty.
     retried: int = 0
     low_yield: int = 0
-    #: False for the fast reads of a source whose coverage was not checked
-    #: (status-slowness §4 A): ``enumerated``/``exhausted`` from the newest
-    #: run's list read by id, ``read`` the items read so far (the live
-    #: attempt's count, or one count of construal records), never checked.
-    #: Such a source is never ``done`` from these; ``recorded`` is the
-    #: verdict a settled run's status record holds for it (settle wrote it
-    #: from a full check).
+    #: False for the fast reads of a source whose coverage was not checked:
+    #: ``enumerated``/``exhausted`` from the newest run's list read by id,
+    #: ``read`` the items read so far (the live attempt's count, or one
+    #: count of construal records), never checked. Such a source is never
+    #: ``done`` from these; ``recorded`` is the verdict a settled run's
+    #: status record holds for it (settle wrote it from a full check).
     checked: bool = True
     enumerated: Optional[int] = None
     exhausted: Optional[bool] = None
@@ -330,7 +327,7 @@ def _source(src: dict, ev: Optional[SourceEvidence]) -> dict:
     return dict(out, state="done", verdict="done", line=f"{key}: done, {len(units)} items read.")
 
 
-#: A source whose items were counted but not checked (status-slowness §4 A).
+#: A source whose items were counted but not checked.
 UNCHECKED_LINE = "{key}: {c} of {n} items read (not yet checked)."
 #: A source of a settled run whose recorded verdict is not done.
 RECORDED_LINE = "{key}: {c} of {n} items read when the run ended."
@@ -502,7 +499,7 @@ def duration_text(seconds: float) -> str:
 def _budget_words(seconds: float) -> str:
     """What happens past a day: one work task stops at the worker-loop's 24 h
     wall cap (``verdict.WALL_CAP_S``) and the requeue sweep starts it again
-    on its own from what is covered, while it progresses (R36); a run
+    on its own from what is covered, while it progresses; a run
     older than the 7-day budget blocks every unfinished source
     (:func:`evaluate`) and nothing is started again."""
     if seconds > RUN_BUDGET_S:
@@ -641,7 +638,7 @@ def hb_count(text: str) -> Optional[tuple]:
     return (bool(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
 
 
-# ── when status checks coverage (status-slowness §4, owner spec 2026-11-26) ──
+# ── when status checks coverage (owner spec 2026-11-26) ──
 
 #: Why a source's coverage is not checked, as owner words (each passes
 #: owner_text_ok): the verdict comes from its task, or from the record of a
@@ -1053,7 +1050,7 @@ class Deps:
         from neptune_memory.backfill import coverage, runs
         listed = self.__dict__.get("_listed_scopes", set())
         if scope_iri in listed:
-            # The runs were listed by :meth:`run` already: no second read (§5.6).
+            # The runs were listed by :meth:`run` already: no second read.
             skip = frozenset(r.id for r in runs.list_runs(scope_iri, read_fn=self._runs_read)
                              if runs.revoked(r) and r.id)
         else:
@@ -1064,7 +1061,7 @@ class Deps:
                 coverage.read_evidence(scope_iri, reg, skip_runs=skip, **kw).items()}
 
     def _runs_read(self, cypher, params):
-        """``runs.RUNS``/``runs.TASKS``, read once per status (§5.6: the runs
+        """``runs.RUNS``/``runs.TASKS``, read once per status (the runs
         were listed twice, by :meth:`run` and by :meth:`evidence`)."""
         cache = self.__dict__.setdefault("_runs_cache", {})
         key = (cypher, json.dumps(params, sort_keys=True, default=str))
@@ -1084,7 +1081,7 @@ class Deps:
     def progress(self, scope_iri, reg, run: Optional[dict], *, live: Optional[dict] = None,
                  count=frozenset()) -> dict:
         """source key -> an unchecked :class:`SourceEvidence` from the fast
-        reads (status-slowness §4 A): the newest run's list read by its id
+        reads: the newest run's list read by its id
         (``records.manifest_id``; its line's ``units=`` and ``exhausted=``, no
         S3 read), and the items read so far from the live attempt's ``k/n``,
         else, for the sources in ``count``, one count of the construal
@@ -1125,7 +1122,7 @@ class Deps:
         from neptune_memory.backfill import coverage
         iri = reg_entry.get("_iri") or reg_entry.get("id")
         if not run.get("started"):
-            # Review N6: since "" every record of the source ever counts.
+            # Since "" every record of the source ever counts.
             return None
         try:
             rows = gs.read(coverage.READ_SINCE, {"reg": iri, "since": str(run.get("started") or "")})
@@ -1445,7 +1442,7 @@ def add_options(p) -> None:
                         "(takes no --scope)")
 
 
-#: ``--retry`` targets (design C15 grammar v3.4): a source key, or a task id.
+#: ``--retry`` targets (grammar): a source key, or a task id.
 _SOURCE_TARGET = re.compile(r"\A[a-z][a-z0-9-]*:[^\s:][^\s]*\Z")
 _TASK_TARGET = re.compile(r"\A(?:task/)?T-[0-9a-f]{8}(?:[0-9a-f]{4})?\Z")
 BAD_TARGET = ("Name a source as <family>:<name>, or one step as T- and its number, as the "
@@ -1502,7 +1499,7 @@ def project_session(ctx: cli.Context, deps=None) -> Optional[str]:
 
 
 def _retry(ctx: cli.Context, target: str, deps) -> int:
-    """``status --retry <target>``: the owner's retry (R12, R27). The write
+    """``status --retry <target>``: the owner's retry. The write
     is ``settle``'s; the form is checked before any graph read.
     With no session file in the current directory the write goes on the
     project's assistant session (:func:`project_session`), so the printed
@@ -1577,8 +1574,8 @@ def _diagnose(ctx: cli.Context, rep: "Report", run, signin, d=None, held_old: in
     got = DG.lines(rep, project=notify.project_name(ctx.scope_iri), signin=signin is not None,
                    aws_profile=os.environ.get("AWS_PROFILE") or "default")
     if rep.cause != "needs-migration":
-        # This computer's scheduled jobs for the project (R43): project causes,
-        # so the counts below never say "Nothing is stuck" without them.
+        # This computer's scheduled jobs for the project: project causes, so
+        # the counts below never say "Nothing is stuck" without them.
         got += DG.sync_lines(project, ctx.environ)
     if run_line(run):
         cli._say(ctx.out, run_line(run))
@@ -1624,7 +1621,7 @@ def _diagnose(ctx: cli.Context, rep: "Report", run, signin, d=None, held_old: in
 
 
 RETRY_CMD = "~/.local/bin/neptune-memory-backfill status"
-#: The command that starts (or resumes) the project's run (ops doc §4).
+#: The command that starts (or resumes) the project's run (ops doc).
 STEP_CMD = "~/.local/bin/neptune-memory-backfill step"
 #: Under a paused source: what the owner can do, as
 #: exact commands. A paused source is retried, or switched off so the rest of
@@ -1675,9 +1672,9 @@ def with_commands(lines: list, rep: "Report", reg, project: str) -> list:
 #: (``other-run``) and a crash (``crash``). Not ``auth`` (sign in first) and
 #: not ``requeue`` (a transient, timeout or lost stop the sweep starts again
 #: on its own). A ``crash`` is offered before the sweep decides although the
-#: sweep starts a crash that made progress again on its own (review-2 N1): the
-#: overlap is harmless, since a Retry moves the task to backlog and the sweep
-#: skips a task that is no longer stopped.
+#: sweep starts a crash that made progress again on its own: the overlap is
+#: harmless, since a Retry moves the task to backlog and the sweep skips a
+#: task that is no longer stopped.
 RETRY_KINDS = frozenset({"config", "failed", "other-run", "crash"})
 #: The sweep's reasons for leaving a stop to a person (``requeue.STEPS``) whose
 #: step is a retry. Not ``auth``, ``consent`` or ``over-budget``.
@@ -1760,7 +1757,7 @@ PROJECT_RUNS = (
     f"ORDER BY created DESC LIMIT {PROJECT_RUNS_LIMIT}")
 #: The ``backfill-v2`` tasks of the given runs with their id, status, outcome
 #: and attempt (``settle.RUN_TASKS``'s rows, for many runs in one read; the
-#: id and attempt match a stop to the requeue sweep's decision, review-2 S2).
+#: id and attempt match a stop to the requeue sweep's decision).
 PROJECT_TASKS = (
     f"UNWIND $runs AS rid "
     f"MATCH (t:`{MEMORY_TASK}`)-[:`{DCTERMS_IS_PART_OF}`]->(r {{id: rid}}) "
@@ -1776,11 +1773,11 @@ REASON_WORDS = 8
 _STATUS_V = "http://aws.amazon.com/neptune/memory/vocab#status-"
 
 
-#: Most characters of a needs-attention reason (review-2 S6: one "word" of an
+#: Most characters of a needs-attention reason (one "word" of an
 #: outcome can be 600 characters with no space).
 REASON_CHARS = 120
-#: Most runs of one PROJECT_TASKS read (review-2 S3): the read's LIMIT is
-#: global, so fewer runs per read leave fewer runs with no rows.
+#: Most runs of one PROJECT_TASKS read: the read's LIMIT is global, so
+#: fewer runs per read leave fewer runs with no rows.
 PROJECT_TASKS_RUNS = 50
 #: The reason of a project whose newest run's steps were not all read.
 STEPS_NOT_READ = "steps not read"
@@ -1796,8 +1793,8 @@ def _short(text: str) -> str:
 
 
 def _restarts(st: str, out: str, decided: Optional[str]) -> bool:
-    """Whether the requeue sweep starts this stopped task again on its own
-    (review-2 S2), by the rule ``retry_offer`` applies: the sweep's decision
+    """Whether the requeue sweep starts this stopped task again on its own,
+by the rule ``retry_offer`` applies: the sweep's decision
     on this computer (``decided``, a ``requeue.view`` state: ``waiting`` yes,
     ``needs a person`` no), else a blocked task of a requeue class
     (``requeue.kind``). The outcome's attempt count is display only (the
@@ -1885,7 +1882,7 @@ def list_projects(read, ledger=None) -> dict:
     cut: set = set()
     runs = [v["run"] for v in newest.values()]
     for at in range(0, len(runs), PROJECT_TASKS_RUNS):
-        # Review-2 S3: the LIMIT is per read; a read that reaches it may have
+        # The LIMIT is per read; a read that reaches it may have
         # left out rows of any of its runs, so none of them reads completed.
         chunk = runs[at:at + PROJECT_TASKS_RUNS]
         got = read(PROJECT_TASKS, {"runs": chunk}) or []
@@ -1958,7 +1955,7 @@ def _nested(scope_iri: str, d) -> Optional[dict]:
 
 
 def _say_now(out, line: str) -> None:
-    """One owner line, flushed: status streams its lines (§4 B)."""
+    """One owner line, flushed: status streams its lines."""
     cli._say(out, line)
     flush = getattr(out, "flush", None)
     if flush is not None:
@@ -2097,8 +2094,8 @@ def handler(ctx: cli.Context, *, deps: Deps = None) -> int:
     if a.retry is not None:
         return _retry(ctx, a.retry, deps)
     if a.sync_job:
-        # The daily sync job (R43): a read of KiroCrew's job store only, no
-        # graph read. Printed as data for the enable-sync SOP, not owner text.
+        # The daily sync job: a read of KiroCrew's job store only, no graph
+        # read. Printed as data for the enable-sync SOP, not owner text.
         from neptune_memory.backfill import sync_job
         key = _project_key(ctx)
         print(sync_job.job_line(key, ctx.environ) if key != "<project_key>"
@@ -2121,7 +2118,7 @@ def handler(ctx: cli.Context, *, deps: Deps = None) -> int:
     rows = d._run_tasks(run) if run and run.get("id") and hasattr(d, "_run_tasks") else None
     for line in task_lines(rows):
         # Each step of the run with its own state and outcome (operator
-        # detail: ids), before anything slow (§4 B, §5.1).
+        # detail: ids), before anything slow.
         _err(line)
     paused = d.paused(run) if hasattr(d, "paused") else {}
     revoked = d.revoked(run) if hasattr(d, "revoked") else {}
@@ -2146,7 +2143,7 @@ def handler(ctx: cli.Context, *, deps: Deps = None) -> int:
         for k in [k for k, w in skipped.items() if w == "settled"]:
             ev = from_record(body, k, run=run, registered=entries.get(k)) if body else None
             if ev is None:
-                # No record of it: the check decides, as before (§4 A).
+                # No record of it: the check decides, as before.
                 to_check.add(k)
                 skipped.pop(k)
             else:
@@ -2166,12 +2163,12 @@ def handler(ctx: cli.Context, *, deps: Deps = None) -> int:
             evidence[k] = got.get(k) or SourceEvidence(checked=False)
         queued = _queued_work(rows) if read_ok else set()
         for k in [k for k, w in skipped.items() if w == "running"]:
-            # Review-2 S1: only for a queued work task (backlog, ready). An
+            # Only for a queued work task (backlog, ready). An
             # active one reads on its own list (its heartbeat comes soon),
             # and a failed fast read says nothing about the list: both keep
             # the unchecked row, never the slow check's "done".
             if k in queued and evidence[k].enumerated is None:
-                # Review S2: the newest run's work task is queued (or just
+                # The newest run's work task is queued (or just
                 # claimed) and has made no list of its own yet, so its fast
                 # reads would say "not started yet" for a source an earlier
                 # run may have read in full. The check decides, on the newest
@@ -2194,7 +2191,7 @@ def handler(ctx: cli.Context, *, deps: Deps = None) -> int:
     offered: set = set()
     noted = False
     # Read before the check (local files only): the early Retry offers below
-    # need it as the final ones do (review-2 S4).
+    # need it as the final ones do.
     signin = d.worker_signin() if hasattr(d, "worker_signin") else None
 
     def report(ev):
@@ -2205,7 +2202,7 @@ def handler(ctx: cli.Context, *, deps: Deps = None) -> int:
         rows = [{k: r.get(k) for k in ("source_key", "verdict", "covered", "enumerated")}
                 for r in rep.sources]
         if keep:
-            # Review S7: the sources about to be checked keep the file's
+            # The sources about to be checked keep the file's
             # previous row (their fast reads have no count of covered items,
             # so this answer would say 0 of N); with none, covered is unknown.
             try:
@@ -2219,8 +2216,8 @@ def handler(ctx: cli.Context, *, deps: Deps = None) -> int:
         local_status.update(ctx.scope_iri, verdict=rep.verdict, cause=rep.cause, sources=rows)
 
     if to_check:
-        # The fast lines, before the slow check (§4 B): the run (above), the
-        # pause and nesting notes, and each source the check leaves alone.
+        # The fast lines, before the slow check: the run (above), the pause
+        # and nesting notes, and each source the check leaves alone.
         nested = _nested(ctx.scope_iri, d)
         rep1 = report(evidence)
         if stream:
@@ -2233,7 +2230,7 @@ def handler(ctx: cli.Context, *, deps: Deps = None) -> int:
             except Exception:  # noqa: BLE001 — an estimate never fails the verb
                 pass
             try:
-                # Review S1: a running source printed here keeps its live
+                # A running source printed here keeps its live
                 # words (the heartbeat's pace and stall warning), as on the
                 # path with no check.
                 _live_and_clock(rep1, est1, run, d, live=live or {})
@@ -2244,7 +2241,7 @@ def handler(ctx: cli.Context, *, deps: Deps = None) -> int:
             for line in mine:
                 _say_now(out, line)
             printed = set(skipped)
-            # Review-2 S4: a paused source is never checked, so its Retry
+            # A paused source is never checked, so its Retry
             # offer is known now; printed before the check, so a status the
             # app's timeout cuts during the check still offers it.
             for o in retry_offers(rep1, held=bool(held), signin=signin is not None):
@@ -2253,7 +2250,7 @@ def handler(ctx: cli.Context, *, deps: Deps = None) -> int:
                     offered.add(o["source"])
             sys.stderr.flush()
         # The local status file holds this answer until the check ends, so a
-        # status killed during the check does not leave an older one (§5.7).
+        # status killed during the check does not leave an older one.
         save(rep1, keep=frozenset(to_check))
         _err(f"[bf2-status] checking coverage of {len(to_check)} source(s): "
              f"{', '.join(sorted(to_check))}")
@@ -2304,23 +2301,21 @@ def handler(ctx: cli.Context, *, deps: Deps = None) -> int:
         print(f"[bf2-status] live attempts not read: {type(exc).__name__}", file=sys.stderr)
     for s in (est or {}).get("sources", []):
         if s["over_one_day"]:
-            # The design's names, for the operator (owner lines carry no
-            # requirement numbers; owner_text_ok rejects them).
+            # For the operator, on stderr.
             print(f"[bf2-status] {s['source_key']}: estimate over 24 h; a work task stops at "
-                  f"the R36 24 h wall cap and the requeue sweep starts it again while it "
+                  f"the 24 h wall cap and the requeue sweep starts it again while it "
                   f"progresses (settle --sweep); the run budget is 7 days",
                   file=sys.stderr)
     tot = (est or {}).get("total") or {}
     if tot.get("seconds", 0) > ONE_DAY_S and not any(
             s["over_one_day"] for s in (est or {}).get("sources", [])):
-        print("[bf2-status] total estimate over 24 h; the R36 run budget is 7 days",
+        print("[bf2-status] total estimate over 24 h; the run budget is 7 days",
               file=sys.stderr)
     for r in rep.sources:
         if r.get("blocked_task"):
             # Operator detail (a graph id, the task's own outcome) on stderr
-            # only: owner lines carry no ids (R13). The task named is the one
-            # that stopped (a failed work task, not the gate waiting on it:
-            # ).
+            # only: owner lines carry no ids. The task named is the one that
+            # stopped (a failed work task, not the gate waiting on it: ).
             state = r.get("blocked_status") or "blocked"
             said = r.get("blocked_outcome")
             said = f" (outcome {json.dumps(said)})" if said else ""

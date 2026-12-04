@@ -69,7 +69,7 @@ Park a run at a credential horizon and go on later from the last item written:
 ~/.local/bin/neptune-memory-backfill resume --scope <scope_id>
 ```
 
-`pause` stops nothing that is already reading; stop the background worker and that worker by PID as `pause` prints on stderr ([SOP: Pausing at a credential horizon](../backfill-v2/SOP.md#pausing-at-a-credential-horizon-pause-resume)).
+`pause` stops nothing that is already reading; stop the background worker and that worker by PID as `pause` prints on stderr.
 
 Stop a run that will not finish usefully, so the next `step` starts a fresh one. Always run the dry run first and read what it would stop:
 
@@ -78,7 +78,7 @@ Stop a run that will not finish usefully, so the next `step` starts a fresh one.
 ~/.local/bin/neptune-memory-backfill revoke-run --scope <scope_id> --run <run> --reason "<why, 10 to 500 characters>"
 ```
 
-`<run>` is the run key on the first line of `status` (`initial`, `inc-<date>-<n>`). What the run already wrote stays. Then start the next run with the R15 directive:
+`<run>` is the run key on the first line of `status` (`initial`, `inc-<date>-<n>`). What the run already wrote stays. Then start the next run with the backfill directive:
 
 ```sh
 ~/.local/bin/neptune-memory-backfill step --project <project_key>
@@ -86,7 +86,7 @@ Stop a run that will not finish usefully, so the next `step` starts a fresh one.
 
 ## 5. The daily sync job
 
-"Enable scheduled sync for a project" makes one KiroCrew command job per project on the computer it runs on, `nm-<key>-sync`: daily at 03:00 UTC plus KiroCrew's spread of up to an hour, `timeout=1800` (`step` can wait up to the server's 600 s decomposition await after its own reads), no assistant (design R43). It runs:
+"Enable scheduled sync for a project" makes one KiroCrew command job per project on the computer it runs on, `nm-<key>-sync`: daily at 03:00 UTC plus KiroCrew's spread of up to an hour, `timeout=1800` (`step` can wait up to the server's 600 s decomposition await after its own reads), no assistant. It runs:
 
 ```sh
 ~/.local/bin/neptune-memory-backfill step --project <project_key> --scheduled
@@ -130,7 +130,7 @@ To the platform owner (not the project owner) when:
 - every project on the graph reports `supervisor-degraded` at once (the graph itself is down);
 - `history-rewritten` or `torn-node` (no repair is shipped).
 
-Include the `status --scope <scope_id> --json` output and the `[bf2-diagnose]` stderr lines. Worker logs are under the dispatch root, `worker-logs/<task id>.g<gen>.log`; the backfill log is `~/.local/share/neptune-memory/backfill.jsonl` ([SOP: Files on this computer](../backfill-v2/SOP.md#files-on-this-computer)).
+Include the `status --scope <scope_id> --json` output and the `[bf2-diagnose]` stderr lines. Worker logs are under the dispatch root, `worker-logs/<task id>.g<gen>.log`; the backfill log is `~/.local/share/neptune-memory/backfill.jsonl`.
 
 ## Where owners hear about it
 

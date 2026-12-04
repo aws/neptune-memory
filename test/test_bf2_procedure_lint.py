@@ -1,9 +1,9 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 procedure lints, static part (design R34, R15, C23).
+"""Backfill v2 procedure lints, static part.
 
-``PROCS`` is the design's v2 procedure set, read from the tree: the
+``PROCS`` is the v2 procedure set, read from the tree: the
 ``sops/backfill-v2/`` SOPs and ``INDEX.md``, both copies of the v2 template,
 ``BACKFILL-v2.md``, the agent-fetch brief, the owner notice and the prompts of
 the two ``app.json`` commands. A file that is not in the tree is left out of
@@ -143,7 +143,7 @@ def test_lint_shipped(rule):
 
 
 def test_app_json_dependencies_commands_no_agents():
-    """R15, G11: the v2 commands carry no ``agent`` key, the app
+    """The v2 commands carry no ``agent`` key, the app
     ships no ``agents`` entry and one skill, and the directive's launcher is
     a managed dependency, so the v2 prompts reach a command on PATH."""
     app = json.loads((ROOT / "integrations" / "kirocrew" / "app.json").read_text())
@@ -157,8 +157,8 @@ def test_app_json_dependencies_commands_no_agents():
 
 
 def test_one_directive_byte_identical():
-    """R15: the one directive, byte-identical wherever a v2 procedure gives it.
-    The daily sync job's command (R43) is the directive plus ``--scheduled``,
+    """The one directive, byte-identical wherever a v2 procedure gives it.
+    The daily sync job's command is the directive plus ``--scheduled``,
     byte-identical too, and only enable-sync and its prompt name it."""
     seen = {d for text in procs().values() for d in L.directives(text)}
     assert seen == {L.DIRECTIVE, L.JOB_DIRECTIVE}, seen
@@ -272,7 +272,7 @@ def test_p11_enable_sync_jobs():
     assert L.check_p11(weekly, enable_sync=True) == []
     assert L.check_p11(weekly, enable_sync=False) != []
     assert L.check_p11(f'cron_add(command="{L.JOB_DIRECTIVE}")', enable_sync=True) == []
-    # R43: the job runs the scheduled directive, never the plain one.
+    # The job runs the scheduled directive, never the plain one.
     assert L.check_p11(f'cron_add(command="{L.DIRECTIVE}")', enable_sync=True) != []
     assert L.check_p11('cron_add(command="neptune-memory-backfill step")', enable_sync=True) != []
     # The daily job is updated in place, by its id and with no command
@@ -324,7 +324,7 @@ def _v2_sop_files():
 
 def test_v2_procs_point_at_v2_index():
     """Every v2 SOP carries the whole line ``Read [INDEX.md](INDEX.md) first.``
-    and none sends the agent to ``../SKILL.md`` (design R34 v3.5, J2a)."""
+    and none sends the agent to ``../SKILL.md``."""
     sops = _v2_sop_files()
     assert len(sops) >= 2, sorted(sops)
     for name, text in sops.items():
@@ -337,8 +337,7 @@ def test_v2_procs_point_at_v2_index():
 
 def test_human_only_list_matches_canonical():
     """Both v2 SOPs that run the backfill carry one ``## Human-only actions``
-    list, set-equal to the plain renderings in the skill's ``floors.json``
-    (design R13)."""
+    list, set-equal to the plain renderings in the skill's ``floors.json``."""
     canon = {i["text"] for i in json.loads(FLOORS.read_text())["items"]}
     assert len(canon) == 7
     for n in ("bootstrap-project.sop.md", "daily-sync.sop.md"):
@@ -354,8 +353,8 @@ def test_human_only_fixture_fails():
 
 
 def test_no_open_app_page_restart_remedy():
-    """No ``PROCS`` file sends the owner to an app page that must be open
-    (design O9-5). Struck ``~~...~~`` text is excluded."""
+    """No ``PROCS`` file sends the owner to an app page that must be open.
+    Struck ``~~...~~`` text is excluded."""
     hits = {n: L.APP_PAGE_RE.findall(L.unstruck(t)) for n, t in procs().items()}
     assert {n: h for n, h in hits.items() if h} == {}
 
@@ -367,12 +366,12 @@ def test_app_page_fixture_fails():
 
 
 def test_no_bare_taskawait():
-    """R23: no ``TaskAwait(`` in a v2 procedure."""
+    """No ``TaskAwait(`` in a v2 procedure."""
     assert [n for n, t in procs().items() if "TaskAwait(" in t] == []
 
 
 def test_no_floor_prose():
-    """R13: no ``Autopilot Floor`` in a v2 procedure."""
+    """No ``Autopilot Floor`` in a v2 procedure."""
     assert [n for n, t in procs().items() if "Autopilot Floor" in t] == []
 
 
@@ -726,7 +725,7 @@ def test_backfill_v2_entry_points_at_its_sops():
 
 
 def test_v2_entry_docs_carry_owner_search_sentence():
-    """The owner-search sentence (design §4.10) in INDEX.md and in
+    """The owner-search sentence in INDEX.md and in
     ``BACKFILL-v2.md`` under "Where things live". The primary agent's steering
     copy is ``test_owner_search_guidance_walks_down``, still deferred."""
     assert OWNER_SEARCH in procs()[f"{V2_SOPS}/INDEX.md"]
@@ -784,7 +783,7 @@ def _broken(text: str, old: str, new: str) -> str:
 
 
 def test_enable_sync_jobs_shape():
-    """R43 (G12, H1, S0j-3): the job shapes
+    """The job shapes
     (``L.enable_sync_job_problems``): one weekly agent job, one daily sync
     command job and its in-place update; the ``channel_id`` deviation stated;
     the v2 daily-sync has <= 2 steps, no ``cron_add``."""
@@ -871,7 +870,7 @@ def test_enable_sync_session_rule_and_preflight_scope_agree():
 
 
 def test_enable_sync_v2_asks_old_job_removed():
-    """H5, J5: between ``status --json`` and ``cron_add``, one step asks the owner to
+    """Between ``status --json`` and ``cron_add``, one step asks the owner to
     remove both old jobs in the Schedule view and records ``old_jobs_removed``."""
     r = L.enable_sync_roles(procs()[ENABLE_SYNC])
     assert r["status"]["n"] < r["old"]["n"] < r["job"]["n"] < r["syncread"]["n"] < r["sync"]["n"]
@@ -882,7 +881,7 @@ def test_enable_sync_v2_asks_old_job_removed():
 
 
 def test_enable_sync_final_message_names_scope_id():
-    """O9-2: every completed run, yes or no, ends with ``L.SCOPE_LINE``."""
+    """Every completed run, yes or no, ends with ``L.SCOPE_LINE``."""
     text = procs()[ENABLE_SYNC]
     fin = L.enable_sync_roles(text)["final"]
     assert L.no_path_problems(text) == [] and L.SCOPE_LINE in fin["prose"]
@@ -892,8 +891,8 @@ def test_enable_sync_final_message_names_scope_id():
 
 def test_enable_sync_no_skips_job_and_prints_scope_line():
     """A fresh ``no`` skips the ``--show`` read and the weekly
-    ``cron_add(``; it still reaches the daily sync job's ``--sync-job`` read
-    (R43), the step before the final one."""
+    ``cron_add(``; it still reaches the daily sync job's ``--sync-job`` read,
+the step before the final one."""
     text = procs()[ENABLE_SYNC]
     r = L.enable_sync_roles(text)
     assert L.routes(r["ask"]["prose"], "Exit 0 with `no`:") == {r["syncread"]["n"]}
@@ -905,7 +904,7 @@ def test_enable_sync_no_skips_job_and_prints_scope_line():
 
 
 def test_enable_sync_makes_the_daily_sync_job():
-    """R43: enable-sync makes ``nm-<project_key>-sync`` after the
+    """Enable-sync makes ``nm-<project_key>-sync`` after the
     old jobs are removed, whatever the weekly answer; it reads ``status
     --sync-job`` first and updates an existing job by id instead of making a
     second one (``L.sync_step_problems``). The lint's job equals the code's."""
@@ -924,7 +923,7 @@ def test_enable_sync_makes_the_daily_sync_job():
 
 
 def test_v2_weekly_report_marks_its_requests_and_reads_index():
-    """H5, J2b (C23): the weekly report reads INDEX.md first (its run is
+    """The weekly report reads INDEX.md first (its run is
     unattended), sends both of its launcher requests with the ``backfill-v2``
     caller marker through ``neptune-memory-project``, and ends with the
     sandbox entry of its Troubleshooting."""
@@ -973,7 +972,7 @@ def test_v2_sops_vend_sandbox_credentials_to_the_default_profile():
 
 
 def test_v2_enable_sync_named_by_title_in_the_notice():
-    """Preflight's moved-owner notice (R42) names the enable-sync entry by its
+    """Preflight's moved-owner notice names the enable-sync entry by its
     title, which is the only Ctrl+K entry with that title, so no subtitle
     tells two apart; the prompt reads INDEX.md, passes the session and arms
     nothing; the owner notice page quotes the same sentence."""
@@ -999,7 +998,7 @@ def test_v2_enable_sync_named_by_title_in_the_notice():
 
 NOTICE_PAGE = "docs/owners/backfill-v2-whats-changed.md"
 RUNBOOK = ROOT / "docs" / "operations" / "backfill-v2.md"
-#: An older wording of the notice (design A3 replaced it): the fail-first fixture.
+#: An older wording of the notice, since replaced: the fail-first fixture.
 V364_NOTICE = ("This project moved to the new backfill. Its daily sync now runs when you run the attended "
                "step: neptune-memory-backfill step. \"Enable scheduled sync for a project\" in Ctrl+K -- the "
                "entry marked \"Use this one for new and moved projects\" -- only restores your weekly report. "
@@ -1007,9 +1006,9 @@ V364_NOTICE = ("This project moved to the new backfill. Its daily sync now runs 
 
 
 def _r42() -> str:
-    """The R42 moved-owner notice, read from its one shipped literal (preflight's
+    """The moved-owner notice, read from its one shipped literal (preflight's
     migrated-pin reply), which ``test_bf2_auth::test_notice_is_the_r42_literal``
-    holds to the design text; never a copy in this module."""
+    holds to its expected text; never a copy in this module."""
     from neptune_memory.backfill import preflight_v2
     return preflight_v2.NOTICE
 
@@ -1039,10 +1038,10 @@ def test_unlisted_exit_stops_with_closed_template():
 
 
 def test_owner_notice_mentions_weekly_report():
-    """H1 (design R42, R43, F34): the canonical notice
+    """The canonical notice
     names the directive, where the scope id comes from, the command title,
-    "sets up its daily sync job and your weekly report" (R43) and "Do not bootstrap it again",
-    and never "paused until"; the F34 page holds it byte-equal and names both v2
+    "sets up its daily sync job and your weekly report" and "Do not bootstrap it again",
+    and never "paused until"; the owner notice page holds it byte-equal and names both v2
     commands with their subtitles; INDEX.md holds no other notice; no ``PROCS`` notice differs from it."""
     canon = _r42()
     for want in (L.DIRECTIVE, "Replace <project_key> with the project key shown in the last message of "
@@ -1065,8 +1064,8 @@ def test_owner_notice_mentions_weekly_report():
 
 
 def test_owner_notice_command_is_the_r15_directive():
-    """O9-2 (A3): the canonical notice's command is the R15 directive the
-    v2 command prompts give; no notice sentence in ``PROCS`` or the F34 page
+    """The canonical notice's command is the step directive the v2 command
+    prompts give; no notice sentence in ``PROCS`` or the owner notice page
     names a bare ``neptune-memory-backfill step``."""
     canon = _r42()
     assert L.directives(canon) == [L.DIRECTIVE]
@@ -1110,10 +1109,10 @@ def _parses(command: str) -> bool:
 
 
 def test_runbook_names_built_verbs_and_the_never_list(capsys):
-    """Design §4.11 "Runbook", OPS X9 and §4.3: the on-call runbook's
-    command lines use only verbs and options this tip's CLI parses; a verb that
-    is not built yet is named only under "## Not built yet"; the "never" list
-    covers OPS §4.3 step 9; it is loaded only when told to."""
+    """The on-call runbook's command lines use only verbs and options this
+    tip's CLI parses; a verb that is not built yet is named only under
+    "## Not built yet"; the "never" list names every action in
+    ``_RUNBOOK_NEVER``; it is loaded only when told to."""
     from neptune_memory.backfill import cli, verbs
     text = RUNBOOK.read_text()
     cmds = _runbook_commands(text)

@@ -1,8 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 ``record-answers``: owner answers as DecisionRecords
-(design R12, R32, C15).
+"""Backfill v2 ``record-answers``: owner answers as DecisionRecords.
 
 U tier: no graph. The Decision read and the typed tools are injected.
 
@@ -647,14 +646,14 @@ def test_answer_file_without_an_answer_string_is_exit1(tmp_path, capsys, doc):
     assert A.BAD_INPUT in capsys.readouterr().out
 
 
-# ── The v2 bootstrap SOP asks nothing after the start answer (R12) ─────────
+# ── The v2 bootstrap SOP asks nothing after the start answer ─────────
 
 _ASKS = ("[OPTIONS:", "ask_question", "AskUserQuestion")
 
 
 def _post_consent_problems(text: str) -> list:
     """Every step after the one whose fence records ``start`` must hold no
-    ``Ask`` step and no question card (design G17)."""
+    ``Ask`` step and no question card."""
     from _bf2 import procedure_lint as L
     lines = text.splitlines()
     st = L.steps(text)

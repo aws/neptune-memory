@@ -1,12 +1,12 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""What every document-shaped fetcher shares.
+"""The document model the GitHub fetcher reads a pull request or an issue into.
 
-Each source family has its own fetcher, because a family is the unit of
-``reader_<family>`` consent, of the watermark kind and of the stored command's
-grammar. What a document is once read is the same for all of them, and lives
-here (the GitHub fetcher reads a pull request or an issue as one):
+The GitHub fetcher (``fetchers/github.py``) builds each pull request or issue
+with these helpers, and the writer (``records.py``) and the construal step
+(``construal.py``) read the same shape back. It is kept apart from the fetcher
+because what a document is once read does not depend on where it came from:
 
 * **Sections** (:func:`split_sections`): a markdown body split at its ATX
   headings (``#`` to ``######``), outside fenced code blocks. Text before the

@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""MCP stdio client for committed fetchers (design C4; R4, R11, R38, R40).
+"""MCP stdio client for committed fetchers.
 
 Built on an earlier ``Stdio`` client: a minimal JSON-RPC over stdio client,
 because the python ``mcp`` client can hang on some servers. What it keeps
@@ -15,14 +15,13 @@ from that client:
 What v2 changes:
 
 * **stderr** goes to a bounded ring buffer (default 64 KiB), each line passed
-  through ``neptune_memory.redact.redact_text`` before it is kept (R38, AUTH
-  X5); that client sent it to ``/dev/null``. ``stderr_tail()`` is what an
-  error report may show.
+  through ``neptune_memory.redact.redact_text`` before it is kept; that client
+  sent it to ``/dev/null``. ``stderr_tail`` is what an error report may show.
 * **Sign-in failures** in a tool result raise :class:`McpAuthError`, which the
-  fetcher turns into ``AuthExpired`` (R40). The patterns are inferred from common
+  fetcher turns into ``AuthExpired``. The patterns are inferred from common
   sign-in errors (no server's own text is on disk); an
   unmatched sign-in failure surfaces as a plain tool error, never as data.
-* **Reader identity** (design §4.10):
+* **Reader identity**:
   :func:`reader_digest` is the sha256 of a host MCP entry's ``command``,
   ``args`` and ``env`` (keys and values) and a sha256 of the program
   ``command`` resolves to (:func:`program_sha256`: the
@@ -60,7 +59,7 @@ from typing import Callable, Mapping, Optional, Sequence
 
 from neptune_memory.redact import redact_text
 
-#: Default bound of the redacted stderr ring (test plan ``fslack::test_mcp_stderr_ring_bounded_redacted``).
+#: Default bound of the redacted stderr ring.
 RING_BYTES = 65_536
 
 #: Where kiro-cli keeps the host's MCP server entries: the first file of
@@ -68,7 +67,7 @@ RING_BYTES = 65_536
 #: that name it; the chain itself reads ``$HOME`` per call).
 DEFAULT_MCP_CONFIG = Path.home() / ".kiro" / "settings" / "mcp.json"
 
-#: Sign-in failures in a tool result (R40). Inferred, not read from a server.
+#: Sign-in failures in a tool result. Inferred, not read from a server.
 _AUTH = re.compile(r"not[_ ]authed|invalid_auth|token[_ ]expired|"
                    r"authentication (?:expired|required|failed)|sign[- ]?in (?:again|required|expired)|"
                    r"\bunauthori[sz]ed\b|\b401\b", re.IGNORECASE)
@@ -100,7 +99,7 @@ READER_MISSING = ("The connection on this computer that reads this source is not
                   "was set up with, so it was not read. Set the source up again.")
 
 
-#: Owner line when the reader's program or settings changed (A2).
+#: Owner line when the reader's program or settings changed.
 READER_CHANGED = ("The connection on this computer that reads this source has changed since "
                   "it was set up (its program, settings or environment), so it was not read. "
                   "Check the change, then set the source up again.")
@@ -291,7 +290,7 @@ class Stdio:
                 pass
 
 
-# ── reader identity (§4.10) ─────────────────────────────────────────────
+# ── reader identity ─────────────────────────────────────────────
 
 def _entry_parts(entry: Mapping):
     command = entry.get("command")
@@ -345,7 +344,7 @@ def _manifest_of(real: str) -> Optional[str]:
 def program_sha256(program: str) -> str:
     """sha256 of what runs: the program file (symlinks followed), and, when it
     is a script launcher (``#!``), the nearest ``package.json`` above it too,
-    so an npm or toolbox upgrade under the same name changes it (A2).
+    so an npm or toolbox upgrade under the same name changes it.
 
     @raises ReaderIdentityMismatch when it cannot be read
     """
@@ -376,8 +375,8 @@ def program_sha256(program: str) -> str:
 
 def reader_digest(entry: Mapping, environ: Optional[Mapping[str, str]] = None) -> str:
     """sha256 of a host MCP entry's ``command``, ``args`` and ``env`` and the
-    :func:`program_sha256` of the program it resolves to (auth review
-    A2: a changed ``env``, or another program first on ``PATH``, is a
+    :func:`program_sha256` of the program it resolves to (a
+    changed ``env``, or another program first on ``PATH``, is a
     different reader; the same program at another path is not).
 
     @param entry ``{"command": str, "args": [str, ...], "env": {...}}``
@@ -495,7 +494,7 @@ def spawn(entry: Mapping, **kw) -> Stdio:
 
     It runs the absolute program :func:`verify_reader` pinned (or resolves
     it now for an unverified entry) with :func:`child_env`: our allowlisted
-    variables and the entry's own ``env``, nothing else (A3).
+    variables and the entry's own ``env``, nothing else.
     """
     program = entry.get("program") or resolve_program(entry)
     return Stdio([program, *(entry.get("args") or [])], child_env(entry), **kw)

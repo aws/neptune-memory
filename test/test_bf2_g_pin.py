@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 ``pin`` against the sidecar (test plan §3.34, design R16, R12).
+"""Backfill v2 ``pin`` against the sidecar.
 
 G tier: local sidecar only, inside ``disposable_scope``. Each case points
 ``pin.LEDGER``/``pin.PROCEDURES`` and ``server._TEMPLATE_LEDGER`` at a
@@ -159,7 +159,7 @@ def test_pin_refuses_body_without_construal_rules(disposable_scope, tmp_path, mo
     assert _pin(disposable_scope.id) == cli.ERROR and _procedures(disposable_scope.id) == []
 
 
-# ── the shipped v2 template (test plan §3.0 / R16 / R42) ──────────────────
+# ── the shipped v2 template ──────────────────
 
 def _shipped(monkeypatch):
     ledger, procedures, server_ledger = SHIPPED
@@ -210,7 +210,7 @@ def test_v2_template_has_no_report_channel(disposable_scope, monkeypatch):
 
 
 def test_v2_body_under_4kb_with_required_param(disposable_scope, monkeypatch):
-    """F15, G9: the pinned body is under 4096 bytes, its first line is
+    """The pinned body is under 4096 bytes, its first line is
     the stop line, it declares ``engine_key`` required with its fixed
     description; on this server ``ProcedureRun(inputs={})`` is refused by the v2
     planner (0 tasks) and with the key ``step`` passes it is planned."""
@@ -257,7 +257,7 @@ def test_v2_body_under_4kb_with_required_param(disposable_scope, monkeypatch):
 
 
 def test_render_with_max_params_under_threshold(disposable_scope, tmp_path, monkeypatch):
-    """G15: the longest project key ``pin`` accepts pins the shipped
+    """The longest project key ``pin`` accepts pins the shipped
     template under the tiering threshold (also checked for a 12-hex scope id);
     a fixture template one byte over at that worst case is refused with a
     plain line and writes 0 ProcedureVersions."""

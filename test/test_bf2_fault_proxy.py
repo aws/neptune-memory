@@ -260,7 +260,7 @@ def test_proxy_refuses_when_process_endpoint_nonlocal(monkeypatch):
 
 def test_proxy_uses_shared_local_predicate(local_env, monkeypatch):
     """The process-endpoint guard is graph._is_local_endpoint itself, not a
-    private copy (design R28: one shared predicate)."""
+    private copy (one shared predicate)."""
     calls = []
     monkeypatch.setattr(G, "_is_local_endpoint", lambda: calls.append(1) or False)
     with _Sidecar() as up:
@@ -739,13 +739,13 @@ def test_proxy_stop_frees_port(fake_proxy):
 
 # ═══ NM_FAULT_AT / NM_FAULT_MODE seam ════════════════════════════════════
 
-# The fault points the backfill arms, with the c_fence stale-attempt param
-# (design R24).
+# The fault points the backfill arms, with the c_fence stale-attempt
+# param.
 _PLAN_POINTS = {
     "after_manifest", "after_unit_create", "after_pass_create", "after_pass_body",
     "after_construal_record", "before_construed_stamp", "before_cas", "after_cas",
     "before_terminal_update", "before_settle", "planner_before_batch", "pin_after_create",
-    "after_model_before_upload",   # c_fence::test_stale_attempt_mid_unit param (TP v1.4 M-6)
+    "after_model_before_upload",   # c_fence::test_stale_attempt_mid_unit param
 }
 _PLAN_INDEXED = {
     "after_write_before_embedding", "after_issue", "after_position", "after_argument",
@@ -902,7 +902,7 @@ def test_fault_uses_shared_local_predicate(armed, monkeypatch):
 
 
 def test_fault_ignored_when_cached_client_is_nonlocal(armed, monkeypatch, capsys):
-    """R28: env local and graph._endpoint unset, but the cached
+    """Env local and graph._endpoint unset, but the cached
     client that would send is on the team graph -> the seam does not fire."""
     from types import SimpleNamespace
     log = armed("before_cas", mode="exit")
@@ -981,7 +981,7 @@ def test_wait_stopped_has_a_deadline(tmp_path):
 
 
 def test_fault_mode_stop_then_sigcont_resumes_once(tmp_path):
-    """NM_FAULT_MODE=stop (design R35 F5): the process SIGSTOPs itself at the
+    """NM_FAULT_MODE=stop: the process SIGSTOPs itself at the
     point; SIGCONT resumes it past the point, and it does not stop again."""
     p = _child(_CHILD, {"NM_FAULT_AT": "before_settle", "NM_FAULT_MODE": "stop"}, tmp_path)
     try:

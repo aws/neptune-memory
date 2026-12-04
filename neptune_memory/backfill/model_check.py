@@ -1,12 +1,12 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 model-access check: one Bedrock ``InvokeModel`` (design R10).
+"""Backfill v2 model-access check: one Bedrock ``InvokeModel``.
 
 ``step`` runs this before it hands a run off, so a run never starts for a
 model this computer cannot call. Exactly one
 ``InvokeModel`` with the configured id and ``max_tokens`` 1; no
-``ListFoundationModels``. The outcome classes follow S0a:
+``ListFoundationModels``. The outcome classes:
 
 * ``ValidationException`` -> ``construer-config`` (the configured name is wrong);
 * ``ResourceNotFoundException`` -> ``model-not-found``;

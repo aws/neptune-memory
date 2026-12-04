@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Backfill v2 tag identity (design §4.3 Tags).
+"""Backfill v2 tag identity.
 
 Every v2 tag is identified by (facet, label), never by label alone:
 ``TagCreate`` looks for an existing concept only inside the requested scheme,
