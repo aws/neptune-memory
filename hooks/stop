@@ -643,6 +643,13 @@ def _main():
             if has_graph:
                 from neptune_memory.graph import pin_session_id as _pin_session_id
                 _pin_session_id(nm_short)
+                # File the turn under the run its prompt was saved with, else
+                # the pane's active run. Writes link to it only while it is
+                # still open and part of this session.
+                _saved_run = saved.get("agent_run") if isinstance(saved, dict) else None
+                if isinstance(_saved_run, str) and _saved_run:
+                    from neptune_memory.graph import pin_agent_run as _pin_agent_run
+                    _pin_agent_run(_saved_run)
             sid = _get_session_id() if has_graph else _si.to_iri(nm_short)
         except Exception as e:
             if mode == "graph":

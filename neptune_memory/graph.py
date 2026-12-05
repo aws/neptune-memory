@@ -4041,6 +4041,18 @@ def _ensure_session_node() -> str | None:
     return sid
 
 
+_agent_run_pinned: str | None = None
+
+
+def pin_agent_run(run_id: str | None) -> None:
+    """Use this run (not the pane's pointer) for the process. For the stop
+    hook, which files a turn under the run its prompt record named. The run
+    is still checked to be open and part of the session before any write
+    links to it. ``None`` clears the pin."""
+    global _agent_run_pinned
+    _agent_run_pinned = run_id or None
+
+
 def _open_run_for_session(sid: str | None) -> str | None:
     """This pane's open AgentRun for ``sid``, or None. READ-ONLY.
 
@@ -4054,7 +4066,7 @@ def _open_run_for_session(sid: str | None) -> str | None:
         return None
     try:
         from neptune_memory import agent_runs
-        rid = agent_runs.active_run_id(session=sid)
+        rid = _agent_run_pinned or agent_runs.active_run_id(session=sid)
         if not rid:
             return None
         rows = _query_read(

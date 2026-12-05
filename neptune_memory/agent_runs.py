@@ -464,3 +464,25 @@ def restore_bindings(snapshot: dict, *, surface: Optional[str] = None) -> None:
 def clear_bindings(*, surface: Optional[str] = None) -> None:
     for k in BINDING_KINDS:
         clear_binding(k, surface=surface)
+
+
+def pane_context(*, session: Optional[str] = None) -> dict:
+    """What this pane is bound to, for the prompt record the hooks save.
+
+    Keys present only when set: ``agent_run`` (the active run id),
+    ``bound_agent``, ``bound_scope``, ``bound_model``, ``harness``. Never raises.
+    """
+    ctx: dict = {}
+    try:
+        run = active_run_id(session=session)
+        if run:
+            ctx["agent_run"] = run
+        for kind in BINDING_KINDS:
+            v = read_binding(kind)
+            if v:
+                ctx[f"bound_{kind}"] = v
+        if ctx:
+            ctx["harness"] = os.environ.get("NEPTUNE_MEMORY_CLIENT") or "unknown"
+    except Exception:  # noqa: BLE001 - a hook must never fail on this
+        return {}
+    return ctx

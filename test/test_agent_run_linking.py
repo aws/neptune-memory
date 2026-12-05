@@ -131,3 +131,16 @@ def test_all_new_statements_pass_check_destructive(g, monkeypatch):
         graph._check_destructive(graph._interaction_create_stmt(prep, gate_id=gate)[0])
     for cy, _ in g.reads:
         graph._check_destructive(cy)
+
+
+def test_pinned_run_beats_pointer_but_is_still_verified(g):
+    _point()
+    graph.pin_agent_run("agent-run/AR-99999999")
+    try:
+        prep = graph._prepare_interaction("x")
+        assert prep["run"] == "agent-run/AR-99999999"
+        assert g.reads[-1][1]["rid"] == "agent-run/AR-99999999"
+        g.read_rows = []                       # closed or foreign: no link
+        assert graph._prepare_interaction("x")["run"] is None
+    finally:
+        graph.pin_agent_run(None)

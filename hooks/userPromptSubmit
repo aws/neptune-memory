@@ -601,6 +601,14 @@ def main():
     # for Claude Code the project root, as its input cwd follows a `cd`.
     from neptune_memory.run_scope import resolve_scope_id
     scope_id = resolve_scope_id(state_root)
+    # What this pane is bound to (AgentAssume): the active run and the bound
+    # agent, scope and model, saved with the prompt so the stop hook files
+    # the turn under the same run. Empty when the pane is not bound.
+    try:
+        from neptune_memory.agent_runs import pane_context as _pane_context
+        pane_ctx = _pane_context()
+    except Exception:  # noqa: BLE001 - never block the prompt
+        pane_ctx = {}
 
     # 1. Save prompt (and this turn's scope) for stop hook
     prompt = hook_input.get("prompt", "")
@@ -627,7 +635,8 @@ def main():
         # and the Claude Code token window in the stop hook's TurnUsage
         # telemetry (neptune_memory/turn_usage.py).
         started_at = int(time.time() * 1000)
-        record = {"prompt": prompt, "scope_id": scope_id, "started_at": started_at}
+        record = {"prompt": prompt, "scope_id": scope_id, "started_at": started_at,
+                  **pane_ctx}
         with prompt_file.locked(prompt_dir):  # the Stop may be reading it now
             # Claude Code also runs this hook for a message sent while a turn
             # runs, and runs no Stop hook for a turn the user interrupts. The
@@ -641,7 +650,7 @@ def main():
                     record = {"prompt": prompt_file.shorten(f"{earlier}\n\n{prompt}", prompt,
                                                             _SAVED_PROMPT_CAP),
                               "newest": prompt, "scope_id": scope_id,
-                              "started_at": started_at}
+                              "started_at": started_at, **pane_ctx}
                     # The ids injected for the earlier messages are this
                     # turn's too (the Stop's prov:used)
                     if isinstance(held.get("injected"), list):
