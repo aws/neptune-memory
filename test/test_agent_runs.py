@@ -254,3 +254,53 @@ def test_close_unconfirmed_keeps_pointer():
 
 def test_close_without_active_run_is_false():
     assert ar.close_agent_run(query=FakeGraph(), session="s1", surface="A") is False
+
+
+# ── per-pane bindings ───────────────────────────────────────────────────────
+
+@pytest.fixture
+def pane(monkeypatch, tmp_path):
+    monkeypatch.setenv("NEPTUNE_MEMORY_PANE_DIR", str(tmp_path / "panes"))
+    monkeypatch.setenv("NEPTUNE_MEMORY_SURFACE_ID", "pane-A")
+
+
+def test_binding_roundtrip_uses_fingerprint_not_raw_id(pane, tmp_path):
+    assert ar.write_binding("agent", "actor/AG-1") is True
+    assert ar.read_binding("agent") == "actor/AG-1"
+    names = [p.name for p in (tmp_path / "panes" / "pane-agent").iterdir()]
+    assert names == [ar.surface_fingerprint("pane-A", key=KEY)]
+    assert "pane-A" not in names[0]
+
+
+def test_bindings_are_per_pane(pane, monkeypatch):
+    ar.write_binding("scope", "scope/S-1")
+    monkeypatch.setenv("NEPTUNE_MEMORY_SURFACE_ID", "pane-B")
+    assert ar.read_binding("scope") is None
+
+
+def test_no_surface_pins_nothing(monkeypatch, tmp_path):
+    monkeypatch.setenv("NEPTUNE_MEMORY_PANE_DIR", str(tmp_path / "panes"))
+    assert ar.write_binding("agent", "actor/AG-1") is False
+    assert ar.read_binding("agent") is None
+
+
+def test_snapshot_and_restore(pane):
+    ar.write_binding("agent", "actor/AG-1")
+    snap = ar.snapshot_bindings()
+    ar.write_binding("agent", "actor/AG-2")
+    ar.write_binding("model", "m9")
+    ar.restore_bindings(snap)
+    assert ar.read_binding("agent") == "actor/AG-1"
+    assert ar.read_binding("model") is None
+
+
+def test_clear_bindings(pane):
+    for k in ar.BINDING_KINDS:
+        ar.write_binding(k, "x")
+    ar.clear_bindings()
+    assert ar.snapshot_bindings() == {k: None for k in ar.BINDING_KINDS}
+
+
+def test_pointer_accepts_full_iri_or_short_session():
+    ar.set_active_run_id("run-1", session="session/s-abc", surface="A")
+    assert ar.active_run_id(session="s-abc", surface="A") == "run-1"

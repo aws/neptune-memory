@@ -2974,6 +2974,12 @@ def _store_jsonld(doc: dict, validate: bool, embed: bool = True) -> dict:
     # no Interaction is created.
     if _iprep is not None:  # non-agent process: no Interaction
         batch.add(*_interaction_create_stmt(_iprep, gate_id=node_id))
+        if _iprep.get("run") and MEMORY_EPISODE in type_iris:
+            # A graph Episode written during a run is part of it.
+            batch.add(
+                f"MATCH (e {{id: $eid}}), (ru {{id: $run}}) "
+                f"CREATE (e)-[:`{DCTERMS_IS_PART_OF}`]->(ru)",
+                {"eid": node_id, "run": _iprep["run"]})
     for edge_type, target_id in edges:
         _validate_iri_for_cypher(edge_type)
         batch.add(
@@ -3444,6 +3450,18 @@ def _create_interaction_deferred(batch: CypherBatch, summary: str = "",
             f"MATCH (s:`{MEMORY_SESSION}` {{id: $sid}}), (p {{id: $pid}}) "
             f"MERGE (s)-[:`{PROV_ATTRIBUTED_TO}`]->(p)",
             {"sid": sid, "pid": pid})
+    _run = _open_run_for_session(sid)
+    if _run:
+        batch.add(
+            f"MATCH (s {{id: $sid}}), (a {{id: $aid}}), (ru {{id: $run}}) "
+            f"CREATE (n:`{MEMORY_INTERACTION}` {{id: $iid, `{MEMORY_SESSION_ID}`: $sid, "
+            f"  `{MEMORY_SEQ}`: $seq, `{DCTERMS_DESC}`: $summary, `{DCTERMS_CREATED}`: datetime($ts)}}) "
+            f"CREATE (n)-[:`{DCTERMS_IS_PART_OF}`]->(s) "
+            f"CREATE (n)-[:`{PROV_ATTRIBUTED_TO}`]->(a) "
+            f"CREATE (n)-[:`{DCTERMS_IS_PART_OF}`]->(ru)",
+            {"sid": sid, "aid": aid, "iid": iid, "run": _run,
+             "seq": seq, "summary": summary, "ts": ts})
+        return iid
     batch.add(
         f"MATCH (s {{id: $sid}}), (a {{id: $aid}}) "
         f"CREATE (n:`{MEMORY_INTERACTION}` {{id: $iid, `{MEMORY_SESSION_ID}`: $sid, "
@@ -4013,6 +4031,32 @@ def _ensure_session_node() -> str | None:
     return sid
 
 
+def _open_run_for_session(sid: str | None) -> str | None:
+    """This pane's open AgentRun for ``sid``, or None. READ-ONLY.
+
+    Only reads the pane's pointer file and, when one exists, confirms in the
+    graph that the run is in THIS graph, still open, and part of the same
+    Session. Never starts, rotates or closes a run (AgentAssume / SetModel /
+    AgentRelease do that). Any failure means "no run": the write goes ahead
+    exactly as it does without runs.
+    """
+    if not sid:
+        return None
+    try:
+        from neptune_memory import agent_runs
+        rid = agent_runs.active_run_id(session=sid)
+        if not rid:
+            return None
+        rows = _query_read(
+            f"MATCH (r:`{MEMORY_AGENT_RUN}` {{id: $rid}})"
+            f"-[:`{DCTERMS_IS_PART_OF}`]->(s:`{MEMORY_SESSION}` {{id: $sid}}) "
+            f"WHERE r.`{PROV_ENDED_AT}` IS NULL RETURN r.id AS id",
+            {"rid": rid, "sid": sid})
+        return rid if rows else None
+    except Exception:
+        return None
+
+
 def _prepare_interaction(summary: str = "") -> dict | None:
     """Session/agent prep + Interaction id/seq allocation (no Interaction write).
 
@@ -4064,7 +4108,8 @@ def _prepare_interaction(summary: str = "") -> dict | None:
             {"sid": sid, "aid": aid, "ts": ts},
             retry_on_conflict=True)
     return {"sid": sid, "aid": aid, "iid": iid, "seq": seq,
-            "summary": summary, "ts": ts}
+            "summary": summary, "ts": ts,
+            "run": _open_run_for_session(sid)}
 
 
 def _interaction_create_stmt(prep: dict, gate_id: str | None = None) -> tuple[str, dict]:
@@ -4078,16 +4123,23 @@ def _interaction_create_stmt(prep: dict, gate_id: str | None = None) -> tuple[st
     params = {"sid": prep["sid"], "aid": prep["aid"], "iid": prep["iid"],
               "seq": prep["seq"], "summary": prep["summary"], "ts": prep["ts"]}
     if gate_id is not None:
-        match = "MATCH (g {id: $gid}), (s {id: $sid}), (a {id: $aid}) "
+        match = "MATCH (g {id: $gid}), (s {id: $sid}), (a {id: $aid})"
         params["gid"] = gate_id
     else:
-        match = "MATCH (s {id: $sid}), (a {id: $aid}) "
+        match = "MATCH (s {id: $sid}), (a {id: $aid})"
+    run_id = prep.get("run")
+    if run_id:
+        match += ", (ru {id: $run})"
+        params["run"] = run_id
+    match += " "
     cypher = (
         f"{match}"
         f"CREATE (n:`{MEMORY_INTERACTION}` {{id: $iid, `{MEMORY_SESSION_ID}`: $sid, "
         f"  `{MEMORY_SEQ}`: $seq, `{DCTERMS_DESC}`: $summary, `{DCTERMS_CREATED}`: datetime($ts)}}) "
         f"CREATE (n)-[:`{DCTERMS_IS_PART_OF}`]->(s) "
         f"CREATE (n)-[:`{PROV_ATTRIBUTED_TO}`]->(a)")
+    if run_id:
+        cypher += f" CREATE (n)-[:`{DCTERMS_IS_PART_OF}`]->(ru)"
     if gate_id is not None:
         cypher += f" CREATE (g)-[:`{PROV_GENERATED_BY}`]->(n)"
     return cypher, params

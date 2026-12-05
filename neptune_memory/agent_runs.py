@@ -155,7 +155,13 @@ def _current_session() -> Optional[str]:
     return graph._get_session_id()
 
 
+def _norm_session(session: str) -> str:
+    from neptune_memory.session_identity import short_id
+    return short_id(session)
+
+
 def _pointer_key(session: str, surface: Optional[str]) -> str:
+    session = _norm_session(session)
     material = session + "\0" + surface if surface else session
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
@@ -391,3 +397,70 @@ def close_agent_run(*, query: Query, now: Optional[datetime] = None,
         return False
     set_active_run_id(None, session=session, surface=surface)
     return True
+
+
+# ── Per-pane bindings (agent, scope, model) ─────────────────────────────────
+#
+# One small file per pane under ~/.neptune-memory/pane-<kind>/, named by the
+# surface FINGERPRINT (never the raw terminal id). With no surface nothing is
+# pinned to a pane: attribution still works, but the binding is not "stuck".
+
+BINDING_KINDS = ("agent", "scope", "model")
+
+
+def _binding_path(kind: str, surface: Optional[str]) -> Optional[Path]:
+    if kind not in BINDING_KINDS:
+        raise ValueError(f"unknown binding kind: {kind}")
+    sid = surface if surface is not None else surface_id()
+    if not sid:
+        return None
+    override = os.environ.get("NEPTUNE_MEMORY_PANE_DIR")
+    base = Path(override) if override else _state_root()
+    return base / f"pane-{kind}" / surface_fingerprint(sid)
+
+
+def read_binding(kind: str, *, surface: Optional[str] = None) -> Optional[str]:
+    p = _binding_path(kind, surface)
+    if p is None:
+        return None
+    try:
+        v = p.read_text().strip()
+    except OSError:
+        return None
+    return v or None
+
+
+def write_binding(kind: str, value: str, *, surface: Optional[str] = None) -> bool:
+    """False when there is no surface (nothing is pinned)."""
+    p = _binding_path(kind, surface)
+    if p is None:
+        return False
+    _write_private(p, value.strip() + "\n")
+    return True
+
+
+def clear_binding(kind: str, *, surface: Optional[str] = None) -> None:
+    p = _binding_path(kind, surface)
+    if p is not None:
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
+def snapshot_bindings(*, surface: Optional[str] = None) -> dict:
+    return {k: read_binding(k, surface=surface) for k in BINDING_KINDS}
+
+
+def restore_bindings(snapshot: dict, *, surface: Optional[str] = None) -> None:
+    for k in BINDING_KINDS:
+        v = snapshot.get(k)
+        if v:
+            write_binding(k, v, surface=surface)
+        else:
+            clear_binding(k, surface=surface)
+
+
+def clear_bindings(*, surface: Optional[str] = None) -> None:
+    for k in BINDING_KINDS:
+        clear_binding(k, surface=surface)
