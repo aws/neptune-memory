@@ -4372,8 +4372,10 @@ _KEPT_SECRET_TYPES = ("AWS Access Key", "Private Key", "Basic Auth Credentials",
 #: including app-level ``xapp-`` tokens (SlackDetector finds only ``xox?-``).
 #: Applied for every caller, with or without detect-secrets, after it runs, so
 #: a token the scanner already reports keeps its existing warning line.
+#: The GitHub rule matches stateless installation tokens (ghs_<APPID>_<JWT>)
+#: whole, as in neptune_memory.redact.
 _EXTRA_TOKEN_RES = (
-    ("GitHub Token", _re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")),
+    ("GitHub Token", _re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*|github_pat_[A-Za-z0-9_]{20,})")),
     ("JSON Web Token", _re.compile(
         r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*")),
     ("Slack Token", _re.compile(r"\b(?:xox[a-z]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,})")),

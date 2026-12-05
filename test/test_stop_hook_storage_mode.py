@@ -283,6 +283,16 @@ def test_kiro_api_key_redacted_by_stop_hook():
     assert out["n"] == 1
 
 
+def test_stateless_ghs_redacted_by_stop_hook():
+    """_SECRET_RE masks a stateless installation token (ghs_<APPID>_<JWT>) whole."""
+    from _gh_tokens import leaked_windows, stateless_ghs
+    mod = _load_hook()
+    tok = stateless_ghs()
+    out = mod._redact_for_daemon({"agent_response": f"push failed: {tok}. retrying"})
+    assert leaked_windows(tok, out["agent_response"]) == [], out
+    assert out["agent_response"] == "push failed: [REDACTED]. retrying"
+
+
 class TestBothModeChainAfterALocalOnlyEpisode:
     """NEPTUNE_MEMORY_EPISODE_STORAGE=both. A Stop that writes only the local
     copy (no time was left for the graph copy, or the graph ids could not be

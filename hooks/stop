@@ -193,7 +193,7 @@ _SECRET_RE = re.compile(
     r'|sk-ant-[a-zA-Z0-9-]{10,}'   # Anthropic
     r'|ghp_[a-zA-Z0-9]{4,}'       # GitHub PAT
     r'|gho_[a-zA-Z0-9]{4,}'       # GitHub OAuth
-    r'|ghs_[a-zA-Z0-9]{4,}'       # GitHub App
+    r'|ghs_[a-zA-Z0-9_-]{4,}(?:\.[a-zA-Z0-9_-]+)*'  # GitHub App (stateless ghs_<APPID>_<JWT> too)
     r'|xox[bpras]-\S+'             # Slack tokens
     r'|eyJ[a-zA-Z0-9_-]{20,}'      # JWT
     r'|-----BEGIN\s+\S+\s+PRIVATE\s+KEY' # PEM private keys

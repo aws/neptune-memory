@@ -152,6 +152,21 @@ def test_graph_detect_secrets_warning_text_unchanged():
     assert warnings == ["Line 2: redacted Slack Token"]
 
 
+@pytest.mark.parametrize("scanner", ["installed", "missing"])
+def test_graph_redacts_a_stateless_ghs_whole(scanner, monkeypatch):
+    # ghs_<APPID>_<JWT> (GitHub's default since 2026-10-02): the old rule
+    # stopped at the "_" after the app id and stored the whole token.
+    from _gh_tokens import leaked_windows, stateless_ghs
+    if scanner == "missing":
+        monkeypatch.setattr(graph, "_get_secrets_scanner", lambda: False)
+        monkeypatch.setattr(graph, "_scanner_missing_reported", set())
+    tok = stateless_ghs()
+    out, warnings = graph._redact_secrets(f"clone failed with {tok}. retrying")
+    assert leaked_windows(tok, out) == [], out
+    assert out.endswith("[REDACTED:GitHub Token]. retrying")
+    assert any("GitHub Token" in w for w in warnings), warnings
+
+
 def test_graph_kiro_key_still_redacted():
     key = "ks" + "k_" + "a1B2c3D4" * 4
     out, _ = graph._redact_secrets(f"KIRO_API_KEY={key}")
