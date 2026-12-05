@@ -3218,6 +3218,300 @@ def ScopeGetIssues(scope_id: str, status: Optional[str] = None,
     return _jsonld({"scope_id": scope_id, "issues": results, "count": len(results), "has_more": has_more}, echo=echo)
 
 # ---------------------------------------------------------------------------
+# Agent identity and AgentRuns (AgentAssume / AgentRelease / SetModel)
+#
+# An agent is an actor; a scope is what it works on. These tools bind THIS
+# pane (terminal surface) to an agent, a scope and a model, and open or close
+# the pane's AgentRun. They are the ONLY places a run is opened or closed.
+# This is identity resolution and attribution, not authentication: with
+# shared credentials the graph records who an agent says it is.
+# ---------------------------------------------------------------------------
+
+_AGENT_ID_RE = re.compile(r"(?:^|/)(AG-[0-9a-f]{8})$")
+_SCOPE_ID_RE = re.compile(r"(?:^|/)(S-[0-9a-f]{8,})$")
+
+
+def _agent_from_reference(ref: str) -> tuple[Optional[dict], Optional[dict]]:
+    """Resolve an agent reference to {"iri", "name", "created"}; or an error.
+
+    ``ref`` is an actor/AG- id, an IRI, or a name. A name is matched exactly,
+    then case-insensitively, among SoftwareAgents; an unknown name mints a
+    prov:SoftwareAgent (idempotently, like ActorCreate).
+    """
+    ref = (ref or "").strip()
+    if not ref:
+        return None, {"error": "invalid_input", "message": "agent is required"}
+    m = _AGENT_ID_RE.search(ref)
+    if m:
+        iri = _resolve_id(m.group(1))
+        rows = _query_read(
+            f"MATCH (a:`{PROV_SOFTWARE_AGENT}` {{id: $id}}) "
+            f"RETURN a.id AS id, a.`{SCHEMA_NAME}` AS name", {"id": iri})
+        if not rows:
+            return None, {"error": "not_found", "message": f"Agent not found: {ref}"}
+        return {"iri": rows[0]["id"], "name": rows[0].get("name") or "",
+                "created": False}, None
+    rows = _query_read(
+        f"MATCH (a:`{PROV_SOFTWARE_AGENT}`) "
+        f"WHERE toLower(a.`{SCHEMA_NAME}`) = $n "
+        f"RETURN a.id AS id, a.`{SCHEMA_NAME}` AS name", {"n": ref.lower()}) or []
+    exact = [r for r in rows if r.get("name") == ref]
+    rows = exact or rows
+    if len(rows) > 1:
+        return None, {"error": "ambiguous",
+                      "message": f"Several agents are named {ref!r}: "
+                                 + ", ".join(_compact_iri(r["id"]) for r in rows)
+                                 + ". Pass the actor/AG- id."}
+    if rows:
+        return {"iri": rows[0]["id"], "name": rows[0].get("name") or ref,
+                "created": False}, None
+    result = _store_jsonld({"@type": PROV_SOFTWARE_AGENT, "name": ref}, validate=True)
+    return {"iri": result["id"], "name": ref, "created": True}, None
+
+
+def _scope_from_reference(ref: str) -> tuple[Optional[dict], Optional[dict]]:
+    """Resolve a scope id, IRI or case-insensitive name to {"iri", "name"}."""
+    ref = (ref or "").strip()
+    labels = list(SCOPE_KIND_LABELS.values())
+    m = _SCOPE_ID_RE.search(ref)
+    if m or ref.startswith("scope/") or ref.startswith("http"):
+        iri = _resolve_id(m.group(1) if m else ref)
+        rows = _query_read(
+            "MATCH (s {id: $id}) WHERE any(l IN labels(s) WHERE l IN $labels) "
+            f"RETURN s.id AS id, s.`{RDFS_LABEL}` AS name",
+            {"id": iri, "labels": labels}) or []
+    else:
+        rows = _query_read(
+            "MATCH (s) WHERE any(l IN labels(s) WHERE l IN $labels) "
+            f"AND toLower(s.`{RDFS_LABEL}`) = $n "
+            f"RETURN s.id AS id, s.`{RDFS_LABEL}` AS name",
+            {"n": ref.lower(), "labels": labels}) or []
+    if not rows:
+        return None, {"error": "not_found", "message": f"Scope not found: {ref}"}
+    if len(rows) > 1:
+        return None, {"error": "ambiguous",
+                      "message": f"Several scopes are named {ref!r}: "
+                                 + ", ".join(_compact_iri(r["id"]) for r in rows)
+                                 + ". Pass the scope id."}
+    return {"iri": rows[0]["id"], "name": rows[0].get("name") or ""}, None
+
+
+def _scope_context_fingerprint(scope_iri: str) -> Optional[str]:
+    """Fingerprint of the constraints and procedures attached to the scope
+    (ids and modification times). None when the lookup fails: a run is
+    still opened, just without a ScopeContextSnapshot."""
+    try:
+        rows = _query_read(
+            f"MATCH (n)-[:`{DCTERMS_IS_PART_OF}`]->(s {{id: $sid}}) "
+            f"WHERE n:`{MEMORY_CONSTRAINT}` OR n:`{MEMORY_PROCEDURE}` "
+            f"RETURN n.id AS id, n.`{DCTERMS_MODIFIED}` AS mod ORDER BY n.id",
+            {"sid": scope_iri}) or []
+    except Exception:  # noqa: BLE001 - optional metadata
+        return None
+    import hashlib as _h
+    material = "\n".join(f"{r['id']}|{r.get('mod') or ''}" for r in rows)
+    return _h.sha256(material.encode("utf-8")).hexdigest()[:32]
+
+
+def _pane_run_reply(*, agent: dict, scope: dict, run_id: str,
+                    previous: Optional[str], stuck: bool,
+                    model: str = "") -> dict:
+    return {"agent_id": _compact_iri(agent["iri"]), "name": agent["name"],
+            "scope_id": _compact_iri(scope["iri"]), "scope_name": scope["name"],
+            "model": model, "agent_run_id": _compact_iri(run_id),
+            "previous_agent_run_id": _compact_iri(previous) if previous else None,
+            "agent_created": agent["created"], "stuck": stuck}
+
+
+def _open_pane_run(agent: dict, scope: dict, model: str) -> dict:
+    """Open this pane's run for (agent, scope, model) and bind the pane.
+
+    Order: resolve everything first; the graph first (new run opened, the
+    runs it replaces closed); only after the graph confirms, write the pane's
+    bindings and pointer. If a binding write fails, the new run is closed and
+    the previous bindings and pointer are restored. Returns the reply dict,
+    or {"error": ...}.
+    """
+    from neptune_memory import agent_runs as _ar
+    from neptune_memory import graph as _g
+
+    session = _g._get_session_id()
+    if not session:
+        return {"error": "no_session",
+                "message": "This process has no session id (see Unified Session Identity); "
+                           "run bin/setup --session-only in the project folder."}
+    person = _g._ensure_person_node()
+    harness = os.environ.get("NEPTUNE_MEMORY_CLIENT") or "unknown"
+    surface = _ar.surface_id()
+    prior_pointer = _ar.active_run_id(session=session)
+    prior_bindings = _ar.snapshot_bindings()
+    run_id = _g._iri("agent-run", _g._id("AR-"))
+
+    try:
+        started = _open_pane_run_start(_ar, _g, session, person, harness, agent, scope,
+                                       model, run_id)
+    except RuntimeError as e:
+        # The graph did not confirm the run: nothing is bound, nothing to undo.
+        return {"error": "run_not_created", "message": str(e)}
+    return _bind_pane(_ar, _g, session, surface, prior_pointer, prior_bindings,
+                      run_id, started, agent, scope, model)
+
+
+def _open_pane_run_start(_ar, _g, session, person, harness, agent, scope, model, run_id):
+    return _ar.start_agent_run(
+        scope_id=scope["iri"], session_id=session, agent=agent["name"],
+        agent_iri=agent["iri"], person_id=person, harness=harness,
+        harness_version=os.environ.get("NEPTUNE_MEMORY_CLIENT_VERSION", ""),
+        model=model, context_snapshot=_scope_context_fingerprint(scope["iri"]),
+        query=_g._query_write, run_id=run_id,
+        entity_id_factory=lambda kind, *parts: _g._iri(
+            "entity", "X-" + _ar._default_entity_id(kind, *parts).rsplit("-", 1)[-1]))
+
+
+def _bind_pane(_ar, _g, session, surface, prior_pointer, prior_bindings,
+               run_id, started, agent, scope, model):
+    try:
+        _ar.write_binding("agent", _compact_iri(agent["iri"]))
+        _ar.write_binding("scope", _compact_iri(scope["iri"]))
+        if model:
+            _ar.write_binding("model", model)
+        else:
+            _ar.clear_binding("model")
+        _ar.set_active_run_id(run_id, session=session)
+    except Exception as e:  # noqa: BLE001 - roll back, never leave a half-bound pane
+        # Best effort, each step on its own: one failing must not stop the rest.
+        for undo in (lambda: _ar.close_agent_run(query=_g._query_write, run_id=run_id),
+                     lambda: _ar.restore_bindings(prior_bindings),
+                     lambda: _ar.set_active_run_id(prior_pointer, session=session)):
+            try:
+                undo()
+            except Exception:  # noqa: BLE001
+                logger.warning("AgentAssume rollback step failed", exc_info=True)
+        return {"error": "binding_failed",
+                "message": f"Could not bind this pane ({type(e).__name__}); the new run was closed "
+                           "and the previous bindings restored."}
+
+    # The pane's previous run, when start did not already replace it (it was
+    # in another scope): close it now that the new binding is in place.
+    if prior_pointer and prior_pointer != run_id and prior_pointer != started["previous_id"]:
+        _ar.close_agent_run(query=_g._query_write, run_id=prior_pointer)
+    return _pane_run_reply(agent=agent, scope=scope, run_id=run_id,
+                           previous=started["previous_id"] or prior_pointer,
+                           stuck=surface is not None, model=model)
+
+
+@mcp.tool()
+@_telemetry
+@_audited
+@_handle_graph_errors
+def AgentAssume(agent: str, scope: str = "", model: str = "",
+                echo: bool = False, validate: bool = True) -> str:
+    """Bind THIS pane to an agent (and optionally a scope and model) and open an AgentRun.
+
+    An agent is an actor; a scope is what it works on. The binding lasts until
+    AgentRelease, survives turns and harness restarts, and never affects other
+    panes (a pane is the terminal surface: tmux, cmux, WezTerm, iTerm, ...).
+    With no surface id nothing is pinned to a pane (``stuck`` is false) but
+    attribution still works. This is identity resolution, not authentication.
+
+    Args:
+        agent: actor/AG- id, IRI, or a name. A name is matched among the
+            graph's agents; an unknown name mints a prov:SoftwareAgent.
+        scope: scope id, IRI or case-insensitive name. Empty keeps the pane's
+            current scope (error if there is none).
+        model: the model id driving this harness (optional, recorded on the run).
+        echo: If false, omit echo (graph operations) from response
+        validate: If false, skip vocabulary validation
+
+    Returns agent_id, name, scope_id, scope_name, agent_run_id,
+    previous_agent_run_id and stuck.
+    """
+    ag, err = _agent_from_reference(agent)
+    if err:
+        return json.dumps(err)
+    if scope and scope.strip():
+        sc, err = _scope_from_reference(scope)
+        if err:
+            return json.dumps(err)
+    else:
+        cur = _current_scope_iri()
+        if not cur:
+            return json.dumps({"error": "scope_required", "message": _SCOPE_REQUIRED_MSG})
+        sc, err = _scope_from_reference(cur)
+        if err:
+            return json.dumps(err)
+    from neptune_memory import agent_runs as _ar
+    result = _open_pane_run(ag, sc, (model or "").strip() or (_ar.read_binding("model") or ""))
+    return json.dumps(result) if "error" in result else _jsonld(result, echo=echo)
+
+
+@mcp.tool()
+@_telemetry
+@_audited
+@_handle_graph_errors
+def AgentRelease(echo: bool = False, validate: bool = True) -> str:
+    """Close this pane's AgentRun and clear its agent, scope and model bindings.
+
+    The bindings are cleared only after the graph confirms ``prov:endedAtTime``;
+    if it does not, the local state is kept so a retry works.
+
+    Args:
+        echo: If false, omit echo (graph operations) from response
+        validate: If false, skip vocabulary validation
+    """
+    from neptune_memory import agent_runs as _ar
+    from neptune_memory import graph as _g
+    session = _g._get_session_id()
+    run = _ar.active_run_id(session=session) if session else None
+    if run:
+        if not _ar.close_agent_run(query=_g._query_write, run_id=run, session=session):
+            return json.dumps({"error": "not_confirmed",
+                               "message": "The graph did not confirm the run was closed; "
+                                          "bindings kept. Retry AgentRelease."})
+    _ar.clear_bindings()
+    if session:
+        _ar.set_active_run_id(None, session=session)
+    return _jsonld({"released": bool(run),
+                    "agent_run_id": _compact_iri(run) if run else None}, echo=echo)
+
+
+@mcp.tool()
+@_telemetry
+@_audited
+@_handle_graph_errors
+def SetModel(model: str, echo: bool = False, validate: bool = True) -> str:
+    """Record a model switch: close this pane's run and open a successor with the new model.
+
+    A model switch is two intervals. The new run is ``prov:wasInformedBy`` the
+    old one. The pane must already be bound to an agent (AgentAssume).
+
+    Args:
+        model: the new model id
+        echo: If false, omit echo (graph operations) from response
+        validate: If false, skip vocabulary validation
+    """
+    from neptune_memory import agent_runs as _ar
+    model = (model or "").strip()
+    if not model:
+        return json.dumps({"error": "invalid_input", "message": "model is required"})
+    agent_ref = _ar.read_binding("agent")
+    if not agent_ref:
+        return json.dumps({"error": "no_agent_bound",
+                           "message": "This pane has no agent. Call AgentAssume first."})
+    ag, err = _agent_from_reference(agent_ref)
+    if err:
+        return json.dumps(err)
+    scope_ref = _ar.read_binding("scope") or _current_scope_iri()
+    if not scope_ref:
+        return json.dumps({"error": "scope_required", "message": _SCOPE_REQUIRED_MSG})
+    sc, err = _scope_from_reference(scope_ref)
+    if err:
+        return json.dumps(err)
+    result = _open_pane_run(ag, sc, model)
+    return json.dumps(result) if "error" in result else _jsonld(result, echo=echo)
+
+
+# ---------------------------------------------------------------------------
 # Actor tools (People, Agents, Organizations)
 # ---------------------------------------------------------------------------
 
