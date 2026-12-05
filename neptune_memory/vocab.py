@@ -71,11 +71,17 @@ PROV_DERIVED_FROM  = f"{PROV}wasDerivedFrom"
 PROV_INFLUENCED_BY = f"{PROV}wasInfluencedBy"
 PROV_ATTRIBUTED_TO = f"{PROV}wasAttributedTo"
 PROV_ACTED_ON_BEHALF = f"{PROV}actedOnBehalfOf"
-PROV_USED          = f"{PROV}used"  # Episode → injected steering entity
+PROV_USED          = f"{PROV}used"  # Episode → injected steering entity; AgentRun → versions/snapshot
+PROV_WAS_ASSOCIATED_WITH = f"{PROV}wasAssociatedWith"  # AgentRun → SoftwareAgent / Person
+PROV_WAS_INFORMED_BY     = f"{PROV}wasInformedBy"      # AgentRun → the run it replaced
+PROV_STARTED_AT    = f"{PROV}startedAtTime"
+PROV_ENDED_AT      = f"{PROV}endedAtTime"             # absent while a run is open
 
 # PROV-O node types
 PROV_PERSON         = f"{PROV}Person"
 PROV_SOFTWARE_AGENT = f"{PROV}SoftwareAgent"
+PROV_ACTIVITY       = f"{PROV}Activity"
+PROV_ENTITY         = f"{PROV}Entity"
 
 # ── Schema.org ──────────────────────────────────────────────────────────
 
@@ -135,6 +141,18 @@ MEMORY_EPIC           = f"{MEMORY}Epic"
 MEMORY_SPRINT         = f"{MEMORY}Sprint"
 MEMORY_MILESTONE      = f"{MEMORY}Milestone"
 MEMORY_ROOM           = f"{MEMORY}Room"
+
+# Agent runs: one stretch of work by one agent in one scope (AgentAssume /
+# SetModel open them, AgentRelease closes them). AgentRun is a prov:Activity;
+# the version/snapshot nodes are prov:Entity records of what the run used.
+MEMORY_AGENT_RUN      = f"{MEMORY}AgentRun"
+MEMORY_HARNESS_VERSION = f"{MEMORY}HarnessVersion"
+MEMORY_MODEL_VERSION  = f"{MEMORY}ModelVersion"
+MEMORY_SCOPE_CONTEXT_SNAPSHOT = f"{MEMORY}ScopeContextSnapshot"
+MEMORY_PARENT_RUN     = f"{MEMORY}parentRun"          # subagent run → parent run
+MEMORY_SURFACE_FINGERPRINT = f"{MEMORY}surfaceFingerprint"
+MEMORY_VERSION        = f"{MEMORY}version"
+MEMORY_CONTEXT_FINGERPRINT = f"{MEMORY}contextFingerprint"
 #: Source registry entry — one node per ingestible stream. rdfs:subClassOf
 #: memory:Resource in the type hierarchy (bootstrapped at setup). Subclass in
 #: the hierarchy only: GraphSearch type filtering is exact-label with no

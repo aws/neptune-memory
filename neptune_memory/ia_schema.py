@@ -127,6 +127,14 @@ _PROPS = {
         MEMORY_FETCH, MEMORY_FETCH_COMMAND, MEMORY_FETCH_CMD_SHA,
         MEMORY_FORMER_SOURCE,  # a retired source is tombstoned, never deleted
     }),
+    MEMORY_AGENT_RUN: frozenset({
+        PROV_STARTED_AT, PROV_ENDED_AT, MEMORY_SURFACE_FINGERPRINT,
+    }),
+    MEMORY_HARNESS_VERSION: frozenset({
+        SCHEMA_NAME, MEMORY_VERSION, MEMORY_CONTEXT_FINGERPRINT,
+    }),
+    MEMORY_MODEL_VERSION: frozenset({SCHEMA_NAME, MEMORY_CONTEXT_FINGERPRINT}),
+    MEMORY_SCOPE_CONTEXT_SNAPSHOT: frozenset({MEMORY_CONTEXT_FINGERPRINT}),
     MEMORY_SESSION:   frozenset(),  # Session props written by _next_interaction (bypasses validator)
     MEMORY_INTERACTION: frozenset({MEMORY_SESSION_ID, MEMORY_SEQ}),
     MEMORY_PROJECT:   frozenset({RDFS_LABEL}),
@@ -172,7 +180,14 @@ EDGE_SCHEMA = {
     PROV_INFLUENCED_BY: (None, frozenset({MEMORY_INTERACTION})),
     # What the hooks injected into a turn (steering rules, constraints, MCA
     # reflections): Episode --used--> entity. Written by hooks/stop.
-    PROV_USED: (frozenset({MEMORY_EPISODE}), frozenset({MEMORY_RESOURCE, MEMORY_CONSTRAINT, IBIS_ISSUE, MEMORY_DECISION})),
+    PROV_USED: (frozenset({MEMORY_EPISODE, MEMORY_AGENT_RUN}),
+                frozenset({MEMORY_RESOURCE, MEMORY_CONSTRAINT, IBIS_ISSUE, MEMORY_DECISION,
+                           MEMORY_HARNESS_VERSION, MEMORY_MODEL_VERSION,
+                           MEMORY_SCOPE_CONTEXT_SNAPSHOT})),
+    PROV_WAS_ASSOCIATED_WITH: (frozenset({MEMORY_AGENT_RUN}),
+                               frozenset({PROV_SOFTWARE_AGENT, PROV_PERSON})),
+    PROV_WAS_INFORMED_BY: (frozenset({MEMORY_AGENT_RUN}), frozenset({MEMORY_AGENT_RUN})),
+    MEMORY_PARENT_RUN: (frozenset({MEMORY_AGENT_RUN}), frozenset({MEMORY_AGENT_RUN})),
     DCTERMS_IS_PART_OF: (None, None),
     DCTERMS_REQUIRES:  (frozenset({MEMORY_TASK, MEMORY_BUG}), frozenset({MEMORY_TASK, MEMORY_BUG, MEMORY_RESOURCE, MEMORY_CONSTRAINT})),
     DCTERMS_SUBJECT:   (None, frozenset({SKOS_CONCEPT, IBIS_ISSUE})),

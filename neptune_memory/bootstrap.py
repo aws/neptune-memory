@@ -21,6 +21,8 @@ from neptune_memory.vocab import (MEMORY, RDFS, SKOS, MEMORY_GRAPH_VERSION,
                    MEMORY_TOOL_ACTION, MEMORY_RESOURCE,
                    MEMORY_SOURCE_REGISTRATION,
                    MEMORY_ROOM, ORG_ORGANIZATION,
+                   MEMORY_AGENT_RUN, MEMORY_HARNESS_VERSION, MEMORY_MODEL_VERSION,
+                   MEMORY_SCOPE_CONTEXT_SNAPSHOT, PROV_ACTIVITY, PROV_ENTITY,
                    FACET_DOMAIN, FACET_LIFECYCLE,
                    MEMORY_MEACULPA, OA_ANNOTATION, DCTERMS_CREATED,
                    MEACULPA_SCHEMES, meaculpa_concept_iri,
@@ -178,6 +180,16 @@ def bootstrap(q, embedding_model=None, config_path=None):
     q(f"MERGE (c {{id: $c}}) MERGE (p {{id: $p}}) "
       f"MERGE (c)-[:`{RDFS_SUB_CLASS_OF}`]->(p)",
       {"c": MEMORY_ROOM, "p": ORG_ORGANIZATION})
+
+    # Agent runs: memory:AgentRun is a prov:Activity; the records of what a
+    # run used (harness, model, scope context) are prov:Entity subclasses.
+    for _c, _p in ((MEMORY_AGENT_RUN, PROV_ACTIVITY),
+                   (MEMORY_HARNESS_VERSION, PROV_ENTITY),
+                   (MEMORY_MODEL_VERSION, PROV_ENTITY),
+                   (MEMORY_SCOPE_CONTEXT_SNAPSHOT, PROV_ENTITY)):
+        q(f"MERGE (c {{id: $c}}) MERGE (p {{id: $p}}) "
+          f"MERGE (c)-[:`{RDFS_SUB_CLASS_OF}`]->(p)",
+          {"c": _c, "p": _p})
 
     # Steering feedback SKOS hierarchy (MCA Epoch 1, §2)
     # Parent concept in lifecycle facet + 4 signal children + cross-scope-dependency in domain facet

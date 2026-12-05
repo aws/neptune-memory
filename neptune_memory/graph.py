@@ -2246,6 +2246,7 @@ _LOCAL_PREFIX_MAP = {
     "AN-": "annotation", "CT-": "concept", "CN-": "constraint",
     "S-": "scope", "T-": "task", "s-": "session", "int-": "interaction",
     "U-": "actor", "AG-": "actor", "ORG-": "actor",
+    "AR-": "agent-run",
     # CreateEntity mints ids under entity/X-{hex8} when the document supplies
     # no @id — without this row those nodes are only addressable by full IRI
     # (ScopeAddMember(entity="X-...") failed on live SourceRegistration nodes).
