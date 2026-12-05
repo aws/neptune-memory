@@ -3965,6 +3965,16 @@ def _ensure_agent_node():
     simultaneously with the same agent name.
     """
     global _agent_node_id_cached
+    # A pane bound by AgentAssume writes as that agent. The binding was
+    # verified when it was made; it is read fresh (never cached) so a later
+    # AgentAssume or AgentRelease takes effect on the next write.
+    try:
+        from neptune_memory import agent_runs as _ar
+        _bound = _ar.read_binding("agent")
+        if _bound:
+            return _resolve_id(_bound)
+    except Exception:  # noqa: BLE001 - fall back to the named agent
+        pass
     if _agent_node_id_cached:
         return _agent_node_id_cached
     agent_name = os.environ.get("NEPTUNE_MEMORY_AGENT_NAME", "kiro-cli")

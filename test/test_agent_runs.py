@@ -304,3 +304,49 @@ def test_clear_bindings(pane):
 def test_pointer_accepts_full_iri_or_short_session():
     ar.set_active_run_id("run-1", session="session/s-abc", surface="A")
     assert ar.active_run_id(session="s-abc", surface="A") == "run-1"
+
+
+# ── consumers of the pane bindings ──────────────────────────────────────────
+
+def test_scope_order_env_then_pane_then_folder(pane, tmp_path, monkeypatch):
+    from neptune_memory import run_scope
+    folder = tmp_path / "proj"
+    (folder / "neptune-memory-state").mkdir(parents=True, mode=0o700)
+    (folder / "neptune-memory-state" / "scope-id").write_text("S-aaaaaaaaaaaa\n")
+    os.chmod(folder / "neptune-memory-state" / "scope-id", 0o600)
+    monkeypatch.delenv("NEPTUNE_MEMORY_SCOPE_ID", raising=False)
+    assert run_scope.resolve_scope_id(str(folder)) == "scope/S-aaaaaaaaaaaa"      # folder
+    ar.write_binding("scope", "scope/S-bbbbbbbbbbbb")
+    assert run_scope.resolve_scope_id(str(folder)) == "scope/S-bbbbbbbbbbbb"      # pane beats folder
+    monkeypatch.setenv("NEPTUNE_MEMORY_SCOPE_ID", "S-cccccccccccc")
+    assert run_scope.resolve_scope_id(str(folder)) == "scope/S-cccccccccccc"      # worker env beats pane
+    # a caller passing its own environ never sees the pane step
+    assert run_scope.resolve_scope_id(str(folder), environ={}) == "scope/S-aaaaaaaaaaaa"
+
+
+def test_scope_without_surface_is_unchanged(tmp_path, monkeypatch):
+    from neptune_memory import run_scope
+    monkeypatch.setenv("NEPTUNE_MEMORY_PANE_DIR", str(tmp_path / "panes"))
+    monkeypatch.delenv("NEPTUNE_MEMORY_SCOPE_ID", raising=False)
+    assert run_scope.resolve_scope_id(str(tmp_path)) is None
+
+
+def test_room_identity_prefers_pane_agent_then_file(pane, tmp_path):
+    from neptune_memory import rooms
+    assert rooms.current_agent_iri(str(tmp_path)) is None           # no file, no binding
+    ar.write_binding("agent", "actor/AG-0a1b2c3d")
+    assert rooms.current_agent_iri(str(tmp_path)) == "actor/AG-0a1b2c3d"
+    ar.write_binding("agent", "not-an-agent")
+    assert rooms.current_agent_iri(str(tmp_path)) is None           # invalid binding ignored
+
+
+def test_attribution_uses_pane_agent(pane, monkeypatch):
+    from neptune_memory import graph
+    monkeypatch.setattr(graph, "_graph_endpoint", lambda: "https://g.example")
+    monkeypatch.setattr(graph, "_agent_node_id_cached", None)
+    ar.write_binding("agent", "actor/AG-0a1b2c3d")
+    assert graph._ensure_agent_node() == "https://g.example/actor/AG-0a1b2c3d"
+    ar.clear_binding("agent")
+    monkeypatch.setattr(graph, "_query_write",
+                        lambda cy, params=None, **k: [{"id": "https://g.example/actor/AG-ffffffff"}])
+    assert graph._ensure_agent_node() == "https://g.example/actor/AG-ffffffff"

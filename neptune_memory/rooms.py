@@ -73,6 +73,23 @@ hooks/userPromptSubmit line 20)."""
 # ── Identity placeholder (§6) ────────────────────────────────────────
 
 def current_agent_iri(cwd: str) -> Optional[str]:
+    """The agent this pane acts as, or *None* on unknown identity.
+
+    A pane bound by AgentAssume (neptune_memory.agent_runs) wins; otherwise
+    the launcher's ``agent-iri`` file is read as before. This is identity
+    resolution, not authentication.
+    """
+    try:
+        from neptune_memory import agent_runs
+        bound = agent_runs.read_binding("agent")
+        if bound and _AGENT_IRI_RE.fullmatch(bound):
+            return bound
+    except Exception:  # noqa: BLE001 - fall through to the file
+        pass
+    return _agent_iri_from_file(cwd)
+
+
+def _agent_iri_from_file(cwd: str) -> Optional[str]:
     """Return the current agent IRI, or *None* on unknown identity.
 
     Reads ``agent-iri`` from the state directory, written by every launch

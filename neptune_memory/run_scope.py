@@ -117,7 +117,10 @@ def resolve_scope_id(run_dir, environ=None):
     1. NEPTUNE_MEMORY_SCOPE_ID -- a worker's run scope, set by worker-loop
        per task, or the scope the control center's launcher decided for a
        bound directory -- if it is a valid scope reference.
-    2. Otherwise the run directory's scope-id file, unless git tracks it
+    2. This pane's AgentAssume scope (neptune_memory.agent_runs), when the
+       pane has one. Only consulted for the real process environment: a
+       caller passing ``environ`` skips this step.
+    3. Otherwise the run directory's scope-id file, unless git tracks it
        (``state_trust.committed``, the rule the MCP server applies), so a
        hostile repository cannot steer the hooks' scope.
 
@@ -127,6 +130,10 @@ def resolve_scope_id(run_dir, environ=None):
     scope = parse_scope_id(env.get("NEPTUNE_MEMORY_SCOPE_ID", ""))
     if scope:
         return scope
+    if environ is None:
+        scope = _pane_scope_id()
+        if scope:
+            return scope
     scope = read_scope_id(run_dir)
     if scope is None:
         return None
@@ -138,3 +145,12 @@ def resolve_scope_id(run_dir, environ=None):
     except Exception:  # noqa: BLE001 — never raises; unknown is untrusted
         return None
     return scope
+
+
+def _pane_scope_id():
+    """The scope this pane was bound to by AgentAssume, or None. Never raises."""
+    try:
+        from neptune_memory import agent_runs
+        return parse_scope_id(agent_runs.read_binding("scope") or "")
+    except Exception:  # noqa: BLE001 - a hook must never fail on this
+        return None
