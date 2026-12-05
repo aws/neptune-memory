@@ -12,6 +12,8 @@ A context graph memory system for AI agents supporting:
 - **Actors** (people, agents, organizations): ActorCreate,
            ActorAddMember, ActorRemoveMember, ActorAddChild,
            ActorRemoveChild
+- **Agent identity and runs** (which agent a pane acts as, in which scope,
+  with which model): AgentAssume, AgentRelease, SetModel
 - **Work management** (tasks and focus): TaskCreate, TaskUpdate,
   TaskList, TaskGet, FocusGet, Submit, Claim, TaskAwait, TaskCancel,
   ProcedureRun
@@ -61,6 +63,9 @@ A context graph memory system for AI agents supporting:
     Review issue context             IBISGetIssue                      Positions, arguments, evidence
     Trace reasoning chains           IBISTraceIssues                   Issue→Position→Argument→Evidence→Interaction
     Register a person or agent       ActorCreate                       kind: person | agent | organization
+    Act as an agent in a scope       AgentAssume                       Binds THIS pane; opens an AgentRun
+    Stop acting as that agent        AgentRelease                      Closes the run, clears the pane bindings
+    Switch the model in a pane       SetModel                          Closes the run, opens a successor
     Add member to organization       ActorAddMember                    org:hasMember edge
     Org hierarchy                    ActorAddChild/RemoveChild         org:subOrganizationOf edge
     Get/create a focus scope         FocusGet                          Per-user working set in a scope
