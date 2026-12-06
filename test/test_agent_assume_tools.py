@@ -32,6 +32,7 @@ class FakeServerGraph:
         self.fail_close = False
         self.agents = {"builder": AGENT}
         self.minted = []
+        self.sessions = set()   # Session nodes that exist; a run MATCHes on its session
 
     # reads
     def read(self, cy, params=None):
@@ -58,8 +59,16 @@ class FakeServerGraph:
         params = params or {}
         if "max(i." in cy:  # start_agent_run reads the open runs through the same callable
             return self.read(cy, params)
+        if "RETURN r.id AS id" in cy and "$fp" in cy and "CREATE" not in cy:  # open runs of a pane
+            return [{"id": r} for r, v in self.runs.items()
+                    if not v["ended"] and v["fp"] == params["fp"]]
         self.writes.append((cy, params))
+        if "MERGE (s:" in cy and "vocab#Session" in cy:
+            self.sessions.add(params["sid"])
+            return []
         if "CREATE (r:" in cy:
+            if params["sid"] not in self.sessions:   # MATCH (se {id: $sid}) finds nothing
+                return []
             for old in params.get("close_ids", []):
                 if old in self.runs:
                     self.runs[old]["ended"] = True
@@ -114,6 +123,51 @@ def test_assume_opens_run_and_binds_pane(env):
     rid = r["agent_run_id"]
     assert ar.read_binding("agent") and ar.read_binding("scope") and ar.read_binding("model") == "m1"
     assert ar.active_run_id(session=SID).endswith(rid.split("/")[-1])
+
+
+def test_assume_creates_session_node_before_the_run(env):
+    """A fresh server has no Session node yet (it is made by the first Interaction);
+    the run MATCHes it, so AgentAssume must MERGE it first (found against the real graph)."""
+    assert SID not in env.sessions
+    r = _call(server.AgentAssume, "builder", scope="Polintel")
+    assert "error" not in r, r
+    assert SID in env.sessions
+
+
+def test_bindings_are_short_ids_that_rooms_and_hooks_accept(env):
+    """Against the real graph the agent/scope IRIs are full URLs; bindings must still
+    hold the short form that rooms (actor/AG-xxxxxxxx) and run_scope (scope/S-..) parse."""
+    from neptune_memory import rooms, run_scope
+    r = _call(server.AgentAssume, "builder", scope="Polintel")
+    assert "error" not in r, r
+    assert ar.read_binding("agent") == "actor/AG-aaaaaaaa"
+    assert ar.read_binding("scope") == "scope/S-0123456789ab"
+    assert rooms.current_agent_iri("/nonexistent") == "actor/AG-aaaaaaaa"
+    assert run_scope.parse_scope_id(ar.read_binding("scope")) == "scope/S-0123456789ab"
+    assert not r["agent_id"].startswith("http") and not r["agent_run_id"].startswith("http")
+
+
+def test_release_after_harness_restart_finds_run_by_pane(env, monkeypatch):
+    """A restarted harness has a new session id, so the old pointer no longer matches;
+    AgentRelease must still close the pane's run (found by fingerprint) and clear bindings."""
+    r = _call(server.AgentAssume, "builder", scope="Polintel")
+    rid = r["agent_run_id"]
+    monkeypatch.setattr(graph, "_get_session_id", lambda: "session/s-after-restart")
+    out = _call(server.AgentRelease)
+    assert out["released"] is True and out["agent_run_id"] is not None
+    assert all(v["ended"] for v in env.runs.values())
+    assert ar.read_binding("agent") is None and ar.read_binding("scope") is None
+
+
+def test_release_with_nothing_open_is_a_noop(env):
+    assert _call(server.AgentRelease)["released"] is False
+
+
+def test_short_iri_forms():
+    assert ar.short_iri("https://x.example/actor/AG-09e862ba") == "actor/AG-09e862ba"
+    assert ar.short_iri("actor/AG-09e862ba") == "actor/AG-09e862ba"
+    assert ar.short_iri("https://x/scope/S-1eccd7a995d8") == "scope/S-1eccd7a995d8"
+    assert ar.short_iri("garbage") == "garbage" and ar.short_iri(None) is None
 
 
 def test_binding_written_only_after_graph_confirms(env, monkeypatch):

@@ -57,6 +57,26 @@ Each agent (or each pane of one agent) assumes its own identity, then posts to
 a shared room with `RoomPost`; readers see who posted and from which scope.
 Keep the real decisions in the owning scope and put IDs in the post.
 
+## Running the server in Docker
+
+Hooks run on the host and the server may run in a container, so both must see the
+same pane files and the same terminal pane. A launcher that containerises the server
+needs three things:
+
+1. Bind-mount the host `~/.neptune-memory` and set `NEPTUNE_MEMORY_HOME` to the mount
+   point. Bindings (mode 0600) and active-run pointers are then shared with the hooks.
+   On Docker Desktop for Mac, files written by root in the container appear as the host
+   user's, so no `--user` flag is needed; on native Linux pass `--user "$(id -u):$(id -g)"`.
+2. Forward the surface variables (`CMUX_SURFACE_ID`, `TMUX_PANE`, `WEZTERM_PANE`,
+   `ZELLIJ_PANE_ID`, `KITTY_WINDOW_ID`, `ITERM_SESSION_ID`, `WT_SESSION`,
+   `TERM_SESSION_ID`, `NEPTUNE_MEMORY_SURFACE_ID`) with a bare `--env NAME`, so the
+   server fingerprints the same pane as the hooks. Each harness starts its own server
+   process, so the surface is fixed for the process.
+3. Keep one per-host `surface-key` (it lives in that folder, so the mount does this).
+
+A harness that strips the terminal's environment gives the server no pane. The tools
+still work, but the run is keyed to the session and the bindings are not pane-scoped.
+
 ## Known limits
 
 - A binding-write failure closes the new run and restores the previous
@@ -66,3 +86,10 @@ Keep the real decisions in the owning scope and put IDs in the post.
   container needs the pane directory mounted and the surface variables passed
   in, or it will see no pane.
 - Nothing authenticates the assumption (see above).
+- After a harness (server) restart in the same pane the session id changes. The pane's
+  agent and scope bindings persist, but the old run belongs to the old session, so
+  interactions stay unlinked until the next `AgentAssume` or `SetModel` opens a run for
+  the new session. `AgentRelease` still closes the old run: it finds the pane's open run
+  by its surface fingerprint when the session pointer no longer matches.
+- `AgentAssume` creates the Session node if it does not exist yet (a fresh server has
+  none until its first Interaction), since a run is part of its session.

@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+import re
 import secrets
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -275,6 +276,19 @@ def _open_runs_query(scope_id: str) -> tuple[str, dict]:
         {"scope": scope_id})
 
 
+def open_runs_for_surface(query: Query, fp: str) -> list[str]:
+    """Ids of the open top-level runs of this pane, in any scope or session.
+
+    A restarted harness has a new session, so its pointer no longer matches the
+    run it left open; the pane's fingerprint still does. Used by AgentRelease.
+    """
+    rows = query(
+        f"MATCH (r:`{MEMORY_AGENT_RUN}` {{`{MEMORY_SURFACE_FINGERPRINT}`: $fp}}) "
+        f"WHERE r.`{PROV_ENDED_AT}` IS NULL AND NOT (r)-[:`{MEMORY_PARENT_RUN}`]->() "
+        f"RETURN r.id AS id", {"fp": fp}) or []
+    return [r["id"] for r in rows if r.get("id")]
+
+
 def start_agent_run(*, scope_id: str, session_id: str, agent: str,
                     agent_iri: str, person_id: Optional[str], harness: str,
                     harness_version: str, model: str,
@@ -417,6 +431,19 @@ def _binding_path(kind: str, surface: Optional[str]) -> Optional[Path]:
     override = os.environ.get("NEPTUNE_MEMORY_PANE_DIR")
     base = Path(override) if override else _state_root()
     return base / f"pane-{kind}" / surface_fingerprint(sid)
+
+
+
+_SHORT_TAIL = re.compile(r"((?:actor|scope|agent-run)/[A-Za-z]+-[0-9a-f]{8,})$")
+
+
+def short_iri(value):
+    """``actor/AG-1234abcd`` from a full or short instance IRI (unchanged if it
+    has no such tail). Bindings and pointers store this form, never a host URL."""
+    if not isinstance(value, str):
+        return value
+    m = _SHORT_TAIL.search(value.strip())
+    return m.group(1) if m else value
 
 
 def read_binding(kind: str, *, surface: Optional[str] = None) -> Optional[str]:

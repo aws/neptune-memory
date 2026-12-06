@@ -3313,13 +3313,18 @@ def _scope_context_fingerprint(scope_iri: str) -> Optional[str]:
     return _h.sha256(material.encode("utf-8")).hexdigest()[:32]
 
 
+def _short_iri(v):
+    from neptune_memory.agent_runs import short_iri
+    return short_iri(v)
+
+
 def _pane_run_reply(*, agent: dict, scope: dict, run_id: str,
                     previous: Optional[str], stuck: bool,
                     model: str = "") -> dict:
-    return {"agent_id": _compact_iri(agent["iri"]), "name": agent["name"],
-            "scope_id": _compact_iri(scope["iri"]), "scope_name": scope["name"],
-            "model": model, "agent_run_id": _compact_iri(run_id),
-            "previous_agent_run_id": _compact_iri(previous) if previous else None,
+    return {"agent_id": _short_iri(agent["iri"]), "name": agent["name"],
+            "scope_id": _short_iri(scope["iri"]), "scope_name": scope["name"],
+            "model": model, "agent_run_id": _short_iri(run_id),
+            "previous_agent_run_id": _short_iri(previous) if previous else None,
             "agent_created": agent["created"], "stuck": stuck}
 
 
@@ -3341,6 +3346,12 @@ def _open_pane_run(agent: dict, scope: dict, model: str) -> dict:
                 "message": "This process has no session id (see Unified Session Identity); "
                            "run bin/setup --session-only in the project folder."}
     person = _g._ensure_person_node()
+    try:
+        # The run is part of this Session; a fresh server has no Session node
+        # until its first Interaction, so make sure it exists (idempotent MERGE).
+        _g._ensure_session_node()
+    except RuntimeError as e:
+        return {"error": "run_not_created", "message": str(e)}
     harness = os.environ.get("NEPTUNE_MEMORY_CLIENT") or "unknown"
     surface = _ar.surface_id()
     prior_pointer = _ar.active_run_id(session=session)
@@ -3371,8 +3382,8 @@ def _open_pane_run_start(_ar, _g, session, person, harness, agent, scope, model,
 def _bind_pane(_ar, _g, session, surface, prior_pointer, prior_bindings,
                run_id, started, agent, scope, model):
     try:
-        _ar.write_binding("agent", _compact_iri(agent["iri"]))
-        _ar.write_binding("scope", _compact_iri(scope["iri"]))
+        _ar.write_binding("agent", _ar.short_iri(agent["iri"]))
+        _ar.write_binding("scope", _ar.short_iri(scope["iri"]))
         if model:
             _ar.write_binding("model", model)
         else:
@@ -3463,8 +3474,13 @@ def AgentRelease(echo: bool = False, validate: bool = True) -> str:
     from neptune_memory import graph as _g
     session = _g._get_session_id()
     run = _ar.active_run_id(session=session) if session else None
-    if run:
-        if not _ar.close_agent_run(query=_g._query_write, run_id=run, session=session):
+    runs = [run] if run else []
+    if not runs and _ar.surface_id():
+        # Restarted harness: new session, same pane. Find the pane's open run by fingerprint.
+        runs = _ar.open_runs_for_surface(_g._query_write, _ar.surface_fingerprint())
+        run = runs[0] if runs else None
+    for rid in runs:
+        if not _ar.close_agent_run(query=_g._query_write, run_id=rid, session=session):
             return json.dumps({"error": "not_confirmed",
                                "message": "The graph did not confirm the run was closed; "
                                           "bindings kept. Retry AgentRelease."})

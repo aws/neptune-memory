@@ -81,7 +81,7 @@ def current_agent_iri(cwd: str) -> Optional[str]:
     """
     try:
         from neptune_memory import agent_runs
-        bound = agent_runs.read_binding("agent")
+        bound = agent_runs.short_iri(agent_runs.read_binding("agent"))
         if bound and _AGENT_IRI_RE.fullmatch(bound):
             return bound
     except Exception:  # noqa: BLE001 - fall through to the file
