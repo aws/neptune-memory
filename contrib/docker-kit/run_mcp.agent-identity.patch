@@ -1,0 +1,34 @@
+--- a/codex-local/run_mcp.py	2026-12-05 18:27:03
++++ b/codex-local/run_mcp.py	2026-12-05 18:27:23
+@@ -7,6 +7,12 @@
+ from pathlib import Path
+ 
+ 
++SURFACE_ENV_VARS = (
++    "NEPTUNE_MEMORY_SURFACE_ID", "CMUX_SURFACE_ID", "TMUX_PANE", "WEZTERM_PANE",
++    "ZELLIJ_PANE_ID", "KITTY_WINDOW_ID", "ITERM_SESSION_ID", "WT_SESSION", "TERM_SESSION_ID",
++)
++
++
+ def settings():
+     parser = argparse.ArgumentParser()
+     parser.add_argument("--agent-name", default="codex")
+@@ -69,6 +75,18 @@
+         "--env", f"NEPTUNE_MEMORY_AGENT_NAME={deployment['agent_name']}",
+         "--env", "NEPTUNE_MEMORY_SUMMARY_MODEL=off",
+     ]
++    # Agent identity: share the pane bindings and active-run pointers with host
++    # hooks, and forward the terminal pane variables so each harness process
++    # (one per pane) keeps its own surface. No-ops for images without the feature.
++    nm_home = Path(os.environ.get("NEPTUNE_MEMORY_HOME") or Path.home() / ".neptune-memory").expanduser()
++    nm_home.mkdir(mode=0o700, parents=True, exist_ok=True)
++    command.extend([
++        "--mount", f"type=bind,source={nm_home},target=/nm-home",
++        "--env", "NEPTUNE_MEMORY_HOME=/nm-home",
++    ])
++    for name in SURFACE_ENV_VARS:
++        if os.environ.get(name):
++            command.extend(["--env", name])
+     if deployment.get("linux_host_network"):
+         command.extend(["--network", "host"])
+     if deployment.get("embedding_config"):
