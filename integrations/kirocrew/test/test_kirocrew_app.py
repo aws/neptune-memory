@@ -3358,26 +3358,26 @@ class TestFolderFromTranscript:
     """A Bot's own chat never reaches the dashboard chip, so its folder is read
     from KiroCrew's transcript metadata."""
 
-    KEY = "dashboard:chat-838-1796092028"
+    KEY = "dashboard:chat-1-1000"
 
     def _bind_folder(self):
         nmcore.save_bindings({**nmcore.DEFAULT_BINDINGS,
-                              "folders": {"dbfb433609cd": "scope/S-59af35037711"}})
+                              "folders": {"f0000folder1": "scope/S-0000f00acafe"}})
 
     def test_an_unseen_chat_resolves_through_its_transcript(self, data_dir):
         self._bind_folder()
-        _folders([{"id": "dbfb433609cd", "name": "Bot"}])
-        _transcript(self.KEY, {"_type": "metadata", "folder_id": "dbfb433609cd"})
+        _folders([{"id": "f0000folder1", "name": "Bot"}])
+        _transcript(self.KEY, {"_type": "metadata", "folder_id": "f0000folder1"})
         why = nmcore.explain_scope(self.KEY)
-        assert why["scope_id"] == "scope/S-59af35037711"
+        assert why["scope_id"] == "scope/S-0000f00acafe"
         assert why["source"] == "folder"
         assert why["detail"] == "Bot"
 
     def test_the_answer_is_recorded_so_later_turns_hit_the_map(self, data_dir):
-        _transcript(self.KEY, {"_type": "metadata", "folder_id": "dbfb433609cd"})
+        _transcript(self.KEY, {"_type": "metadata", "folder_id": "f0000folder1"})
         nmcore.session_folder(self.KEY)
         m = nmcore.read_json(data_dir / "session-folder.json", {})
-        assert m[self.KEY]["folder_id"] == "dbfb433609cd"
+        assert m[self.KEY]["folder_id"] == "f0000folder1"
 
     def test_the_dashboards_record_wins_over_the_transcript(self, data_dir):
         nmcore.remember_session_context(self.KEY, "folder-new")
@@ -3406,16 +3406,16 @@ class TestFolderFromTranscript:
         assert nmcore.transcript_folder(self.KEY) is None
 
     def test_a_sweep_with_a_preloaded_map_reads_no_transcript(self, data_dir):
-        _transcript(self.KEY, {"_type": "metadata", "folder_id": "dbfb433609cd"})
+        _transcript(self.KEY, {"_type": "metadata", "folder_id": "f0000folder1"})
         assert nmcore.session_folder(self.KEY, {})["folder_id"] == ""
         assert not (data_dir / "session-folder.json").exists()
 
     def test_a_folder_name_that_cannot_be_read_is_empty(self, data_dir):
-        assert nmcore.kirocrew_folder_name("dbfb433609cd") == ""
+        assert nmcore.kirocrew_folder_name("f0000folder1") == ""
         _folders({"not": "a list"})
-        assert nmcore.kirocrew_folder_name("dbfb433609cd") == ""
+        assert nmcore.kirocrew_folder_name("f0000folder1") == ""
         _folders([{"id": "other", "name": "X"}, "junk"])
-        assert nmcore.kirocrew_folder_name("dbfb433609cd") == ""
+        assert nmcore.kirocrew_folder_name("f0000folder1") == ""
 
     def test_folder_unknown_needs_a_folder_binding(self, data_dir):
         assert not nmcore.folder_unknown(self.KEY)
