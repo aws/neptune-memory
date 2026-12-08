@@ -128,7 +128,15 @@ def handle_prompt(payload: dict) -> str:
     # captured at Stop, nothing is injected, and nothing is logged. The same
     # holds for a non-NeptuneMemory agent when the app's nm_agents_only
     # opt-out is on. Both checks are local file reads — no graph, no spawn.
+    #
+    # One exception is logged: a folder binding exists but this chat's folder
+    # cannot be found, so the chat may belong to a bound folder and is being
+    # skipped. Silence there let the chip say "bound" while nothing was
+    # captured.
     if quiet:
+        if why["source"] == "unbound" and nmcore.folder_unknown(session):
+            nmcore.log(f"prompt: session={session or '-'} scope=unbound "
+                       "reason=folder-unknown")
         return ""
 
     # Spool before fetching context: if the graph call times out we still want

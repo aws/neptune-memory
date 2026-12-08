@@ -905,6 +905,12 @@ def session_folder(session_key: str, preloaded: dict | None = None) -> dict:
 
     ``preloaded`` lets a caller iterating many keys read the map from disk once
     and reuse it, instead of one full-file parse per key.
+
+    A chat missing from the map (one the dashboard never showed, such as a
+    Bot's own chat) falls back to KiroCrew's transcript metadata
+    (:func:`transcript_folder`), and a folder found there is recorded so later
+    turns hit the map. The map wins when both have an answer: the dashboard
+    records a chat's folder the moment it changes.
     """
     if not session_key:
         return {"folder_id": "", "folder_name": ""}
@@ -917,7 +923,95 @@ def session_folder(session_key: str, preloaded: dict | None = None) -> dict:
             "folder_id": rec["folder_id"],
             "folder_name": str(rec.get("folder_name") or ""),
         }
+    # A sweep over many keys (``preloaded``) stays a pure map lookup: it runs
+    # under the state lock and must not read one transcript per key.
+    if preloaded is None:
+        fid = transcript_folder(session_key)
+        if fid:
+            name = kirocrew_folder_name(fid)
+            remember_session_context(session_key, fid, name)
+            return {"folder_id": fid, "folder_name": name}
     return {"folder_id": "", "folder_name": ""}
+
+
+#: Longest transcript metadata line read. The line is one JSON object of
+#: session settings; anything larger is not a line KiroCrew wrote.
+_TRANSCRIPT_META_MAX_BYTES = 256 * 1024
+
+#: KiroCrew's transcript filename rule (``history_files._safe_key``).
+_TRANSCRIPT_STEM_RE = re.compile(r"[^\w\-.]")
+
+
+def transcript_folder(session_key: str) -> str | None:
+    """The folder KiroCrew's own transcript records for a chat.
+
+    The fallback for a chat the dashboard never showed us (a Bot's own chat,
+    an agent-spawned peer): KiroCrew writes a chat's folder into the first
+    line of its transcript, ``<config>/sessions/<stem>.jsonl``, a
+    ``{"_type": "metadata", ..., "folder_id": ...}`` record. The hook payload
+    carries no folder, so
+    this file is the only place a hook subprocess can read it from.
+
+    The format is KiroCrew's, not a published contract, so every failure
+    reads as "unknown" rather than raising.
+
+    Read-only. This file belongs to KiroCrew; the app never writes it.
+
+    @returns The folder id; ``""`` when the chat is in no folder; ``None``
+        when there is no readable metadata line to tell
+    """
+    if not session_key:
+        return None
+    path = kirocrew_config_dir() / "sessions" / (
+        _TRANSCRIPT_STEM_RE.sub("_", session_key) + ".jsonl")
+    try:
+        with open(path, "rb") as fh:
+            first = fh.readline(_TRANSCRIPT_META_MAX_BYTES)
+        data = json.loads(first.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("_type") != "metadata":
+        return None
+    fid = data.get("folder_id", "")
+    return fid if isinstance(fid, str) else None
+
+
+def kirocrew_folder_name(folder_id: str) -> str:
+    """A KiroCrew folder's display name, or ``""`` when it cannot be read.
+
+    ``folders.json`` is a top-level list of folder rows, so ``read_json``
+    (objects only) cannot read it. Used for display only, never matched on.
+    """
+    if not folder_id:
+        return ""
+    try:
+        with open(kirocrew_config_dir() / "folders.json", encoding="utf-8") as fh:
+            rows = json.load(fh)
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(rows, list):
+        return ""
+    for row in rows:
+        if isinstance(row, dict) and row.get("id") == folder_id:
+            name = row.get("name")
+            return name if isinstance(name, str) else ""
+    return ""
+
+
+def folder_unknown(session_key: str) -> bool:
+    """Is this chat's folder unknown while some folder has a binding?
+
+    True only when neither the dashboard's record nor KiroCrew's transcript
+    can say which folder the chat is in, and at least one folder binding
+    exists, so the answer could change the chat's scope. A chat at the top
+    level of the sidebar has a known folder (none) and is not counted.
+    """
+    if not session_key or not load_bindings()["folders"]:
+        return False
+    m = read_json(data_dir() / _SESSION_FOLDER_FILE, {})
+    if _match_key(session_key, m.keys()):
+        return False
+    return transcript_folder(session_key) is None
 
 
 def resolve_scope(session_key: str = "") -> str:
@@ -3317,6 +3411,30 @@ def _credentials_check(cfg: dict) -> dict:
     return {"name": name, "ok": answer["ok"], "detail": answer.get("detail", "")[:CREDENTIALS_DETAIL_MAX]}
 
 
+def _folder_resolution_check(bindings: dict) -> dict:
+    """Live chats whose folder is unknown while folder bindings exist.
+
+    Such a chat skips every folder binding, so it is captured nowhere even
+    when the chip on its folder says bound. Informational (``ok`` stays
+    True): it is not an install fault, and a red row would mark the app not
+    ready and make ``on_startup`` report the install incomplete.
+    """
+    name = "folder_resolution"
+    if not bindings["folders"]:
+        return {"name": name, "ok": True, "detail": "no folder bindings"}
+    fmap = read_json(data_dir() / _SESSION_FOLDER_FILE, {})
+    live = [k for k in session_map() if k.startswith("dashboard:")]
+    unknown = [k for k in live
+               if not _match_key(k, fmap.keys()) and transcript_folder(k) is None]
+    if not unknown:
+        return {"name": name, "ok": True,
+                "detail": f"every live chat's folder is known ({len(live)} chats)"}
+    return {"name": name, "ok": True,
+            "detail": (f"{len(unknown)} of {len(live)} live chats have an unknown "
+                       "folder, so no folder binding applies to them "
+                       f"(e.g. {unknown[0]})")}
+
+
 def doctor(cfg: dict | None = None, *, control_center: bool = True) -> dict:
     """Probe every dependency the app needs and report per-check status.
 
@@ -3378,6 +3496,7 @@ def doctor(cfg: dict | None = None, *, control_center: bool = True) -> dict:
         }
     )
     checks.append(_supervisor_check(cfg))
+    checks.append(_folder_resolution_check(b))
     checks.append(_skill_drift_check(cfg))
     checks.append(_script_hooks_check())
     on_disk = nmcore_source_hash()
