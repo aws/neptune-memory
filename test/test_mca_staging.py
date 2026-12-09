@@ -677,7 +677,7 @@ class TestSteeringQueryText:
     def test_steering_embeds_the_bounded_query(self):
         src = open(os.path.join(os.path.dirname(__file__), os.pardir,
                                 "neptune_memory", "steering.py")).read()
-        assert "_embed(steering_query_text(text))" in src
+        assert '_embed(steering_query_text(text), purpose="query")' in src
         assert "emb = _embed(text)" not in src
 
 

@@ -269,7 +269,6 @@ SUITES = [
     ("test_stitch_episode_chain.py",       "Stitch episode chain",        "PYTEST"),
     ("test_setup_retired_roles.py",      "Setup retired roles",        "PYTEST"),
     ("test_setup_tool_grants.py",        "Setup tool grants pin",      "PYTEST"),
-    ("test_embedding_providers.py",      "Embedding provider plugins", "PYTEST"),
     # Host integration: the KiroCrew app. Registered because the contract both
     # hosts depend on was otherwise ungated — and one of these suites is what
     # wrote a pytest tmpdir into 17 real ~/.kiro/agents configs.
@@ -433,6 +432,7 @@ SUITES = [
     ("test_bf2_status_panel.py",         "Backfill v2: status Retry offer and --list-projects for the panel", "PYTEST"),
     ("test_bf2_g_multisource.py",        "Backfill v2: two sources in one project (graph)", "PYTEST"),
     ("test_bf2_e2e_operator.py",         "Backfill v2: operator end to end, CLI + supervisor (graph)", "PYTEST"),
+    ("test_embedding_providers.py",      "Embedding provider plugins", "PYTEST"),
     # Rooms (graph + real episode-index daemon)
     ("test_rooms_create.py", "Rooms: create", None),
     ("test_rooms_feed_modes.py", "Rooms: feed modes", None),

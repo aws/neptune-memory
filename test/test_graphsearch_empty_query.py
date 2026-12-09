@@ -33,7 +33,7 @@ from neptune_memory.server import (  # noqa: E402
 )
 
 
-def _bedrock_like_embed(text):
+def _bedrock_like_embed(text, **kw):
     if not text or not text.strip():
         raise RuntimeError("ValidationException: Malformed input request: "
                            "expected minLength: 1, actual: 0")

@@ -169,9 +169,15 @@ RDFS_SUB_CLASS_OF     = f"{RDFS}subClassOf"
 # Schema version — single source of truth for bootstrap and runtime check
 # Naming: GV-{NNN}-{description} where NNN matches migration file prefix
 MEMORY_GRAPH_VERSION_ID = f"{MEMORY}GV-001-v1-to-v2"
+#: Active alongside GV-001 on a graph whose vectors are not the default model's.
+#: Servers without embedding providers require exactly GV-001, so they refuse
+#: such a graph with a version error instead of embedding with the wrong model.
+MEMORY_GRAPH_VERSION_EMBEDDINGS_ID = f"{MEMORY}GV-002-embedding-providers"
 
 # Embedding model — stored on GraphVersion node at bootstrap, read at runtime
 MEMORY_EMBEDDING_MODEL = f"{MEMORY}embeddingModel"
+MEMORY_EMBEDDING_STATE = f"{MEMORY}embeddingState"    # "ready" once the vector space is set
+MEMORY_EMBEDDING_CONFIG = f"{MEMORY}embeddingConfig"  # the provider configuration JSON
 DEFAULT_EMBEDDING_MODEL = "amazon.titan-embed-text-v2:0"
 
 # Properties

@@ -44,11 +44,27 @@ Use `--embedding-provider nova` for Nova text embeddings on a new graph.
 Use `--choose-embedding-provider` for an interactive selection. The menu includes
 installed third-party providers. Use `--embedding-provider NAME --embedding-config
 FILE` for unattended installations. Omitting these flags preserves the Titan
-default on a new installation and the saved selection on a reinstall.
+default on a new installation and the saved selection on a reinstall. A
+`NEPTUNE_MEMORY_EMBEDDING_CONFIG` exported in the shell is never adopted by an
+install, because it may belong to another graph: setup warns and asks for
+`--embedding-config` instead. The same holds for the control center's
+`neptune-memory setup` on a graph with no saved selection.
+
+Without a configuration file, `NEPTUNE_MEMORY_EMBEDDING_MODEL` (or a graph's
+recorded model) selects a built-in Bedrock provider by model id. Supported ids:
+`amazon.titan-embed-text-v2:0` (the default) and
+`amazon.nova-2-multimodal-embeddings-v1:0`. Any other id fails with a message
+listing these; other models need a provider configuration.
 
 Setup stores the configuration at `<target>/.neptune-memory-embedding.json` and
 passes its absolute path to Kiro and Claude Code MCP servers and Claude hooks.
-Keep this non-secret file with the workspace. The server interpreter must also
+The file is created without following links: a link at that path, even a
+dangling one, stops setup before anything is written. Setup adds the file name
+to the global gitignore (as it does `neptune-memory-state/`), so a clone does
+not bring another checkout's selection. A saved file that nobody selected in
+the current run is used only after it is checked against the graph: when the
+graph cannot be read, setup refuses it and asks for `--embedding-provider` or
+`--embedding-config`. The server interpreter must also
 have the selected plugin installed. `--check` and `--check-only` remain read-only.
 
 For other harnesses or a package installation, use the standalone configurator:
@@ -60,13 +76,19 @@ python -m neptune_memory.embedding_setup --provider ollama \
   --config shared-embedding.json --output embedding-config.json --probe
 ```
 
-The installed console command is `neptune-memory-embeddings`. `--probe` calls the
+The configurator is `bin/neptune-memory-embeddings` in a checkout, or
+`python -m neptune_memory.embedding_setup` anywhere the package is importable. `--probe` calls the
 selected provider for both document and query inputs before saving. It does not
 write a graph or migrate vectors. Configuration without `--probe` performs no
 model inference. Titan inference uses the AWS SDK credential chain and incurs
 normal Bedrock charges.
 
 ## Adopt the configuration in every harness
+
+`bin/setup` configures Kiro and Claude Code. The control center
+(`neptune-memory setup`) binds the harnesses it has adapters for (Kiro CLI,
+Claude Code, KiroCrew, KiRoom and tmux) from the graph's saved settings. Any
+other harness, Codex included, is configured by hand with the steps below.
 
 1. Point every harness at the same Neptune graph and reuse its project scope IDs.
 2. Install this version of NeptuneMemory and any provider package into the Python
@@ -96,10 +118,13 @@ $env:NEPTUNE_MEMORY_OLLAMA_URL = 'http://127.0.0.1:11434'
 neptune-memory-mcp
 ```
 
-For Docker Desktop, mount the configuration read-only and use
-`NEPTUNE_MEMORY_OLLAMA_URL=http://host.docker.internal:11434`. On Linux, a host
-network container can use loopback. These endpoints and GPU placement are
-machine-specific and do not change the shared vector identity.
+For Docker Desktop, mount the configuration read-only, set
+`NEPTUNE_MEMORY_OLLAMA_URL=http://host.docker.internal:11434`, and opt in with
+`NEPTUNE_MEMORY_OLLAMA_ALLOW_DOCKER_HOST=1`. That name is not a loopback
+address: without the opt-in it is refused, and with it every address it
+resolves to must be private or loopback. On Linux, a host network container can
+use loopback. These endpoints and GPU placement are machine-specific and do not
+change the shared vector identity.
 
 ## Pin a local model
 
@@ -129,8 +154,19 @@ Example configuration shape (replace both pin placeholders with verified values)
 Set `query_instruction` only when the model expects instruction-prefixed queries.
 With a nonempty instruction, query inputs use `Instruct: ...\nQuery: ...`;
 documents remain unprefixed. UTF-8 input limits include the prefix. Inference uses
-`truncate=false`, checks runtime/model pins before and after each request, and
-validates and L2-normalizes returned vectors. No cloud fallback occurs on failure.
+`truncate=false`, verifies the runtime version on first use and again once a
+minute, checks the model digest (a local `/api/tags` call) before every
+embedding request, because requests name the model and a re-pull changes the
+build, and validates and L2-normalizes returned vectors. The client refuses
+HTTP redirects, so whatever answers on the local port cannot send the request
+or the pinned digest check to another host. Each request to the local runtime
+times out after 10 seconds (`NEPTUNE_MEMORY_OLLAMA_TIMEOUT` to change it), so a
+stalled runtime fails a turn's embedding quickly instead of holding the prompt.
+No cloud fallback occurs on failure.
+
+Local inference adds its latency to every search and every write that embeds,
+including the prompt hook's steering match. Measure it on each machine before
+adopting a local model for a whole team.
 
 Existing schema-1 pinned Qwen configurations retain their exact fingerprint and
 preprocessing. Do **not** convert an existing graph's configuration to schema 2
@@ -140,7 +176,9 @@ A Mac Studio, Windows GPU host, or older GTX host can run its own Ollama instanc
 with the same model/configuration. `NEPTUNE_MEMORY_OLLAMA_NUM_GPU=0` selects CPU
 placement when needed. Validate semantic parity on each machine before writing;
 a matching digest alone does not prove identical behavior across hardware.
-The built-in adapter accepts loopback and Docker Desktop host endpoints only.
+The built-in adapter accepts loopback endpoints only: `127.0.0.1`, `::1`, or a
+name such as `localhost` whose every address is loopback, on a port from 1 to
+65535, plus `host.docker.internal` with the opt-in above.
 For a shared host, use an authenticated tunnel terminating on local loopback, or
 implement a provider with an explicitly secured remote transport. Do not expose
 an unauthenticated Ollama port on the network.
@@ -180,10 +218,29 @@ class AcmeProvider(EmbeddingProvider):
         raise NotImplementedError("Implement the actual backend invocation")
 ```
 
-The common configuration requires `schema_version: 1`, `provider: "acme"`, and
+The common configuration requires `schema_version`, `provider: "acme"`, and
 `dimensions: 1024`. Include every model/revision/preprocessing setting that can
-change vector meaning. Define `default_config()` if the provider has safe defaults;
-otherwise installation requires `--embedding-config`.
+change vector meaning. Everything else about the provider is declared on its
+class, and the host (graph, bootstrap, setup and the control center) uses only
+these declarations:
+
+| Class attribute or method | Purpose |
+|---|---|
+| `name` | The provider name; equals the configuration's `provider` |
+| `config_schema_versions` | `schema_version` values accepted (default `(1,)`) |
+| `validate_config(config)` | Provider-specific checks; raise `EmbeddingError` naming the field |
+| `runtime_env_keys` | Machine-local, non-secret settings read at runtime (for example a local endpoint). The control center persists them per graph and passes them to MCP servers, hooks and workers |
+| `validate_runtime_env(env)` | Checks those settings; the control center calls it before saving |
+| `default_config()` / `requires_config` | Safe defaults; without them installation needs `--embedding-config` |
+| `config_for_model(model_id)` | Built-ins only: serve a legacy Bedrock model id (ignored for plugins) |
+| `legacy_identities` | Built-ins only: identities the provider may adopt on a graph with no recorded embedding state (ignored for plugins) |
+| `explain_failure(config, exc, ...)` | Optional: the fix for a failed embedding check, in one sentence |
+| `is_interactive_default` | Offered first in the interactive menu |
+
+A plugin's `identity` must start with its provider name and a colon
+(`config_identity("acme", config)` does this). A plugin's `legacy_identities`
+and `config_for_model` are ignored, even when it subclasses a built-in
+provider, so a plugin can never claim a built-in model's vectors.
 
 Install the trusted package with pip into the MCP interpreter, then select it:
 
@@ -194,25 +251,84 @@ python bin/setup --graph-id YOUR_GRAPH_ID --target /path/to/workspace \
   --embedding-provider acme --embedding-config acme.json
 ```
 
-Discovery does not import unselected providers. Duplicate names (including
+Unselected providers are never imported: not by the server, and not by the
+control center, which loads only the provider a graph's configuration names
+when it validates, saves or launches that graph. A selected plugin that fails
+to import reports its import error. Any other exception a plugin raises while
+validating its configuration, constructing or embedding is reported as an
+embedding error that names the plugin. Two providers declaring the same runtime
+setting is an error. Duplicate names (including
 built-in `titan`, `nova` and `ollama`), unsupported contracts, unknown providers, invalid
 dimensions, nonnumeric/nonfinite vectors and zero vectors fail explicitly.
 Plugins execute trusted Python code in the server process; entry points are an
 extension mechanism, not a sandbox. Do not install untrusted packages.
 
+A provider configuration file decides which installed plugin's code runs. The
+control center, launches and bootstrap import the plugin a configuration names
+(to read its runtime settings and build it) before anything compares it with
+the graph's recorded identity. The graph check still runs before any
+inference, but not before the plugin's import. Keep provider configuration
+files where only you can write them, and install only plugins you trust.
+
 ## Existing graphs and migrations
 
-Each embedding request compares the provider identity with a fresh GraphVersion
-read before inference. A mismatched identity or non-ready migration state stops
-the request. Legacy Titan graphs without an embedding-state property continue
-working. Bootstrap records the identity/configuration for an empty new graph;
-it refuses to relabel an existing vector space or an unversioned populated graph.
+Before inference, each embedding compares the provider identity with the
+graph's GraphVersion. The graph's identity is read at most once a minute per
+process (the same read as the schema version check), so the default path makes
+no extra graph request per embedding. A mismatch re-reads the graph once,
+because another harness may have changed it, and then stops the request before
+any inference; the cached identity is dropped on every embedding failure.
 
-Installing a different provider is not a migration. To change providers, stop
-all writers, preserve source content and a recovery plan, re-embed **both** graph
-and S3 vector tiers under coordinated migration tooling, validate retrieval, and
-restart all harnesses with the agreed identity. Setup does not perform this
-operation. Never change just the GraphVersion label to bypass the guard.
+A graph bootstrapped before the embedding model was recorded has neither a
+model nor a state on its GraphVersion. Its vectors were made by the default
+model, so the default provider keeps working on it and bootstrap records the
+model; any other provider is refused. Graphs recorded with the Titan or Nova
+model id but no state keep working with that model. Bootstrap records the
+identity and configuration for every new graph (`embeddingState: ready`) and
+refuses to relabel an existing vector space or an unversioned populated graph.
+
+`bin/setup` and the control center's `neptune-memory setup` check a selected or
+saved provider against the graph's recorded identity, read-only, and embed one
+short text with it in the graph's Region, before they write the workspace
+configuration, the registry pin or any harness configuration. A refused
+provider, or one that cannot embed, stops setup with nothing written. Without a
+selection, setup checks the graph's own provider the same way and warns on a
+failure. `neptune-memory doctor` runs the same check for each reachable graph
+(`neptune-memory-embeddings --check` runs it alone), so a model that later
+becomes unavailable shows up there instead of as vector search that quietly
+returns nothing. If a workspace file from an earlier attempt selects another
+provider and no graph has used it, setup names the file to remove before
+trying again.
+
+When the check fails, the message names the provider, the model, the Region and
+the error, and the fix:
+
+| Case | Fix |
+|---|---|
+| New graph, Bedrock model access not enabled | Enable access to the model for this account and Region in the Bedrock console (Model access), then run setup again |
+| New graph, IAM denies `bedrock:InvokeModel` | Grant it on the model's ARN (`arn:aws:bedrock:<region>::foundation-model/<model>`), then run setup again |
+| New graph, model not offered in this Region | Choose a provider that works there (`--embedding-provider nova` or `ollama`), or create the graph in a Region that offers the model. Bedrock always runs in the graph's Region |
+| Ollama not running, or the pinned model missing | Start Ollama and run the `ollama pull` command the message prints, then check that `ollama list` shows the pinned digest; or choose a Bedrock provider |
+| Existing graph | Its provider is fixed, and no re-embedding migration ships yet. Restore access to the recorded model (the first two cases), or create a new graph with a provider that works and move the data over |
+
+At runtime, Bedrock refusing the model (access, IAM or Region) is reported as
+that, not as a credential problem: it does not go through the credential
+refresh and retry.
+
+A graph whose provider is not the default model also carries a second active
+GraphVersion, `GV-002-embedding-providers`. Servers without embedding providers
+require exactly `GV-001-v1-to-v2`, so they refuse such a graph with a version
+error instead of failing on every embedding. Bootstrap creates the
+GraphVersion with `MERGE` and reads it back, so when two hosts bootstrap one
+new graph at once with different providers, the second is refused instead of
+creating a second GraphVersion.
+
+Installing a different provider is not a migration, and no re-embedding
+migration tool ships yet: nothing in this release writes an embedding state
+other than `ready`. Changing a graph's provider means stopping all writers,
+re-embedding **both** the graph and the S3 vector tier, validating retrieval,
+and restarting every harness with the new identity. Never change just the
+GraphVersion label to bypass the guard.
 
 References: [Python entry-point specification](https://packaging.python.org/en/latest/specifications/entry-points/),
 [Titan embedding request contract](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-titan-embed-text.html),

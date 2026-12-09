@@ -392,6 +392,17 @@ def _graphs_rows(opts) -> list:
             detail, remedy = (c.get("detail", ""), "") if ok else _graph_failure(c.get("detail", ""), cred_remedy)
             rows.append(_row(f"{alias}: {c.get('name', '?')}", output.OK if ok else output.ERROR,
                              detail, remedy, sec))
+        if pf.get("ok"):
+            # Only once the graph answers: one test embedding with the
+            # provider this graph's launches use, so a model that became
+            # unavailable shows up here instead of as empty vector search.
+            ec = pkgcli.embedding_check(entry)
+            if ec.get("ok"):
+                rows.append(_row(f"{alias}: embeddings", output.OK,
+                                 f"{ec.get('identity')} in {ec.get('region')}", "", sec))
+            else:
+                rows.append(_row(f"{alias}: embeddings", output.ERROR, str(ec.get("error") or "failed"),
+                                 "follow the fix in the message (docs/embedding-providers.md)", sec))
     return rows
 
 

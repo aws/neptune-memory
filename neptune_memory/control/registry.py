@@ -154,32 +154,35 @@ def validate_entry(entry: object) -> dict:
 
 
 def validate_embedding_env(value: object) -> dict:
-    """Only non-secret embedding settings may be persisted for a graph."""
-    from urllib.parse import urlsplit
+    """Only non-secret embedding settings may be persisted for a graph: the
+    configuration path plus the runtime keys installed providers declare,
+    each validated by the provider that owns it."""
+    from neptune_memory.embedding_providers import (
+        CONFIG_ENV, EmbeddingError, persisted_env_keys, validate_runtime_env)
 
-    config_key = "NEPTUNE_MEMORY_EMBEDDING_CONFIG"
-    url_key = "NEPTUNE_MEMORY_OLLAMA_URL"
-    gpu_key = "NEPTUNE_MEMORY_OLLAMA_NUM_GPU"
-    if not isinstance(value, dict) or set(value) - {config_key, url_key, gpu_key}:
-        raise RegistryError("embedding_env contains unsupported settings")
+    if not isinstance(value, dict):
+        raise RegistryError("embedding_env must be an object")
+    config_path = value.get(CONFIG_ENV) if isinstance(value.get(CONFIG_ENV), str) else None
+    try:
+        allowed = set(persisted_env_keys(config_path))
+    except EmbeddingError as exc:
+        raise RegistryError(f"embedding_env: {exc}") from exc
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise RegistryError(f"embedding_env contains unsupported settings: {', '.join(unknown)}")
     if not value:
         return {}
-    if any(not isinstance(v, str) or not v or any(c in v for c in "\r\n\0") for v in value.values()):
-        raise RegistryError("embedding_env values must be nonempty strings without control characters")
-    if config_key not in value or not os.path.isabs(value[config_key]):
-        raise RegistryError("embedding_env requires an absolute embedding configuration path")
-    if url_key in value:
-        try:
-            parts = urlsplit(value[url_key])
-            valid = (parts.scheme == "http" and parts.hostname in (*_LOCAL_HOSTS, "host.docker.internal")
-                     and "@" not in parts.netloc and parts.path in ("", "/")
-                     and not parts.query and not parts.fragment and parts.port is not None)
-        except ValueError:
-            valid = False
-        if not valid:
-            raise RegistryError("embedding_env Ollama URL must name a local HTTP endpoint with a port")
-    if gpu_key in value and not re.fullmatch(r"-?\d+", value[gpu_key]):
-        raise RegistryError("embedding_env GPU count must be an integer")
+    bad = sorted(k for k, v in value.items()
+                 if not isinstance(v, str) or not v or any(c in v for c in "\r\n\0"))
+    if bad:
+        raise RegistryError(f"embedding_env values must be nonempty strings without control "
+                            f"characters: {', '.join(bad)}")
+    if CONFIG_ENV not in value or not os.path.isabs(value[CONFIG_ENV]):
+        raise RegistryError(f"embedding_env requires an absolute {CONFIG_ENV} path")
+    try:
+        validate_runtime_env({k: v for k, v in value.items() if k != CONFIG_ENV}, config_path)
+    except EmbeddingError as exc:
+        raise RegistryError(f"embedding_env: {exc}") from exc
     return dict(value)
 
 

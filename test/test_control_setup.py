@@ -434,7 +434,7 @@ def _run_bin_setup_main(monkeypatch, argv, **stubs):
     loader.exec_module(mod)
     noop = lambda m: lambda *a, **k: None  # noqa: E731
     for name in ("_ensure_state_gitignore", "_install_global_procedures", "_ensure_cloudwatch_logs",
-                 "_ensure_daemon"):
+                 "_ensure_daemon", "_embedding_preflight", "_ensure_embedding_gitignore"):
         stubs.setdefault(name, noop)
     for name, fn in stubs.items():
         if fn is not None:
@@ -462,13 +462,33 @@ def test_bin_setup_bootstrap_only_exits_nonzero_after_a_bootstrap_failure(monkey
     calls = []
     rc, _ = _run_bin_setup_main(
         monkeypatch, ["--bootstrap-only", "--graph-id", "g-example014", "--region", "us-west-2"],
-        _bootstrap_graph_and_s3=lambda m: lambda gid, region, strict=False: (
-            calls.append((gid, strict)), m.fail("S3 bucket setup failed: boom")),
+        _bootstrap_graph_and_s3=lambda m: lambda gid, region, strict=False, embedding_config="unset": (
+            calls.append((gid, strict, embedding_config)), m.fail("S3 bucket setup failed: boom")),
         **_NO_LOCAL)
     out = capsys.readouterr()
-    assert calls == [("g-example014", True)]
+    # No selection and no saved file: bootstrap gets None, so it uses the
+    # launcher's per-graph pin from the environment.
+    assert calls == [("g-example014", True, None)]
     assert rc == 1, out.out
     assert "S3 bucket setup failed: boom" in out.out and "ready" not in out.out
+
+
+def test_bin_setup_bootstrap_only_passes_the_selection_to_bootstrap(monkeypatch, tmp_path):
+    """The provider chosen on the command line is the one bootstrap checks."""
+    import json
+
+    target = tmp_path / "target"
+    calls = []
+    rc, _ = _run_bin_setup_main(
+        monkeypatch, ["--bootstrap-only", "--graph-id", "g-example014", "--target", str(target),
+                      "--embedding-provider", "titan"],
+        _bootstrap_graph_and_s3=lambda m: lambda gid, region, strict=False, embedding_config="unset": (
+            calls.append(embedding_config)),
+        **_NO_LOCAL)
+    assert rc == 0
+    saved = target / ".neptune-memory-embedding.json"
+    assert calls == [saved]
+    assert json.loads(saved.read_text())["provider"] == "titan"
 
 
 def test_bin_setup_bootstrap_only_still_exits_zero_on_success(monkeypatch, capsys):
@@ -631,7 +651,8 @@ def _s3vectors_session(code):
 
 
 def _only_the_s3vectors_step(m):
-    return lambda gid, region, strict=False, check=True: m._ensure_s3v_index(f"neptune-memory-{gid}", region=region)
+    return lambda gid, region, strict=False, check=True, embedding_config=None: m._ensure_s3v_index(
+        f"neptune-memory-{gid}", region=region)
 
 
 def test_bin_setup_bootstrap_only_warns_when_s3vectors_is_denied(monkeypatch, capsys):

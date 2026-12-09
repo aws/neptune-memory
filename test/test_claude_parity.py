@@ -2440,7 +2440,7 @@ class _FakeGraph:
         import neptune_memory
         import neptune_memory.steering  # noqa: F401  (the real one)
         graph = types.ModuleType("neptune_memory.graph")
-        graph._query, graph._embed = self.query, lambda text: [0.1]
+        graph._query, graph._embed = self.query, lambda text, **kw: [0.1]
         graph._resolve_scope_ancestors = lambda scope: {scope}
         graph._resolve_id = lambda value: value
         graph.pin_session_id = self.pinned.append

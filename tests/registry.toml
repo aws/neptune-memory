@@ -2057,6 +2057,19 @@ floor_reason = "hosted part only: the 7 cases that need a local Neptune Analytic
 baseline = "fargate"
 
 [[file]]
+path = "test/test_embedding_providers.py"
+lane = "H"
+shard = "nm-shard-8b"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = true
+needs_neptune = true
+baseline = "new"
+min_executed = 156
+
+[[file]]
 path = "test/test_dual_backend.py"
 lane = "H"
 shard = "nm-shard-8b"
@@ -3415,19 +3428,6 @@ needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
 baseline = "fargate"
-
-[[file]]
-path = "test/test_embedding_providers.py"
-lane = "H"
-shard = "nm-shard-8b"
-harness = "none"
-kiro_auth = false
-supervisor = false
-needs_claude = false
-needs_kirocrew = true
-needs_neptune = true
-baseline = "new"
-min_executed = 63
 
 [[file]]
 path = "test/test_setup_tool_grants.py"

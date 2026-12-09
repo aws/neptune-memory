@@ -505,7 +505,9 @@ def _keep_the_sigterm_handler():
 #: - the `claude mcp add-json` registration;
 #: - the deploy overlay's host setup (an internal tree's: its git hooks
 #:   setting in the checkout, files under HOME).
+#: - the embedding preflight (a GraphVersion read and one test embedding).
 SETUP_HOST_STEPS = (
+    "_embedding_preflight",
     "_bootstrap_graph_and_s3",
     "_ensure_cloudwatch_logs",
     "_ensure_daemon",
@@ -570,3 +572,20 @@ def setup_offline(tmp_path, monkeypatch):
     yield offline
     assert not aws_calls, f"bin/setup test made AWS calls: {aws_calls}"
     assert os.environ.get("NEPTUNE_GRAPH_ID") == graph_id, "bin/setup test changed NEPTUNE_GRAPH_ID"
+
+
+@pytest.fixture(autouse=True)
+def _reset_embedding_caches():
+    """Embedding providers and the graph's embedding identity are cached per
+    process; a test must not see another test's provider or graph identity.
+    Only resets modules a test has already imported."""
+    def reset():
+        providers = sys.modules.get("neptune_memory.embedding_providers")
+        if providers is not None:
+            providers.clear_caches()
+        graph = sys.modules.get("neptune_memory.graph")
+        if graph is not None and hasattr(graph, "_reset_embedding_identity"):
+            graph._reset_embedding_identity()
+    reset()
+    yield
+    reset()

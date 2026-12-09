@@ -379,7 +379,7 @@ def test_tokens_are_kept_per_purpose_and_model(graph_mod, monkeypatch):
     monkeypatch.delenv("NEPTUNE_MEMORY_SUMMARY_MODEL", raising=False)
     monkeypatch.delenv("NEPTUNE_MEMORY_EMBEDDING_CONFIG", raising=False)
     monkeypatch.setattr(g, "_raw_query", lambda *a, **kw: [{"model": "amazon.titan-embed-text-v2:0"}])
-    monkeypatch.setattr(g, "_embedding_model_cached", "amazon.titan-embed-text-v2:0")
+    g._reset_embedding_identity()
     monkeypatch.setattr(g, "_get_bedrock",
                         lambda: _Bedrock({"embedding": [0.1] * 1024, "inputTextTokenCount": 11}))
     g._embed("hello")

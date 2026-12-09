@@ -270,15 +270,21 @@ def test_sanitize_error_passthrough_clean():
 
 # --- Retry path tests (mock-based) ---
 
-def test_embed_retry_success(monkeypatch):
+def _clear_embedding_env():
+    """The default Titan provider must be selected; this file also runs as a
+    plain script (test_all.py), so no pytest monkeypatch fixture is used."""
+    for key in ("NEPTUNE_MEMORY_EMBEDDING_CONFIG", "NEPTUNE_MEMORY_EMBEDDING_MODEL"):
+        os.environ.pop(key, None)
+
+
+def test_embed_retry_success():
     """_embed retries on ExpiredToken and succeeds."""
     from unittest.mock import patch, MagicMock
     import json as _json, io
     from botocore.exceptions import ClientError
     import neptune_memory.graph as _g
     from neptune_memory.graph import _embed, _invalidate_clients
-    monkeypatch.delenv("NEPTUNE_MEMORY_EMBEDDING_CONFIG", raising=False)
-    monkeypatch.delenv("NEPTUNE_MEMORY_EMBEDDING_MODEL", raising=False)
+    _clear_embedding_env()
     _invalidate_clients()
     mock_bedrock = MagicMock()
     err = ClientError({"Error": {"Code": "ExpiredTokenException", "Message": "Token expired"}}, "InvokeModel")
@@ -295,14 +301,13 @@ def test_embed_retry_success(monkeypatch):
     assert mock_bedrock.invoke_model.call_count == 2, "Expected retry (2 calls)"
     _invalidate_clients()  # cleanup
 
-def test_embed_retry_failure_raises(monkeypatch):
+def test_embed_retry_failure_raises():
     """_embed raises RuntimeError on second failure."""
     from unittest.mock import patch, MagicMock
     from botocore.exceptions import ClientError
     import neptune_memory.graph as _g
     from neptune_memory.graph import _embed, _invalidate_clients
-    monkeypatch.delenv("NEPTUNE_MEMORY_EMBEDDING_CONFIG", raising=False)
-    monkeypatch.delenv("NEPTUNE_MEMORY_EMBEDDING_MODEL", raising=False)
+    _clear_embedding_env()
     _invalidate_clients()
     mock_bedrock = MagicMock()
     err = ClientError({"Error": {"Code": "ExpiredTokenException", "Message": "Token expired"}}, "InvokeModel")

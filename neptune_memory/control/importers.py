@@ -179,13 +179,20 @@ def _from_bin_setup_agent(skipped: list | None = None) -> list:
 def _embedding_fields(env: dict) -> dict:
     """Keep an existing install's provider when adopting the control center.
 
-    Validation happens with the graph entry, so a malformed pin rejects the
-    candidate instead of silently importing it as a default-Titan graph.
+    Validation happens with the graph entry, so a malformed pin, or a plugin
+    pin that fails to load, rejects the candidate (recorded in ``skipped``)
+    instead of silently importing it as a default-provider graph or stopping
+    discovery. Never raises.
     """
-    if not env.get("NEPTUNE_MEMORY_EMBEDDING_CONFIG"):
+    from neptune_memory.embedding_providers import CONFIG_ENV, EmbeddingError, persisted_env_keys
+    if not env.get(CONFIG_ENV):
         return {}
-    keys = ("NEPTUNE_MEMORY_EMBEDDING_CONFIG", "NEPTUNE_MEMORY_OLLAMA_URL",
-            "NEPTUNE_MEMORY_OLLAMA_NUM_GPU")
+    try:
+        keys = persisted_env_keys(env[CONFIG_ENV])
+    except EmbeddingError:
+        # validate_entry raises the same error as a RegistryError, which the
+        # caller records in skipped.
+        keys = (CONFIG_ENV,)
     return {"embedding_env": {key: env[key] for key in keys if env.get(key)}}
 
 

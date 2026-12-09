@@ -318,7 +318,7 @@ LaunchAgents and the supervisor. [Uninstall](#uninstall) removes all of it.
 | `NEPTUNE_ANALYTICS_ENDPOINT_URL` | No | — | Override endpoint URL (local testing, private endpoints) |
 | `AWS_DEFAULT_REGION` | No | `us-east-1` | AWS region for all services |
 | `NEPTUNE_MEMORY_S3_BUCKET` | No | `neptune-memory-{graph-id}` | S3 bucket for content tiering |
-| `NEPTUNE_MEMORY_EMBEDDING_MODEL` | No | `amazon.titan-embed-text-v2:0` | Bedrock embedding model (fresh graphs only) |
+| `NEPTUNE_MEMORY_EMBEDDING_MODEL` | No | `amazon.titan-embed-text-v2:0` | Bedrock embedding model for fresh graphs: `amazon.titan-embed-text-v2:0` or `amazon.nova-2-multimodal-embeddings-v1:0` |
 | `NEPTUNE_MEMORY_PDF_MODEL` | No | `anthropic.claude-sonnet-4-20250514` | Bedrock model for PDF text extraction |
 | `NEPTUNE_MEMORY_SUMMARY_MODEL` | No | `amazon.nova-micro-v1:0` | Bedrock model for generated abstracts; `off` cuts the content to length instead and calls no model (CI) |
 | `NEPTUNE_MEMORY_EPISODE_STORAGE` | No | `local` | Episode write target: `local` (JSONL only), `graph` (Neptune only), `both` |
@@ -374,7 +374,9 @@ and everything works as before.
 ### Embedding Model Selection
 
 Install-time provider selection supports `--embedding-provider titan`, `nova`,
-`ollama`, or a separately installed Python embedding plugin. Use
+`ollama`, or a separately installed Python embedding plugin. Without a
+provider configuration, `NEPTUNE_MEMORY_EMBEDDING_MODEL` accepts the Titan v2
+and Nova model ids only. Use
 `--choose-embedding-provider` for the interactive menu. See
 [Embedding providers](docs/embedding-providers.md) for shared configuration,
 local model pins, instructions for other harnesses, and the plugin contract.

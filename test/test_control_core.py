@@ -774,6 +774,33 @@ def test_scope_listing_preflight_failure_is_a_failed_graph_check_with_the_creden
     assert pf["human_steps"] == [] and len(calls) == 1  # not a credential failure: no hint asked
 
 
+@pytest.mark.parametrize("error", ["registry", "embedding"])
+def test_package_cli_unbuildable_environment_is_a_failing_answer(cc_env, tmp_path, monkeypatch, error):
+    """A graph whose saved embedding settings no longer validate
+    (a plugin that fails to load) is one failing doctor row, not a crash:
+    run_json raises PackageCliError, preflight and embedding_check answer."""
+    from neptune_memory.control import pkgcli
+    from neptune_memory.control.registry import RegistryError
+    from neptune_memory.embedding_providers import EmbeddingError
+
+    (tmp_path / "bin").mkdir()
+    # The public preflight's own tool (the scope listing) and the embedding check.
+    for tool in ("neptune-memory-context", "neptune-memory-embeddings"):
+        (tmp_path / "bin" / tool).write_text("")
+    monkeypatch.setattr(paths, "checkout_root", lambda: tmp_path)
+    monkeypatch.setattr(paths, "venv_python", lambda root: Path(sys.executable))
+    exc = (RegistryError if error == "registry" else EmbeddingError)("plugin mimic failed to load")
+
+    def build(entry, purpose):
+        raise exc
+    monkeypatch.setattr(envbuild, "build", build)
+    monkeypatch.setattr(pkgcli.subprocess, "run", lambda *a, **k: pytest.fail("must not run the tool"))
+    with pytest.raises(pkgcli.PackageCliError, match="cannot build the launch environment.*mimic"):
+        pkgcli.run_json("neptune-memory-context", [], entry={})
+    for answer in (pkgcli.preflight({}), pkgcli.embedding_check({})):
+        assert answer["ok"] is False and "plugin mimic failed to load" in answer["error"]
+
+
 def test_mcp_serve_malformed_argv_is_a_usage_error(cc_env, monkeypatch, capsys):
     """`mcp serve --graph` (no value) raised _HookArgvError out of
     main as a traceback. It must print one error line and return EX_USAGE (2),

@@ -285,9 +285,37 @@ def step_bootstrap(root, alias: str, *, yes: bool) -> bool:
     return True
 
 
+def check_embedding_selection(entry: dict, config: dict, runtime: dict) -> dict:
+    """Run ``neptune-memory-embeddings --check`` for *config* on *entry*'s graph
+    (its recorded identity and one test embedding, in the graph's Region),
+    from a temporary copy of the configuration. Returns the report; raises
+    EmbeddingError naming the failure and its fix."""
+    import json
+    import tempfile
+
+    from neptune_memory.embedding_providers import CONFIG_ENV, EmbeddingError
+    from . import pkgcli
+
+    with tempfile.TemporaryDirectory(prefix="nm-embedding-check-") as tmp:
+        candidate = os.path.join(tmp, "embedding-config.json")
+        with open(candidate, "x", encoding="utf-8") as stream:
+            json.dump(config, stream)
+        check_entry = {**entry, "embedding_env": {CONFIG_ENV: candidate, **runtime}}
+        try:
+            code, report = pkgcli.run_json("neptune-memory-embeddings", ["--check", "--json"],
+                                           entry=check_entry, timeout_s=90)
+        except pkgcli.PackageCliError as exc:
+            raise EmbeddingError(f"the embedding check could not run: {exc}") from exc
+    if code != 0 or not report.get("ok"):
+        raise EmbeddingError(report.get("error") or f"the embedding check failed (exit {code})")
+    _say(f"  embedding check passed: {report.get('identity')} in {report.get('region')}")
+    return report
+
+
 def step_embeddings(args, alias: str) -> bool:
     """Persist provider settings per graph before bootstrap or harness binding."""
     from neptune_memory.embedding_providers import CONFIG_ENV, EmbeddingError
+    from neptune_memory.embedding_providers import provider_class
     from neptune_memory.embedding_setup import select_config, write_config
 
     provider = getattr(args, "embedding_provider", None)
@@ -295,9 +323,9 @@ def step_embeddings(args, alias: str) -> bool:
     interactive = getattr(args, "choose_embedding_provider", False)
     entry = registry.validate_entry(registry.load()["graphs"][alias])
     previous = entry.get("embedding_env", {})
-    # Re-running setup must keep this graph's saved choice, even from a shell
-    # currently exporting another graph's provider configuration.
-    source = source or previous.get(CONFIG_ENV) or os.environ.get(CONFIG_ENV)
+    # Re-running setup keeps this graph's saved choice. A configuration the
+    # shell exports is never adopted: it may be another graph's.
+    source = source or previous.get(CONFIG_ENV)
     if not source and not provider and not interactive:
         return True
     try:
@@ -307,15 +335,25 @@ def step_embeddings(args, alias: str) -> bool:
             # copy has been moved. Graph bootstrap adds the shared-state guard.
             from neptune_memory.embedding_providers import create_provider, read_config
             if create_provider(read_config(previous[CONFIG_ENV])).identity != create_provider(config).identity:
-                raise EmbeddingError("Existing graph configuration selects another vector space; coordinate a migration")
-        destination = paths.control_dir() / "embeddings" / entry["graph_id"] / "embedding-config.json"
-        path = write_config(destination, config)
-        settings = {CONFIG_ENV: str(path)}
-        for key in ("NEPTUNE_MEMORY_OLLAMA_URL", "NEPTUNE_MEMORY_OLLAMA_NUM_GPU"):
+                raise EmbeddingError("Existing graph configuration selects another vector space; a "
+                                     "re-embedding migration is required before switching")
+        # Machine-local runtime settings the provider declares, from the saved
+        # entry or this machine's shell.
+        runtime = {}
+        for key in provider_class(config["provider"]).runtime_env_keys:
             value = previous.get(key) or os.environ.get(key)
             if value:
-                settings[key] = value
-        settings = registry.validate_embedding_env(settings)
+                runtime[key] = value
+        # Before either write: the graph's recorded identity and one test
+        # embedding, as bin/setup's preflight does. A refused or broken
+        # provider leaves no configuration file and no registry pin.
+        if getattr(args, "no_verify", False):
+            _say("  embedding check skipped (--no-verify)")
+        else:
+            check_embedding_selection(entry, config, runtime)
+        destination = paths.control_dir() / "embeddings" / entry["graph_id"] / "embedding-config.json"
+        path = write_config(destination, config)
+        settings = registry.validate_embedding_env({CONFIG_ENV: str(path), **runtime})
 
         def save(data):
             current = data["graphs"][alias]
@@ -672,7 +710,8 @@ def register(sub, mcp_sub) -> None:
     p.add_argument("--replace", action="store_true", help="repoint an alias that is registered to another graph")
     p.add_argument("--no-verify", action="store_true", help="skip reachability checks")
     p.add_argument("--no-bootstrap", action="store_true", help="skip the graph bootstrap")
-    p.add_argument("--embedding-provider", help="titan, nova, ollama, or an installed embedding plugin")
+    p.add_argument("--embedding-provider",
+                   help="embedding provider name (list them with bin/neptune-memory-embeddings --list)")
     p.add_argument("--embedding-config", help="shared provider JSON configuration (copied per graph)")
     p.add_argument("--choose-embedding-provider", action="store_true",
                    help="interactively select the graph's embedding provider")
