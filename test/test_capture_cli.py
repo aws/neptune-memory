@@ -204,6 +204,21 @@ class TestRedaction:
         assert "ghp_abcd1234" not in raw
         assert "[REDACTED]" in raw
 
+    def test_stateless_ghs_never_reaches_local_store(self, tmp_path):
+        from _gh_tokens import leaked_windows, stateless_ghs
+        tok = stateless_ghs()
+        p = _run(_payload(assistant_response=f"clone failed with {tok}. retrying"), tmp_path)
+        assert p.returncode == 0, p.stderr
+        raw = ""
+        for f in (tmp_path / "episodes").rglob("*.jsonl"):
+            raw += f.read_text()
+        for f in (tmp_path / "episodes").rglob("*.jsonl.gz"):
+            with gzip.open(f, "rt") as fh:
+                raw += fh.read()
+        assert raw, "no episode file found (checked .jsonl and .jsonl.gz)"
+        assert leaked_windows(tok, raw) == []
+        assert "[REDACTED]. retrying" in raw
+
 
 class TestPromptlessTurn:
     """A host that owns the turn lifecycle produces turns with no user prompt

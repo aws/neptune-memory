@@ -6,6 +6,8 @@ import pytest
 
 from neptune_memory.redact import LineRedactor, redact_text
 
+from _gh_tokens import leaked_windows, legacy_ghs, stateless_ghs
+
 KEY_ID = "AKIA" + "ABCDEFGHIJKLMNOP"
 TMP_KEY_ID = "ASIA" + "QRSTUVWXYZ234567"
 SECRET = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
@@ -323,3 +325,58 @@ def test_exact_value_with_spaces_across_a_safe_cut_never_leaks_a_fragment(shift)
 def test_extra_values_must_be_long_strings(bad):
     with pytest.raises((ValueError, TypeError)):
         LineRedactor(extra_values=(bad,))
+
+
+# ── stateless GitHub App installation tokens (ghs_<APPID>_<JWT>) ───────────
+# GitHub's default since 2026-10-02: an "_" after the numeric app id and a
+# dotted JWT, about 520 characters. The old rule stopped at that "_" (6
+# characters, under its 20 minimum) and let the whole token through.
+GHS_STATELESS = stateless_ghs()
+
+
+def test_bare_stateless_ghs_is_fully_masked():
+    out = redact_text(f"fetch failed with {GHS_STATELESS} done\n")
+    assert leaked_windows(GHS_STATELESS, out) == [], out
+    assert out == "fetch failed with [REDACTED] done\n"
+
+
+@pytest.mark.parametrize("line", [
+    "token={tok}",
+    '{{"token": "{tok}"}}',
+    "Authorization: Bearer {tok}",
+    "x-access-token {tok}",
+])
+def test_named_stateless_ghs_is_fully_masked(line):
+    out = redact_text(line.format(tok=GHS_STATELESS) + "\n")
+    assert leaked_windows(GHS_STATELESS, out) == [], out
+    assert "[REDACTED]" in out
+
+
+def test_stateless_ghs_split_across_feeds_is_fully_masked():
+    r = LineRedactor(max_pending=256)
+    out = (r.feed(f"push failed {GHS_STATELESS[:200]}".encode())
+           + r.feed(f"{GHS_STATELESS[200:]} retrying\n".encode()) + r.flush()).decode()
+    assert leaked_windows(GHS_STATELESS, out) == [], out
+    assert out == "push failed [REDACTED] retrying\n"
+
+
+@pytest.mark.parametrize("chunk", [17, 64, 200])
+def test_stateless_ghs_across_a_forced_cut_is_fully_masked(chunk):
+    # No newline until the end: the line outgrows max_pending, so the
+    # redactor must cut, and it must never cut inside the token.
+    blob = ("log " * 20 + GHS_STATELESS + " done" + " tail" * 20 + "\n").encode()
+    out = _stream(blob, chunk=chunk, max_pending=256).decode()
+    assert leaked_windows(GHS_STATELESS, out) == [], (chunk, out)
+    assert "[REDACTED]" in out and out.endswith(" tail\n")
+
+
+def test_legacy_ghs_is_still_masked():
+    tok = legacy_ghs()
+    assert len(tok) == 40
+    out = redact_text(f"installation token {tok} ok\n")
+    assert out == "installation token [REDACTED] ok\n"
+
+
+def test_trailing_sentence_dot_after_stateless_ghs_is_kept():
+    out = redact_text(f"token was {GHS_STATELESS}. retrying\n")
+    assert out == "token was [REDACTED]. retrying\n"

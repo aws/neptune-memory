@@ -28,12 +28,17 @@ _KEY_ID = re.compile(rb"\b(?:AKIA|ASIA|AIDA|AROA|ANPA|AGPA|ANVA|APKA)[A-Z0-9]{16
 _KIRO_KEY = re.compile(rb"ksk_[A-Za-z0-9]{8,}")
 # Slack tokens (bot/user/app/refresh/config: xoxb-, xoxp-, xapp-, ...) and
 # GitHub tokens (ghp_/gho_/ghu_/ghs_/ghr_, github_pat_): self-identifying, so
-# matched with no name. The Slack bridge posts agent text through this
-# redactor, and its own bot token lives in the environment of every hook.
+# matched with no name. A stateless installation token (ghs_<APPID>_<JWT>,
+# about 520 characters, GitHub's default since 2026-10-02) has an "_" after
+# the app id and dots in its JWT, so the body allows "_" and "-" and takes
+# dot-joined segments; a trailing sentence dot is kept. The Slack bridge
+# posts agent text through this redactor, and its own bot token lives in the
+# environment of every hook.
 # JSON Web Tokens (header.payload.signature, both JSON parts base64url of
 # '{"' = eyJ) are self-identifying too.
 _TOKEN = re.compile(rb"\b(?:xox[a-z]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}"
-                    rb"|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
+                    rb"|gh[pousr]_[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*"
+                    rb"|github_pat_[A-Za-z0-9_]{20,}"
                     rb"|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)")
 # A Netscape cookie-jar line (curl, browser cookie exports): domain, flag,
 # path, secure, expiry, name, value, tab-separated. The value is a live
