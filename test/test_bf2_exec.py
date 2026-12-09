@@ -1864,8 +1864,16 @@ def test_join_returns_while_a_beat_hangs(tmp_path):
 # ── a slow fetch or construer keeps the attempt alive ───────────────────
 
 def _progress_time(tmp_path):
+    """The progress file's time. The executor truncates and then writes it,
+    from several threads, so a read can land between the two and see it
+    empty; read again until it has a line."""
     p = tmp_path / EX.PROGRESS_FILE
-    return float(p.read_text().split()[0])
+    for _ in range(200):
+        text = p.read_text()
+        if text.strip():
+            return float(text.split()[0])
+        time.sleep(0.001)
+    raise AssertionError("the progress file stayed empty")
 
 
 class _SlowFetch(FakeCode):
@@ -1898,7 +1906,10 @@ class _SlowConstruer:
         return self.inner.describe()
 
     def complete(self, prompt):
-        self.seen.append((time.time(), _progress_time(self.tmp)))
+        # The file first, then the clock: another thread may touch the file
+        # at any moment, and a touch is never newer than a later clock read.
+        file_at = _progress_time(self.tmp)
+        self.seen.append((time.time(), file_at))
         time.sleep(self.delay)
         return self.inner.complete(prompt)
 
