@@ -140,6 +140,8 @@ OUTCOME_BYTES = 512
 #: Most competing work tasks the single-writer check reads.
 COMPETITOR_LIMIT = 50
 PROGRESS_FILE = Path("neptune-memory-state") / "bf2-progress"
+#: Serialises :meth:`Executor._touch_progress` across the attempt's threads.
+_PROGRESS_LOCK = threading.Lock()
 #: The graph-write phase touches progress after this many store calls or this
 #: many seconds, whichever comes first (one batch's
 #: ~980 writes ran past the 900 s idle deadline with no touch and was killed).
@@ -929,11 +931,20 @@ class Executor:
         """A bounded step finished or is about to start (a unit fetched, a model
         attempt): the idle deadline restarts, the ``k/N`` count stays.
 
-        Thread-safe (the construal threads call it): one small atomic write.
+        Thread-safe (the construal threads call it): one write at a time, under
+        a lock. A reader can still see the file empty between the truncate and
+        the write.
         """
         self._touch_progress()
 
     def _touch_progress(self) -> None:
+        # One writer at a time: the fetch loop, the next batch's model calls
+        # and the store all touch it, and an unlocked touch could write an
+        # older time over a newer one.
+        with _PROGRESS_LOCK:
+            self._touch_progress_locked()
+
+    def _touch_progress_locked(self) -> None:
         p = self.cwd / PROGRESS_FILE
         try:
             p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
