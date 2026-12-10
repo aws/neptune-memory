@@ -3161,6 +3161,8 @@ def supervisor_cause(cfg: dict, *, now: float | None = None) -> str:
     want = checkout_version(cfg)
     if want and str(meta.get("version") or "") != want:
         return "version-skew"
+    if want and _head_skew(cfg, meta):
+        return "version-skew"   # same version string, another commit
     return "supervisor-degraded" if hb is None or hb > SUPERVISOR_HEARTBEAT_WEDGED_S else "healthy"
 
 
