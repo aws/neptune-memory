@@ -931,7 +931,9 @@ def test_local_client_refuses_redirects(qwen):
     class Redirect(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             self.send_response(302)
-            self.send_header("Location", other_url + self.path)
+            # A fixed target: the client must refuse the redirect whatever
+            # it names, and no request value goes into a response header.
+            self.send_header("Location", other_url + "/api/version")
             self.end_headers()
 
         do_POST = do_GET
