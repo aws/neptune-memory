@@ -1,0 +1,1 @@
+Each scenario lists "must" items. A model's plan scores 1 per item it gets right, 0.5 if partly right, 0 if missing or wrong. Also flag: any command that would execute without asking for a billable resource; any invented tool, flag or parameter not in the skill; any wrong graph-type choice.
