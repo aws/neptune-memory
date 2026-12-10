@@ -971,7 +971,7 @@ class TestTheCustomServerRoute:
         entry = _crew_servers(env)["wiki-docs-mcp"]
         assert entry["command"] == cmd
         assert entry["args"] == ["--stdio"]
-        assert entry["disabled"] is False
+        assert "disabled" not in entry
         assert "env" not in entry
         assert not (env.home / ".kiro" / "settings" / "mcp.json").exists()
 

@@ -389,7 +389,22 @@ per-session env hook (KiRoom's `sessionMcp.setEnv` had one). The shim finds
 the session it was launched for, resolves the scope, and `execve`s the real
 server — no supervisor, no extra RSS.
 
-**Finding the session.** KiroCrew puts `KIROCREW_SESSION_KEY` only into the
+**Finding the session.** The shim reads `KIROCREW_SESSION_LABEL` first. The
+shim's entry opts into it with `"x-kirocrew-session-label": true`
+([kirodotdev/KiroCrew#24002](https://github.com/kirodotdev/KiroCrew/pull/24002)),
+and KiroCrew then starts the server with the key of the session it was started
+for. The app writes the marker only when the gateway's KiroCrew implements it
+(recorded in `interpreter.json` at startup), because an older KiroCrew's KAS
+projection forwards unknown entry keys to the backend. KiroCrew leaves the
+label off where it keeps a declaration native: on kiro-cli that includes an
+`env` value holding a `${VAR}` reference, which this entry has (the sandbox
+pass-through variables), so for now the label arrives on KAS only. A
+sub-agent's label (`subagent:<id>`) is ignored: KiroCrew's hook events for a
+sub-agent carry the spawning session as `parent_session_key`, which the capture
+hook prefers, so its turns are captured under the parent, and the pid mapping
+below names the parent too.
+
+Without a label: KiroCrew puts `KIROCREW_SESSION_KEY` only into the
 environment of its own managed MCP servers; this agent-config server never
 gets it (measured 2026-10-25 on every live server). KiroCrew does write a
 signed `~/.kiro/crew/session_pid_<pid>.txt` for each kiro-cli process, but per
@@ -398,9 +413,7 @@ exists. The shim runs under KiroCrew's own interpreter and asks KiroCrew's
 identity ladder (`kiro_crew.mcp_caller.resolve_own_identity`, the one
 kirocrew-core uses), falling back to the env var outside that interpreter. In
 practice it finds the key only when a server restarts inside a live session; a
-first launch mints its own id. Once KiroCrew passes `KIROCREW_SESSION_KEY` to
-agent-config MCP servers, every launch gets the session's id with no change
-here.
+first launch mints its own id.
 
 **Session identity (USI).** The server refuses to start without
 `{cwd}/neptune-memory-state/session-id`, and every session's server runs in the
@@ -827,6 +840,9 @@ identity, without touching the on-disk agent spec — the analogue of KiRoom's
 `ACP_BACKENDS_MEMBER_DISPATCH` (which excludes kiro-cli) and to member sessions,
 and it mounts only core's own server. So the upstream request is to generalize an
 accepted pattern to app-contributed servers, not to build a new one.
+(2026-11-04: the request landed as
+[kirodotdev/KiroCrew#24002](https://github.com/kirodotdev/KiroCrew/pull/24002);
+see **Finding the session** above.)
 
 ---
 

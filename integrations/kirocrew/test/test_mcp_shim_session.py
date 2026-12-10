@@ -91,6 +91,12 @@ def _pids(run_dir: Path) -> set[int]:
 # ── session key resolution ───────────────────────────────────────────────
 
 
+@pytest.fixture(autouse=True)
+def _no_inherited_label(monkeypatch):
+    """A label in the runner's own env would answer every key test."""
+    monkeypatch.delenv("KIROCREW_SESSION_LABEL", raising=False)
+
+
 def _with_ladder(monkeypatch, fake_kiro_crew, **env):
     monkeypatch.syspath_prepend(str(fake_kiro_crew))
     for name in ("kiro_crew", "kiro_crew.mcp_caller"):
@@ -143,6 +149,38 @@ def test_without_kirocrew_the_env_var_is_used(shim, monkeypatch):
     assert shim.resolve_session_key() == ("dashboard:chat-9-9", "env")
     monkeypatch.delenv("KIROCREW_SESSION_KEY")
     assert shim.resolve_session_key() == ("", "no-kirocrew")
+
+
+def test_a_label_wins_over_the_ladder(shim, monkeypatch, fake_kiro_crew):
+    """KiroCrew#24002: the label names the session this launch was for; the
+    pid mapping names whichever session last published it."""
+    _with_ladder(monkeypatch, fake_kiro_crew, FAKE_KEY="dashboard:chat-1-2",
+                 KIROCREW_SESSION_LABEL="dashboard:chat-7-8")
+    assert shim.resolve_session_key() == ("dashboard:chat-7-8", "label")
+
+
+def test_a_label_is_used_without_kirocrews_ladder(shim, monkeypatch):
+    for name in ("kiro_crew", "kiro_crew.mcp_caller"):
+        monkeypatch.setitem(sys.modules, name, None)
+    monkeypatch.setenv("KIROCREW_SESSION_LABEL", "dashboard:chat-3-4")
+    assert shim.resolve_session_key() == ("dashboard:chat-3-4", "label")
+
+
+@pytest.mark.parametrize("label", ["subagent:abc123", "  subagent:abc123  "])
+def test_a_subagents_label_is_ignored_for_the_ladder(shim, monkeypatch, fake_kiro_crew,
+                                                     label):
+    """A sub-agent's turns are captured under its parent (the hook prefers
+    parent_session_key), so its server must not join the sub-agent's own key."""
+    _with_ladder(monkeypatch, fake_kiro_crew, FAKE_KEY="dashboard:chat-1-2",
+                 KIROCREW_SESSION_LABEL=label)
+    assert shim.resolve_session_key() == ("dashboard:chat-1-2", "pidfile")
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_a_blank_label_falls_through_to_the_ladder(shim, monkeypatch, fake_kiro_crew, blank):
+    _with_ladder(monkeypatch, fake_kiro_crew, FAKE_KEY="dashboard:chat-1-2",
+                 KIROCREW_SESSION_LABEL=blank)
+    assert shim.resolve_session_key() == ("dashboard:chat-1-2", "pidfile")
 
 
 # ── run dir preparation ──────────────────────────────────────────────────
@@ -284,6 +322,8 @@ def _run_shim(tmp_path: Path, nm_home: str, workspace: Path, fakekc: Path | None
         **extra,
     }
     env.pop("KIROCREW_SESSION_KEY", None)
+    if "KIROCREW_SESSION_LABEL" not in extra:
+        env.pop("KIROCREW_SESSION_LABEL", None)
     if fakekc is not None:
         env["PYTHONPATH"] = str(fakekc)
     return subprocess.run(
@@ -303,6 +343,20 @@ def test_the_server_gets_the_sessions_derived_id(tmp_path, fake_kiro_crew):
     assert sid == vec["expected"]
     assert Path(cwd) == (tmp_path / "data" / "mcp-run").resolve() / sid.rsplit("/", 1)[1]
     assert not (workspace / "neptune-memory-state").exists()
+
+
+def test_a_labelled_launch_gets_the_labels_derived_id(tmp_path, fake_kiro_crew):
+    """End to end: the label, not the ladder's key, decides the session file."""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    vec, other = KEYED[0], KEYED[1]
+    r = _run_shim(tmp_path, str(REPO_ROOT), workspace, fake_kiro_crew,
+                  FAKE_KEY=other["session_key"],
+                  KIROCREW_SESSION_LABEL=vec["session_key"])
+    assert r.returncode == 0, r.stderr
+    cwd, sid = r.stdout.split()
+    assert sid == vec["expected"]  # the ladder's key derives other["expected"]
+    assert vec["expected"] != other["expected"]
 
 
 def test_unkeyed_servers_get_distinct_dirs_and_the_workspace_is_untouched(tmp_path,
@@ -579,3 +633,52 @@ def test_an_install_not_found_names_the_fix(tmp_path):
     r = _run_shim(tmp_path, str(old_install), workspace)
     assert r.returncode == 0, r.stderr
     assert "NEPTUNE_MEMORY_HOME" in r.stderr and str(old_install) in r.stderr
+
+
+# ── the profile pin survives an inherited AWS_DEFAULT_PROFILE ───────────
+
+
+def _env_stub(tmp_path: Path) -> Path:
+    stub = tmp_path / "env-mcp"
+    stub.write_text(
+        "#!/bin/sh\n"
+        'echo "AWS_PROFILE=${AWS_PROFILE-<unset>}"\n'
+        'echo "AWS_DEFAULT_PROFILE=${AWS_DEFAULT_PROFILE-<unset>}"\n'
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    return stub
+
+
+def _run_env_shim(tmp_path: Path, cfg: dict, **extra) -> dict:
+    data = tmp_path / "data"
+    data.mkdir(exist_ok=True)
+    (data / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(exist_ok=True)
+    env = {**os.environ, "NM_KIROCREW_DATA_DIR": str(data),
+           "NM_NEPTUNE_MEMORY_MCP": str(_env_stub(tmp_path)),
+           "NEPTUNE_MEMORY_HOME": str(REPO_ROOT), **extra}
+    for key in ("KIROCREW_SESSION_KEY", "AWS_SHARED_CREDENTIALS_FILE"):
+        env.pop(key, None)
+    r = subprocess.run([sys.executable, str(SHIM)], cwd=workspace, env=env,
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    return dict(line.split("=", 1) for line in r.stdout.split())
+
+
+def test_an_inherited_default_profile_does_not_override_the_pinned_one(tmp_path):
+    """botocore reads AWS_DEFAULT_PROFILE before AWS_PROFILE. Inherited from the
+    gateway (seen 2026-11-04 as ``default``), it made the server validate the
+    expired [default] keys and exit, so the tools never mounted."""
+    got = _run_env_shim(tmp_path, {"graph_id": "g-abc", "aws_profile": "neptune-memory"},
+                        AWS_DEFAULT_PROFILE="default")
+    assert got == {"AWS_PROFILE": "neptune-memory", "AWS_DEFAULT_PROFILE": "<unset>"}
+
+
+def test_without_a_pinned_profile_the_inherited_default_profile_is_kept(tmp_path):
+    """No pin, nothing to protect: the caller's own profile choice stands."""
+    got = _run_env_shim(tmp_path, {"graph_id": "g-abc"},
+                        AWS_PROFILE="mine", AWS_DEFAULT_PROFILE="mine")
+    assert got == {"AWS_PROFILE": "mine", "AWS_DEFAULT_PROFILE": "mine"}
