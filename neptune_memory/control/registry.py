@@ -148,7 +148,42 @@ def validate_entry(entry: object) -> dict:
         raise RegistryError(f"invalid episode_storage {storage!r} (one of {', '.join(STORAGE_MODES)})")
     clean["episode_storage"] = storage
     clean["supervisor"] = bool(clean.get("supervisor", True))
+    if "embedding_env" in clean:
+        clean["embedding_env"] = validate_embedding_env(clean["embedding_env"])
     return clean
+
+
+def validate_embedding_env(value: object) -> dict:
+    """Only non-secret embedding settings may be persisted for a graph: the
+    configuration path plus the runtime keys installed providers declare,
+    each validated by the provider that owns it."""
+    from neptune_memory.embedding_providers import (
+        CONFIG_ENV, EmbeddingError, persisted_env_keys, validate_runtime_env)
+
+    if not isinstance(value, dict):
+        raise RegistryError("embedding_env must be an object")
+    config_path = value.get(CONFIG_ENV) if isinstance(value.get(CONFIG_ENV), str) else None
+    try:
+        allowed = set(persisted_env_keys(config_path))
+    except EmbeddingError as exc:
+        raise RegistryError(f"embedding_env: {exc}") from exc
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise RegistryError(f"embedding_env contains unsupported settings: {', '.join(unknown)}")
+    if not value:
+        return {}
+    bad = sorted(k for k, v in value.items()
+                 if not isinstance(v, str) or not v or any(c in v for c in "\r\n\0"))
+    if bad:
+        raise RegistryError(f"embedding_env values must be nonempty strings without control "
+                            f"characters: {', '.join(bad)}")
+    if CONFIG_ENV not in value or not os.path.isabs(value[CONFIG_ENV]):
+        raise RegistryError(f"embedding_env requires an absolute {CONFIG_ENV} path")
+    try:
+        validate_runtime_env({k: v for k, v in value.items() if k != CONFIG_ENV}, config_path)
+    except EmbeddingError as exc:
+        raise RegistryError(f"embedding_env: {exc}") from exc
+    return dict(value)
 
 
 def validate_scope(scope: object) -> str:

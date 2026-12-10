@@ -88,6 +88,15 @@ _IDENTITY_VARS = (
 #: is removed rather than passed on.
 SESSION_ENV = ("NEPTUNE_MEMORY_SESSION_ID",)
 
+
+
+def _embedding_vars(config_path=None) -> tuple:
+    """The embedding settings a launch may carry: the configuration path, the
+    legacy model id, the built-in providers' runtime keys and those of the
+    provider the graph's configuration selects. No other plugin is loaded."""
+    from neptune_memory.embedding_providers import LEGACY_MODEL_ENV, persisted_env_keys
+    return (*persisted_env_keys(config_path), LEGACY_MODEL_ENV)
+
 _AGENT_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
@@ -185,6 +194,21 @@ def build(entry: dict, *, base: dict | None = None, purpose: str = "mcp",
 
     if entry.get("passthrough"):
         _passthrough_hygiene(env, entry.get("registry_entry") or {})
+
+    # Graph selection must also select its vector space. An unconfigured
+    # registry graph uses the legacy default, never another graph's shell pin.
+    # Worker passthrough keeps an explicit caller pin; otherwise it inherits
+    # the registered graph's settings as a normal launcher does.
+    registered = (entry.get("registry_entry") or {}) if entry.get("passthrough") else entry
+    from neptune_memory.embedding_providers import CONFIG_ENV
+    if not entry.get("passthrough") or not env.get(CONFIG_ENV):
+        from .registry import validate_embedding_env
+
+        settings = validate_embedding_env(registered.get("embedding_env", {}))
+        if not entry.get("passthrough") or settings:
+            for key in _embedding_vars(settings.get(CONFIG_ENV)):
+                env.pop(key, None)
+            env.update(settings)
 
     if not entry.get("passthrough"):
         for key in _IDENTITY_VARS:

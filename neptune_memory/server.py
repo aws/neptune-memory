@@ -2546,7 +2546,7 @@ def GraphSearch(
     if not (query or "").strip():
         results = []
     else:
-        emb = _embed(query)
+        emb = _embed(query, purpose="query")
         emb_str = "[" + ",".join(str(x) for x in emb) + "]"
         # Build vertexFilter for type labels (pushed into HNSW search).
         # Values are escaped via json.dumps to prevent injection.

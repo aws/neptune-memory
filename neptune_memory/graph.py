@@ -156,6 +156,9 @@ GV_CONTRACT = "contract"
 GV_EOL      = "eol"
 
 REQUIRED_GRAPH_VERSION = MEMORY_GRAPH_VERSION_ID  # from vocab.py (B8)
+#: Version markers this server understands beside REQUIRED_GRAPH_VERSION.
+#: They make older servers refuse the graph; this one ignores them here.
+KNOWN_GRAPH_VERSION_MARKERS = frozenset({MEMORY_GRAPH_VERSION_EMBEDDINGS_ID})
 
 # ---------------------------------------------------------------------------
 # Configuration constants
@@ -2333,7 +2336,10 @@ def _org_id():        return _iri("actor",      _id("ORG-"))
 _gv_cache = None
 _gv_cache_ts = 0.0
 _GV_TTL = 60  # seconds
-_embedding_model_cached = None
+#: (rows, monotonic time) of the required GraphVersion's embedding identity:
+#: [{"model", "state"}]. Filled by _check_graph_versions and by the first
+#: _embed in a process, trusted for _GV_TTL, dropped on any EmbeddingError.
+_embedding_identity = None
 
 def _check_graph_versions():
     """Check that graph has a compatible schema version. Cached with TTL.
@@ -2343,16 +2349,17 @@ def _check_graph_versions():
     so _ensure_agent_node / _ensure_person_node will recreate on next call.
     """
     global _gv_cache, _gv_cache_ts, _agent_node_id_cached, _person_node_id_cached, _session_id_cached
-    global _embedding_model_cached
+    global _embedding_identity
     t = time.time()
     if _gv_cache is not None and (t - _gv_cache_ts) < _GV_TTL:
         return
     rows = _raw_query(
         f"MATCH (gv:`{MEMORY_GRAPH_VERSION}`) "
         f"WHERE gv.status IN [$gv_active, $gv_expand] "
-        f"RETURN gv.id AS id, gv.`{MEMORY_EMBEDDING_MODEL}` AS emb_model, gv.status AS status",
+        f"RETURN gv.id AS id, gv.`{MEMORY_EMBEDDING_MODEL}` AS emb_model, gv.status AS status, "
+        f"gv.`{MEMORY_EMBEDDING_STATE}` AS emb_state",
         {"gv_active": GV_ACTIVE, "gv_expand": GV_EXPAND})
-    versions = {r["id"] for r in rows}
+    versions = {r["id"] for r in rows} - KNOWN_GRAPH_VERSION_MARKERS
     # Revalidate agent node cache (before caching versions — if validation
     # fails and caller catches, we don't want a stale cache)
     if _agent_node_id_cached:
@@ -2393,11 +2400,10 @@ def _check_graph_versions():
     # caller catches RuntimeError — next call would skip checks)
     _gv_cache = versions
     _gv_cache_ts = t
-    # Cache embedding model from GraphVersion node
-    for r in rows:
-        if r["id"] == REQUIRED_GRAPH_VERSION and r.get("emb_model"):
-            _embedding_model_cached = r["emb_model"]
-            break
+    # The same read gives the embedding identity: _embed then needs no query.
+    _embedding_identity = ([{"model": r.get("emb_model"), "state": r.get("emb_state")}
+                            for r in rows if r["id"] == REQUIRED_GRAPH_VERSION],
+                           time.monotonic())
 
 # ---------------------------------------------------------------------------
 # RDF type and predicate IRIs
@@ -4074,7 +4080,7 @@ def _next_interaction(summary: str = "") -> str | None:
     return prep["iid"]
 
 # ---------------------------------------------------------------------------
-# Embedding support (Bedrock Titan)
+# Embedding providers (the default is the graph's original Bedrock model)
 # ---------------------------------------------------------------------------
 
 _bedrock = None
@@ -4136,17 +4142,40 @@ def _invoke_embedding(bedrock, kw: dict):
                          code, attempt + 1, _EMBED_MAX_RETRIES, delay)
             time.sleep(delay)
 
-def _embed(text: str) -> list[float]:
-    """Get embedding vector from the graph's configured model."""
-    model_id = _embedding_model_cached or DEFAULT_EMBEDDING_MODEL
+def _is_model_access_error(e: Exception) -> bool:
+    """True when Bedrock refused the model itself: model access not enabled,
+    IAM denying bedrock:InvokeModel, or a model this Region does not offer.
+    A credential refresh fixes none of these."""
+    resp = getattr(e, "response", None)
+    if not isinstance(resp, dict) or not isinstance(resp.get("Error"), dict):
+        return False
+    code = str(resp["Error"].get("Code", ""))
+    message = str(resp["Error"].get("Message", ""))
+    if code == "AccessDeniedException":
+        return "model" in message.lower() or "bedrock:InvokeModel" in message
+    if code in ("ValidationException", "ResourceNotFoundException"):
+        low = message.lower()
+        return "model identifier" in low or "model id" in low or "on-demand throughput" in low \
+            or "not supported in this region" in low or "model is not" in low
+    return False
+
+
+def _invoke_embedding_model(model_id: str, payload: dict) -> dict:
+    """Host-owned Bedrock invocation: preserve refresh and usage accounting."""
     kw = dict(modelId=model_id,
               contentType="application/json", accept="application/json",
-              body=json.dumps({"inputText": text[:EMBED_INPUT_MAX_CHARS], "dimensions": 1024}))
+              body=json.dumps(payload))
     bedrock = _get_bedrock()
     _t0 = time.time()
     try:
         resp = _invoke_embedding(bedrock, kw)
     except Exception as e:
+        if _is_model_access_error(e):
+            # Not a credential problem: refreshing would not help, and the
+            # credential hint would send the user to the wrong fix.
+            from neptune_memory.embedding_providers import EmbeddingError
+            raise EmbeddingError(f"Bedrock refused embedding model {model_id}: {_sanitize_error(str(e))}. "
+                                 "Run `neptune-memory doctor` for the fix") from e
         if _is_credential_error(e):
             _refresh_credentials_for_retry()
             try:
@@ -4156,10 +4185,87 @@ def _embed(text: str) -> list[float]:
                     f"Credential retry failed: {_sanitize_error(str(e2))}\nRun:\n  {_credential_hint()}") from e2
         else:
             raise
-    body = json.loads(resp["body"].read())
-    _record_bedrock_usage("embed", model_id, input_tokens=body.get("inputTextTokenCount", 0),
+    stream = resp["body"]
+    try:
+        body = json.loads(stream.read())
+    finally:
+        stream.close()
+    # Some Bedrock embedding models report tokens in the body; others only in
+    # the response's input token header.
+    headers = (resp.get("ResponseMetadata") or {}).get("HTTPHeaders") or {}
+    tokens = body.get("inputTextTokenCount")
+    if tokens is None:
+        try:
+            tokens = int(headers.get("x-amzn-bedrock-input-token-count") or 0)
+        except (TypeError, ValueError):
+            tokens = 0
+    _record_bedrock_usage("embed", model_id, input_tokens=tokens,
                           elapsed_ms=int((time.time() - _t0) * 1000))
-    return body["embedding"]
+    return body
+
+
+_EMBED_CONTEXT = None
+
+
+def _embedding_context():
+    """One context per process, so the provider cache key is stable."""
+    global _EMBED_CONTEXT
+    if _EMBED_CONTEXT is None:
+        from neptune_memory.embedding_providers import ProviderContext
+        # Looked up per call, so the host function can be replaced (tests).
+        _EMBED_CONTEXT = ProviderContext(
+            invoke_bedrock=lambda model_id, payload: _invoke_embedding_model(model_id, payload))
+    return _EMBED_CONTEXT
+
+
+def _reset_embedding_identity():
+    """Forget the cached GraphVersion embedding identity (re-read next time)."""
+    global _embedding_identity
+    _embedding_identity = None
+
+
+def _graph_embedding_identity() -> list:
+    """[{"model", "state"}] of the required GraphVersion, cached for _GV_TTL."""
+    global _embedding_identity
+    cached = _embedding_identity
+    if cached is not None and time.monotonic() - cached[1] < _GV_TTL:
+        return cached[0]
+    rows = _raw_query(
+        f"MATCH (gv:`{MEMORY_GRAPH_VERSION}` {{id: $id}}) "
+        f"RETURN gv.`{MEMORY_EMBEDDING_MODEL}` AS model, "
+        f"gv.`{MEMORY_EMBEDDING_STATE}` AS state",
+        {"id": REQUIRED_GRAPH_VERSION})
+    rows = [{"model": r.get("model"), "state": r.get("state")} for r in rows]
+    _embedding_identity = (rows, time.monotonic())
+    return rows
+
+
+def _embed(text: str, *, purpose: str = "document") -> list[float]:
+    """Embed with the selected provider, refusing a vector space the graph does
+    not record. The graph's identity is read at most once per _GV_TTL; a
+    mismatch re-reads it once (another harness may have changed it) before
+    failing, and an identity or configuration failure drops the cache."""
+    from neptune_memory.embedding_providers import (
+        EmbeddingError, configured_provider, embed, require_graph_identity)
+    for attempt in (0, 1):
+        rows = _graph_embedding_identity()
+        legacy = rows[0].get("model") if len(rows) == 1 else None
+        try:
+            provider = configured_provider(_embedding_context(), legacy_model=legacy)
+            require_graph_identity(provider, rows)
+            break
+        except EmbeddingError:
+            # Identity or configuration: the graph may have changed. An input
+            # or inference error below keeps the cached identity.
+            _reset_embedding_identity()
+            if attempt:
+                raise
+    return embed(provider, text, purpose=purpose)
+
+
+def _embed_query(text: str) -> list[float]:
+    """Embed a search query (providers may encode queries differently)."""
+    return _embed(text, purpose="query")
 
 def _embed_node(node_id: str, text: str):
     """Embed text and upsert vector for a node."""
@@ -4540,7 +4646,7 @@ def _s3v_search(query_text: str, top_k: int = 10) -> list[dict]:
     """Search S3Vectors overflow index. Returns [{key, distance, metadata}]."""
     name = _s3v_bucket_name()
     if not name: return []
-    emb = _embed(query_text)
+    emb = _embed(query_text, purpose="query")
     with _timed_s3():
         resp = _get_s3v().query_vectors(
             vectorBucketName=name, indexName="overflow",

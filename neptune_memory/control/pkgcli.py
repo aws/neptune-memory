@@ -63,8 +63,9 @@ def _spawn(tool: str, args, *, entry: dict, payload: dict | None,
            timeout_s: float) -> subprocess.CompletedProcess:
     """Run ``bin/<tool> *args`` under the venv with *entry*'s env.
 
-    @raises PackageCliError when there is no venv, the tool is missing, it
-        times out or it cannot be started
+    @raises PackageCliError when there is no venv, the tool is missing, the
+        graph's launch environment cannot be built, it times out or it cannot
+        be started
     """
     root = paths.checkout_root()
     py = paths.venv_python(root)
@@ -73,7 +74,16 @@ def _spawn(tool: str, args, *, entry: dict, payload: dict | None,
     script = root / "bin" / tool
     if not script.is_file():
         raise PackageCliError(f"{script} is missing")
-    env = envbuild.build(entry, purpose="mcp")
+    from neptune_memory.embedding_providers import EmbeddingError
+
+    from .registry import RegistryError
+
+    try:
+        env = envbuild.build(entry, purpose="mcp")
+    except (RegistryError, EmbeddingError) as exc:
+        # The graph's saved embedding settings no longer validate, e.g. its
+        # plugin fails to load: one failing graph, not a crash.
+        raise PackageCliError(f"cannot build the launch environment for {tool}: {exc}") from exc
     # The bin/neptune-memory-* tools re-exec into $NEPTUNE_MEMORY_HOME/.venv when
     # it is set; we already run them under the right venv.
     env.pop("NEPTUNE_MEMORY_HOME", None)
@@ -95,8 +105,9 @@ def run_json(tool: str, args=(), *, entry: dict, payload: dict | None = None,
     """Run ``bin/<tool> *args`` under the venv with *entry*'s env; parse stdout JSON.
 
     @returns ``(exit_code, document)``
-    @raises PackageCliError when there is no venv, the tool is missing, it times
-        out, exits non-zero with empty stdout, or stdout is not one JSON object
+    @raises PackageCliError when there is no venv, the tool is missing, the
+        graph's launch environment cannot be built, the tool times out, exits
+        non-zero with empty stdout, or stdout is not one JSON object
     """
     proc = _spawn(tool, args, entry=entry, payload=payload, timeout_s=timeout_s)
     out = (proc.stdout or b"").decode("utf-8", "replace").strip()
@@ -198,7 +209,14 @@ def credential_hint(entry: dict, *, timeout_s: float = 20.0) -> str:
     py = paths.venv_python(root)
     if root is None or py is None:
         return ""
-    env = envbuild.build(entry, purpose="mcp")
+    from neptune_memory.embedding_providers import EmbeddingError
+
+    from .registry import RegistryError
+
+    try:
+        env = envbuild.build(entry, purpose="mcp")
+    except (RegistryError, EmbeddingError):
+        return ""
     env.pop("NEPTUNE_MEMORY_HOME", None)
     try:
         proc = subprocess.run(  # noqa: S603 — argv list, no shell
@@ -208,6 +226,18 @@ def credential_hint(entry: dict, *, timeout_s: float = 20.0) -> str:
         return ""
     lines = (proc.stdout or b"").decode("utf-8", "replace").strip().splitlines()
     return lines[-1].strip()[:300] if proc.returncode == 0 and lines else ""
+
+
+def embedding_check(entry: dict, *, timeout_s: float = 90.0) -> dict:
+    """``neptune-memory-embeddings --check`` for one graph entry (never raises):
+    the provider the graph's launches use, checked against the graph's
+    recorded identity, with one test embedding in the graph's Region."""
+    try:
+        _code, doc = run_json("neptune-memory-embeddings", ["--check", "--json"], entry=entry,
+                              timeout_s=timeout_s)
+        return doc
+    except PackageCliError as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 def list_scopes(entry: dict, *, timeout_s: float = DEFAULT_TIMEOUT_S) -> list:

@@ -92,6 +92,7 @@ def _from_env(env, skipped: list | None = None) -> list:
         "s3_bucket": env.get("NEPTUNE_MEMORY_S3_BUCKET", ""),
         "endpoint_url": env.get("NEPTUNE_ANALYTICS_ENDPOINT_URL", ""),
         "episode_storage": env.get("NEPTUNE_MEMORY_EPISODE_STORAGE") or "both",
+        **_embedding_fields(env),
     }
     if entry["endpoint_url"] and not registry.is_local_endpoint(entry["endpoint_url"]):
         entry["endpoint_url"] = ""
@@ -168,10 +169,31 @@ def _from_bin_setup_agent(skipped: list | None = None) -> list:
         # _from_env.
         "aws_profile": str(env.get("NEPTUNE_MEMORY_AWS_PROFILE") or env.get("AWS_PROFILE") or ""),
         "endpoint_url": str(env.get("NEPTUNE_ANALYTICS_ENDPOINT_URL") or ""),
+        **_embedding_fields(env),
     }
     clean = _clean(entry, str(agent), skipped)
     return ([{"source": f"bin/setup's agent ({agent})", "entry": clean, "region_explicit": False}]
             if clean else [])
+
+
+def _embedding_fields(env: dict) -> dict:
+    """Keep an existing install's provider when adopting the control center.
+
+    Validation happens with the graph entry, so a malformed pin, or a plugin
+    pin that fails to load, rejects the candidate (recorded in ``skipped``)
+    instead of silently importing it as a default-provider graph or stopping
+    discovery. Never raises.
+    """
+    from neptune_memory.embedding_providers import CONFIG_ENV, EmbeddingError, persisted_env_keys
+    if not env.get(CONFIG_ENV):
+        return {}
+    try:
+        keys = persisted_env_keys(env[CONFIG_ENV])
+    except EmbeddingError:
+        # validate_entry raises the same error as a RegistryError, which the
+        # caller records in skipped.
+        keys = (CONFIG_ENV,)
+    return {"embedding_env": {key: env[key] for key in keys if env.get(key)}}
 
 
 def discover(env=None, skipped: list | None = None) -> list:

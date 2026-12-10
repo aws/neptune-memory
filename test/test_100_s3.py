@@ -300,7 +300,7 @@ def _():
     embed_calls = []
 
     with mock.patch("neptune_memory.graph._get_bedrock") as mock_br, \
-         mock.patch("neptune_memory.graph._embed", side_effect=lambda t: [0.1]*1024) as spy_embed:
+         mock.patch("neptune_memory.graph._embed", side_effect=lambda t, **kw: [0.1]*1024) as spy_embed:
         mock_br.return_value.invoke_model.return_value = {"body": mock_body}
         r = json.loads(ResourceCreate(source=f"file://{pdf_path}",
                                       copy_to_s3=True,

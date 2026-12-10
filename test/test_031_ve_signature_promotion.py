@@ -589,7 +589,7 @@ def _():
              g._embed, g._query_write)
     try:
         g._s3v_bucket_name = lambda: "bucket"
-        g._embed = lambda text: [0.0] * 1024
+        g._embed = lambda text, **kw: [0.0] * 1024
         g._query_write = lambda *a, **k: []
         g._refresh_credentials_for_retry = lambda: calls.__setitem__("refresh", calls["refresh"] + 1)
         s3v = _S3V(1); g._get_s3v = lambda: s3v

@@ -276,7 +276,7 @@ def _steering_candidates(text: str, scope_id: str | None) -> list[dict]:
     # embedding input is bounded; keep BOTH ends of a long text (critical
     # items are often last in agent output), never just the first part.
     from neptune_memory.mca import steering_query_text
-    emb = _embed(steering_query_text(text))
+    emb = _embed(steering_query_text(text), purpose="query")
     emb_str = "[" + ",".join(str(x) for x in emb) + "]"
     id_list = json.dumps(list(steering_ids))
     vf = f'{{in:{{property: "id", value: {id_list}}}}}'

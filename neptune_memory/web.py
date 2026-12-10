@@ -665,7 +665,7 @@ def browse(q: str = Query(None), type: str = Query(None),
             except Exception as exc:
                 print(f"ID-redirect failed for {q!r}: {exc}", file=sys.stderr)
         try:
-            emb = _embed(q)
+            emb = _embed(q, purpose="query")
             emb_str = "[" + ",".join(str(x) for x in emb) + "]"
             rows = _vlp_query_read(
                 f"CALL neptune.algo.vectors.topKByEmbedding({emb_str}, {{topK: 20}}) "

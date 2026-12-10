@@ -25,6 +25,7 @@ if sys.version_info < MIN_VERSION:
 
 SELF_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.path.dirname(SELF_DIR)
+sys.path.insert(0, PROJECT_DIR)
 MCP_SERVER = os.path.join(SELF_DIR, "mcp-server")
 API_GUIDE = os.path.join(PROJECT_DIR, "neptune_memory", "MCP_API_GUIDE.md")
 SERVER_NAME = "neptune-memory"
@@ -222,7 +223,18 @@ def _ensure_state_gitignore():
     files (scope-id) that must never be committed. Appends the pattern to
     the global excludes file if absent, starting on a fresh line.
     """
-    pattern = "neptune-memory-state/"
+    _ensure_global_ignore("neptune-memory-state/")
+
+
+def _ensure_embedding_gitignore():
+    """Keep a workspace's saved embedding selection out of git, as the state
+    folder is: a committed one would be adopted by every clone."""
+    from neptune_memory.embedding_setup import WORKSPACE_CONFIG
+    _ensure_global_ignore(WORKSPACE_CONFIG)
+
+
+def _ensure_global_ignore(pattern):
+    """Append ``pattern`` to the global excludes file if absent."""
     path = _global_excludes_file()
     if os.path.islink(path) and not os.path.exists(path):
         # A dangling link: appending would create the link's target,
@@ -1352,7 +1364,90 @@ def _install_global_procedures():
         warn(f"global procedure install failed: {gp_e}")
 
 
-def _bootstrap_graph_and_s3(graph_id, region="us-east-1", check=True, strict=False):
+def _graph_query(graph_id, region):
+    """A one-shot openCypher query function for the graph, as bootstrap uses."""
+    import boto3
+    from botocore.config import Config
+    ep = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL")
+    ckw = {"endpoint_url": ep} if ep else {}
+    profile = os.environ.get("NEPTUNE_MEMORY_AWS_PROFILE") or None
+    client = boto3.Session(profile_name=profile, region_name=region).client(
+        "neptune-graph", config=Config(retries={"total_max_attempts": 1, "mode": "standard"},
+                                       read_timeout=None), **ckw)
+
+    def _q(cypher, params=None):
+        kw = {"graphIdentifier": graph_id, "queryString": cypher, "language": "OPEN_CYPHER",
+              "planCache": "DISABLED"}  # FIXME: remove when NA query plan cache bug is fixed
+        if params:
+            kw["parameters"] = params
+        return json.loads(client.execute_query(**kw)["payload"].read()).get("results", [])
+    return _q
+
+
+def _embedding_preflight(graph_id, region, provider=None, *, adopting=False, stop_on_check=True):
+    """Before any file or harness configuration is written: refuse a provider
+    the graph's recorded embedding identity rejects, then embed one short
+    text with it in the graph's Region. Raises EmbeddingError with the fix.
+
+    ``provider`` None checks the provider the graph itself selects (its
+    recorded model, else the default). ``adopting`` is True for a saved
+    workspace file nobody selected in this run: when the graph cannot be read
+    it is refused, since it could be another graph's. Otherwise an unreadable
+    graph is left to bootstrap, which reports it. With ``stop_on_check``
+    False a failed test embedding only warns (the default provider of an
+    unchanged install)."""
+    from neptune_memory.embedding_providers import (
+        EmbeddingError, create_provider, legacy_config, require_graph_identity)
+    from neptune_memory.embedding_setup import bedrock_context, check_embedding
+    from neptune_memory.vocab import (DEFAULT_EMBEDDING_MODEL, MEMORY_EMBEDDING_MODEL,
+                                      MEMORY_EMBEDDING_STATE, MEMORY_GRAPH_VERSION,
+                                      MEMORY_GRAPH_VERSION_ID)
+    rows = None
+    if graph_id:
+        try:
+            rows = _graph_query(graph_id, region)(
+                f"MATCH (gv:`{MEMORY_GRAPH_VERSION}` {{id: $id}}) "
+                f"RETURN gv.`{MEMORY_EMBEDDING_MODEL}` AS model, gv.`{MEMORY_EMBEDDING_STATE}` AS state",
+                {"id": MEMORY_GRAPH_VERSION_ID})
+        except Exception as e:  # noqa: BLE001 - bootstrap reports graph errors
+            if adopting:
+                raise EmbeddingError(f"The saved embedding selection cannot be checked: graph {graph_id} "
+                                     f"is not readable ({_sanitize(e)}). Pass --embedding-provider or "
+                                     "--embedding-config to choose one, or run setup again when the "
+                                     "graph can be read") from e
+            warn(f"Embedding identity check skipped (graph not readable: {e})")
+    stored = rows[0].get("model") if rows and len(rows) == 1 else None
+    if provider is None:
+        provider = create_provider(legacy_config(
+            stored or os.environ.get("NEPTUNE_MEMORY_EMBEDDING_MODEL") or DEFAULT_EMBEDDING_MODEL))
+    if rows:  # a fresh graph accepts any supported provider
+        require_graph_identity(provider, rows)
+    # Bedrock always runs in the graph's Region, with the profile setup uses.
+    probe = create_provider(provider.config, bedrock_context(
+        region, os.environ.get("NEPTUNE_MEMORY_AWS_PROFILE")))
+    try:
+        check_embedding(probe, region=region,
+                        graph_identity=(stored or DEFAULT_EMBEDDING_MODEL) if rows else None)
+    except EmbeddingError as e:
+        if stop_on_check:
+            raise
+        warn(str(e))
+        return
+    info(f"Embedding check passed: {provider.identity} in {region}")
+
+
+def _warn_unused_shell_embedding_config(selected):
+    """A provider configuration exported in the shell is not adopted by an
+    install: it may belong to another graph. Say so instead of ignoring it."""
+    from neptune_memory.embedding_providers import CONFIG_ENV
+    shell = os.environ.get(CONFIG_ENV)
+    if shell and not selected:
+        warn(f"{CONFIG_ENV} is set in this shell but not used for this install; "
+             "pass --embedding-config to select it")
+
+
+def _bootstrap_graph_and_s3(graph_id, region="us-east-1", check=True, strict=False,
+                           embedding_config=None):
     """Verify graph, bootstrap schema, create S3 bucket + S3Vectors index.
 
     Called by install(), which runs for every target type, so the Claude
@@ -1367,29 +1462,33 @@ def _bootstrap_graph_and_s3(graph_id, region="us-east-1", check=True, strict=Fal
     launch lines) both behave as they always have: an unreachable graph
     exits, a failed schema bootstrap is a warning.
     """
+    if PROJECT_DIR not in sys.path:
+        sys.path.insert(0, PROJECT_DIR)
+    from neptune_memory.embedding_providers import EmbeddingError
+
     ep = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL")
     if check and not _check_graph(graph_id, region=region, endpoint=ep, strict=strict):
         return  # strict only: counted; the rest waits for a re-run
     try:
-        import boto3
-        from botocore.config import Config
-        ckw = {"endpoint_url": ep} if ep else {}
-        profile = os.environ.get("NEPTUNE_MEMORY_AWS_PROFILE") or None
-        client = boto3.Session(profile_name=profile, region_name=region).client(
-            "neptune-graph", config=Config(retries={"total_max_attempts": 1, "mode": "standard"}, read_timeout=None), **ckw)
-        def _q(cypher, params=None):
-            kw = {"graphIdentifier": graph_id, "queryString": cypher, "language": "OPEN_CYPHER",
-                  "planCache": "DISABLED"}  # FIXME: remove when NA query plan cache bug is fixed
-            if params: kw["parameters"] = params
-            return json.loads(client.execute_query(**kw)["payload"].read()).get("results", [])
+        _q = _graph_query(graph_id, region)
         sys.path.insert(0, PROJECT_DIR)
         from neptune_memory.bootstrap import bootstrap as _bootstrap
-        result = _bootstrap(_q)
+        # embedding_config: the selected provider configuration; "" is the
+        # default provider; None uses the process environment (a launcher's
+        # per-graph pin), as the MCP server does.
+        result = _bootstrap(_q, config_path=embedding_config)
         info(f"GraphVersion {result['graph_version'].split('#')[-1]} bootstrapped")
         info(f"Status concepts bootstrapped ({result['status_count']} concepts)")
         info(f"Embedding model: {result['embedding_model']}")
     except RuntimeError as e:
+        # A schema mismatch or an embedding provider the graph refuses: always
+        # a failure. In strict mode it is counted and the caller finishes its
+        # local steps. A full install has already passed the read-only
+        # identity preflight before writing harness configuration, so a
+        # refusal here means the graph changed meanwhile: stop.
         fail(str(e))
+        if isinstance(e, EmbeddingError) and not strict:
+            sys.exit(1)
     except Exception as e:
         (fail if strict else warn)(f"Bootstrap failed: {e}")
     # The README documents NEPTUNE_MEMORY_S3_BUCKET as the override, and the
@@ -1682,8 +1781,10 @@ def _claude_hook_env_prefix(mcp_env):
     Python, so the hook's own parent is that sh, not the engine the tmux turn
     owner records (neptune_memory/tmux_pane.py).
     """
+    from neptune_memory.embedding_providers import CONFIG_ENV, persisted_env_keys
     keys = ("NEPTUNE_GRAPH_ID", "AWS_PROFILE", "AWS_DEFAULT_REGION",
-            "NEPTUNE_ANALYTICS_ENDPOINT_URL", "NEPTUNE_MEMORY_AGENT_NAME")
+            "NEPTUNE_ANALYTICS_ENDPOINT_URL", "NEPTUNE_MEMORY_AGENT_NAME",
+            *persisted_env_keys(mcp_env.get(CONFIG_ENV)))
     baked = [f"{k}={shlex.quote(str(mcp_env[k]))}" for k in keys if mcp_env.get(k)]
     return " ".join(baked + ["NEPTUNE_MEMORY_CLIENT=claude-code",
                              "NEPTUNE_MEMORY_AGENT=claude-code",
@@ -1954,7 +2055,7 @@ def _claude_aws_profile():
 
 
 def _claude_mcp_config(deployed_server, graph_id, region, profile=None, endpoint=None,
-                       named_profile=False):
+                       named_profile=False, embedding_config=None):
     """Build the Claude Code MCP server registration (stdio) as a dict.
 
     Bakes the graph id, the region (AWS_DEFAULT_REGION) when one is given
@@ -1985,6 +2086,9 @@ def _claude_mcp_config(deployed_server, graph_id, region, profile=None, endpoint
             env["AWS_EC2_METADATA_DISABLED"] = "true"
     if endpoint:
         env["NEPTUNE_ANALYTICS_ENDPOINT_URL"] = endpoint
+    # embedding_config: the workspace's selected provider (None: the default).
+    from neptune_memory.embedding_setup import runtime_environment
+    env.update(runtime_environment(embedding_config))
     return {"command": sys.executable, "args": [deployed_server], "env": env}
 
 
@@ -2228,8 +2332,10 @@ def install_claude(target_dir, graph_id=None, region=None, kiro_written=None,
              "runs, else us-east-1")
     named_profile = bool(os.environ.get("NEPTUNE_MEMORY_AWS_PROFILE")
                          or os.environ.get("AWS_PROFILE"))
+    from neptune_memory.embedding_setup import workspace_config
     config = _claude_mcp_config(deployed_server, graph_id, region, profile, endpoint,
-                                named_profile=named_profile)
+                                named_profile=named_profile,
+                                embedding_config=workspace_config(target_dir))
     if not _register_claude_mcp(config, scope="user" if is_global else "project",
                                 cwd=target_dir):
         ok = False
@@ -2571,7 +2677,8 @@ def _read_json_or_none(path):
 
 
 def install(target_dir, graph_id=None, region="us-east-1", slack_bridge=False, no_supervisor=False, global_steering=False,
-            print_launch=True, graph_checked=False, agent_config_only=False):
+            print_launch=True, graph_checked=False, agent_config_only=False, embedding_provider=None,
+            embedding_config=None, choose_embedding_provider=False):
     """Deploy NeptuneMemory and create agent configs.
 
     Copies the NeptuneMemory package into <target_dir>/neptune-memory/
@@ -2586,8 +2693,34 @@ def install(target_dir, graph_id=None, region="us-east-1", slack_bridge=False, n
     shards, which bootstrap the graph themselves and must not write the host.
     """
     target_dir = os.path.abspath(target_dir)  # absolute paths in configs
+    from neptune_memory.embedding_setup import install_config, runtime_environment
+    from neptune_memory.embedding_providers import EmbeddingError
     agent_dir = os.path.join(target_dir, '.kiro', 'agents')
     agent_path = os.path.join(agent_dir, f'{AGENT_NAME}.json')
+    try:
+        # Checked against the graph, and with one test embedding, before
+        # anything is written: a provider the graph refuses or that cannot
+        # embed leaves no workspace file and no harness wired.
+        # --agent-config-only writes agent configs for a graph the caller
+        # already checked: the selection is read, but no graph query or test
+        # embedding runs.
+        verify = None if agent_config_only else (
+            lambda provider, adopting=False: _embedding_preflight(
+                graph_id, region, provider, adopting=adopting))
+        embedding_path = install_config(
+            target_dir, embedding_provider, embedding_config, interactive=choose_embedding_provider,
+            verify=verify)
+        if embedding_path is None and graph_id and not agent_config_only:
+            # No selection: the graph's own provider. A failed test embedding
+            # warns here (nothing about the install changes); bootstrap still
+            # refuses another vector space.
+            _embedding_preflight(graph_id, region, None, stop_on_check=False)
+    except EmbeddingError as e:
+        fail(f"Embedding provider refused: {e}")
+        sys.exit(1)
+    if embedding_path:
+        _ensure_embedding_gitignore()
+    _warn_unused_shell_embedding_config(embedding_path)
     os.makedirs(agent_dir, exist_ok=True)
     if _link_loops(agent_path):
         # The write would put a file in place of one of the links (as for the
@@ -2619,7 +2752,7 @@ def install(target_dir, graph_id=None, region="us-east-1", slack_bridge=False, n
     # kiro-cli >=2.26 no longer inherits shell env to MCP server subprocesses —
     # only the agent config mcpServers.env block is passed. All env vars the
     # MCP server needs must be written here.
-    env = {}
+    env = runtime_environment(embedding_path)
     if graph_id:
         env["NEPTUNE_GRAPH_ID"] = graph_id
     ep_url = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL")
@@ -2891,6 +3024,10 @@ def install(target_dir, graph_id=None, region="us-east-1", slack_bridge=False, n
                 srv_env.pop("AWS_EC2_METADATA_DISABLED", None)
                 changed = True
             agent_name = os.environ.get("NEPTUNE_MEMORY_AGENT_NAME")
+            for key, value in runtime_environment(embedding_path).items():
+                if srv_env.get(key) != value:
+                    srv_env[key] = value
+                    changed = True
             if agent_name and srv_env.get("NEPTUNE_MEMORY_AGENT_NAME") != agent_name:
                 srv_env["NEPTUNE_MEMORY_AGENT_NAME"] = agent_name
                 changed = True
@@ -3036,7 +3173,10 @@ def install(target_dir, graph_id=None, region="us-east-1", slack_bridge=False, n
     # (the CLI checked the graph before any write; graph_checked skips the
     # second query)
     if graph_id:
-        _bootstrap_graph_and_s3(graph_id, region=region, check=not graph_checked)
+        # The harness gets exactly this selection, so bootstrap checks it, not
+        # a configuration this shell happens to export ("" = the default).
+        _bootstrap_graph_and_s3(graph_id, region=region, check=not graph_checked,
+                                embedding_config=embedding_path or "")
 
     # MCA critic procedures ship as files, installed host-globally to
     # ~/.neptune-memory/procedures/<group>/ one file at a time (temp file,
@@ -5458,6 +5598,11 @@ if __name__ == "__main__":
                         "`neptune-memory setup`, "
                         "which binds harnesses itself. Unlike a full install it never exits "
                         "early: it finishes, then exits 1 if anything failed")
+    p.add_argument("--embedding-provider",
+                   help="Embedding provider name (list them with bin/neptune-memory-embeddings --list)")
+    p.add_argument("--embedding-config", help="Shared provider JSON configuration")
+    p.add_argument("--choose-embedding-provider", action="store_true",
+                   help="Interactively select an embedding provider during installation")
     p.add_argument("--target-type", action="append", choices=TARGET_TYPES,
                    help="Agent platform to configure; give it once per platform, "
                         "for example --target-type kiro --target-type claude. "
@@ -5520,7 +5665,28 @@ if __name__ == "__main__":
         if not graph_id:
             fail("Set NEPTUNE_GRAPH_ID or pass --graph-id")
             sys.exit(1)
-        _bootstrap_graph_and_s3(graph_id, region=args.region, strict=True)
+        if PROJECT_DIR not in sys.path:
+            sys.path.insert(0, PROJECT_DIR)
+        from neptune_memory.embedding_providers import EmbeddingError
+        from neptune_memory.embedding_setup import install_config
+        try:
+            # An explicit selection, else the workspace's saved one, else
+            # None: the process environment (a launcher's per-graph pin).
+            embedding_path = install_config(
+                args.target, args.embedding_provider, args.embedding_config,
+                interactive=args.choose_embedding_provider,
+                verify=lambda provider, adopting=False: _embedding_preflight(
+                    graph_id, args.region, provider, adopting=adopting))
+            if embedding_path is None:
+                _embedding_preflight(graph_id, args.region, None, stop_on_check=False)
+        except EmbeddingError as e:
+            fail(f"Embedding provider selection failed: {e}")
+            embedding_path = None
+        else:
+            if embedding_path:
+                _ensure_embedding_gitignore()
+            _bootstrap_graph_and_s3(graph_id, region=args.region, strict=True,
+                                    embedding_config=embedding_path)
         _install_global_procedures()
         _ensure_cloudwatch_logs(region=args.region)
         _ensure_local_dirs(graph_id)
@@ -5603,7 +5769,10 @@ if __name__ == "__main__":
                                slack_bridge=slack_bridge,
                                no_supervisor=args.no_supervisor,
                                global_steering=args.global_agents,
-                               print_launch="kiro" in targets)
+                               print_launch="kiro" in targets,
+                               embedding_provider=args.embedding_provider,
+                               embedding_config=args.embedding_config,
+                               choose_embedding_provider=args.choose_embedding_provider)
         if args.global_agents:
             _global_names = _install_global_agents(args.target)
             _skills, _steering = _install_global_skills_and_steering(args.target)

@@ -35,7 +35,7 @@ _QUERY_WRITE = "neptune_memory.server._query_write"
 _JSONLD = "neptune_memory.server._jsonld"
 
 
-def _fake_embed(text):
+def _fake_embed(text, *, purpose="document"):
     return [0.0] * 1024
 
 

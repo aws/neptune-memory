@@ -184,3 +184,6 @@ host request.app  # Python attribute path (Starlette request.app), not a host
 host self.me  # Python attribute path in a backfill test, not a host
 host ast.in  # Python text (ast.In) matched case-insensitively in the procedure lint, not a host
 host x.y  # placeholder dotted name in a procedure lint fixture, not a host
+host host.docker.internal  # Docker Desktop's documented host alias, not a private organizational host
+host docs.ollama.com  # public API documentation for the built-in Ollama embedding provider
+host 10.0.0.5  # RFC 1918 address in a test fixture: a literal LAN address must be refused

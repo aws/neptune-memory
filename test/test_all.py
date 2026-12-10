@@ -432,6 +432,7 @@ SUITES = [
     ("test_bf2_status_panel.py",         "Backfill v2: status Retry offer and --list-projects for the panel", "PYTEST"),
     ("test_bf2_g_multisource.py",        "Backfill v2: two sources in one project (graph)", "PYTEST"),
     ("test_bf2_e2e_operator.py",         "Backfill v2: operator end to end, CLI + supervisor (graph)", "PYTEST"),
+    ("test_embedding_providers.py",      "Embedding provider plugins", "PYTEST"),
     # Rooms (graph + real episode-index daemon)
     ("test_rooms_create.py", "Rooms: create", None),
     ("test_rooms_feed_modes.py", "Rooms: feed modes", None),
