@@ -15,9 +15,18 @@ exports it as ``NEPTUNE_MEMORY_SCOPE_ID``, and ``exec``s the real MCP server —
 replacing this process, so no supervision layer or extra RSS is added to the
 session tree.
 
-Session key: KiroCrew puts ``KIROCREW_SESSION_KEY`` into the environment only
-of its own managed MCP servers, not of an agent-config server like this one
-(measured 2026-10-25: absent on every live NeptuneMemory server). The shim
+Session key: first ``KIROCREW_SESSION_LABEL``. The app's entry opts into it
+(``x-kirocrew-session-label``, kirodotdev/KiroCrew#24002, written only when the
+gateway's KiroCrew implements it), and KiroCrew then starts this server with
+the key of the session it was started for. KiroCrew sets it on the per-session
+launch, never on a process, so it cannot name another session. It is absent on
+an older KiroCrew, on a warm-pool session (no key yet), and where KiroCrew
+keeps the declaration native: on kiro-cli it does so for an ``env`` holding a
+``${VAR}`` reference, which this entry has (``SANDBOX_PASSTHROUGH_ENV``).
+
+Without a label: KiroCrew puts ``KIROCREW_SESSION_KEY`` into the environment
+only of its own managed MCP servers, not of an agent-config server like this
+one (measured 2026-10-25: absent on every live NeptuneMemory server). The shim
 runs under KiroCrew's own interpreter, so it asks KiroCrew's identity ladder
 (``kiro_crew.mcp_caller.resolve_own_identity``: member binding, per-session
 token, env var, pid mapping) — the one kirocrew-core uses — and falls back to
@@ -27,11 +36,14 @@ In practice the ladder names the session only when a server is RE-launched
 inside a live kiro-cli process: its pid mapping (``session_pid_<pid>.txt``) is
 written per turn (``messaging.identity.publish_turn_identity``), after a new
 process has already started its MCP servers. A first launch therefore has no
-key and mints its own id. Once KiroCrew passes ``KIROCREW_SESSION_KEY`` to
-agent-config MCP servers, every launch derives the session's id with no change
-here. A process hosting several sessions makes the ladder refuse, which also
-mints; a sub-agent sharing its parent's process before the parent's next turn
-republishes the mapping resolves the parent's key.
+key and mints its own id. A process hosting several sessions makes the ladder
+refuse, which also mints; a sub-agent sharing its parent's process before the
+parent's next turn republishes the mapping resolves the parent's key.
+
+A sub-agent's label names its own session (``subagent:<id>``), but its hook
+events carry the spawning session as ``parent_session_key``, which the capture
+hook prefers, so its turns are captured under the parent. Such a label is
+ignored and the ladder decides, as before labels existed.
 
 Credentials deliberately come from an **AWS profile**, never from env
 credentials: KiroCrew scrubs ``AWS_SECRET*`` / ``AWS_SESSION*`` from agent
@@ -91,6 +103,12 @@ PIDS_DIR = "pids"
 #: Lock file in the run root; one shim at a time prepares, enters or prunes.
 RUN_LOCK_NAME = ".lock"
 RUN_LOCK_WAIT_S = 10.0
+#: Set by KiroCrew on an opted-in server's launch (kirodotdev/KiroCrew#24002).
+SESSION_LABEL_ENV = "KIROCREW_SESSION_LABEL"
+#: A sub-agent's own session key. Its hook events carry the spawning session as
+#: ``parent_session_key``, which the capture hook prefers, so its turns are
+#: captured under the parent; a label naming the sub-agent would split them.
+SUBAGENT_KEY_PREFIX = "subagent:"
 
 
 def resolve_session_key() -> tuple[str, str]:
@@ -98,6 +116,9 @@ def resolve_session_key() -> tuple[str, str]:
 
     Returns ``("", reason)`` when nothing names one. Never raises.
     """
+    label = os.environ.get(SESSION_LABEL_ENV, "").strip()
+    if label and not label.startswith(SUBAGENT_KEY_PREFIX):
+        return label, "label"
     # "Not under KiroCrew" means the package cannot be found at all. Catching
     # ImportError on the import would also catch an installed package whose
     # ladder fails to import (a missing transitive dependency raises
@@ -386,7 +407,14 @@ def main() -> int:
     scope = nmcore.resolve_scope(session_key)
 
     env = dict(os.environ)
-    env.update(nmcore.graph_env(cfg))
+    graph = nmcore.graph_env(cfg)
+    env.update(graph)
+    if "AWS_PROFILE" in graph:
+        # botocore reads AWS_DEFAULT_PROFILE before AWS_PROFILE: an inherited
+        # one (seen: AWS_DEFAULT_PROFILE=default from the gateway) overrides
+        # the pinned profile, the server validates expired [default] keys and
+        # exits at startup. Same rule as neptune_memory/control/envbuild.py.
+        env.pop("AWS_DEFAULT_PROFILE", None)
     # graph_env deliberately never emits AWS_DEFAULT_REGION (it pins botocore
     # ahead of the graph client's regional resolution — the measured
     # wrong-region GetGraph incident), but an INHERITED one from the gateway

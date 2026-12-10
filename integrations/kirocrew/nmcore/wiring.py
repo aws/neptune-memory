@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import importlib.util
 import json
 import os
 import re
@@ -674,7 +675,17 @@ def mcp_spec(
     # what the prior art wrote, and an install does not churn it.
     if clean_env:
         entry["env"] = clean_env
-    entry["disabled"] = False
+    # No ``"disabled": False``: absent already means enabled, and the explicit
+    # key costs kirocrew-core its session identity on KiroCrew's KAS backend.
+    # KAS hands the signed session token only to Crew servers it can hoist out
+    # of the agent descriptor, and it hoists an entry only when every key is
+    # one of command/args/env/type. A ``disabled`` key left the entry in the
+    # descriptor, KAS launched it without the token, and every kirocrew-core
+    # tool (monitor_start, memory_recall, ...) refused as identity_unattested.
+    # Older versions also RECORDED the key; _recorded_specs drops it on read,
+    # so the gateway's next install (app start, Re-wire, Maintenance) rewrites
+    # old entries without it. The per-turn repair runs in the kiro-cli sandbox,
+    # which cannot write ~/.kiro/agents.
     return {
         "name": name,
         "command": command,
@@ -705,7 +716,7 @@ def scope_shim_spec(shim: Path, data_dir: Path) -> dict | None:
     """
     env = {"NM_KIROCREW_DATA_DIR": str(data_dir), "AWS_EC2_METADATA_DISABLED": "true"}
     env.update({k: "${" + k + "}" for k in _passthrough_env()})
-    return mcp_spec(
+    spec = mcp_spec(
         _MCP_SERVER_NAME,
         _shim_python(),
         [str(shim)],
@@ -713,6 +724,46 @@ def scope_shim_spec(shim: Path, data_dir: Path) -> dict | None:
         marker=_SHIM_MARKER,
         agents=shim_agent_pins(),
     )
+    if spec and session_label_supported():
+        spec["entry"][SESSION_LABEL_MARKER] = True
+    return spec
+
+
+#: KiroCrew's per-server opt-in to a session label (kirodotdev/KiroCrew#24002).
+#: A server whose ``mcpServers`` entry sets it to ``true`` is started with
+#: ``KIROCREW_SESSION_LABEL`` naming the session it was started for, which the
+#: shim reads before any other source.
+SESSION_LABEL_MARKER = "x-kirocrew-session-label"
+
+#: The module that implements the opt-in in the KiroCrew core.
+_SESSION_LABEL_MODULE = "kiro_crew.acp.session_label"
+
+
+def _kirocrew_has_session_label() -> bool:
+    """Does the KiroCrew running this process implement the label opt-in?
+
+    Asked only in the gateway (:func:`record_interpreter`), whose interpreter is
+    KiroCrew's. ``find_spec`` imports the parent packages, so it raises when
+    they are missing and runs their code when they are not; anything it raises
+    means no support, never a failed interpreter pin.
+    """
+    try:
+        return importlib.util.find_spec(_SESSION_LABEL_MODULE) is not None
+    except Exception:  # noqa: BLE001 — a broken core must not cost the pin
+        return False
+
+
+def session_label_supported() -> bool:
+    """Should the scope shim's entry carry :data:`SESSION_LABEL_MARKER`?
+
+    Read from the gateway's record rather than probed here: the per-turn repair
+    runs under another interpreter, and the two must write the same entry or
+    they rewrite every config in turn (see :data:`_INTERPRETER_FILE`). Only a
+    KiroCrew that implements the opt-in gets the key. An older one does not
+    know it: kiro-cli drops an unknown key, but the KAS projection forwards it
+    to the backend's wire schema, and nothing checks it is accepted there.
+    """
+    return read_json(data_dir() / _INTERPRETER_FILE, {}).get("session_label") is True
 
 
 def nm_agents_only() -> bool:
@@ -972,7 +1023,26 @@ def _recorded_specs() -> dict:
     raw = read_json(data_dir() / _MCP_SERVERS_FILE, {}).get("servers")
     if not isinstance(raw, dict):
         return {}
-    return {k: v for k, v in raw.items() if isinstance(v, dict) and v.get("entry")}
+    return {
+        k: _without_disabled_false(v)
+        for k, v in raw.items()
+        if isinstance(v, dict) and v.get("entry")
+    }
+
+
+def _without_disabled_false(spec: dict) -> dict:
+    """*spec* with an explicit ``"disabled": False`` dropped from its entry.
+
+    Versions before 2.46.7 recorded that key (see :func:`mcp_spec`). Every
+    install and repair starts from this record, so replaying the old row
+    unchanged would write the key back into the agent configs and keep
+    kirocrew-core off KAS's hoist path. Only exactly ``False`` is dropped: it
+    means the same as absent. Any other value is left as recorded.
+    """
+    entry = spec.get("entry")
+    if not isinstance(entry, dict) or entry.get("disabled", None) is not False:
+        return spec
+    return {**spec, "entry": {k: v for k, v in entry.items() if k != "disabled"}}
 
 
 def _record_specs(specs) -> None:
@@ -1335,7 +1405,10 @@ def record_interpreter() -> str:
     under the interpreter that is actually correct for the shim.
     """
     exe = _python()
-    write_json(data_dir() / _INTERPRETER_FILE, {"python": exe})
+    write_json(
+        data_dir() / _INTERPRETER_FILE,
+        {"python": exe, "session_label": _kirocrew_has_session_label()},
+    )
     return exe
 
 

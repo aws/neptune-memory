@@ -407,6 +407,65 @@ class TestMultiServerInstall:
         assert second["added"] == []
         assert {p.name: p.stat().st_mtime_ns for p in agents.glob("*.json")} == before
 
+    def test_an_entry_carries_only_keys_kas_can_hoist(self, data_dir, agents):
+        """KiroCrew's KAS backend gives the session token only to Crew servers it
+        can hoist, and it hoists an entry only when every key is in this set. An
+        explicit ``"disabled": False`` left kirocrew-core un-hoisted, untokened,
+        and refusing every tool as identity_unattested (2026-11-02)."""
+        spec = wiring.mcp_spec("kirocrew-core", sys.executable, ["mcp-core"], {"A": "b"})
+        assert set(spec["entry"]) <= {"command", "args", "env", "type"}
+
+    @pytest.mark.parametrize("builder", ["core_server_spec", "cron_server_spec"])
+    def test_the_crew_server_specs_are_hoistable(self, data_dir, agents, monkeypatch, builder):
+        """The two entries that actually need the KAS session identity, built by
+        the real builders, not by hand."""
+        monkeypatch.setattr(
+            wiring, "_kirocrew_subcommand", lambda name, sub: (sys.executable, [sub])
+        )
+        spec = getattr(wiring, builder)()
+        assert spec is not None
+        assert set(spec["entry"]) <= {"command", "args", "env", "type"}
+
+    def test_a_recorded_row_with_disabled_false_does_not_write_it_back(
+        self, data_dir, agents
+    ):
+        """An upgraded host has the key in BOTH the agent config and the install
+        record, and every install or repair replays the record. A replay that
+        carried the key would write it straight back. Installing an unrelated
+        server must converge both."""
+        old = {**_spec("pippin-mcp")["entry"], "disabled": False}
+        (data_dir / "mcp-servers.json").write_text(
+            json.dumps({"servers": {"pippin-mcp": {
+                "name": "pippin-mcp", "command": old["command"], "marker": "",
+                "read_tools": [], "agents": [], "entry": old,
+            }}}),
+            encoding="utf-8",
+        )
+        doc = _read(agents / "kirocrew.json")
+        doc["mcpServers"]["pippin-mcp"] = dict(old)
+        (agents / "kirocrew.json").write_text(json.dumps(doc), encoding="utf-8")
+        wiring.install_agent_mcp_servers([_spec("slack-mcp")])
+        assert "disabled" not in _read(agents / "kirocrew.json")["mcpServers"]["pippin-mcp"]
+        row = _read(data_dir / "mcp-servers.json")["servers"]["pippin-mcp"]
+        assert "disabled" not in row["entry"]
+
+    def test_a_recorded_disabled_true_is_left_as_recorded(self, data_dir, agents):
+        row = {"name": "x", "entry": {"command": "/bin/x", "disabled": True}}
+        (data_dir / "mcp-servers.json").write_text(
+            json.dumps({"servers": {"x": row}}), encoding="utf-8"
+        )
+        assert wiring._recorded_specs()["x"]["entry"]["disabled"] is True
+
+    def test_an_older_entry_with_disabled_false_is_rewritten_without_it(
+        self, data_dir, agents
+    ):
+        spec = _spec("slack-mcp")
+        doc = _read(agents / "kirocrew.json")
+        doc["mcpServers"]["slack-mcp"] = {**spec["entry"], "disabled": False}
+        (agents / "kirocrew.json").write_text(json.dumps(doc), encoding="utf-8")
+        assert "kirocrew" in wiring.install_agent_mcp_servers([spec])["added"]
+        assert _read(agents / "kirocrew.json")["mcpServers"]["slack-mcp"] == spec["entry"]
+
     def test_a_second_install_keeps_the_first_servers(self, data_dir, agents):
         """Installing relay must not drop the shim, and the reverse.
 
@@ -1359,3 +1418,79 @@ class TestStaleLinkUnlinkFailureIsReportedNotRaised:
         res = wiring.install_skills(app_root, crew_dir=crew,  # must not raise
                                     skill_dirs=("skills/neptune-memory-bootstrap",))
         assert any("cannot replace stale link" in reason for _, reason in res["skipped"])
+
+
+class TestSessionLabelOptIn:
+    """kirodotdev/KiroCrew#24002: the shim's entry opts into a session label,
+    but only when the gateway's KiroCrew implements it. An older KiroCrew's KAS
+    projection would forward the unknown key to the backend's wire schema."""
+
+    MARKER = "x-kirocrew-session-label"
+
+    def _record(self, data_dir, supported):
+        nmcore.write_json(data_dir / "interpreter.json",
+                          {"python": sys.executable, "session_label": supported})
+
+    def test_a_supporting_kirocrew_gets_the_marker(self, data_dir):
+        self._record(data_dir, True)
+        spec = wiring.scope_shim_spec(Path(SHIM), data_dir)
+        assert spec["entry"][self.MARKER] is True
+
+    @pytest.mark.parametrize("supported", [False, None, "true", 1])
+    def test_anything_but_a_recorded_true_omits_it(self, data_dir, supported):
+        self._record(data_dir, supported)
+        assert self.MARKER not in wiring.scope_shim_spec(Path(SHIM), data_dir)["entry"]
+
+    def test_an_old_record_without_the_field_omits_it(self, data_dir):
+        nmcore.write_json(data_dir / "interpreter.json", {"python": sys.executable})
+        assert self.MARKER not in wiring.scope_shim_spec(Path(SHIM), data_dir)["entry"]
+
+    @pytest.mark.parametrize("present", [True, False])
+    def test_the_gateway_records_whether_kirocrew_implements_it(
+        self, data_dir, tmp_path, monkeypatch, present
+    ):
+        pkg = tmp_path / "kc" / "kiro_crew" / "acp"
+        pkg.mkdir(parents=True)
+        (pkg.parent / "__init__.py").write_text("")
+        (pkg / "__init__.py").write_text("")
+        if present:
+            (pkg / "session_label.py").write_text("")
+        monkeypatch.syspath_prepend(str(tmp_path / "kc"))
+        for name in ("kiro_crew", "kiro_crew.acp", "kiro_crew.acp.session_label"):
+            monkeypatch.delitem(sys.modules, name, raising=False)
+        wiring.record_interpreter()
+        rec = json.loads((data_dir / "interpreter.json").read_text(encoding="utf-8"))
+        assert rec["session_label"] is present
+        assert (self.MARKER in wiring.scope_shim_spec(Path(SHIM), data_dir)["entry"]) is present
+
+    def test_outside_kirocrew_the_gateway_records_no_support(self, data_dir, monkeypatch):
+        for name in ("kiro_crew", "kiro_crew.acp", "kiro_crew.acp.session_label"):
+            monkeypatch.setitem(sys.modules, name, None)
+        wiring.record_interpreter()
+        rec = json.loads((data_dir / "interpreter.json").read_text(encoding="utf-8"))
+        assert rec["session_label"] is False
+
+    def test_a_kirocrew_whose_package_fails_to_import_records_no_support(
+        self, data_dir, tmp_path, monkeypatch
+    ):
+        """find_spec imports the parents; their failure must not cost the pin."""
+        pkg = tmp_path / "kc" / "kiro_crew"
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").write_text("raise RuntimeError('broken core')\n")
+        monkeypatch.syspath_prepend(str(tmp_path / "kc"))
+        for name in ("kiro_crew", "kiro_crew.acp", "kiro_crew.acp.session_label"):
+            monkeypatch.delitem(sys.modules, name, raising=False)
+        wiring.record_interpreter()
+        rec = json.loads((data_dir / "interpreter.json").read_text(encoding="utf-8"))
+        assert rec == {"python": rec["python"], "session_label": False}
+
+    def test_a_kirocrew_upgrade_rewrites_the_entry(self, data_dir, agents):
+        """The entry is compared whole, so gaining the key reaches the configs."""
+        self._record(data_dir, False)
+        wiring.install_agent_mcp_servers([wiring.scope_shim_spec(Path(SHIM), data_dir)])
+        before = _read(agents / "kirocrew.json")["mcpServers"]["neptune-memory"]
+        assert self.MARKER not in before
+        self._record(data_dir, True)
+        wiring.install_agent_mcp_servers([wiring.scope_shim_spec(Path(SHIM), data_dir)])
+        after = _read(agents / "kirocrew.json")["mcpServers"]["neptune-memory"]
+        assert after[self.MARKER] is True
