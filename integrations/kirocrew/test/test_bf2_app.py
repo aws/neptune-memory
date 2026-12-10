@@ -452,6 +452,7 @@ def bf(tmp_path, monkeypatch):
     (part / "active").mkdir(parents=True)
     (part / "supervisor.lock").touch()
     s = types.SimpleNamespace(part=part, runs=[], starts=[], stops=[], restarts=[], spawned=[],
+                              stop_result={"ok": True, "stopped": True, "detail": "x"},
                               status={"running": False, "heartbeat_age_s": None})
 
     def run(argv, **kw):
@@ -477,7 +478,7 @@ def bf(tmp_path, monkeypatch):
             ("supervisor_status", lambda g: {**s.status, "partition": str(part)}),
             ("start_supervisor", start),
             ("stop_supervisor", lambda g, ep="", **kw: s.stops.append(
-                json.loads((part / "supervisor.meta").read_text()))),
+                json.loads((part / "supervisor.meta").read_text())) or dict(s.stop_result)),
             ("restart_supervisor_if_older", lambda cfg, force=False: (
                 s.restarts.append(force), real(cfg, force, spawn=s.spawned.append,
                                                lease_s=0.5))[1])):
@@ -565,10 +566,27 @@ def test_diagnose_post_force_relaunches(bf, cause):
     assert bf.starts == [True]
 
 
+def _frozen_clock(monkeypatch, at: float) -> None:
+    """nmcore's wall clock (``time.time`` / ``time.gmtime``) fixed at *at*;
+    its monotonic clock and sleeps stay real, so no wait loop hangs."""
+    import time as real
+
+    clock = types.SimpleNamespace(**{k: getattr(real, k) for k in dir(real) if not k.startswith("_")})
+    clock.time = lambda: at
+    clock.gmtime = lambda secs=None: real.gmtime(at if secs is None else secs)
+    monkeypatch.setattr(NM, "time", clock)
+
+
 def test_diagnose_post_version_skew_unforced(bf, monkeypatch):
     """Another version: one unforced restart (the predicate decides), then the
     starting line; a current one, or one of an unknown checkout version, is not
-    signalled. A meta that cannot be rewritten still says starting, no probe."""
+    signalled. A meta that cannot be rewritten still says starting, no probe.
+
+    The clock is fixed: the restart stamps ``started`` in whole seconds and the
+    probe compares it with a 1.0 s heartbeat age, so on the real clock a
+    sub-second gap between the two could tip "starting" into the version-skew
+    line. 0.9 s past the second is the worst truncation the rule must take."""
+    _frozen_clock(monkeypatch, 1_800_000_000.9)
     _holder(bf, "version-skew")
     body = _call(R.post_backfill_diagnose, {"project": KEY})[1]
     assert bf.restarts == [False] and len(bf.stops) == 1
@@ -585,6 +603,120 @@ def test_diagnose_post_version_skew_unforced(bf, monkeypatch):
     monkeypatch.setattr(NM, "checkout_version", lambda cfg: "")  # unknown: never restarts
     _holder(bf, "version-skew")
     assert _call(R.post_backfill_start, {"project": KEY})[0] == 200 and len(bf.stops) == 2
+
+
+def _holder_on(s, head):
+    """A healthy holder of version WANT whose meta records ``head`` (None: no
+    field, as a supervisor older than the field writes)."""
+    _holder(s, "healthy")
+    meta = json.loads((s.part / "supervisor.meta").read_text())
+    if head is not None:
+        meta["head"] = head
+    (s.part / "supervisor.meta").write_text(json.dumps(meta))
+
+
+def test_a_supervisor_on_another_commit_is_version_skew(bf, monkeypatch):
+    """Two commits of one release carry the same version, so a supervisor left
+    on old code after a pull read as current and Diagnose/Start left it. The
+    meta's ``head`` against the checkout HEAD catches it: the cause is
+    ``version-skew`` and the unforced restart replaces it, keeping ``head`` in
+    the start shape. No ``head`` (an older supervisor), an unreadable checkout
+    HEAD, or an unknown checkout version: never skewed."""
+    A, B = "a" * 40, "b" * 40
+    monkeypatch.setattr(NM, "checkout_head_of", lambda cfg: B)
+    monkeypatch.setattr(NM, "installed_head_of", lambda cfg: B)   # an update installed B
+    _holder_on(bf, A)
+    assert NM.supervisor_cause(NM.load_config()) == "version-skew"
+    assert _call(R.post_backfill_start, {"project": KEY})[0] == 200
+    assert bf.restarts == [False] and len(bf.stops) == 1
+    assert bf.stops[0]["head"] == A and "head" in NM._META_START_KEYS
+    for head in (B, None):
+        _holder_on(bf, head)
+        assert NM.supervisor_cause(NM.load_config()) == "healthy"
+        assert _call(R.post_backfill_start, {"project": KEY})[0] == 200
+    assert len(bf.stops) == 1
+    _holder_on(bf, A)
+    monkeypatch.setattr(NM, "checkout_head_of", lambda cfg: "")
+    assert NM.supervisor_cause(NM.load_config()) == "healthy"
+    monkeypatch.setattr(NM, "checkout_head_of", lambda cfg: B)
+    monkeypatch.setattr(NM, "checkout_version", lambda cfg: "")
+    assert NM.supervisor_cause(NM.load_config()) == "healthy"
+    assert _call(R.post_backfill_start, {"project": KEY})[0] == 200
+    assert len(bf.stops) == 1
+
+
+def test_a_healthy_supervisor_probe_does_not_fork_git(bf, monkeypatch):
+    """``supervisor_cause`` is polled by the app, so the head-skew check must
+    not fork ``git rev-parse`` on every healthy probe. The installed-head stamp
+    is read first: with no stamp, or one equal to the supervisor's own
+    ``head``, the checkout HEAD is never read."""
+    A, B = "a" * 40, "b" * 40
+    reads = []
+    monkeypatch.setattr(NM, "checkout_head_of", lambda cfg: reads.append(1) or B)
+    for stamp in ("", A):
+        monkeypatch.setattr(NM, "installed_head_of", lambda cfg, s=stamp: s)
+        _holder_on(bf, A)
+        assert NM.supervisor_cause(NM.load_config()) == "healthy"
+    assert reads == []
+    monkeypatch.setattr(NM, "installed_head_of", lambda cfg: B)
+    assert NM.supervisor_cause(NM.load_config()) == "version-skew" and reads == [1]
+
+
+def test_a_refused_stop_is_reported_and_starts_nothing(bf):
+    """A stop the running supervisor refused (it could not be signalled) must
+    not report "relaunch requested" and wait out the lease for a lock it never
+    gets. It reports the refusal, spawns nothing and puts back the meta the
+    probe reads."""
+    _holder(bf, "supervisor-credentials")   # a meta field outside the start shape is kept too
+    before = (bf.part / "supervisor.meta").read_text()
+    bf.stop_result = {"ok": False, "stopped": False, "detail": "could not signal pid 7: EPERM"}
+    res = NM.restart_supervisor_if_older(NM.load_config(), True)   # the fixture records spawns
+    assert res["ok"] is False and res["refused"] and "EPERM" in res["detail"], res
+    assert bf.spawned == [] and bf.starts == []
+    assert (bf.part / "supervisor.meta").read_text() == before   # byte for byte
+    # With no supervisor.meta (the lock's legacy mirror only) none is left behind.
+    (bf.part / "supervisor.meta").unlink()
+    (bf.part / "supervisor.lock").write_text(before)
+    assert NM.restart_supervisor_if_older(NM.load_config(), True)["refused"]
+    assert not (bf.part / "supervisor.meta").exists()
+    assert not list(bf.part.glob("supervisor.meta.*"))
+
+
+def test_the_start_shape_keeps_what_the_running_supervisor_advertises(bf):
+    """The app's meta rewrite must keep ``reexec`` and ``backfill_v2``: without
+    them, during its drain `update apply` read an unsupported supervisor (stop
+    and relaunch, fighting the app's restart) and `step` handed no backfill-v2
+    task to it. Anything else that is not part of the start shape still goes."""
+    _holder(bf, "healthy")
+    meta = json.loads((bf.part / "supervisor.meta").read_text())
+    meta.update(reexec=1, backfill_v2=1, stale_extra="x")
+    assert NM._rewrite_meta_at_start(bf.part, meta)
+    got = json.loads((bf.part / "supervisor.meta").read_text())
+    assert got["reexec"] == 1 and got["backfill_v2"] == 1 and "stale_extra" not in got
+
+
+def test_a_developer_commit_in_the_checkout_is_not_version_skew(bf, monkeypatch, tmp_path):
+    """Every commit, checkout or rebase in a developer's checkout moves HEAD;
+    restarting the supervisor on each would leave no dispatcher for a drain of
+    up to 10 minutes. Skew needs the HEAD to be the one an update installed:
+    the stamp in the checkout's venv, the gate bin/worker-supervisor applies."""
+    from nmcore import admin as AD
+
+    A, B = "a" * 40, "b" * 40
+    root = tmp_path / "ck"
+    (root / ".venv").mkdir(parents=True)
+    monkeypatch.setattr(NM, "checkout_root", lambda cfg: str(root))
+    monkeypatch.setattr(NM, "checkout_head_of", lambda cfg: B)
+    _holder_on(bf, A)
+    for stamp in (None, A):   # no update ever installed / a dev commit after the update of A
+        if stamp:
+            (root / ".venv" / AD.INSTALLED_HEAD_STAMP).write_text(stamp + "\n")
+        assert NM.supervisor_cause(NM.load_config()) == "healthy"
+        assert _call(R.post_backfill_start, {"project": KEY})[0] == 200
+    assert bf.stops == []
+    (root / ".venv" / AD.INSTALLED_HEAD_STAMP).write_text(B + "\n")   # an update installed B
+    assert NM.installed_head_of(NM.load_config()) == B
+    assert NM.supervisor_cause(NM.load_config()) == "version-skew"
 
 
 @pytest.mark.parametrize("cause", ("no-supervisor", "supervisor-degraded", "version-skew"))
