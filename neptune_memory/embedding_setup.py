@@ -227,7 +227,11 @@ def check(provider_name=None, config_path=None, *, region=None, profile=None, re
     environment's (NEPTUNE_MEMORY_EMBEDDING_CONFIG, else the graph's recorded
     model), checked against the graph's recorded identity and with one test
     embedding. Returns a report; raises EmbeddingError with the fix."""
-    region = region or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1"
+    if not region:
+        # Bedrock runs in the graph's region: graph.py's own rule
+        # (NEPTUNE_GRAPH_REGION, then AWS_DEFAULT_REGION, then us-east-1).
+        from neptune_memory.graph import _aws_region
+        region = _aws_region()
     profile = profile if profile is not None else os.environ.get("NEPTUNE_MEMORY_AWS_PROFILE")
     rows = None
     if read_graph and os.environ.get("NEPTUNE_GRAPH_ID"):
@@ -259,7 +263,8 @@ def main(argv=None):
     parser.add_argument("--check", action="store_true",
                         help="Check the selected (or this environment's) provider against the graph "
                              "(NEPTUNE_GRAPH_ID) and embed one short text; write nothing")
-    parser.add_argument("--region", help="Bedrock Region for --check (default: AWS_DEFAULT_REGION)")
+    parser.add_argument("--region", help="Bedrock Region for --check (default: the graph's, "
+                                         "NEPTUNE_GRAPH_REGION, then AWS_DEFAULT_REGION, then us-east-1)")
     parser.add_argument("--json", action="store_true", help="With --check, answer in JSON")
     args = parser.parse_args(argv)
     if args.check:

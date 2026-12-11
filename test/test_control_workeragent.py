@@ -88,6 +88,31 @@ def test_worker_loop_stages_the_written_config(cc_env, tmp_path, monkeypatch, wl
     assert "NEPTUNE_GRAPH_ID" not in json.loads(_cfg(root).read_text())["mcpServers"]["neptune-memory"]["env"]
 
 
+def test_the_staged_config_carries_the_graph_region(cc_env, tmp_path, monkeypatch, wl):
+    """ graph.py reads NEPTUNE_GRAPH_REGION first, and bin/setup's
+    cron line carries only that variable for a graph outside us-east-1. The
+    staged env block is the server's only channel on V3, so without the
+    variable the worker's server would fall back to us-east-1. Every region
+    variable envbuild exports is passed on."""
+    from neptune_memory.control import envbuild
+
+    root = _checkout(tmp_path)
+    assert workeragent.ensure(root, agent="NeptuneMemory")["ok"]
+    monkeypatch.setenv("NEPTUNE_GRAPH_ID", "g-example007")
+    monkeypatch.setenv("NEPTUNE_GRAPH_REGION", "eu-west-1")
+    for var in ("AWS_DEFAULT_REGION", "AWS_REGION"):
+        monkeypatch.delenv(var, raising=False)
+    run = tmp_path / "run"
+    run.mkdir()
+    staged = json.loads(wl._stage_agent_config("NeptuneMemory", run, install_dir=root,
+                                               mcp_env={"NEPTUNE_TASK_ID": "t"}).read_text())
+    env = staged["mcpServers"]["neptune-memory"]["env"]
+    assert env["NEPTUNE_GRAPH_REGION"] == "eu-west-1"
+    assert "AWS_DEFAULT_REGION" not in env and "AWS_REGION" not in env
+    for var in ("NEPTUNE_GRAPH_REGION", "AWS_DEFAULT_REGION", "AWS_REGION"):
+        assert var in envbuild._IDENTITY_VARS and var in wl._LAUNCHER_GRAPH_ENV, var
+
+
 def test_the_prompt_is_saved_where_the_launcher_stop_hook_reads_it(cc_env, tmp_path, wl):
     """worker-loop saves the prompt in the state folder of the agent's stop
     hook; the launcher's hooks key that folder by their --agent."""

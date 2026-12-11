@@ -204,6 +204,9 @@ export default function NeptuneMemoryPage() {
   const [config, setConfig] = useState({});
   const [tooling, setTooling] = useState({ providers: [], text: {} });
   const [doctor, setDoctor] = useState(null);
+  // The backend's sentence when the agent configs for this graph name
+  // another region than the app uses ('' when they agree).
+  const [regionNote, setRegionNote] = useState('');
   // The checkout freshness verdict: {state, local, remote, detail, branch,
   // mainline, on_mainline} — the Status card's proactive "run Update code?".
   const [version, setVersion] = useState(null);
@@ -257,6 +260,7 @@ export default function NeptuneMemoryPage() {
       // clobber field edits the operator typed but has not saved yet.
       if (!(opts && opts.keepDraft)) setDraft(st.config || {});
       setDoctor(st.doctor || { ok: false, checks: [] });
+      setRegionNote((st.region_mismatch && st.region_mismatch.message) || '');
       setVersion(st.checkout_version || null);
       setBindings(st.bindings || { folders: {}, sessions: {} });
       setExtensions(st.extensions || { commands: [], skills: [], error: '' });
@@ -945,7 +949,10 @@ export default function NeptuneMemoryPage() {
         'Required. Session credentials in the environment are scrubbed from agent subprocesses in every sandbox mode, so the graph client must resolve a profile.')),
       e('div', { key: 'r' }, labelled('AWS region',
         textField(draft.aws_region, (v) => setDraft({ ...draft, aws_region: v }), 'us-east-1'),
-        "The graph's own region. Only AWS_REGION is exported — see the README on AWS_DEFAULT_REGION.")),
+        "The graph's own region. Exported as NEPTUNE_GRAPH_REGION and AWS_REGION, never as AWS_DEFAULT_REGION. Empty means none chosen: us-east-1.")),
+      ...(regionNote
+        ? [e('div', { key: 'rw', role: 'status', className: 'text-[11px] text-warn mb-2' }, regionNote)]
+        : []),
       e('div', { key: 's' }, labelled('Episode storage',
         e('select', {
           value: draft.episode_storage || 'both',
@@ -1162,7 +1169,7 @@ export default function NeptuneMemoryPage() {
     body.push(e('div', { key: 'r' }, labelled('Bedrock region',
       textField(draft.construer_region, set('construer_region'), 'us-west-2',
         'Backfill Bedrock region'),
-      'A US region. Leave it empty to use the AWS region of the graph connection.')));
+      'A US region. Leave it empty to use the AWS region of the graph connection when that is a US region, else us-west-2.')));
     body.push(e('div', { key: 'c' }, labelled('Model calls at once',
       textField(draft.construal_concurrency, set('construal_concurrency'), '1',
         'Backfill model calls at once'),

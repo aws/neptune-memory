@@ -91,10 +91,26 @@ _CONTEXT_PRUNE_GRACE_MULT = 2
 #: re-inject for a whole staleness window rather than for one turn.
 MAX_CONTEXT_BLOCK_CHARS = 64_000
 
+#: The aws_region default shipped before config_schema 2. It was a real
+#: region doubling as "never configured", so a graph genuinely in us-west-2
+#: could not be named. In a schema-1 file it still means "not set" until
+#: migrate_legacy_region() works out what the user actually has.
+_LEGACY_REGION_DEFAULT = "us-west-2"
+#: Bumped when a stored value's meaning changes. 2: aws_region "" means
+#: unset and any region is a choice. A file written before this key existed
+#: is schema 1.
+CONFIG_SCHEMA = 2
+
+#: Shape of an AWS region name. The same pattern neptune_memory.graph
+#: (AWS_REGION_RE) and bin/setup check, and the Settings route validates with.
+REGION_RE = re.compile(r"^(?:[a-z]{2}|eusc-[a-z]{2})(-gov)?(-iso[a-z]?)?-[a-z]+-\d\Z")
+
 DEFAULT_CONFIG: dict = {
     "graph_id": "",
     "aws_profile": "",
-    "aws_region": "us-west-2",
+    # "" = never configured: the graph client then uses its own default,
+    # us-east-1. Any value here is a choice and is honored as-is.
+    "aws_region": "",
     "episode_storage": "both",
     # Maintenance-only fields — never reach the graph client, only the
     # Maintenance pipeline in nmcore.admin (and an edition's hooks there).
@@ -138,6 +154,9 @@ DEFAULT_CONFIG: dict = {
     # procedure pin, a scope decision, and the registry nodes — so offering
     # them here would create a second copy nothing reads.)
     "bootstrap_autonomy_consent": False,
+    # Version of the stored config's meaning, not a setting. load_config
+    # migrates an older file; save_config always writes the current one.
+    "config_schema": CONFIG_SCHEMA,
 }
 
 
@@ -325,7 +344,11 @@ def load_config() -> dict:
     @returns A complete config dict — never missing a key
     """
     cfg = dict(DEFAULT_CONFIG)
-    cfg.update(read_json(data_dir() / _CONFIG_FILE, {}))
+    raw = read_json(data_dir() / _CONFIG_FILE, {})
+    if not isinstance(raw, dict):
+        raw = {}
+    cfg.update(raw)
+    cfg["config_schema"] = _stored_schema(raw)
     # Coerce the ints defensively: the config file is user-editable and a
     # string here would otherwise reach subprocess timeout= (or an arithmetic
     # comparison in the context cache) and raise.
@@ -336,6 +359,36 @@ def load_config() -> dict:
         except (TypeError, ValueError):
             cfg[key] = DEFAULT_CONFIG[key]
     return cfg
+
+
+def _stored_schema(raw: dict) -> int:
+    """Schema of a stored config. No file (or an empty one) is a fresh
+    install, so current; a file without the key predates it, so 1."""
+    if not raw:
+        return CONFIG_SCHEMA
+    try:
+        return int(raw.get("config_schema") or 1)
+    except (TypeError, ValueError):
+        return 1
+
+
+def legacy_region_pending(cfg: dict) -> bool:
+    """True when a schema-1 config holds a region nobody has confirmed.
+
+    Before schema 2 the graph client never read aws_region at all (the app
+    exported it only as AWS_REGION), so ANY stored region -- the shipped
+    us-west-2 default or a value typed by hand -- had no effect, and turning
+    it on unchecked could move a working us-east-1 graph's client away
+   . Until migrate_legacy_region() confirms it, it behaves as unset.
+
+    Only load_config marks a config as schema 1 (an old file); a dict built
+    in memory without the key is current.
+    """
+    try:
+        schema = int(cfg.get("config_schema", CONFIG_SCHEMA))
+    except (TypeError, ValueError):
+        schema = 1
+    return schema < 2 and bool(str(cfg.get("aws_region") or "").strip())
 
 
 #: Operational keys outside DEFAULT_CONFIG that save_config must carry
@@ -402,7 +455,309 @@ def save_config(cfg: dict) -> bool:
                 merged.pop(k, None)
             else:
                 merged[k] = cfg[k]
+        # The schema: the caller's (load_config always sets it), else the
+        # file's own. DEFAULT_CONFIG's must not stand in for a file that has
+        # none, or a schema-1 file would be promoted unasked. Only an
+        # undecided legacy region keeps a file at schema 1;
+        # migrate_legacy_region() is what settles it.
+        merged["config_schema"] = cfg.get("config_schema", _stored_schema(on_disk))
+        if not legacy_region_pending(merged):
+            merged["config_schema"] = CONFIG_SCHEMA
         return write_json(path, merged)
+
+
+def config_for_display(cfg: dict) -> dict:
+    """The config as the Settings page should show it: an undecided legacy
+    region reads as empty, which is how it behaves (us-east-1)."""
+    out = dict(cfg)
+    if legacy_region_pending(out):
+        out["aws_region"] = ""
+    return out
+
+
+# ============================================================================
+# Legacy region migration (config_schema 1 -> 2)
+# ============================================================================
+
+#: How long an inconclusive probe waits before a later startup retries it.
+#: The probe is a subprocess with a hard timeout, so this bounds how often a
+#: host that cannot reach AWS pays that timeout at startup.
+_REGION_PROBE_RETRY_S = 24 * 3600
+#: After this many inconclusive startups the probe stops for good. The
+#: config then stays undecided, which behaves as it always did (us-east-1).
+_REGION_PROBE_MAX_ATTEMPTS = 7
+_REGION_PROBE_STATE = "region-probe.json"
+_REGION_PROBE_TIMEOUT_S = 12.0
+#: Wall-clock budget for ALL probes of one startup together. The migration
+#: runs on the region-settler thread (backend.hooks), and the supervisor is
+#: armed only after it, so without the budget N disagreeing agent
+#: configs on a host that cannot reach AWS would cost (N + 2) * 12 s.
+#: Probes left out by the budget count as inconclusive (retried later).
+_REGION_PROBE_BUDGET_S = 20.0
+#: A probe is not started with less than this left: too short to answer.
+_REGION_PROBE_MIN_S = 2.0
+
+#: Asks AWS whether the graph exists in one region. Runs in the checkout's
+#: venv (the AWS SDK lives there, not in the gateway). Prints exactly one of
+#: found / absent / error:<what>.
+_REGION_PROBE_SCRIPT = r"""
+import sys
+try:
+    import boto3
+    from botocore.config import Config
+    from botocore.exceptions import ClientError
+except Exception as e:
+    print("error:" + type(e).__name__); sys.exit(0)
+gid, region = sys.argv[1], sys.argv[2]
+try:
+    client = boto3.Session(region_name=region).client(
+        "neptune-graph",
+        config=Config(retries={"total_max_attempts": 1, "mode": "standard"},
+                      connect_timeout=4, read_timeout=6))
+    client.get_graph(graphIdentifier=gid)
+    print("found")
+except ClientError as e:
+    code = e.response.get("Error", {}).get("Code", "")
+    print("absent" if code == "ResourceNotFoundException" else "error:" + code)
+except Exception as e:
+    print("error:" + type(e).__name__)
+"""
+
+
+def _agent_config_regions(cfg: dict) -> set:
+    """Regions the user's NeptuneMemory agent configs name for THIS graph.
+
+    A user who got a non-us-east-1 graph working before schema 2 did it by
+    putting the region into an agent config by hand (NEPTUNE_GRAPH_REGION,
+    or AWS_DEFAULT_REGION in the neptune-memory MCP env). AWS_REGION is not
+    read: older app versions wrote it from the legacy default itself.
+
+    Only a config whose MCP env names the app's own graph id counts
+    (bin/setup always writes NEPTUNE_GRAPH_ID there). A config for another
+    graph on the same host says nothing about this one, and the migration
+    adopts a single region without asking AWS.
+    """
+    graph_id = str(cfg.get("graph_id") or "").strip()
+    if not graph_id:
+        return set()
+    dirs = [os.path.join(c, ".kiro", "agents") for c in checkout_candidates(cfg)]
+    dirs.append(os.path.expanduser(os.path.join("~", ".kiro", "agents")))
+    found: set = set()
+    seen: set = set()
+    for d in dirs:
+        real = os.path.realpath(d)
+        if real in seen or not os.path.isdir(real):
+            continue
+        seen.add(real)
+        for path in sorted(Path(real).glob("NeptuneMemory*.json")):
+            doc = read_json(path, {})
+            try:
+                env = doc["mcpServers"]["neptune-memory"].get("env") or {}
+            except (KeyError, TypeError, AttributeError):
+                continue
+            if not isinstance(env, dict):
+                continue
+            if str(env.get("NEPTUNE_GRAPH_ID") or "").strip() != graph_id:
+                continue
+            for key in ("NEPTUNE_GRAPH_REGION", "AWS_DEFAULT_REGION"):
+                val = str(env.get(key) or "").strip()
+                if REGION_RE.match(val):
+                    found.add(val)
+                    break
+    return found
+
+
+def _probe_graph_region(cfg: dict, region: str, timeout_s: float = _REGION_PROBE_TIMEOUT_S):
+    """Does the configured graph exist in ``region``?
+
+    @param timeout_s Hard timeout for the probe subprocess
+    @returns True (found), False (AWS says no such graph), or None when the
+        question could not be asked or answered (no graph id, a private
+        endpoint override, no checkout, no access, timeout).
+    """
+    graph_id = str(cfg.get("graph_id") or "").strip()
+    if not graph_id or not REGION_RE.match(region):
+        return None
+    if os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL"):
+        return None  # a private endpoint: GetGraph says nothing about it
+    repo = checkout_root(cfg)
+    venv_py = os.path.join(repo, ".venv", "bin", "python3") if repo else ""
+    if not venv_py or not os.path.isfile(venv_py):
+        return None
+    env = dict(os.environ)
+    env.update(graph_env(cfg))
+    for name in ("AWS_REGION", "AWS_DEFAULT_REGION", "NEPTUNE_GRAPH_REGION"):
+        env.pop(name, None)
+    env.setdefault("AWS_EC2_METADATA_DISABLED", "true")
+    try:
+        proc = subprocess.run(  # noqa: S603 — argv list, no shell
+            [venv_py, "-c", _REGION_PROBE_SCRIPT, graph_id, region],
+            capture_output=True, text=True, env=env,
+            timeout=timeout_s, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = (proc.stdout or "").strip().splitlines()
+    verdict = lines[-1] if lines else ""
+    if verdict == "found":
+        return True
+    if verdict == "absent":
+        return False
+    log(f"region probe for {graph_id!r} in {region}: {verdict or 'no answer'!r}")
+    return None
+
+
+def _keep_construer_region(cfg: dict, decided: str) -> None:
+    """Pin the backfill model's region before the migration moves aws_region.
+
+    ``construer_select.construer_region`` reads this file raw: the model's
+    own region, else aws_region when that is a US region, else us-west-2.
+    So while the region was undecided the backfill model already ran in the
+    stored region. Changing aws_region under a set-up model with no
+    construer_region of its own could move it (to a confirmed us-east-1,
+    say), where the account's model access may differ. So the stored
+    region is copied into construer_region first, when it is one the model
+    accepts (a US region), keeping the backfill exactly where it was. In
+    place; the caller saves.
+
+    Only the migration calls this. A region changed in Settings is the
+    user's own change and is not pinned: with construer_region empty the
+    model then follows the graph's region, as the Settings help says.
+    """
+    old = str(cfg.get("aws_region") or "").strip()
+    if (old and old != decided and not cfg.get("construer_region")
+            and cfg.get("construer_model_id") and cfg.get("construer_account")
+            and _CONSTRUER_REGION_RE.match(old)):
+        cfg["construer_region"] = old
+
+
+#: The backfill model's region rule (``backend.routes._CONSTRUER_REGION_RE``,
+#: ``construer_bedrock``): the us. inference profiles need a US region.
+_CONSTRUER_REGION_RE = re.compile(r"^us-[a-z]+-\d\Z")
+
+
+#: Start of the note ``migrate_legacy_region`` returns when IT wrote the region
+#: (not when the config was decided meanwhile, the graph changed, or AWS gave no
+#: answer). The startup settler restarts the supervisor only for such a write.
+REGION_SET_NOTE = "legacy region: set to"
+
+
+def migrate_legacy_region(now: float | None = None) -> str:
+    """Settle a schema-1 config's unconfirmed region without asking the user.
+
+    Order: (1) the one region the user's agent configs for this graph name;
+    (2) ask AWS whether the graph exists in each region those configs name,
+    then the stored region, then us-west-2, then us-east-1; a region the
+    graph is found in is stored as written, us-east-1 included, and a graph
+    found nowhere leaves "" (no choice);
+    (3) otherwise leave it undecided, which behaves exactly as before
+    (us-east-1), and retry on a later startup, at most daily and at most
+    _REGION_PROBE_MAX_ATTEMPTS times. Without a graph id there is nothing
+    to ask about, and no attempt is spent.
+
+    Never raises. @returns a log note, or "" when there was nothing to do.
+    """
+    try:
+        # Read-modify-writes of the config and the probe state run under the
+        # state lock, as every other JSON-state write here does. The AWS
+        # probes run OUTSIDE it (they can take _REGION_PROBE_BUDGET_S), so a
+        # Settings save is never blocked by them; the write afterwards
+        # re-reads the config and touches only aws_region, config_schema and,
+        # when it pins the backfill model (_keep_construer_region),
+        # construer_region, so a save made meanwhile is kept.
+        with _STATE_LOCK:
+            cfg = load_config()
+            if not legacy_region_pending(cfg):
+                return ""
+        # The region decided below is evidence about THIS graph only.
+        probed_graph = str(cfg.get("graph_id") or "").strip()
+        if not probed_graph:
+            # Nothing to ask about yet, and no attempt is spent: the daily
+            # cap must not run out before a graph is set.
+            return "legacy region: no graph configured, left undecided"
+        regions = _agent_config_regions(cfg)
+        decided, source = None, ""
+        if len(regions) == 1:
+            decided, source = next(iter(regions)), "agent config"
+        else:
+            state_path = data_dir() / _REGION_PROBE_STATE
+            now = time.time() if now is None else now
+            with _STATE_LOCK:
+                state = read_json(state_path, {})
+            if not isinstance(state, dict):
+                state = {}
+            try:
+                last = state.get("last_inconclusive")
+                last = float(last) if last is not None else None
+                attempts = int(state.get("attempts") or 0)
+            except (TypeError, ValueError):
+                last, attempts = None, 0
+            if attempts >= _REGION_PROBE_MAX_ATTEMPTS:
+                return ""  # gave up: stays unset (us-east-1), as before
+            if last is not None and now - last < _REGION_PROBE_RETRY_S:
+                return "legacy region: probe retried later"
+            inconclusive = False
+            # The agent-config regions first, then the region the file holds
+            # (any schema-1 value, not only the us-west-2 default),
+            # then us-west-2, then us-east-1, unless one of those already
+            # named it: finding the graph in us-east-1 settles it as us-east-1,
+            # which is what most legacy installs have. GetGraph in a region
+            # the role is not scoped to answers AccessDenied, not
+            # ResourceNotFound, so "absent" alone rarely comes back. Each
+            # region is asked once, and all probes share one wall-clock budget
+            # (_REGION_PROBE_BUDGET_S).
+            stored = str(cfg.get("aws_region") or "").strip()
+            candidates = [r for r in dict.fromkeys(
+                sorted(regions) + [stored, _LEGACY_REGION_DEFAULT, "us-east-1"])
+                if REGION_RE.match(r)]
+            deadline = time.monotonic() + _REGION_PROBE_BUDGET_S
+            for region in candidates:
+                left = deadline - time.monotonic()
+                if left < _REGION_PROBE_MIN_S:
+                    inconclusive = True  # out of time: ask again on a later startup
+                    break
+                hit = _probe_graph_region(
+                    cfg, region, timeout_s=min(_REGION_PROBE_TIMEOUT_S, left))
+                if hit is True:
+                    decided, source = region, "GetGraph"
+                    break
+                if hit is None:
+                    inconclusive = True
+            if decided is None:
+                if inconclusive:
+                    with _STATE_LOCK:
+                        state = read_json(state_path, {})
+                        try:
+                            prior = int(state.get("attempts") or 0) if isinstance(state, dict) else 0
+                        except (TypeError, ValueError):
+                            prior = 0
+                        attempts = prior + 1
+                        write_json(state_path, {"last_inconclusive": now, "attempts": attempts})
+                    return f"legacy region: undecided (could not ask AWS, try {attempts})"
+                # Found nowhere: no region is a choice here. "" means none was
+                # made, so the clients use us-east-1 and bin/setup keeps the
+                # region it was given, which is what the file meant before.
+                decided, source = "", "GetGraph (graph in none of " + ", ".join(candidates) + ")"
+        # A confirmed us-east-1 is stored as written, not as "": "" is "no
+        # choice made" (a fresh install, or a probe that found nothing), and
+        # _update_code passes --region only for a choice.
+        with _STATE_LOCK:
+            cfg = load_config()  # fresh: keep anything saved while we probed
+            if not legacy_region_pending(cfg):
+                return "legacy region: decided meanwhile, left as saved"
+            if str(cfg.get("graph_id") or "").strip() != probed_graph:
+                # A Settings save switched graphs while we probed. The region
+                # was found for the old one; leave the new one pending so the
+                # next startup asks about it.
+                return "legacy region: graph changed meanwhile, left undecided"
+            _keep_construer_region(cfg, decided)
+            cfg["aws_region"] = decided
+            cfg["config_schema"] = CONFIG_SCHEMA
+            save_config(cfg)
+        note = f"{REGION_SET_NOTE} {decided or 'none (us-east-1)'} from {source}"
+        log(note)
+        return note
+    except Exception as exc:  # noqa: BLE001 — a migration must never break startup
+        return f"legacy region: migration failed ({type(exc).__name__}: {exc})"
 
 
 #: The agent credential sandbox's AWS file variables the scope shim's MCP
@@ -443,6 +798,23 @@ def passthrough_env() -> tuple:
             _passthrough_error_logged = True
             log(f"credential pass-through: edition unavailable ({type(exc).__name__}: {exc})")
     return tuple(keys)
+
+
+def scrub_inherited_region(env: dict, ours: dict) -> None:
+    """Drop region variables a child would inherit from the gateway, in place.
+
+    ``AWS_DEFAULT_REGION`` is always dropped: graph_env never emits it.
+    ``NEPTUNE_GRAPH_REGION`` is dropped unless ``ours`` set it: with the
+    app's region unset (us-east-1), an inherited one would outrank that in
+    graph.py, the case envbuild already guards for the control
+    center.
+
+    @param env The child environment, after ``ours`` was merged into it
+    @param ours The variables this app set (graph_env's result)
+    """
+    env.pop("AWS_DEFAULT_REGION", None)
+    if not (ours or {}).get("NEPTUNE_GRAPH_REGION"):
+        env.pop("NEPTUNE_GRAPH_REGION", None)
 
 
 def drop_unexpanded_sandbox_env(environ) -> list[str]:
@@ -495,6 +867,60 @@ def _in_credential_sandbox() -> bool:
         return False
 
 
+def configured_region(cfg: dict) -> str:
+    """The graph region the user configured, or "" for none.
+
+    Blank means unset. A value that is not a region name also counts as
+    unset: the config file is hand-editable, and this value reaches a
+    subprocess argv (bin/setup --region) and every AWS client.
+    """
+    region = str(cfg.get("aws_region") or "").strip()
+    if not REGION_RE.match(region):
+        return ""
+    if legacy_region_pending(cfg):
+        # Not yet decided (migrate_legacy_region): behave exactly as before
+        # schema 2, where this value never reached the graph client.
+        return ""
+    return region
+
+
+def region_mismatch(cfg: dict) -> dict:
+    """Say when the agent configs for this graph name another region than the app uses.
+
+    The app's sessions use ``configured_region`` (us-east-1 when none is
+    chosen), whatever the checkout's agent configs say; CLI sessions use what
+    those configs name. So a checkout set up with ``bin/setup --region
+    eu-west-1`` and an empty region here reach two regions, and one of them
+    has no such graph. The Settings page shows the
+    message under the region field.
+
+    Pure diagnosis, safe for a UI poll: it reads the agent config files and
+    never raises. @returns ``{}`` when they agree (or name no region), else
+    ``{app_region, chosen, agent_regions, message}``.
+    """
+    try:
+        chosen = configured_region(cfg)
+        app = chosen or "us-east-1"
+        others = sorted(_agent_config_regions(cfg) - {app})
+        if not others:
+            return {}
+        named = ", ".join(others)
+        if chosen:
+            message = (f"The NeptuneMemory agent configs for this graph name {named}, but the app "
+                       f"uses {app}, so app sessions and CLI sessions reach different regions. "
+                       f"Run Update code in Maintenance to write {app} into the checkout's agent "
+                       "configs, or change the region here.")
+        else:
+            message = (f"The NeptuneMemory agent configs for this graph name {named}, but no region "
+                       f"is chosen here, so app sessions use us-east-1 while CLI sessions use "
+                       f"{named}. Enter the graph's region here and save.")
+        return {"app_region": app, "chosen": bool(chosen), "agent_regions": others,
+                "message": message}
+    except Exception as exc:  # noqa: BLE001 — a status poll must not fail on a hint
+        log(f"region mismatch check failed ({type(exc).__name__}: {exc})")
+        return {}
+
+
 def graph_env(cfg: dict | None = None) -> dict:
     """Build the environment NeptuneMemory's CLIs and MCP server expect.
 
@@ -536,7 +962,8 @@ def graph_env(cfg: dict | None = None) -> dict:
         # user actually chose a provider, so an unset value leaves the CLI's
         # auto-detect untouched. Inert outside the sandbox.
         env["NEPTUNE_MEMORY_AWS_PROVIDER"] = str(cfg["aws_provider"])
-    if cfg.get("aws_region"):
+    region = configured_region(cfg)
+    if region:
         # ONLY ``AWS_REGION`` — never also ``AWS_DEFAULT_REGION``.
         #
         # Root cause, established by bisection on 2026-08-23: the graph's
@@ -553,7 +980,11 @@ def graph_env(cfg: dict | None = None) -> dict:
         # set → 0 scopes. Any host that "helpfully" exports both loses graph
         # access. Filed against NeptuneMemory's graph.py; this stays as the
         # host-side guard regardless of that fix.
-        env["AWS_REGION"] = str(cfg["aws_region"])
+        env["AWS_REGION"] = region
+        # The graph client's own region variable (graph.py reads it ahead of
+        # AWS_DEFAULT_REGION and never reads AWS_REGION). Same value as
+        # AWS_REGION, from the same rule, so the two can never disagree.
+        env["NEPTUNE_GRAPH_REGION"] = region
     env["NEPTUNE_MEMORY_EPISODE_STORAGE"] = str(cfg.get("episode_storage") or "both")
     return env
 
@@ -1664,12 +2095,15 @@ def _run(argv: list[str], stdin_text: str, timeout_ms: int, cfg: dict) -> tuple[
     @returns ``(exit_code, stdout, stderr)``; exit 127 means "could not run"
     """
     env = dict(os.environ)
-    env.update(graph_env(cfg))
-    # graph_env deliberately never emits AWS_DEFAULT_REGION — but an inherited
-    # one from the gateway's own environment would pin botocore's region ahead
-    # of the graph client's resolution and produce the wrong-region GetGraph
-    # -> 0 scopes this guard exists to prevent. Complete the guard: drop it.
-    env.pop("AWS_DEFAULT_REGION", None)
+    genv = graph_env(cfg)
+    env.update(genv)
+    # graph_env deliberately never emits AWS_DEFAULT_REGION — but graph.py
+    # falls back to it when NEPTUNE_GRAPH_REGION is unset, so an inherited
+    # one from the gateway's own environment would steer the client to
+    # another region: the wrong-region GetGraph
+    # -> 0 scopes this guard exists to prevent. Complete the guard: drop it,
+    # and an inherited NEPTUNE_GRAPH_REGION graph_env did not set.
+    scrub_inherited_region(env, genv)
     # The graph client must not try the EC2 metadata endpoint from inside an
     # agent sandbox: it has no route there and the 1s-per-attempt timeout is
     # charged straight to the turn.
@@ -3043,9 +3477,15 @@ def _restore_meta(part: Path, prior: bytes | None) -> None:
         log(f"supervisor: meta restore failed ({type(exc).__name__})")
 
 
-def _relaunch_after_stop(graph_id: str, cfg: dict, part: Path, lease_s: float) -> dict:
+def _relaunch_after_stop(graph_id: str, cfg: dict, part: Path, lease_s: float,
+                         abort=None) -> dict:
     """Take the flock once the old supervisor frees it, hold it while ``active/``
-    drains (<= ``lease_s``), RELEASE it, then start: ensure-running needs it free."""
+    drains (<= ``lease_s``), RELEASE it, then start: ensure-running needs it free.
+
+    ``abort``: called after the wait; a non-empty return is why nothing is
+    started (the app was switched off meanwhile, say). The wait can last
+    ``lease_s``, and a supervisor started after a disable would run until the
+    next enable with nothing to reap it."""
     import fcntl
 
     deadline = time.monotonic() + max(0.0, lease_s)
@@ -3062,6 +3502,10 @@ def _relaunch_after_stop(graph_id: str, cfg: dict, part: Path, lease_s: float) -
                 time.sleep(1.0)
         finally:
             os.close(fd)  # releases the flock
+        why = abort() if abort else ""
+        if why:
+            log(f"supervisor: relaunch for {graph_id} skipped: {why}")
+            return {"ok": True, "detail": f"relaunch skipped: {why}"}
         return start_supervisor(graph_id, "", cfg)
     except Exception as exc:  # noqa: BLE001
         log(f"supervisor: relaunch for {graph_id} failed ({type(exc).__name__}: {exc})")
@@ -3069,7 +3513,8 @@ def _relaunch_after_stop(graph_id: str, cfg: dict, part: Path, lease_s: float) -
 
 
 def restart_supervisor_if_older(cfg: dict, force: bool = False, *,
-                                lease_s: float = SUPERVISOR_LEASE_S, spawn=None) -> dict:
+                                lease_s: float = SUPERVISOR_LEASE_S, spawn=None,
+                                abort=None) -> dict:
     """Restart the graph's supervisor when it runs another version than the
     checkout or started on another commit than the checkout's HEAD
     (:func:`_head_skew`); no holder is started. ``force`` (an app Update code
@@ -3078,8 +3523,9 @@ def restart_supervisor_if_older(cfg: dict, force: bool = False, *,
     meta is rewritten to its start shape BEFORE the SIGTERM or start, so a
     probe after this reads a fresh ``started``; the wait and the new start run
     on ``spawn`` (a thread), so running workers finish first (up to
-    ``lease_s``) and nothing is killed. Never raises.
-    @returns ``{ok, action, detail}``."""
+    ``lease_s``) and nothing is killed, and ``abort`` (see
+    ``_relaunch_after_stop``) can call the start off after the wait. Never
+    raises. @returns ``{ok, action, detail}``."""
     graph_id = str(cfg.get("graph_id") or "")
     try:
         st = supervisor_status(graph_id) if graph_id else {}
@@ -3109,7 +3555,7 @@ def restart_supervisor_if_older(cfg: dict, force: bool = False, *,
             return {"ok": False, "action": "none", "refused": True, "rewritten": False,
                     "detail": str(stopped.get("detail") or "the running supervisor could not be signalled")}
         (spawn or (lambda fn: threading.Thread(target=fn, daemon=True).start()))(
-            lambda: _relaunch_after_stop(graph_id, cfg, part, lease_s))
+            lambda: _relaunch_after_stop(graph_id, cfg, part, lease_s, abort))
         return {"ok": True, "action": "relaunch", "rewritten": rewritten, "requested": True,
                 "detail": "relaunch requested"}
     except Exception as exc:  # noqa: BLE001 — a caller's helper never raises

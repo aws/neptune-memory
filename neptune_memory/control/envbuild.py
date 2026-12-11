@@ -31,15 +31,15 @@ learned the hard way, so a harness binding never has to:
   Without a profile, MCP children keep what the harness set and hooks get the
   empty value ``bin/setup`` gives them (re-enables IMDS on instance-role-only
   hosts).
-* **Region.** ``graph.py`` builds its client with ``AWS_DEFAULT_REGION``
-  (default us-east-1), so a graph outside us-east-1 is only reachable when
-  that variable names the graph's own region. The registry's region is the
-  graph's region (``graph add`` verifies it), so it is exported as both
-  ``AWS_DEFAULT_REGION`` and ``AWS_REGION`` — the strands-worker precedent for
-  cross-region graphs. What must never happen is exporting an
-  UNVERIFIED host default region (KiroCrew's us-west-2 default pinned a
-  us-east-1 graph to the wrong region); an inherited ``AWS_DEFAULT_REGION`` is
-  therefore always replaced, never passed through, in registry mode.
+* **Region.** ``graph.py`` builds its client with ``NEPTUNE_GRAPH_REGION``,
+  then ``AWS_DEFAULT_REGION`` (default us-east-1), so a graph outside
+  us-east-1 is only reachable when one of them names the graph's own region.
+  The registry's region is the graph's region (``graph add`` verifies it), so
+  it is exported as ``NEPTUNE_GRAPH_REGION``, ``AWS_DEFAULT_REGION`` and
+  ``AWS_REGION`` — the strands-worker precedent for cross-region graphs.
+  What must never happen is exporting an UNVERIFIED host default region
+  (KiroCrew's us-west-2 default pinned a us-east-1 graph to the wrong region); an inherited value of any of the three is therefore always
+  replaced, never passed through, in registry mode.
 * **Identity hygiene.** In registry mode the entry is authoritative for every
   graph-identity variable: an inherited ``NEPTUNE_ANALYTICS_ENDPOINT_URL``
   (a leftover test container once re-partitioned a supervisor), S3 bucket or
@@ -79,6 +79,9 @@ _IDENTITY_VARS = (
     "NEPTUNE_GRAPH_ID", "NEPTUNE_ANALYTICS_ENDPOINT_URL", "NEPTUNE_MEMORY_S3_BUCKET",
     "NEPTUNE_MEMORY_AWS_PROFILE", "NEPTUNE_MEMORY_AWS_ACCOUNT_ID", "NEPTUNE_MEMORY_AWS_ROLE",
     "NEPTUNE_MEMORY_AWS_PROVIDER", "AWS_DEFAULT_REGION", "AWS_REGION",
+    # graph.py reads this one FIRST: a leftover value would outrank the
+    # verified region below.
+    "NEPTUNE_GRAPH_REGION",
 )
 
 #: Session variables no child may inherit, in either mode: the session file
@@ -220,6 +223,7 @@ def build(entry: dict, *, base: dict | None = None, purpose: str = "mcp",
         env["NEPTUNE_GRAPH_ID"] = str(entry["graph_id"])
         region = entry.get("aws_region") or ""
         if region:
+            env["NEPTUNE_GRAPH_REGION"] = region
             env["AWS_DEFAULT_REGION"] = region
             env["AWS_REGION"] = region
         profile = entry.get("aws_profile") or ""

@@ -351,6 +351,7 @@ globalThis.fetch = async (url, init) => {
                 checkout_version: { state: 'behind', local: 'aaaaaaaaaaaa', remote: 'bbbbbbbbbbbb',
                                     detail: 'the remote moved past this checkout — run Update code in Maintenance',
                                     branch: 'feature-x', mainline: 'mainline', on_mainline: false },
+                region_mismatch: { message: 'REGION-MISMATCH-NOTE: the agent configs name eu-west-1' },
                 bindings: { folders: {}, sessions: {} },
                 // One neutral edition command: the guide gives it a step (E6).
                 extensions: { commands: [{ id: 'example-command', title: 'Run the example command',
@@ -439,6 +440,11 @@ await pass();
 await pass(); // second pass with the fetched state in the store
 let s = scan();
 need(requests.some((r) => r.path === 'GET /mcp/servers'), 'the MCP servers were never read');
+//: the backend's region-mismatch sentence is shown, as a
+// warning, in the Graph connection card.
+need(s.nodes.some((n) => n.props && /text-warn/.test(String(n.props.className || ''))
+                         && (n.children || []).some((c) => typeof c === 'string' && c.startsWith('REGION-MISMATCH-NOTE'))),
+     'the region-mismatch warning is not shown under the region field');
 need(prose().includes('MCP servers'), 'no MCP servers card');
 need(prose().includes('built-in'), 'the built-in tier is not badged');
 need(prose().includes('neptune-memory') && prose().includes('kirocrew-core'),

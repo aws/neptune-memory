@@ -2442,7 +2442,7 @@ FORK_ENV_KEYS = (
     # AWS_DEFAULT_REGION, which pins botocore ahead of the graph client's
     # regional resolution); AWS_DEFAULT_REGION stays for existing cron
     # launchers that set it.
-    "AWS_REGION", "AWS_DEFAULT_REGION",
+    "AWS_REGION", "AWS_DEFAULT_REGION", "NEPTUNE_GRAPH_REGION",
     # Worker identity.
     "NEPTUNE_MEMORY_AGENT_NAME",
     # Output-path overrides (test isolation): a forked supervisor

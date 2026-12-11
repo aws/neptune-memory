@@ -613,6 +613,20 @@ class TestTaskIdHost(unittest.TestCase):
                     "https://g-abc123.evil.neptune-graph.amazonaws.com/task/T-00008000"):
             self.assertIsNone(_sw._task_short_id(bad), bad)
 
+    @patch.dict(os.environ, {"NEPTUNE_GRAPH_ID": "g-abc123", "NEPTUNE_GRAPH_REGION": "not a region",
+                             "AWS_DEFAULT_REGION": "eu-west-1"}, clear=True)
+    def test_malformed_graph_region_falls_through_like_graph_py(self):
+        """graph._aws_region skips a malformed value; the validator must too,
+        or a valid task id of this graph would look foreign."""
+        own = "https://g-abc123.eu-west-1.neptune-graph.amazonaws.com/task/T-0000abcd"
+        self.assertEqual(_sw._task_short_id(own), "T-0000abcd")
+
+    @patch.dict(os.environ, {"NEPTUNE_GRAPH_ID": "g-abc123",
+                             "NEPTUNE_GRAPH_REGION": "eusc-de-east-1"}, clear=True)
+    def test_sovereign_cloud_region_host(self):
+        own = "https://g-abc123.eusc-de-east-1.neptune-graph.amazonaws.com/task/T-0000abcd"
+        self.assertEqual(_sw._task_short_id(own), "T-0000abcd")
+
     @patch.dict(os.environ, {"NEPTUNE_ANALYTICS_ENDPOINT_URL": "http://localhost:8192"}, clear=True)
     def test_local_endpoint_host_and_port_range(self):
         self.assertEqual(_sw._task_short_id("http://localhost:8192/task/T-00008000"), "T-00008000")

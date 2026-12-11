@@ -12,7 +12,8 @@ Environment:
     NEPTUNE_GRAPH_ID                e.g. g-example010
     NEPTUNE_MEMORY_S3_BUCKET        Override bucket (default: neptune-memory-{graph-id})
     NEPTUNE_MEMORY_AWS_PROFILE      Named AWS profile for credential isolation
-    AWS_DEFAULT_REGION              e.g. us-east-1
+    NEPTUNE_GRAPH_REGION            Graph's region (wins over AWS_DEFAULT_REGION)
+    AWS_DEFAULT_REGION              e.g. us-east-1 (default when neither is set)
 
 Credentials come from the boto3 default chain. The edition's credential
 provider (neptune_memory.plugins.EditionContext: credential_hint,
@@ -764,6 +765,35 @@ def _refresh_edition_credentials(task_description: str = _CREDENTIAL_TASK) -> bo
         return False
 
 
+#: Shape of an AWS region name (us-east-1, us-gov-west-1, us-isob-east-1).
+#: The same pattern bin/setup and the KiroCrew app check against, so a value
+#: one of them rejects is never used by another.
+AWS_REGION_RE = _re.compile(r"^(?:[a-z]{2}|eusc-[a-z]{2})(-gov)?(-iso[a-z]?)?-[a-z]+-\d\Z")
+
+
+def _aws_region() -> str:
+    """Region for every AWS client this module builds.
+
+    NEPTUNE_GRAPH_REGION first: it names the graph's region and is what
+    bin/setup writes into the agent config. Then AWS_DEFAULT_REGION, then
+    us-east-1. AWS_REGION is deliberately NOT read: older KiroCrew app
+    configs exported it from a shipped us-west-2 default, so honoring it
+    would move never-configured installs off us-east-1.
+
+    A blank value counts as unset. A value that is not a region name is
+    skipped with a warning, so a typo falls through to the next source
+    instead of failing later with an unresolvable endpoint.
+    """
+    for name in ("NEPTUNE_GRAPH_REGION", "AWS_DEFAULT_REGION"):
+        val = (os.environ.get(name) or "").strip()
+        if not val:
+            continue
+        if AWS_REGION_RE.match(val):
+            return val
+        _log.warning("Ignoring %s=%r: not an AWS region name", name, val)
+    return "us-east-1"
+
+
 def _get_profile() -> Optional[str]:
     """Return AWS profile name for boto3 Sessions. All Session creation MUST use this."""
     profile = os.environ.get("NEPTUNE_MEMORY_AWS_PROFILE") or None
@@ -903,7 +933,7 @@ def _validate_credentials():
         mode = oct(os.stat(cred_file).st_mode & 0o777)
         if mode != "0o600":
             _log.warning("~/.aws/credentials has permissions %s (should be 600)", mode)
-    region = os.environ.get("AWS_DEFAULT_REGION", "us-east-1")
+    region = _aws_region()
 
     def _probe_identity():
         # Session and client are created HERE, inside the budget. botocore
@@ -1125,7 +1155,7 @@ def _endpoint_cache_path():
     if not gid:
         return None
     raw = "\x1f".join((gid,
-                       os.environ.get("AWS_DEFAULT_REGION", "us-east-1"),
+                       _aws_region(),
                        _get_profile() or ""))
     return d / f"endpoint-{hashlib.sha256(raw.encode()).hexdigest()[:16]}.json"
 
@@ -1277,7 +1307,7 @@ def _get_client(_vend_retry: bool = True):
             ckw["endpoint_url"] = ep
         _client = boto3.Session(
             profile_name=_get_profile(),
-            region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1")
+            region_name=_aws_region()
         ).client("neptune-graph",
                  config=Config(
                      user_agent_extra="neptune-memory/1.0",
@@ -4097,7 +4127,7 @@ def _get_bedrock():
                 from botocore.config import Config
                 _bedrock = boto3.Session(
                     profile_name=_get_profile(),
-                    region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1")
+                    region_name=_aws_region()
                 ).client("bedrock-runtime",
                          config=Config(read_timeout=5, connect_timeout=2))
             client = _bedrock
@@ -4590,7 +4620,7 @@ def _s3_client():
             # Made once, under the lock a credential refresh holds.
             if _s3 is None:
                 import boto3
-                _s3 = boto3.Session(profile_name=_get_profile(), region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1")).client("s3")
+                _s3 = boto3.Session(profile_name=_get_profile(), region_name=_aws_region()).client("s3")
             client = _s3
     return client
 
@@ -4606,7 +4636,7 @@ def _get_s3v():
                 import boto3
                 _s3v_client = boto3.Session(
                     profile_name=_get_profile(),
-                    region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1")
+                    region_name=_aws_region()
                 ).client("s3vectors")
             client = _s3v_client
     return client

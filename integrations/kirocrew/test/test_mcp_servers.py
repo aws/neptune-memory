@@ -113,6 +113,68 @@ class TestSeedConfigBooleans:
         out = hooks._seed_config_from_gateway(ctx)
         assert out[key] == "seeded-value"
 
+    def test_the_gateway_s_legacy_region_default_is_not_seeded(self, tmp_path, monkeypatch):
+        """The manifest used to ship aws_region default us-west-2, and the
+        gateway may still hold it. It was never a choice."""
+        data = tmp_path / "seed-region"
+        data.mkdir()
+        monkeypatch.setenv("NM_KIROCREW_DATA_DIR", str(data))
+        monkeypatch.delenv("AWS_REGION", raising=False)
+        out = hooks._seed_config_from_gateway(types.SimpleNamespace(config={"aws_region": "us-west-2"}))
+        assert out["aws_region"] == ""
+
+    def test_a_gateway_region_choice_is_seeded(self, tmp_path, monkeypatch):
+        data = tmp_path / "seed-region2"
+        data.mkdir()
+        monkeypatch.setenv("NM_KIROCREW_DATA_DIR", str(data))
+        out = hooks._seed_config_from_gateway(types.SimpleNamespace(config={"aws_region": "eu-west-1"}))
+        assert out["aws_region"] == "eu-west-1"
+
+    @pytest.mark.parametrize("exported", ["us-west-2", "not a region", "us-east-1\nx"])
+    def test_an_exported_legacy_or_malformed_aws_region_is_not_seeded(self, tmp_path, monkeypatch, exported):
+        """ the env path follows the gateway path's
+        rule. Older app versions exported AWS_REGION=us-west-2 themselves."""
+        data = tmp_path / "seed-region3"
+        data.mkdir()
+        monkeypatch.setenv("NM_KIROCREW_DATA_DIR", str(data))
+        monkeypatch.setenv("AWS_REGION", exported)
+        out = hooks._seed_config_from_gateway(types.SimpleNamespace(config={}))
+        assert out["aws_region"] == ""
+        assert nmcore.configured_region(nmcore.load_config()) == ""
+
+    def test_an_exported_real_aws_region_is_not_seeded(self, tmp_path, monkeypatch):
+        """ graph.py never read AWS_REGION, so one exported for other
+        work changed nothing. Seeded, it would move a working us-east-1
+        graph's client to another region."""
+        data = tmp_path / "seed-region4"
+        data.mkdir()
+        monkeypatch.setenv("NM_KIROCREW_DATA_DIR", str(data))
+        monkeypatch.setenv("AWS_REGION", "eu-west-1")
+        out = hooks._seed_config_from_gateway(types.SimpleNamespace(config={}))
+        assert out["aws_region"] == ""
+        assert nmcore.configured_region(nmcore.load_config()) == ""
+
+    def test_a_gateway_choice_replaces_the_legacy_default(self, tmp_path, monkeypatch):
+        data = tmp_path / "seed-region5"
+        data.mkdir()
+        monkeypatch.setenv("NM_KIROCREW_DATA_DIR", str(data))
+        nmcore.write_json(data / "config.json", {"graph_id": "g-1", "aws_region": "us-west-2"})
+        out = hooks._seed_config_from_gateway(types.SimpleNamespace(config={"aws_region": "eu-west-1"}))
+        assert out["aws_region"] == "eu-west-1"
+
+    def test_a_gateway_value_leaves_another_schema_1_region_to_the_probe(self, tmp_path,
+                                                                         monkeypatch):
+        """Any schema-1 region is pending now, but only the shipped
+        us-west-2 default is replaceable: another stored value is checked by
+        migrate_legacy_region(), not overwritten unchecked."""
+        data = tmp_path / "seed-region6"
+        data.mkdir()
+        monkeypatch.setenv("NM_KIROCREW_DATA_DIR", str(data))
+        nmcore.write_json(data / "config.json", {"graph_id": "g-1", "aws_region": "ap-south-1"})
+        out = hooks._seed_config_from_gateway(types.SimpleNamespace(config={"aws_region": "eu-west-1"}))
+        assert out["aws_region"] == "ap-south-1"
+        assert nmcore.legacy_region_pending(nmcore.load_config())
+
 #: The two irreducibly human steps, spelled the way a catalog record spells them.
 SSO = {"tool": "example-login", "command": "example-login --refresh", "why": "interactive sign-on"}
 BROWSER = {"tool": "browser", "command": "https://mail.example.com/register", "why": "one-time alias"}

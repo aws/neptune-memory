@@ -124,6 +124,10 @@ status and scope `claude mcp get` reports.
 
 ### What setup does (manual equivalent)
 
+The examples below use `us-east-1`. For a graph in another region, set
+`NEPTUNE_GRAPH_REGION` to the graph's region (it wins over
+`AWS_DEFAULT_REGION`; `AWS_REGION` is not read).
+
 **MCP server** (user scope shown; a specific `--target` writes `<project>/.mcp.json`
 via `--scope project` instead):
 ```bash
@@ -131,6 +135,7 @@ claude mcp add-json --scope user neptune-memory \
   '{"command":"<venv>/bin/python3","args":["<target>/neptune-memory/bin/mcp-server"],"env":{
     "NEPTUNE_GRAPH_ID":"<graph-id>",
     "AWS_DEFAULT_REGION":"us-east-1",
+    "NEPTUNE_GRAPH_REGION":"us-east-1",
     "AWS_PROFILE":"<profile>",
     "AWS_EC2_METADATA_DISABLED":"true",
     "NEPTUNE_MEMORY_AGENT_NAME":"claude-code"}}'
@@ -139,12 +144,17 @@ claude mcp add-json --scope user neptune-memory \
 The env **bakes** the graph id, the region and the AWS profile, so the server
 uses the graph, region and profile setup ran with; without them it would get
 the launching shell's environment plus the `env` from Claude Code's settings
-files. The region goes in `AWS_DEFAULT_REGION`, the only region variable
-NeptuneMemory's AWS clients read, so an `AWS_REGION` set for Bedrock does not
-move the server. The region is baked only when setup was given one (`--region`,
-or `AWS_DEFAULT_REGION` in its environment): with neither, the server and the
-hooks use `AWS_DEFAULT_REGION` where Claude Code runs, else `us-east-1`. The kiro config bakes the graph id too, and the profile when
-one is set, but not the region. After an upgrade or a change of graph, rerun
+files. The region goes in both `NEPTUNE_GRAPH_REGION`, which NeptuneMemory's
+AWS clients read first, and `AWS_DEFAULT_REGION`, so a `NEPTUNE_GRAPH_REGION`
+the launching shell exports for another graph cannot outrank it; the clients
+never read `AWS_REGION`, so an `AWS_REGION` set for Bedrock does not move the
+server. The region is baked
+when setup was given one (`--region`, or `NEPTUNE_GRAPH_REGION` or
+`AWS_DEFAULT_REGION` in its environment), else the one the kiro config keeps
+for this graph from an earlier run: with neither, the server and the hooks
+use `NEPTUNE_GRAPH_REGION`, then `AWS_DEFAULT_REGION`, where Claude Code runs,
+else `us-east-1`. The kiro config bakes the graph id too, the profile when one
+is set, and the region as `NEPTUNE_GRAPH_REGION`. After an upgrade or a change of graph, rerun
 setup with `--target-type claude`: a kiro-only run deploys the new hook
 scripts but leaves the Claude Code files as they were, with the old hook
 commands and graph.

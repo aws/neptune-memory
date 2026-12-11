@@ -204,6 +204,8 @@ SUITES = [
     ("test_100_s3.py",                   "S3 tiering",                 None),
     ("test_credential_isolation.py",     "Credential isolation",       None),
     ("test_endpoint_cache.py",          "Endpoint cache",              None),
+    ("test_graph_region.py",            "Graph AWS region resolution", "PYTEST"),
+    ("test_setup_region.py",            "setup: graph region in configs + cron", "PYTEST"),
     ("test_graphsearch_max_text_length.py", "GraphSearch max_text_length", None),
     ("test_graphsearch_empty_query.py", "GraphSearch empty query", "PYTEST"),
     ("test_ibis_scope_placement.py",    "IBIS scope placement (graph-free)", "PYTEST"),

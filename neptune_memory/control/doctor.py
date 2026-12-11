@@ -549,11 +549,14 @@ def _environment_rows(opts) -> list:
                          f"exported ({gid}) but harness bindings ignore it"
                          + (f"; registered as {known}" if known else "; not registered"),
                          "" if known else "neptune-memory graph import", sec))
-    region = os.environ.get("AWS_DEFAULT_REGION", "").strip()
-    if region:
-        rows.append(_row("AWS_DEFAULT_REGION", output.WARN,
-                         f"exported ({region}); harness launches replace it with each graph's registered region",
-                         "nothing to do unless you expected it to choose the graph's region", sec))
+    # Both are replaced by harness launches (envbuild._IDENTITY_VARS);
+    # NEPTUNE_GRAPH_REGION is the one graph.py reads first.
+    for var in ("NEPTUNE_GRAPH_REGION", "AWS_DEFAULT_REGION"):
+        region = os.environ.get(var, "").strip()
+        if region:
+            rows.append(_row(var, output.WARN,
+                             f"exported ({region}); harness launches replace it with each graph's registered region",
+                             "nothing to do unless you expected it to choose the graph's region", sec))
     nmh = os.environ.get("NEPTUNE_MEMORY_HOME", "").strip()
     if nmh:
         p = Path(nmh).expanduser()

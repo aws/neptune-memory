@@ -213,6 +213,32 @@ def test_config_read_from_app_config_json(tmp_path):
     assert sel.construer.cfg == CFG
 
 
+@pytest.mark.parametrize("cfg, want", [
+    ({"construer_region": "us-east-2", "aws_region": "us-west-2"}, "us-east-2"),  # its own wins
+    ({"construer_region": " us-east-2 ", "aws_region": ""}, "us-east-2"),
+    ({"aws_region": "us-east-1"}, "us-east-1"),              # the graph's US region
+    ({"aws_region": ""}, cs.DEFAULT_CONSTRUER_REGION),       # none chosen (app default)
+    ({}, cs.DEFAULT_CONSTRUER_REGION),
+    ({"aws_region": "eu-west-1"}, cs.DEFAULT_CONSTRUER_REGION),  # no US region
+    ({"construer_region": None, "aws_region": None}, cs.DEFAULT_CONSTRUER_REGION),
+])
+def test_construer_region_has_a_us_default(cfg, want):
+    """ the app's aws_region now defaults to "" and may name
+    a non-US region; the us. profiles need a US region, so a fresh install
+    with a model and no construer_region must not stop with a [config] error."""
+    assert cs.construer_region(cfg) == want
+    assert cs.DEFAULT_CONSTRUER_REGION == "us-west-2"  # aws_region's default before schema 2
+
+
+def test_a_fresh_install_without_a_construer_region_runs(tmp_path):
+    env = {"NM_KIROCREW_DATA_DIR": str(tmp_path)}
+    (tmp_path / "config.json").write_text(json.dumps(
+        {"construer_model_id": MODEL, "construer_account": ACCOUNT, "aws_region": ""}))
+    cfg = cs.load_config(env)
+    assert cfg.region == cs.DEFAULT_CONSTRUER_REGION
+    construer_bedrock.check_config(cfg)  # a [config] stop would raise here
+
+
 def test_model_id_never_a_code_literal():
     """The model id is a config value. No v2 construer module spells one."""
     pat = re.compile(r"""["'](?:(?:us|global)\.)?anthropic\.[a-z]""")

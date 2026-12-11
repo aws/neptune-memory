@@ -158,7 +158,60 @@ class TestConfig:
         pass straight through the shim's execve — the one spawn path that
         did not pop it."""
         shim = (APP_ROOT / "bin" / "nm-kirocrew-mcp-shim").read_text(encoding="utf-8")
-        assert 'env.pop("AWS_DEFAULT_REGION", None)' in shim
+        # through the shared helper, which also drops an inherited
+        # NEPTUNE_GRAPH_REGION (TestScrubInheritedRegion has the behaviour).
+        assert "nmcore.scrub_inherited_region(env, graph)" in shim
+
+
+class TestScrubInheritedRegion:
+    """ with the app's region unset (us-east-1), an inherited
+    NEPTUNE_GRAPH_REGION would outrank that in graph.py, and a move back to
+    us-east-1 would never reach the child."""
+
+    def test_an_inherited_graph_region_is_dropped(self):
+        env = {"NEPTUNE_GRAPH_REGION": "eu-west-1", "AWS_DEFAULT_REGION": "eu-west-1", "X": "1"}
+        nmcore.scrub_inherited_region(env, {})
+        assert env == {"X": "1"}
+
+    def test_our_own_graph_region_is_kept(self):
+        ours = {"NEPTUNE_GRAPH_REGION": "ap-south-1"}
+        env = {"AWS_DEFAULT_REGION": "eu-west-1", **ours}
+        nmcore.scrub_inherited_region(env, ours)
+        assert env == ours
+
+    @pytest.mark.parametrize("cfg, want", [
+        ({"aws_region": ""}, None),
+        ({"aws_region": "ap-south-1", "config_schema": 2}, "ap-south-1"),
+    ])
+    def test_nmcore_run(self, monkeypatch, cfg, want):
+        monkeypatch.setenv("NEPTUNE_GRAPH_REGION", "eu-west-1")
+        monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-1")
+        seen = {}
+
+        def fake_run(argv, **kwargs):
+            seen.update(kwargs["env"])
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+        monkeypatch.setattr(nmcore.subprocess, "run", fake_run)
+        nmcore._run(["true"], "", 1000, cfg)
+        assert seen.get("NEPTUNE_GRAPH_REGION") == want
+        assert "AWS_DEFAULT_REGION" not in seen
+
+    @pytest.mark.parametrize("extra, want", [
+        ({}, None),
+        ({"NEPTUNE_GRAPH_REGION": "ap-south-1"}, "ap-south-1"),
+    ])
+    def test_admin_run(self, monkeypatch, extra, want):
+        from nmcore import admin
+        monkeypatch.setenv("NEPTUNE_GRAPH_REGION", "eu-west-1")
+        monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-1")
+        monkeypatch.setattr(admin, "_say", lambda s: None)
+        argv = [sys.executable, "-c",
+                "import os; print(os.environ.get('NEPTUNE_GRAPH_REGION'), "
+                "os.environ.get('AWS_DEFAULT_REGION'))"]
+        code, out = admin._run(argv, env_extra=extra, quiet=True, stdout_only=True)
+        assert code == 0
+        assert out.split() == [str(want), "None"]
 
 
 # ============================================================================

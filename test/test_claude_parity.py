@@ -101,7 +101,9 @@ def render(tmp_path, monkeypatch, setup_offline):
         run.register = setup_offline(setup, home=home)["_register_claude_mcp"]
         if before:
             before(target_dir)
-        written = setup.install(str(target_dir), graph_id=GRAPH, region=REGION)
+        # The same region for both, as the CLI passes given_region to both:
+        # with none given, install_claude bakes the one install() wrote.
+        written = setup.install(str(target_dir), graph_id=GRAPH, region=region)
         run.ok = setup.install_claude(str(target_dir), graph_id=GRAPH, region=region,
                                       kiro_written=written,
                                       global_agents=global_agents)
@@ -134,7 +136,8 @@ def test_every_kiro_hook_reaches_the_claude_agent(render):
                        if c.endswith(f" {h['command']} || exit 1")]
             assert matches, f"{event}: {h['description']} missing on Claude Code"
             assert matches[0].startswith(
-                f"NEPTUNE_GRAPH_ID={GRAPH} AWS_PROFILE={PROFILE} AWS_DEFAULT_REGION={REGION} ")
+                f"NEPTUNE_GRAPH_ID={GRAPH} AWS_PROFILE={PROFILE} AWS_DEFAULT_REGION={REGION} "
+                f"NEPTUNE_GRAPH_REGION={REGION} ")
             assert f"NEPTUNE_MEMORY_AGENT_NAME={setup.CLAUDE_AGENT_IDENTITY} " in matches[0]
             # Its own state folder: kiro-cli's agent uses neptune-memory-state/default/
             assert " NEPTUNE_MEMORY_AGENT=claude-code " in matches[0]
@@ -803,12 +806,15 @@ def test_a_region_setup_was_not_given_is_not_baked(render, monkeypatch, capsys):
     where Claude Code runs: only a region the user gave is baked, in the MCP
     env and in the hook commands. --region wins over AWS_DEFAULT_REGION."""
     home = render(region=None)
-    assert "AWS_DEFAULT_REGION" not in render.register.call_args.args[0]["env"]
+    for var in ("AWS_DEFAULT_REGION", "NEPTUNE_GRAPH_REGION"):
+        assert var not in render.register.call_args.args[0]["env"]
     front, _ = _frontmatter(home / ".claude" / "agents" / "NeptuneMemory.md")
     cmds = [c for cs in _commands(front).values() for c in cs]
-    assert cmds and not any("AWS_DEFAULT_REGION" in c for c in cmds)
+    assert cmds and not any("AWS_DEFAULT_REGION" in c or "NEPTUNE_GRAPH_REGION" in c
+                            for c in cmds)
     assert "no region given" in capsys.readouterr().out
-    monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
+    for var in ("AWS_DEFAULT_REGION", "NEPTUNE_GRAPH_REGION"):
+        monkeypatch.delenv(var, raising=False)
     assert setup._given_region(None) is None
     monkeypatch.setenv("AWS_DEFAULT_REGION", "us-west-2")
     assert setup._given_region(None) == "us-west-2"
@@ -821,8 +827,11 @@ def test_mcp_config_bakes_graph_region_and_profile():
     env = cfg["env"]
     assert env["NEPTUNE_GRAPH_ID"] == "g-test1234"
     assert env["AWS_DEFAULT_REGION"] == "us-west-2"
+    # graph.py reads it first, and Claude Code passes the shell's env through:
+    # baked too, or an inherited one would win.
+    assert env["NEPTUNE_GRAPH_REGION"] == "us-west-2"
     assert env["AWS_PROFILE"] == "myprofile"
-    assert "AWS_REGION" not in env  # NeptuneMemory's AWS clients read AWS_DEFAULT_REGION
+    assert "AWS_REGION" not in env  # NeptuneMemory's AWS clients never read AWS_REGION
     assert cfg["args"] == ["/d/neptune-memory/bin/mcp-server"]
     assert cfg["command"] == sys.executable
     assert "AWS_PROFILE" not in setup._claude_mcp_config("s", "g", "r", None)["env"]

@@ -453,7 +453,8 @@ def bf(tmp_path, monkeypatch):
     (part / "supervisor.lock").touch()
     s = types.SimpleNamespace(part=part, runs=[], starts=[], stops=[], restarts=[], spawned=[],
                               stop_result={"ok": True, "stopped": True, "detail": "x"},
-                              status={"running": False, "heartbeat_age_s": None})
+                              status={"running": False, "heartbeat_age_s": None},
+                              real_restart=NM.restart_supervisor_if_older)
 
     def run(argv, **kw):
         s.runs.append((argv, kw))
@@ -575,6 +576,21 @@ def _frozen_clock(monkeypatch, at: float) -> None:
     clock.time = lambda: at
     clock.gmtime = lambda secs=None: real.gmtime(at if secs is None else secs)
     monkeypatch.setattr(NM, "time", clock)
+
+
+def test_relaunch_is_called_off_by_abort(bf, monkeypatch):
+    """ the relaunch waits up to the lease for the old
+    workers; a switch-off during that wait must not start a supervisor that
+    nothing would reap. ``abort`` is asked after the wait, before the start."""
+    _holder(bf, "supervisor-degraded")
+    monkeypatch.setattr(NM, "restart_supervisor_if_older", lambda cfg, force=False: (
+        bf.restarts.append(force), bf.real_restart(cfg, force, spawn=bf.spawned.append,
+                                                   lease_s=0.5,
+                                                   abort=lambda: "disable signalled"))[1])
+    _call(R.post_backfill_diagnose, {"project": KEY})
+    (relaunch,) = bf.spawned
+    res = relaunch()
+    assert bf.starts == [] and "skipped" in res["detail"]
 
 
 def test_diagnose_post_version_skew_unforced(bf, monkeypatch):

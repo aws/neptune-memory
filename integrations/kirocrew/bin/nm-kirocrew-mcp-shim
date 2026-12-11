@@ -415,12 +415,13 @@ def main() -> int:
         # the pinned profile, the server validates expired [default] keys and
         # exits at startup. Same rule as neptune_memory/control/envbuild.py.
         env.pop("AWS_DEFAULT_PROFILE", None)
-    # graph_env deliberately never emits AWS_DEFAULT_REGION (it pins botocore
-    # ahead of the graph client's regional resolution — the measured
+    # graph_env deliberately never emits AWS_DEFAULT_REGION (graph.py falls
+    # back to it when NEPTUNE_GRAPH_REGION is unset — the measured
     # wrong-region GetGraph incident), but an INHERITED one from the gateway
     # environment would pass straight through execve. Drop it, like every
-    # other spawn path (nmcore._run, _supervisor_env) does.
-    env.pop("AWS_DEFAULT_REGION", None)
+    # other spawn path (nmcore._run, _supervisor_env) does, and an inherited
+    # NEPTUNE_GRAPH_REGION graph_env did not set.
+    nmcore.scrub_inherited_region(env, graph)
     env.setdefault("AWS_EC2_METADATA_DISABLED", "true")
     if scope:
         env["NEPTUNE_MEMORY_SCOPE_ID"] = scope

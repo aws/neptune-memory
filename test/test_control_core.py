@@ -242,13 +242,81 @@ def test_registry_env_is_authoritative():
             "AWS_ENDPOINT_URL": "http://evil", "NEPTUNE_GRAPH_ID": "g-other"}
     env = envbuild.build(entry, base=base)
     assert env["NEPTUNE_GRAPH_ID"] == "g-abc123"
-    assert env["AWS_DEFAULT_REGION"] == env["AWS_REGION"] == "us-west-2"
+    assert env["AWS_DEFAULT_REGION"] == env["AWS_REGION"] == env["NEPTUNE_GRAPH_REGION"] == "us-west-2"
     assert env["NEPTUNE_MEMORY_AWS_PROFILE"] == env["AWS_PROFILE"] == "nm"
     assert env["AWS_EC2_METADATA_DISABLED"] == "true"
     for gone in ("NEPTUNE_ANALYTICS_ENDPOINT_URL", "NEPTUNE_MEMORY_S3_BUCKET",
                  "AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL"):
         assert gone not in env
     assert env["PATH"] == "/bin"
+
+
+@pytest.mark.parametrize("region", ["us-east-1", "eu-west-1", "us-gov-west-1", "us-isob-east-1",
+                                    "cn-north-1", "il-central-1", "eusc-de-east-1"])
+def test_the_registry_accepts_every_region_graph_py_honors(region, monkeypatch):
+    """ importers.ambient_region validates with the
+    registry rule, so a region graph._aws_region() honors must pass it too,
+    or the import falls back to the wrong region."""
+    from neptune_memory import graph
+    from neptune_memory.control import importers
+
+    assert graph.AWS_REGION_RE.match(region)
+    assert registry.is_valid_region(region), region
+    assert importers.ambient_region({"NEPTUNE_GRAPH_REGION": region}) == region
+
+
+@pytest.mark.parametrize("value", [
+    "us-foo-bar-1",           # an extra label: the old rule's (-[a-z]+)+ took it
+    "us-east-west-1",
+    "eu-central-gov-west-1",  # -gov only directly after the country code
+    "us-gov-gov-west-1",
+    "eusc-de-gov-east-1x",
+    "us-east-1\n",            # a trailing newline
+    "US-EAST-1", "us-east", "us-east-12", "-us-east-1", "us--east-1", "", " us-east-1",
+    "us-east-1 ", "usa-east-1", "eusc-de", "eusc-d-east-1", "us-iso-east-1x",
+])
+def test_the_registry_rejects_what_graph_py_rejects(value):
+    """ the registry's aws_region rule was broader than
+    graph.AWS_REGION_RE. A value it accepted was exported as NEPTUNE_GRAPH_REGION,
+    rejected by graph._aws_region() with a warning, and the client silently used
+    us-east-1: the unreachable-graph failure this change fixes."""
+    from neptune_memory import graph
+
+    assert bool(graph.AWS_REGION_RE.match(value)) == registry.is_valid_region(value), value
+    assert not registry.is_valid_region(value)
+
+
+@pytest.mark.parametrize("value", [
+    "us-east-1", "eu-west-1", "ap-southeast-4", "us-gov-west-1", "us-gov-east-1", "us-iso-east-1",
+    "us-isob-east-1", "us-isof-south-1", "cn-north-1", "il-central-1", "eusc-de-east-1",
+])
+def test_the_registry_and_graph_py_agree_on_real_regions(value):
+    from neptune_memory import graph
+
+    assert graph.AWS_REGION_RE.match(value) and registry.is_valid_region(value), value
+
+
+def test_the_registry_region_rule_is_graph_pys_pattern():
+    """The rule is a copy (registry stays import-light); the copy is pinned."""
+    from neptune_memory import graph
+
+    anchored = graph.AWS_REGION_RE.pattern
+    assert anchored.startswith("^") and anchored.endswith(r"\Z")
+    assert registry._FIELD_RULES["aws_region"].pattern == anchored[1:-2]
+
+
+def test_a_stray_graph_region_is_replaced_by_the_verified_one(monkeypatch):
+    """ graph.py reads NEPTUNE_GRAPH_REGION first,
+    so a leftover from another graph must not survive into the child."""
+    from neptune_memory import graph
+
+    entry = registry.validate_entry({"graph_id": "g-eastgraph", "aws_region": "us-east-1"})
+    base = {"NEPTUNE_GRAPH_REGION": "us-west-2", "AWS_DEFAULT_REGION": "us-west-2", "AWS_REGION": "us-west-2"}
+    env = envbuild.build(entry, base=base)
+    assert env["NEPTUNE_GRAPH_REGION"] == env["AWS_DEFAULT_REGION"] == env["AWS_REGION"] == "us-east-1"
+    for name in ("NEPTUNE_GRAPH_REGION", "AWS_DEFAULT_REGION", "AWS_REGION"):
+        monkeypatch.setenv(name, env[name])
+    assert graph._aws_region() == "us-east-1"
 
 
 #: An example credential session in the shape of

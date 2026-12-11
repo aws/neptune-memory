@@ -62,7 +62,8 @@ import threading
 import time
 from pathlib import Path
 
-from . import checkout_root, graph_env, load_config, log, store_source_clone, workspace_root
+from . import (REGION_RE, checkout_root, configured_region, graph_env, load_config,
+               log, scrub_inherited_region, store_source_clone, workspace_root)
 from .edition import EditionUnavailable
 
 # ============================================================================
@@ -73,7 +74,6 @@ _ACCOUNT_RE = re.compile(r"^\d{12}$")
 _ROLE_RE = re.compile(r"^[A-Za-z0-9+=,.@_-]{1,64}$")
 _PROFILE_RE = re.compile(r"^[A-Za-z0-9._+=@:/-]{1,64}$")
 _PATH_RE = re.compile(r"^/[A-Za-z0-9._/-]+$")
-_REGION_RE = re.compile(r"^[a-z]{2}(-[a-z0-9]+)+-[0-9]{1,2}$")
 #: A bare binary name an edition hook may ask ``io["which"]`` to resolve.
 _BIN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
@@ -360,12 +360,13 @@ def _run(argv: list[str], cwd: str = "", env_extra: dict | None = None,
     # resolves the wrong dependency tree.
     env.pop("PYTHONPATH", None)
     env.pop("PYTHONHOME", None)
-    # graph_env deliberately never emits AWS_DEFAULT_REGION (it pins botocore
-    # ahead of the graph client's regional resolution — the measured
+    # graph_env deliberately never emits AWS_DEFAULT_REGION (graph.py falls
+    # back to it when NEPTUNE_GRAPH_REGION is unset — the measured
     # wrong-region incident), but an inherited one from the gateway would
     # pass straight through to bin/setup's schema bootstrap. Drop it, like
-    # the MCP shim and _supervisor_env do.
-    env.pop("AWS_DEFAULT_REGION", None)
+    # the MCP shim and _supervisor_env do, and an inherited
+    # NEPTUNE_GRAPH_REGION the caller did not set.
+    scrub_inherited_region(env, env_extra or {})
     try:
         proc = subprocess.run(  # noqa: S603 — argv list, absolute paths, no shell
             argv,
@@ -477,8 +478,10 @@ def _check_profile(cfg: dict, strict: bool = True) -> bool:
     if not _step(f"check that AWS profile {profile} resolves credentials"):
         return False
     env = {}
-    region = str(cfg.get("aws_region") or "")
-    if _REGION_RE.match(region):
+    # One region pattern (nmcore.REGION_RE, graph.py's), so this argv never
+    # accepts a value the graph client then skips.
+    region = str(cfg.get("aws_region") or "").strip()
+    if REGION_RE.match(region):
         env["AWS_REGION"] = region
     aws = _which("aws")
     if aws:
@@ -1148,12 +1151,26 @@ def _update_code_locked(cfg: dict, root: str) -> bool:
     else:
         if not _step("bin/setup (venv + install + skills + agents)"):
             return False
-        code, _ = _run([py, setup, "--global-agents"], cwd=root, env_extra=graph_env(cfg))
+        # bin/setup reads --region and writes it into the agent configs.
+        # Without it setup keeps the region an earlier run stored for this
+        # graph, else uses us-east-1 (_run drops an inherited
+        # NEPTUNE_GRAPH_REGION and AWS_DEFAULT_REGION, so setup's two
+        # environment sources are empty here). Passed explicitly so the graph
+        # check and the rendered configs name the graph's region.
+        # Passed only for a choice. "" is none (a fresh install, a probe that
+        # found the graph nowhere, or a Settings field left empty), and then
+        # bin/setup keeps the region it was given, as `bin/setup --region
+        # eu-west-1` on the checkout. A move back to us-east-1 is a
+        # choice: typed in Settings, or confirmed by the migration, it is
+        # stored as "us-east-1" and reaches the agent configs here.
+        region = configured_region(cfg)
+        region_args = ["--region", region] if region else []
+        code, _ = _run([py, setup, "--global-agents", *region_args], cwd=root, env_extra=graph_env(cfg))
         if code != 0:
             _say("⚠ bin/setup --global-agents failed — retrying without the flag")
             if not _step("bin/setup (fallback)"):
                 return False
-            code, _ = _run([py, setup], cwd=root, env_extra=graph_env(cfg))
+            code, _ = _run([py, setup, *region_args], cwd=root, env_extra=graph_env(cfg))
             if code != 0:
                 _say("✗ bin/setup failed")
                 return False

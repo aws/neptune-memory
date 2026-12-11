@@ -91,6 +91,8 @@ _TASK_ID_RE = re.compile(
     r'^(?:https?://(?P<host>[A-Za-z0-9.\-]+)(?::' + _PORT + r')?/)?(?:task/)?(?P<short>T-[0-9a-f]{8})\Z',
     re.ASCII,
 )
+#: graph.AWS_REGION_RE, copied: the worker must not import graph.py this early.
+_REGION_RE = r"^(?:[a-z]{2}|eusc-[a-z]{2})(-gov)?(-iso[a-z]?)?-[a-z]+-\d\Z"
 
 
 def _task_short_id(task_id: str) -> str | None:
@@ -119,15 +121,21 @@ def _task_short_id(task_id: str) -> str | None:
             # endpoint): {graph id}.{region}.neptune-graph.amazonaws.com with
             # exactly one region label, and that region must be this graph's
             # when it is known (a same-id graph in another region is not ours).
-            m_host = re.fullmatch(r"([a-z0-9-]+)\.([a-z]{2}(?:-[a-z]+)+-\d)"
+            m_host = re.fullmatch(r"([a-z0-9-]+)\.([a-z]{2,4}(?:-[a-z]+)+-\d)"
                                   r"\.neptune-graph\.amazonaws\.com", host.lower())
             if not (gid and m_host and m_host.group(1) == gid):
                 return None
             # The region the MCP server's graph client will use: graph.py's
-            # rule (AWS_DEFAULT_REGION, default us-east-1) after
-            # _same_graph_and_code applies NEPTUNE_GRAPH_REGION.
-            region = (os.environ.get("NEPTUNE_GRAPH_REGION")
-                      or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1").lower()
+            # _aws_region() rule, NEPTUNE_GRAPH_REGION then AWS_DEFAULT_REGION,
+            # a blank or malformed value skipped, default us-east-1. Mirrored
+            # here (same pattern as graph.AWS_REGION_RE) so a malformed value
+            # cannot make a valid task id look foreign.
+            region = "us-east-1"
+            for name in ("NEPTUNE_GRAPH_REGION", "AWS_DEFAULT_REGION"):
+                val = (os.environ.get(name) or "").strip()
+                if val and re.match(_REGION_RE, val):
+                    region = val
+                    break
             if m_host.group(2) != region:
                 return None
     return m.group("short")

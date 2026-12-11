@@ -2304,6 +2304,19 @@ needs_neptune = true
 baseline = "fargate"
 
 [[file]]
+path = "test/test_graph_region.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+baseline = "new"
+min_executed = 23
+
+[[file]]
 path = "test/test_graphquery_audit.py"
 lane = "H"
 shard = "nm-shard-8c"
@@ -3404,6 +3417,19 @@ needs_claude = false
 needs_kirocrew = false
 needs_neptune = false
 baseline = "new"
+
+[[file]]
+path = "test/test_setup_region.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+baseline = "new"
+min_executed = 50
 
 [[file]]
 path = "test/test_setup_prompt_notes.py"

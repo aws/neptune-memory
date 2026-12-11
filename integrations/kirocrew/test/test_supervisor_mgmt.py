@@ -1544,3 +1544,141 @@ class TestASwitchOffStopsTheSupervisor:
                 proc.kill()
                 proc.wait()
             hooks.clear_stop()
+
+
+
+class TestPutConfigLegacyRegion:
+    """The page shows an undecided legacy us-west-2 as empty and sends the
+    whole form back, so a save must not decide the region by accident."""
+
+    def _legacy(self, cfg_dir):
+        nmcore.write_json(cfg_dir / "config.json",
+                          {"graph_id": _GRAPH_A, "aws_profile": "neptune-memory",
+                           "aws_region": "us-west-2"})
+
+    def test_an_untouched_field_leaves_it_pending(self, cfg_dir, lifecycle):
+        self._legacy(cfg_dir)
+        status, body = _put({"aws_region": "", "graph_id": _GRAPH_A})
+        assert status == 200
+        assert body["config"]["aws_region"] == ""
+        assert nmcore.legacy_region_pending(nmcore.load_config())
+
+    @pytest.mark.parametrize("typed", ["eu-west-1", "us-west-2"])
+    def test_typing_a_region_decides_it(self, cfg_dir, lifecycle, typed):
+        """us-west-2 too: a user whose graph really is
+        there must be able to say so when the probe cannot decide."""
+        self._legacy(cfg_dir)
+        status, body = _put({"aws_region": typed})
+        assert status == 200
+        cfg = nmcore.load_config()
+        assert cfg["aws_region"] == typed
+        assert cfg["config_schema"] == nmcore.CONFIG_SCHEMA
+        assert not nmcore.legacy_region_pending(cfg)
+        assert body["config"]["aws_region"] == typed
+        assert nmcore.configured_region(cfg) == typed
+
+    @pytest.mark.parametrize("schema", [1, nmcore.CONFIG_SCHEMA])
+    def test_a_typed_region_does_not_pin_the_backfill_model(self, cfg_dir, lifecycle, schema):
+        """ only the migration copies the old US region into
+        construer_region (nmcore._keep_construer_region). A region changed in
+        Settings is the user's own change: with construer_region empty the
+        backfill model follows the graph's region, as the Settings help says."""
+        from neptune_memory.backfill import construer_select
+
+        nmcore.write_json(cfg_dir / "config.json",
+                          {"graph_id": _GRAPH_A, "aws_profile": "neptune-memory",
+                           "aws_region": "us-west-2", "config_schema": schema,
+                           "construer_model_id": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                           "construer_account": "123456789012"})
+        status, _ = _put({"aws_region": "us-east-1"})
+        assert status == 200
+        raw = json.loads((cfg_dir / "config.json").read_text(encoding="utf-8"))
+        assert raw["aws_region"] == "us-east-1"
+        assert not raw.get("construer_region")
+        assert construer_select.construer_region(raw) == "us-east-1"
+
+
+class TestRegionMismatchWarning:
+    """ with no region chosen the app's sessions use
+    us-east-1, while a checkout set up with ``bin/setup --region eu-west-1``
+    keeps eu-west-1 for CLI use. The Settings page says so under the region
+    field; the sentence comes from ``nmcore.region_mismatch`` via /status."""
+
+    def _agent_config(self, root, graph_id, env):
+        agents = root / ".kiro" / "agents"
+        agents.mkdir(parents=True, exist_ok=True)
+        (agents / "NeptuneMemory.json").write_text(json.dumps(
+            {"mcpServers": {"neptune-memory": {"env": {"NEPTUNE_GRAPH_ID": graph_id, **env}}}}),
+            encoding="utf-8")
+
+    @pytest.fixture
+    def checkout(self, tmp_path, monkeypatch):
+        root = tmp_path / "checkout"
+        monkeypatch.setattr(nmcore, "checkout_candidates", lambda cfg: (str(root),))
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))  # no real ~/.kiro/agents
+        return root
+
+    def test_no_region_chosen_and_a_checkout_in_another_region(self, checkout):
+        self._agent_config(checkout, _GRAPH_A, {"NEPTUNE_GRAPH_REGION": "eu-west-1"})
+        got = nmcore.region_mismatch({"graph_id": _GRAPH_A, "aws_region": "", "config_schema": 2})
+        assert (got["app_region"], got["chosen"], got["agent_regions"]) == (
+            "us-east-1", False, ["eu-west-1"])
+        assert "no region is chosen here" in got["message"]
+        assert "eu-west-1" in got["message"] and "us-east-1" in got["message"]
+
+    def test_a_chosen_region_that_differs_names_update_code(self, checkout):
+        self._agent_config(checkout, _GRAPH_A, {"NEPTUNE_GRAPH_REGION": "eu-west-1"})
+        got = nmcore.region_mismatch({"graph_id": _GRAPH_A, "aws_region": "us-west-2",
+                                      "config_schema": 2})
+        assert (got["app_region"], got["chosen"], got["agent_regions"]) == (
+            "us-west-2", True, ["eu-west-1"])
+        assert "Update code" in got["message"] and "us-west-2" in got["message"]
+
+    def test_an_undecided_legacy_region_counts_as_none_chosen(self, checkout):
+        """The app does not use a schema-1 region until the migration settles it."""
+        self._agent_config(checkout, _GRAPH_A, {"NEPTUNE_GRAPH_REGION": "eu-west-1"})
+        got = nmcore.region_mismatch({"graph_id": _GRAPH_A, "aws_region": "us-west-2",
+                                      "config_schema": 1})
+        assert (got["app_region"], got["chosen"]) == ("us-east-1", False)
+
+    @pytest.mark.parametrize("cfg, env, graph", [
+        ({"aws_region": "eu-west-1", "config_schema": 2}, {"NEPTUNE_GRAPH_REGION": "eu-west-1"}, _GRAPH_A),
+        ({"aws_region": "", "config_schema": 2}, {"NEPTUNE_GRAPH_REGION": "us-east-1"}, _GRAPH_A),
+        ({"aws_region": "", "config_schema": 2}, {}, _GRAPH_A),                  # names no region
+        ({"aws_region": "", "config_schema": 2}, {"AWS_REGION": "eu-west-1"}, _GRAPH_A),   # never read
+        ({"aws_region": "", "config_schema": 2}, {"NEPTUNE_GRAPH_REGION": "eu-west-1"}, _GRAPH_B),
+    ])
+    def test_no_warning_when_they_agree_or_nothing_is_named(self, checkout, cfg, env, graph):
+        """The last case: a config for another graph says nothing about this one."""
+        self._agent_config(checkout, graph, env)
+        assert nmcore.region_mismatch({"graph_id": _GRAPH_A, **cfg}) == {}
+
+    def test_no_graph_no_warning(self, checkout):
+        self._agent_config(checkout, _GRAPH_A, {"NEPTUNE_GRAPH_REGION": "eu-west-1"})
+        assert nmcore.region_mismatch({"graph_id": "", "aws_region": ""}) == {}
+
+    def test_a_broken_lookup_never_fails_the_poll(self, monkeypatch):
+        def boom(cfg):
+            raise RuntimeError("x")
+
+        monkeypatch.setattr(nmcore, "_agent_config_regions", boom)
+        monkeypatch.setattr(nmcore, "log", lambda msg: None)
+        assert nmcore.region_mismatch({"graph_id": _GRAPH_A, "aws_region": ""}) == {}
+
+    @pytest.mark.parametrize("agent_region, want", [("eu-west-1", True), ("us-east-1", False)])
+    def test_the_status_route_carries_it(self, cfg_dir, checkout, monkeypatch, agent_region, want):
+        import asyncio
+        import types
+
+        _seed(aws_region="")
+        self._agent_config(checkout, _GRAPH_A, {"NEPTUNE_GRAPH_REGION": agent_region})
+        monkeypatch.setattr(routes.backfill_notify, "ensure", lambda *a, **k: True)
+        monkeypatch.setattr(routes.backfill_notify, "state_of", lambda app: None)
+        monkeypatch.setattr(nmcore, "doctor", lambda cfg: {"ok": True, "checks": []})
+        monkeypatch.setattr(nmcore, "checkout_freshness", lambda *a, **k: None)
+        req = types.SimpleNamespace(query={}, app=None)
+        body = json.loads(asyncio.run(routes.get_status(req, None)).text)
+        assert bool(body["region_mismatch"]) is want
+        if want:
+            assert body["region_mismatch"]["agent_regions"] == ["eu-west-1"]
+            assert body["region_mismatch"]["message"]

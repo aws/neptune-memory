@@ -180,6 +180,56 @@ def test_config_fills_unset_env(tmp_path):
     assert set(filled) == {"NEPTUNE_GRAPH_ID", "AWS_PROFILE", "AWS_REGION"}
 
 
+def test_a_decided_region_fills_neptune_graph_region(tmp_path, monkeypatch):
+    """ graph.py reads NEPTUNE_GRAPH_REGION, never AWS_REGION, so a
+    backfill run from a terminal needs it, as nmcore.graph_env sets it."""
+    import nmcore
+    env = _config(tmp_path, graph_id="g-cfg", aws_region="eu-west-1", config_schema=2)
+    assert "NEPTUNE_GRAPH_REGION" in cli.fill_env(env)
+    assert env["NEPTUNE_GRAPH_REGION"] == "eu-west-1"
+    monkeypatch.setenv("NM_KIROCREW_DATA_DIR", str(tmp_path / "crew" / "apps" / "neptune-memory" / "data"))
+    assert nmcore.graph_env(nmcore.load_config())["NEPTUNE_GRAPH_REGION"] == "eu-west-1"
+
+
+@pytest.mark.parametrize("cfg", [
+    {"aws_region": "us-west-2"},                       # schema 1: still undecided
+    {"aws_region": "eu-west-1", "config_schema": 1},   # schema 1: any value is
+    {"aws_region": "", "config_schema": 2},            # none chosen
+    {"aws_region": "not a region", "config_schema": 2},
+])
+def test_an_undecided_or_unset_region_fills_none(tmp_path, monkeypatch, cfg):
+    import nmcore
+    env = _config(tmp_path, graph_id="g-cfg", **cfg)
+    cli.fill_env(env)
+    assert "NEPTUNE_GRAPH_REGION" not in env
+    monkeypatch.setenv("NM_KIROCREW_DATA_DIR", str(tmp_path / "crew" / "apps" / "neptune-memory" / "data"))
+    assert "NEPTUNE_GRAPH_REGION" not in nmcore.graph_env(nmcore.load_config())
+
+
+def test_an_exported_graph_region_is_kept(tmp_path):
+    env = _config(tmp_path, graph_id="g-cfg", aws_region="eu-west-1", config_schema=2)
+    env["NEPTUNE_GRAPH_REGION"] = "ap-south-1"
+    cli.fill_env(env)
+    assert env["NEPTUNE_GRAPH_REGION"] == "ap-south-1"
+
+
+def test_another_graphs_region_is_not_filled(tmp_path):
+    """The config's region belongs to the config's graph. An exported
+    NEPTUNE_GRAPH_ID for another graph must not get it: unlike the AWS_REGION
+    fill, which graph.py never reads, this one moves the graph client."""
+    env = _config(tmp_path, graph_id="g-cfg", aws_region="eu-west-1", config_schema=2)
+    env["NEPTUNE_GRAPH_ID"] = "g-env"
+    assert "NEPTUNE_GRAPH_REGION" not in cli.fill_env(env)
+    assert "NEPTUNE_GRAPH_REGION" not in env and env["NEPTUNE_GRAPH_ID"] == "g-env"
+
+
+def test_a_config_without_a_graph_fills_no_region(tmp_path):
+    env = _config(tmp_path, aws_region="eu-west-1", config_schema=2)
+    env["NEPTUNE_GRAPH_ID"] = "g-env"
+    cli.fill_env(env)
+    assert "NEPTUNE_GRAPH_REGION" not in env
+
+
 def test_config_never_overrides_set_env(tmp_path):
     env = _config(tmp_path, graph_id="g-cfg", aws_profile="prof", aws_region="us-east-1")
     env.update(NEPTUNE_GRAPH_ID="g-env", AWS_PROFILE="mine", AWS_REGION="eu-west-1")

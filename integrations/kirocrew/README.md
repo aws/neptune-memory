@@ -82,12 +82,16 @@ credentials, so the app works again on the first call after you sign in again in
 at the next cron tick. It also removes that profile's refresh cron line and
 the static keys the cron wrote, which would otherwise shadow it.
 
-> **Export only `AWS_REGION`, never `AWS_DEFAULT_REGION`.** NeptuneMemory
-> resolves the graph's control-plane region itself. `AWS_DEFAULT_REGION` pins
-> botocore first, so `GetGraph` queries the wrong region and fails
-> `ResourceNotFoundException` **with the correct account id** — which reads like
-> a permissions or graph-id problem. Measured on `g-example003`: `AWS_REGION`
-> alone lists 35 scopes, both set lists 0.
+> **Set the region in the app, not in the gateway's shell.** NeptuneMemory's
+> graph client reads `NEPTUNE_GRAPH_REGION`, then `AWS_DEFAULT_REGION`, then
+> uses us-east-1; it never reads `AWS_REGION`. The app sets
+> `NEPTUNE_GRAPH_REGION` (and `AWS_REGION`) from **AWS region** in Graph
+> connection, so entering the graph's region there is enough. A wrong region
+> fails `GetGraph` with `AccessDeniedException` or `ResourceNotFoundException`
+> **with the correct account id**, which reads like a permissions or graph-id
+> problem. Before 2.53.0 the client read only `AWS_DEFAULT_REGION`, which the
+> app never exports and drops when it inherits it, so the app could not reach
+> a graph outside us-east-1.
 
 **KiroCrew with the `contributes.sessionControls` capability.** The composer chip is the
 only way to bind a scope, and it needs core support for app-contributed session
@@ -471,14 +475,18 @@ asserting the registered entry does not carry it.
    the app is wired to the graph, not a binding surface — binding is per chat and
    belongs where the chat is.
 5. **Graph connection** — graph id, profile, region, episode storage, and the
-   two feature switches.
+   two feature switches. Under the region field a warning appears when the
+   NeptuneMemory agent configs for this graph name another region than the
+   app uses (with no region chosen the app uses us-east-1): app sessions and
+   CLI sessions would then reach different regions.
 6. **Maintenance** — account / role / install path, then **Update credentials**,
    **Update code**, **Fresh install**, each behind a confirmation that names
    every side effect, with a live job log and `Cancel`.
 7. **Backfill language model** — the Bedrock model the backfill reads with:
    `construer_model_id` (a US regional inference profile id,
    `us.<vendor>.<model>`), `construer_account` (the 12-digit account Bedrock
-   is approved in), `construer_region` (a US region; empty uses `aws_region`)
+   is approved in), `construer_region` (a US region; empty uses `aws_region`
+   when that is a US region, else us-west-2)
    and `construal_concurrency` (model calls per task at once, 1 to 4; empty
    means 1). The save refuses any value the backfill itself would refuse and
    stores nothing from that request. An unchanged field is not sent, and an
@@ -727,15 +735,14 @@ the only level the skill scanner reads, and it is what the cron messages use.
 
 Five contract mistakes, each now covered by a test:
 
-1. **`AWS_DEFAULT_REGION` must not be exported.** The graph's control-plane
-   endpoint is regional (`g-<id>.us-east-1.neptune-graph.amazonaws.com`) and
-   NeptuneMemory resolves that region itself. Exporting `AWS_DEFAULT_REGION`
-   pins botocore ahead of that resolution, so `GetGraph` hits the wrong region
-   and fails with `ResourceNotFoundException` — *with the correct account id in
-   the message*, so it reads like a permissions or graph-id problem. Measured:
-   identical argv, `AWS_REGION` alone → 35 scopes; both set → 0. **This is a
-   NeptuneMemory `graph.py` bug worth filing** — the two variables should be
-   equivalent.
+1. **The graph's region must reach `graph.py`.** The graph's control-plane
+   endpoint is regional (`g-<id>.us-east-1.neptune-graph.amazonaws.com`).
+   Until 2.53.0 every client in `graph.py` read only `AWS_DEFAULT_REGION`
+   (default us-east-1), so a graph elsewhere failed `GetGraph` — *with the
+   correct account id in the message*, so it read like a permissions or
+   graph-id problem. Fixed in: `graph.py` reads
+   `NEPTUNE_GRAPH_REGION` first, and the app exports it from its own
+   `aws_region` setting.
 2. **`PUT /config` is shadowed.** KiroCrew core already owns
    `GET/PUT /api/apps/{name}/config`, and its route table dispatches to the
    first match, so an app route on that path never runs and its validation is

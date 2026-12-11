@@ -98,7 +98,7 @@ _GRAPH_RE = re.compile(r"^g-[a-z0-9]{4,32}$")
 #: no-op, so the wait has to cover a full shutdown (one tick + reap).
 _RESTART_STOP_TIMEOUT_S = 15.0
 _PROFILE_RE = re.compile(r"^[A-Za-z0-9._+=@:/-]{1,64}$")
-_REGION_RE = re.compile(r"^[a-z]{2}(-gov)?(-iso[a-z]?)?-[a-z]+-\d$")
+_REGION_RE = nmcore.REGION_RE  # one pattern for every region reader
 _ACCOUNT_RE = re.compile(r"^\d{12}$")
 #: The backfill language model rules, copied from
 #: ``neptune_memory.backfill.construer_bedrock`` (``_PROFILE``, ``_US_REGION``)
@@ -277,6 +277,9 @@ async def get_status(request: web.Request, ctx) -> web.Response:
     # in the public edition; an internal tree whose companion does not load
     # shows the error instead.
     ext = await asyncio.to_thread(extensions.load, cfg)
+    # A hint for the region field: the agent configs for this graph name
+    # another region than the app uses ({} when they agree).
+    mismatch = await asyncio.to_thread(nmcore.region_mismatch, cfg)
     b = nmcore.load_bindings()
     # The graph id is not a secret, but the profile can name an account; the
     # page needs both to render, and this endpoint is already owner-scoped by
@@ -284,9 +287,10 @@ async def get_status(request: web.Request, ctx) -> web.Response:
     return _json(
         {
             "ok": True,
-            "config": cfg,
+            "config": nmcore.config_for_display(cfg),
             "doctor": report,
             "checkout_version": version,
+            "region_mismatch": mismatch,
             "bindings": b,
             "app_root": str(Path(__file__).resolve().parent.parent),
             "extensions": extensions.summary(ext),
@@ -451,138 +455,160 @@ async def put_config(request: web.Request, ctx) -> web.Response:
     if refusal is not None:
         return refusal
     body = await _body(request)
-    cfg = nmcore.load_config()
-    prev_graph = str(cfg.get("graph_id") or "")
-    # The running supervisor's environment was built from THIS config at its
-    # launch. Snapshot what it would be now, so a save that changes any input
-    # to it (account, role, provider, profile, region, episode storage — not
-    # only the graph) can restart the supervisor below instead of leaving it
-    # on stale values. ensure-running alone cannot do that: it is a no-op
-    # while a supervisor holds the partition.
-    prev_sup_env = nmcore._supervisor_env(prev_graph, "", dict(cfg)) if prev_graph else None
+    # The whole read-modify-write runs under the state lock, as the startup
+    # region migration's write does: otherwise either can save a stale copy
+    # over the other's change. Nothing in here awaits.
+    with nmcore.state_lock():
+        cfg = nmcore.load_config()
+        prev_graph = str(cfg.get("graph_id") or "")
+        # The running supervisor's environment was built from THIS config at its
+        # launch. Snapshot what it would be now, so a save that changes any input
+        # to it (account, role, provider, profile, region, episode storage — not
+        # only the graph) can restart the supervisor below instead of leaving it
+        # on stale values. ensure-running alone cannot do that: it is a no-op
+        # while a supervisor holds the partition.
+        prev_sup_env = nmcore._supervisor_env(prev_graph, "", dict(cfg)) if prev_graph else None
 
-    if "graph_id" in body:
-        val = str(body["graph_id"] or "").strip()
-        if val and not _GRAPH_RE.match(val):
-            return _bad("graph_id must look like g-abc123xyz")
-        cfg["graph_id"] = val
-    if "aws_profile" in body:
-        val = str(body["aws_profile"] or "").strip()
-        if val and not _PROFILE_RE.match(val):
-            return _bad("aws_profile contains unsupported characters")
-        cfg["aws_profile"] = val
-    if "aws_region" in body:
-        val = str(body["aws_region"] or "").strip()
-        if val and not _REGION_RE.match(val):
-            return _bad("aws_region must look like us-west-2")
-        cfg["aws_region"] = val
-    if "episode_storage" in body:
-        val = str(body["episode_storage"] or "").strip()
-        if val not in ("local", "graph", "both"):
-            return _bad("episode_storage must be local, graph, or both")
-        cfg["episode_storage"] = val
-    # bootstrap_autonomy_consent rides here with the other booleans because it is
-    # config, not project knowledge: it grants approval_mode=auto to THIS
-    # install's crons, so it belongs to the machine rather than to the graph.
-    prev_nm_only = bool(cfg.get("nm_agents_only"))
-    for flag in ("capture_enabled", "capture_tool_actions", "inject_enabled",
-                 "bootstrap_autonomy_consent", "nm_agents_only"):
-        if flag in body:
-            cfg[flag] = bool(body[flag])
-    for num, lo, hi in (
-        ("context_timeout_ms", 500, 10000),
-        ("capture_timeout_ms", 1000, 30000),
-        # Bounds mirror app.json's configSchema. A key the schema declares but
-        # this route drops is worse than an undeclared one: the panel offers it
-        # and the save silently succeeds without applying it.
-        ("context_refresh_s", 5, 3600),
-        ("context_stale_max_s", 60, 86400),
-    ):
-        if num in body:
-            try:
-                iv = int(body[num])
-            except (TypeError, ValueError):
-                return _bad(f"{num} must be an integer")
-            if not lo <= iv <= hi:
-                return _bad(f"{num} must be between {lo} and {hi}")
-            cfg[num] = iv
+        if "graph_id" in body:
+            val = str(body["graph_id"] or "").strip()
+            if val and not _GRAPH_RE.match(val):
+                return _bad("graph_id must look like g-abc123xyz")
+            cfg["graph_id"] = val
+        if "aws_profile" in body:
+            val = str(body["aws_profile"] or "").strip()
+            if val and not _PROFILE_RE.match(val):
+                return _bad("aws_profile contains unsupported characters")
+            cfg["aws_profile"] = val
+        if "aws_region" in body:
+            val = str(body["aws_region"] or "").strip()
+            if val and not _REGION_RE.match(val):
+                return _bad("aws_region must look like us-west-2")
+            if nmcore.legacy_region_pending(cfg) and not val:
+                # The page shows an undecided legacy region as empty and sends
+                # the whole form back on every save. An empty field is not a
+                # choice: leave it for migrate_legacy_region(). Any typed value,
+                # us-west-2 included, is one, and is the manual way out when
+                # the probe cannot decide.
+                pass
+            else:
+                # The backfill model's region is not pinned here, unlike in
+                # the migration (nmcore._keep_construer_region): this is the
+                # user's own change, and with construer_region empty the
+                # model follows the graph's region by the documented rule
+                # (construer_select.construer_region).
+                cfg["aws_region"] = val
+                # A typed value is a decision even when it equals the legacy
+                # default; without this, save_config keeps a schema-1 file
+                # holding us-west-2 pending.
+                cfg["config_schema"] = nmcore.CONFIG_SCHEMA
+        if "episode_storage" in body:
+            val = str(body["episode_storage"] or "").strip()
+            if val not in ("local", "graph", "both"):
+                return _bad("episode_storage must be local, graph, or both")
+            cfg["episode_storage"] = val
+        # bootstrap_autonomy_consent rides here with the other booleans because it is
+        # config, not project knowledge: it grants approval_mode=auto to THIS
+        # install's crons, so it belongs to the machine rather than to the graph.
+        prev_nm_only = bool(cfg.get("nm_agents_only"))
+        for flag in ("capture_enabled", "capture_tool_actions", "inject_enabled",
+                     "bootstrap_autonomy_consent", "nm_agents_only"):
+            if flag in body:
+                cfg[flag] = bool(body[flag])
+        for num, lo, hi in (
+            ("context_timeout_ms", 500, 10000),
+            ("capture_timeout_ms", 1000, 30000),
+            # Bounds mirror app.json's configSchema. A key the schema declares but
+            # this route drops is worse than an undeclared one: the panel offers it
+            # and the save silently succeeds without applying it.
+            ("context_refresh_s", 5, 3600),
+            ("context_stale_max_s", 60, 86400),
+        ):
+            if num in body:
+                try:
+                    iv = int(body[num])
+                except (TypeError, ValueError):
+                    return _bad(f"{num} must be an integer")
+                if not lo <= iv <= hi:
+                    return _bad(f"{num} must be between {lo} and {hi}")
+                cfg[num] = iv
 
-    # Maintenance fields. Validated with the same patterns nmcore.admin applies
-    # before they reach a subprocess, so a rejection here reads as advice
-    # rather than surfacing later as an opaque pipeline failure.
-    if "account_id" in body:
-        val = str(body["account_id"] or "").strip()
-        if val and not _ACCOUNT_RE.match(val):
-            return _bad("account_id must be 12 digits")
-        cfg["account_id"] = val
-    if "iam_role" in body:
-        val = str(body["iam_role"] or "").strip()
-        if val and not _ROLE_RE.match(val):
-            return _bad("iam_role contains unsupported characters")
-        cfg["iam_role"] = val
-    if "aws_provider" in body:
-        val = str(body["aws_provider"] or "").strip()
-        values = _provider_values() if val else []
-        if val and val not in values:
-            return _bad(f"aws_provider must be one of: {', '.join(values)}" if values
-                        else "aws_provider is not a setting of this edition; leave it blank")
-        cfg["aws_provider"] = val
-    if "install_path" in body:
-        val = str(body["install_path"] or "").strip().rstrip("/")
-        if val:
-            if not _PATH_RE.match(val):
-                return _bad("install_path must be an absolute path")
-            if ".." in Path(val).parts:
-                return _bad('install_path must not contain ".." segments')
-        cfg["install_path"] = val
+        # Maintenance fields. Validated with the same patterns nmcore.admin applies
+        # before they reach a subprocess, so a rejection here reads as advice
+        # rather than surfacing later as an opaque pipeline failure.
+        if "account_id" in body:
+            val = str(body["account_id"] or "").strip()
+            if val and not _ACCOUNT_RE.match(val):
+                return _bad("account_id must be 12 digits")
+            cfg["account_id"] = val
+        if "iam_role" in body:
+            val = str(body["iam_role"] or "").strip()
+            if val and not _ROLE_RE.match(val):
+                return _bad("iam_role contains unsupported characters")
+            cfg["iam_role"] = val
+        if "aws_provider" in body:
+            val = str(body["aws_provider"] or "").strip()
+            values = _provider_values() if val else []
+            if val and val not in values:
+                return _bad(f"aws_provider must be one of: {', '.join(values)}" if values
+                            else "aws_provider is not a setting of this edition; leave it blank")
+            cfg["aws_provider"] = val
+        if "install_path" in body:
+            val = str(body["install_path"] or "").strip().rstrip("/")
+            if val:
+                if not _PATH_RE.match(val):
+                    return _bad("install_path must be an absolute path")
+                if ".." in Path(val).parts:
+                    return _bad('install_path must not contain ".." segments')
+            cfg["install_path"] = val
 
-    # The backfill's language model (construer_select reads these from the
-    # saved file on every run). A field the body does not carry is left as it
-    # is; an empty one is cleared (None tells save_config to remove the key).
-    if "construer_model_id" in body:
-        val = str(body["construer_model_id"] or "").strip()
-        if val and (len(val) > _CONSTRUER_MODEL_MAX or not _CONSTRUER_MODEL_RE.match(val)):
-            return _bad("construer_model_id must be a US regional inference profile id "
-                        f"(us.<vendor>.<model>), at most {_CONSTRUER_MODEL_MAX} characters")
-        cfg["construer_model_id"] = val or None
-    if "construer_account" in body:
-        val = str(body["construer_account"] or "").strip()
-        if val and not _ACCOUNT_RE.match(val):
-            return _bad("construer_account must be the 12 digits of the account Bedrock "
-                        "is approved in")
-        cfg["construer_account"] = val or None
-    if "construer_region" in body:
-        val = str(body["construer_region"] or "").strip()
-        if val and not _CONSTRUER_REGION_RE.match(val):
-            return _bad("construer_region must be a US region such as us-west-2 "
-                        "(the model id is a us. profile); leave it empty to use aws_region")
-        cfg["construer_region"] = val or None
-    if "construal_concurrency" in body:
-        raw = body["construal_concurrency"]
-        if raw is None or (isinstance(raw, str) and not raw.strip()):
-            cfg["construal_concurrency"] = None
-        else:
-            try:
-                # bool and float are refused before int: int(True) is 1 and
-                # int is 2, both silent rewrites of what was typed.
-                if isinstance(raw, (bool, float)):
-                    raise ValueError
-                iv = int(str(raw).strip())
-            except (TypeError, ValueError):
-                iv = 0
-            if not 1 <= iv <= CONSTRUAL_CONCURRENCY_MAX:
-                return _bad("construal_concurrency must be a whole number from 1 to "
-                            f"{CONSTRUAL_CONCURRENCY_MAX}; leave it empty for the default (1)")
-            cfg["construal_concurrency"] = iv
+        # The backfill's language model (construer_select reads these from the
+        # saved file on every run). A field the body does not carry is left as it
+        # is; an empty one is cleared (None tells save_config to remove the key).
+        if "construer_model_id" in body:
+            val = str(body["construer_model_id"] or "").strip()
+            if val and (len(val) > _CONSTRUER_MODEL_MAX or not _CONSTRUER_MODEL_RE.match(val)):
+                return _bad("construer_model_id must be a US regional inference profile id "
+                            f"(us.<vendor>.<model>), at most {_CONSTRUER_MODEL_MAX} characters")
+            cfg["construer_model_id"] = val or None
+        if "construer_account" in body:
+            val = str(body["construer_account"] or "").strip()
+            if val and not _ACCOUNT_RE.match(val):
+                return _bad("construer_account must be the 12 digits of the account Bedrock "
+                            "is approved in")
+            cfg["construer_account"] = val or None
+        if "construer_region" in body:
+            val = str(body["construer_region"] or "").strip()
+            if val and not _CONSTRUER_REGION_RE.match(val):
+                return _bad("construer_region must be a US region such as us-west-2 "
+                            "(the model id is a us. profile); leave it empty to use the graph's "
+                            "aws_region when that is a US region, else us-west-2")
+            cfg["construer_region"] = val or None
+        if "construal_concurrency" in body:
+            raw = body["construal_concurrency"]
+            if raw is None or (isinstance(raw, str) and not raw.strip()):
+                cfg["construal_concurrency"] = None
+            else:
+                try:
+                    # bool and float are refused before int: int(True) is 1 and
+                    # int is 2, both silent rewrites of what was typed.
+                    if isinstance(raw, (bool, float)):
+                        raise ValueError
+                    iv = int(str(raw).strip())
+                except (TypeError, ValueError):
+                    iv = 0
+                if not 1 <= iv <= CONSTRUAL_CONCURRENCY_MAX:
+                    return _bad("construal_concurrency must be a whole number from 1 to "
+                                f"{CONSTRUAL_CONCURRENCY_MAX}; leave it empty for the default (1)")
+                cfg["construal_concurrency"] = iv
 
-    if not nmcore.save_config(cfg):
-        return _json({"ok": False, "error": "could not persist config: config.json in the "
-                      "app's data folder is unreadable or not writable; fix it, then save again"},
-                     status=500)
-    # The cleared fields are gone from the file; drop their None markers so the
-    # response (the page's next draft) shows what was saved.
-    for key in [k for k, v in cfg.items() if v is None]:
-        cfg.pop(key)
+        if not nmcore.save_config(cfg):
+            return _json({"ok": False, "error": "could not persist config: config.json in the "
+                          "app's data folder is unreadable or not writable; fix it, then save again"},
+                         status=500)
+        # The cleared fields are gone from the file; drop their None markers so the
+        # response (the page's next draft) shows what was saved.
+        for key in [k for k, v in cfg.items() if v is None]:
+            cfg.pop(key)
 
     # The app owns the supervisor lifecycle: setting or changing the graph
     # binding (re)arms the async worker plane for THAT graph, with an explicit
@@ -686,7 +712,7 @@ async def put_config(request: web.Request, ctx) -> web.Response:
         except Exception as exc:  # noqa: BLE001 — never fail the save on this
             nmcore.log(f"put_config: nm_agents_only rewire failed ({type(exc).__name__}: {exc})")
 
-    return _json({"ok": True, "config": cfg, **({"job": job_note} if job_note else {}),
+    return _json({"ok": True, "config": nmcore.config_for_display(cfg), **({"job": job_note} if job_note else {}),
                   **({"supervisor": restart_note} if restart_note else {})})
 
 

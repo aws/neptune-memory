@@ -58,7 +58,11 @@ PACKAGE_GRAPH_ID_RE = re.compile(r"(?!\.$)(?!.*\.\.)[A-Za-z0-9._-]+")
 REGISTRY_GRAPH_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 _FIELD_RULES = {
-    "aws_region": re.compile(r"[a-z]{2}(-[a-z]+)+-\d"),
+    # graph.AWS_REGION_RE without its anchors (fullmatch anchors it): a value
+    # this rule accepts is exported as NEPTUNE_GRAPH_REGION, and graph.py skips
+    # one that pattern rejects, falling back to us-east-1. So the two must
+    # accept the same strings, in both directions; a test pins that.
+    "aws_region": re.compile(r"(?:[a-z]{2}|eusc-[a-z]{2})(-gov)?(-iso[a-z]?)?-[a-z]+-\d"),
     "aws_profile": re.compile(r"[A-Za-z0-9._@+=,-]{1,128}"),
     "account_id": re.compile(r"\d{12}"),
     "iam_role": re.compile(r"[A-Za-z0-9+=,.@_/-]{1,128}"),

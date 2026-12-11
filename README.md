@@ -316,7 +316,8 @@ LaunchAgents and the supervisor. [Uninstall](#uninstall) removes all of it.
 |---|---|---|---|
 | `NEPTUNE_GRAPH_ID` | Yes | — | Neptune Analytics graph ID |
 | `NEPTUNE_ANALYTICS_ENDPOINT_URL` | No | — | Override endpoint URL (local testing, private endpoints) |
-| `AWS_DEFAULT_REGION` | No | `us-east-1` | AWS region for all services |
+| `NEPTUNE_GRAPH_REGION` | No | — | The graph's AWS region. Read first by the graph client and the Bedrock, S3 and S3 Vectors clients beside it (`graph.py`); `bin/setup --region` writes it into the agent configs' MCP env. The kiro hooks read it from the launching shell, as they read `NEPTUNE_GRAPH_ID`: export it there for a graph outside us-east-1 |
+| `AWS_DEFAULT_REGION` | No | `us-east-1` | Fallback region when `NEPTUNE_GRAPH_REGION` is unset. The graph client does not read `AWS_REGION`. The older `bin/migrations` scripts (`framework.py`, `000`, `001`) read only this variable |
 | `NEPTUNE_MEMORY_S3_BUCKET` | No | `neptune-memory-{graph-id}` | S3 bucket for content tiering |
 | `NEPTUNE_MEMORY_EMBEDDING_MODEL` | No | `amazon.titan-embed-text-v2:0` | Bedrock embedding model for fresh graphs: `amazon.titan-embed-text-v2:0` or `amazon.nova-2-multimodal-embeddings-v1:0` |
 | `NEPTUNE_MEMORY_PDF_MODEL` | No | `anthropic.claude-sonnet-4-20250514` | Bedrock model for PDF text extraction |

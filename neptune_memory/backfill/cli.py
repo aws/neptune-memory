@@ -180,7 +180,38 @@ def fill_env(environ: MutableMapping[str, str]) -> list[str]:
             environ.pop("AWS_DEFAULT_PROFILE", None)
         environ[var] = value
         filled.append(var)
+    region = _decided_region(cfg)
+    config_graph = cfg.get("graph_id")
+    if (region and not environ.get("NEPTUNE_GRAPH_REGION")
+            and isinstance(config_graph, str) and config_graph
+            and environ.get("NEPTUNE_GRAPH_ID") == config_graph):
+        # graph.py reads NEPTUNE_GRAPH_REGION, never AWS_REGION, so without
+        # it a backfill run from a terminal reached a graph outside
+        # us-east-1 in the wrong region, as nmcore.graph_env sets it.
+        # Only for the config's own graph: the region belongs to it, and an
+        # exported NEPTUNE_GRAPH_ID for another graph keeps its own rule.
+        environ["NEPTUNE_GRAPH_REGION"] = region
+        filled.append("NEPTUNE_GRAPH_REGION")
     return filled
+
+
+def _decided_region(cfg: Mapping) -> str:
+    """The app config's aws_region when it is a confirmed region, else "".
+
+    A config_schema-1 file's region is still undecided (the app's
+    ``nmcore.legacy_region_pending``): until the app confirms it, it must
+    not steer the graph client. A file without the key is schema 1.
+    """
+    try:
+        schema = int(cfg.get("config_schema") or 1)
+    except (TypeError, ValueError):
+        schema = 1
+    region = cfg.get("aws_region")
+    if schema < 2 or not isinstance(region, str):
+        return ""
+    from neptune_memory.graph import AWS_REGION_RE
+    region = region.strip()
+    return region if AWS_REGION_RE.match(region) else ""
 
 
 @dataclass

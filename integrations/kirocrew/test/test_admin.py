@@ -1701,3 +1701,557 @@ class TestJobsStartWithThePreflight:
         assert admin.start("update", {"install_path": "/tmp/x"})["ok"] is True
         assert self._wait()["status"] == "done"
         assert seen == ["preflight:update", "pipeline"]
+
+
+class TestSetupGetsTheConfiguredRegion:
+    """bin/setup only learns the graph's region from ``--region`` (or
+    NEPTUNE_GRAPH_REGION / AWS_DEFAULT_REGION). ``_run`` strips
+    AWS_DEFAULT_REGION, so without the flag setup checked the graph in
+    us-east-1 and failed for a graph anywhere else."""
+
+    def _setup_argvs(self, tmp_path, monkeypatch, cfg_extra, fail_first=False):
+        root = tmp_path / "ws" / "src" / "NeptuneMemory"
+        (root / "bin").mkdir(parents=True)
+        (root / "bin" / "setup").write_text("x", encoding="utf-8")
+        venv_py = root / ".venv" / "bin" / "python3"
+        venv_py.parent.mkdir(parents=True)
+        venv_py.write_text("", encoding="utf-8")
+        setups = []
+
+        def fake_run(argv, cwd=None, env_extra=None, **kw):
+            if len(argv) > 1 and str(argv[1]).endswith("bin/setup"):
+                setups.append((list(argv[2:]), dict(env_extra or {})))
+                if fail_first and len(setups) == 1:
+                    return 1, ""
+            return 0, ""
+
+        monkeypatch.setattr(admin, "_run", fake_run)
+        monkeypatch.setattr(admin, "_which", lambda n: f"/usr/bin/{n}")
+        monkeypatch.setattr(admin, "_step", lambda label: True)
+        monkeypatch.setattr(admin, "_say", lambda *a, **k: None)
+        cfg = {"install_path": str(root), "graph_id": "g-1", **cfg_extra}
+        assert admin._update_code(cfg) is True
+        return setups
+
+    def test_a_configured_region_is_passed_to_both_setup_attempts(self, tmp_path, monkeypatch):
+        setups = self._setup_argvs(tmp_path, monkeypatch, {"aws_region": "eu-west-1"}, fail_first=True)
+        assert [a for a, _ in setups] == [
+            ["--global-agents", "--region", "eu-west-1"],
+            ["--region", "eu-west-1"],
+        ]
+        assert all(env.get("NEPTUNE_GRAPH_REGION") == "eu-west-1" for _, env in setups)
+
+    def test_an_unset_region_is_not_passed(self, tmp_path, monkeypatch):
+        """ "" is no choice (a fresh install, an empty Settings field),
+        so bin/setup keeps the region the checkout was set up with, as
+        `bin/setup --region eu-west-1` left it."""
+        assert nmcore.DEFAULT_CONFIG["aws_region"] == ""
+        setups = self._setup_argvs(tmp_path, monkeypatch, {"aws_region": "", "config_schema": 2})
+        assert setups[0][0] == ["--global-agents"]
+        assert "NEPTUNE_GRAPH_REGION" not in setups[0][1]
+
+    def test_a_chosen_us_east_1_is_passed(self, tmp_path, monkeypatch):
+        """ a move back to us-east-1 is a choice, stored as written, and
+        reaches the agent configs."""
+        setups = self._setup_argvs(tmp_path, monkeypatch,
+                                   {"aws_region": "us-east-1", "config_schema": 2})
+        assert setups[0][0] == ["--global-agents", "--region", "us-east-1"]
+        assert setups[0][1]["NEPTUNE_GRAPH_REGION"] == "us-east-1"
+
+    def test_an_undecided_legacy_region_is_not_passed(self, tmp_path, monkeypatch):
+        """A schema-1 region is not confirmed yet: setup keeps what the agent
+        configs hold until migrate_legacy_region() decides."""
+        setups = self._setup_argvs(tmp_path, monkeypatch,
+                                   {"aws_region": "us-west-2", "config_schema": 1})
+        assert setups[0][0] == ["--global-agents"]
+        assert "NEPTUNE_GRAPH_REGION" not in setups[0][1]
+
+    def test_us_west_2_is_a_region_like_any_other(self, tmp_path, monkeypatch):
+        """It used to be the shipped default and was silently dropped, so a
+        graph really in us-west-2 was looked up in us-east-1."""
+        setups = self._setup_argvs(tmp_path, monkeypatch, {"aws_region": "us-west-2"})
+        assert setups[0][0] == ["--global-agents", "--region", "us-west-2"]
+        assert setups[0][1]["NEPTUNE_GRAPH_REGION"] == "us-west-2"
+
+    @pytest.mark.parametrize("bad", ["--help", "x.example.com/#", "eu west 1"])
+    def test_a_malformed_region_never_reaches_argv(self, tmp_path, monkeypatch, bad):
+        """config.json is hand-editable; argv values are validated here too.
+        A malformed region is no region."""
+        setups = self._setup_argvs(tmp_path, monkeypatch, {"aws_region": bad})
+        assert setups[0][0] == ["--global-agents"]
+        assert "NEPTUNE_GRAPH_REGION" not in setups[0][1]
+        assert "AWS_REGION" not in setups[0][1]
+
+
+class TestGraphEnvRegion:
+    def test_configured_region_emits_both_region_variables(self):
+        env = nmcore.graph_env({"graph_id": "g-1", "aws_region": "eu-west-1"})
+        assert env["AWS_REGION"] == "eu-west-1"
+        assert env["NEPTUNE_GRAPH_REGION"] == "eu-west-1"
+        assert "AWS_DEFAULT_REGION" not in env
+
+    @pytest.mark.parametrize("region", ["", " ", "not-a-region", "us-east-1.example.com"])
+    def test_both_region_variables_or_neither(self, region):
+        env = nmcore.graph_env({"graph_id": "g-1", "aws_region": region})
+        assert "NEPTUNE_GRAPH_REGION" not in env
+        assert "AWS_REGION" not in env
+
+    def test_surrounding_whitespace_is_stripped_for_both(self):
+        env = nmcore.graph_env({"graph_id": "g-1", "aws_region": " eu-west-1 "})
+        assert env["AWS_REGION"] == env["NEPTUNE_GRAPH_REGION"] == "eu-west-1"
+
+    def test_one_region_pattern_for_app_and_package(self):
+        from neptune_memory import graph
+        assert nmcore.REGION_RE.pattern == graph.AWS_REGION_RE.pattern
+
+class TestRegionConfigMigration:
+    """Schema 1 stored the shipped us-west-2 default as if it were a choice.
+    Existing users must not have to do anything: migrate_legacy_region()
+    works out the real region, and until it does the old value behaves as
+    it always did (unset, us-east-1)."""
+
+    LEGACY = {"graph_id": "g-abcd1234", "aws_region": "us-west-2"}
+
+    @pytest.fixture
+    def data(self, tmp_path, monkeypatch):
+        d = tmp_path / "region-data"
+        d.mkdir()
+        monkeypatch.setenv("NM_KIROCREW_DATA_DIR", str(d))
+        # No real checkout or agent configs unless a test makes them.
+        monkeypatch.setattr(nmcore, "checkout_candidates", lambda cfg: ())
+        return d
+
+    def _probe(self, monkeypatch, answers):
+        """Stub the AWS check; answers maps region -> True/False/None."""
+        asked = []
+
+        def probe(cfg, region, timeout_s=None):
+            asked.append(region)
+            return answers.get(region)
+
+        monkeypatch.setattr(nmcore, "_probe_graph_region", probe)
+        return asked
+
+    def test_all_probes_share_one_time_budget(self, data, tmp_path, monkeypatch):
+        """ with many disagreeing agent configs and no
+        AWS answer, startup pays the shared budget, not (N + 2) * 12 s.
+        A probe left out counts as inconclusive, so a later startup retries."""
+        roots = []
+        for i, r in enumerate(["ap-south-1", "eu-west-1", "eu-west-2", "sa-east-1"]):
+            root = tmp_path / f"c{i}"
+            self._agent_config(root, {"NEPTUNE_GRAPH_REGION": r})
+            roots.append(str(root))
+        monkeypatch.setattr(nmcore, "checkout_candidates", lambda cfg: tuple(roots))
+        clock = [0.0]
+        monkeypatch.setattr(nmcore.time, "monotonic", lambda: clock[0])
+        timeouts = []
+
+        def slow(cfg, region, timeout_s=None):
+            timeouts.append(timeout_s)
+            clock[0] += timeout_s  # every probe runs into its timeout
+            return None
+
+        monkeypatch.setattr(nmcore, "_probe_graph_region", slow)
+        nmcore.write_json(data / "config.json", dict(self.LEGACY))
+        note = nmcore.migrate_legacy_region(now=1000.0)
+        assert "undecided" in note
+        assert sum(timeouts) <= nmcore._REGION_PROBE_BUDGET_S
+        assert all(t <= nmcore._REGION_PROBE_TIMEOUT_S for t in timeouts)
+        assert len(timeouts) < 6, "the budget must cut the probe list short"
+        assert nmcore.legacy_region_pending(nmcore.load_config())
+
+    def test_each_region_is_asked_once(self, data, tmp_path, monkeypatch):
+        a, b = tmp_path / "a", tmp_path / "b"
+        self._agent_config(a, {"NEPTUNE_GRAPH_REGION": "us-west-2"})
+        self._agent_config(b, {"NEPTUNE_GRAPH_REGION": "us-east-1"})
+        monkeypatch.setattr(nmcore, "checkout_candidates", lambda cfg: (str(a), str(b)))
+        asked = self._probe(monkeypatch, {})
+        nmcore.write_json(data / "config.json", dict(self.LEGACY))
+        nmcore.migrate_legacy_region(now=1000.0)
+        assert asked == ["us-east-1", "us-west-2"]
+
+    # -- before the migration has decided --------------------------------
+
+    def test_an_undecided_legacy_region_behaves_as_unset(self, data):
+        nmcore.write_json(data / "config.json", dict(self.LEGACY))
+        cfg = nmcore.load_config()
+        assert nmcore.legacy_region_pending(cfg)
+        assert nmcore.configured_region(cfg) == ""
+        assert "NEPTUNE_GRAPH_REGION" not in nmcore.graph_env(cfg)
+        assert nmcore.config_for_display(cfg)["aws_region"] == ""
+
+    def test_saving_does_not_decide_it(self, data):
+        nmcore.write_json(data / "config.json", dict(self.LEGACY))
+        nmcore.save_config(nmcore.load_config())
+        assert nmcore.legacy_region_pending(nmcore.load_config())
+
+    def test_any_schema_1_region_is_pending(self, data):
+        """ before schema 2 the graph client never read aws_region, so
+        a schema-1 eu-west-1 had no effect either. Turned on unchecked it
+        could move a working us-east-1 graph's client away."""
+        nmcore.write_json(data / "config.json", {"graph_id": "g-1", "aws_region": "eu-west-1"})
+        cfg = nmcore.load_config()
+        assert nmcore.legacy_region_pending(cfg)
+        assert nmcore.configured_region(cfg) == ""
+        assert "NEPTUNE_GRAPH_REGION" not in nmcore.graph_env(cfg)
+
+    def test_a_schema_2_choice_is_never_pending(self, data):
+        nmcore.write_json(data / "config.json", {"graph_id": "g-1", "aws_region": "eu-west-1",
+                                                 "config_schema": 2})
+        cfg = nmcore.load_config()
+        assert not nmcore.legacy_region_pending(cfg)
+        assert nmcore.configured_region(cfg) == "eu-west-1"
+
+    def test_an_empty_schema_1_region_is_not_pending(self, data):
+        nmcore.write_json(data / "config.json", {"graph_id": "g-1", "aws_region": ""})
+        assert not nmcore.legacy_region_pending(nmcore.load_config())
+
+    def test_a_fresh_install_is_schema_2_and_us_west_2_sticks(self, data):
+        cfg = nmcore.load_config()
+        assert cfg["config_schema"] == nmcore.CONFIG_SCHEMA
+        cfg["aws_region"] = "us-west-2"
+        nmcore.save_config(cfg)
+        assert nmcore.configured_region(nmcore.load_config()) == "us-west-2"
+
+    # -- the migration -----------------------------------------------------
+
+    def _agent_config(self, root, env, name="NeptuneMemory.json"):
+        """An agent config bin/setup would write: its MCP env names the
+        graph id (the app's own, unless the test says otherwise)."""
+        agents = root / ".kiro" / "agents"
+        agents.mkdir(parents=True, exist_ok=True)
+        env = {"NEPTUNE_GRAPH_ID": self.LEGACY["graph_id"], **env}
+        (agents / name).write_text(json.dumps(
+            {"mcpServers": {"neptune-memory": {"env": env}}}))
+
+    def test_a_region_in_the_agent_config_wins_without_asking_aws(self, data, tmp_path, monkeypatch):
+        root = tmp_path / "checkout"
+        self._agent_config(root, {"AWS_DEFAULT_REGION": "eu-west-1"})
+        monkeypatch.setattr(nmcore, "checkout_candidates", lambda cfg: (str(root),))
+        asked = self._probe(monkeypatch, {})
+        nmcore.write_json(data / "config.json", dict(self.LEGACY))
+        assert "eu-west-1" in nmcore.migrate_legacy_region()
+        cfg = nmcore.load_config()
+        assert cfg["aws_region"] == "eu-west-1" and not nmcore.legacy_region_pending(cfg)
+        assert asked == []
+
+    def test_aws_region_in_an_agent_config_is_not_evidence(self, data, tmp_path, monkeypatch):
+        """Older app versions wrote AWS_REGION from the legacy default."""
+        root = tmp_path / "checkout"
+        self._agent_config(root, {"AWS_REGION": "us-west-2"})
+        monkeypatch.setattr(nmcore, "checkout_candidates", lambda cfg: (str(root),))
+        asked = self._probe(monkeypatch, {"us-west-2": False, "us-east-1": False})
+        nmcore.write_json(data / "config.json", dict(self.LEGACY))
+        nmcore.migrate_legacy_region()
+        assert asked == ["us-west-2", "us-east-1"]
+        assert nmcore.load_config()["aws_region"] == ""
+
+    def test_graph_found_in_us_west_2_keeps_it(self, data, monkeypatch):
+        self._probe(monkeypatch, {"us-west-2": True})
+        nmcore.write_json(data / "config.json", dict(self.LEGACY))
+        nmcore.migrate_legacy_region()
+        cfg = nmcore.load_config()
+        assert nmcore.configured_region(cfg) == "us-west-2"
+        assert nmcore.graph_env(cfg)["NEPTUNE_GRAPH_REGION"] == "us-west-2"
+
+    def test_graph_not_in_us_west_2_clears_it(self, data, monkeypatch):
+        self._probe(monkeypatch, {"us-west-2": False, "us-east-1": False})
+        nmcore.write_json(data / "config.json", dict(self.LEGACY))
+        nmcore.migrate_legacy_region()
+        cfg = nmcore.load_config()
+        assert cfg["aws_region"] == "" and cfg["config_schema"] == nmcore.CONFIG_SCHEMA
+
+    def test_graph_found_in_us_east_1_stores_it(self, data, monkeypatch):
+        """Measured: GetGraph in a region the role is not scoped to answers
+        AccessDenied (no answer), so the us-east-1 hit is what settles the
+        common case. A confirmed us-east-1 is a choice and is stored as
+        written: "" is reserved for no choice."""
+        asked = self._probe(monkeypatch, {"us-west-2": None, "us-east-1": True})
+        nmcore.write_json(data / "config.json", dict(self.LEGACY))
+        nmcore.migrate_legacy_region()
+        cfg = nmcore.load_config()
+        assert asked == ["us-west-2", "us-east-1"]
+        assert cfg["aws_region"] == "us-east-1" and not nmcore.legacy_region_pending(cfg)
+        assert nmcore.graph_env(cfg)["NEPTUNE_GRAPH_REGION"] == "us-east-1"
+
+    def test_no_graph_spends_no_attempt(self, data, monkeypatch):
+        """ with no graph configured there is nothing to ask about, and
+        the daily cap must still be whole once a graph is set."""
+        asked = self._probe(monkeypatch, {})
+        nmcore.write_json(data / "config.json", {"graph_id": "", "aws_region": "us-west-2"})
+        day = 25 * 3600
+        for i in range(nmcore._REGION_PROBE_MAX_ATTEMPTS + 2):
+            note = nmcore.migrate_legacy_region(now=1000.0 + i * day)
+            assert "no graph" in note
+        assert asked == []
+        assert not (data / nmcore._REGION_PROBE_STATE).exists()
+        cfg = nmcore.load_config()
+        cfg["graph_id"] = "g-abcd1234"
+        nmcore.save_config(cfg)
+        asked = self._probe(monkeypatch, {"us-west-2": True})
+        nmcore.migrate_legacy_region(now=1000.0 + 20 * day)
+        assert asked == ["us-west-2"]
+        assert nmcore.configured_region(nmcore.load_config()) == "us-west-2"
+
+    def test_conflicting_agent_configs_are_each_checked(self, data, tmp_path, monkeypatch):
+        a, b = tmp_path / "a", tmp_path / "b"
+        self._agent_config(a, {"NEPTUNE_GRAPH_REGION": "eu-west-1"})
+        self._agent_config(b, {"NEPTUNE_GRAPH_REGION": "ap-south-1"})
+        monkeypatch.setattr(nmcore, "checkout_candidates", lambda cfg: (str(a), str(b)))
+        asked = self._probe(monkeypatch, {"ap-south-1": False, "eu-west-1": True})
+        nmcore.write_json(data / "config.json", dict(self.LEGACY))
+        nmcore.migrate_legacy_region()
+        assert asked == ["ap-south-1", "eu-west-1"]
+        assert nmcore.load_config()["aws_region"] == "eu-west-1"
+
+    def test_no_answer_stays_pending_and_retries_daily(self, data, monkeypatch):
+        asked = self._probe(monkeypatch, {})
+        nmcore.write_json(data / "config.json", dict(self.LEGACY))
+        assert "undecided" in nmcore.migrate_legacy_region(now=1000.0)
+        assert nmcore.legacy_region_pending(nmcore.load_config())
+        nmcore.migrate_legacy_region(now=1000.0 + 3600)
+        assert asked == ["us-west-2", "us-east-1"], "must not re-probe within a day"
+        asked_later = self._probe(monkeypatch, {"us-west-2": True})
+        nmcore.migrate_legacy_region(now=1000.0 + 25 * 3600)
+        assert asked_later == ["us-west-2"]
+        assert nmcore.configured_region(nmcore.load_config()) == "us-west-2"
+
+    def test_the_probe_gives_up_after_the_attempt_cap(self, data, monkeypatch):
+        asked = self._probe(monkeypatch, {})
+        nmcore.write_json(data / "config.json", dict(self.LEGACY))
+        day = 25 * 3600
+        for i in range(nmcore._REGION_PROBE_MAX_ATTEMPTS + 3):
+            nmcore.migrate_legacy_region(now=1000.0 + i * day)
+        assert len(asked) == 2 * nmcore._REGION_PROBE_MAX_ATTEMPTS
+        cfg = nmcore.load_config()
+        assert nmcore.legacy_region_pending(cfg) and nmcore.configured_region(cfg) == ""
+
+    def test_nothing_to_do_once_decided(self, data, monkeypatch):
+        asked = self._probe(monkeypatch, {})
+        nmcore.write_json(data / "config.json", {"graph_id": "g-1", "aws_region": "eu-west-1",
+                                                 "config_schema": 2})
+        assert nmcore.migrate_legacy_region() == ""
+        assert asked == []
+
+    def test_a_stored_schema_1_region_is_asked_first(self, data, monkeypatch):
+        """ a schema-1 region other than us-west-2 is probed too, ahead
+        of the defaults, and kept when the graph is there."""
+        asked = self._probe(monkeypatch, {"eu-west-1": True})
+        nmcore.write_json(data / "config.json", {"graph_id": "g-abcd1234",
+                                                 "aws_region": "eu-west-1"})
+        nmcore.migrate_legacy_region()
+        cfg = nmcore.load_config()
+        assert asked == ["eu-west-1"]
+        assert nmcore.configured_region(cfg) == "eu-west-1"
+        assert not nmcore.legacy_region_pending(cfg)
+
+    def test_a_stored_schema_1_region_without_the_graph_is_cleared(self, data, monkeypatch):
+        """The case: AWS_REGION=eu-west-1 seeded into the file, graph in
+        us-east-1. It settles as unset, where the graph is."""
+        asked = self._probe(monkeypatch, {"eu-west-1": None, "us-west-2": None,
+                                          "us-east-1": True})
+        nmcore.write_json(data / "config.json", {"graph_id": "g-abcd1234",
+                                                 "aws_region": "eu-west-1"})
+        nmcore.migrate_legacy_region()
+        cfg = nmcore.load_config()
+        assert asked == ["eu-west-1", "us-west-2", "us-east-1"]
+        assert cfg["aws_region"] == "us-east-1" and not nmcore.legacy_region_pending(cfg)
+
+    def test_a_malformed_stored_region_is_not_probed(self, data, monkeypatch):
+        asked = self._probe(monkeypatch, {"us-east-1": True})
+        nmcore.write_json(data / "config.json", {"graph_id": "g-abcd1234",
+                                                 "aws_region": "x.example.com"})
+        nmcore.migrate_legacy_region()
+        assert asked == ["us-west-2", "us-east-1"]
+
+    # --: the backfill model keeps its region ------------------------
+
+    CONSTRUER = {"construer_model_id": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                 "construer_account": "123456789012"}
+
+    def test_the_construer_keeps_us_west_2_when_the_graph_is_in_us_east_1(self, data, monkeypatch):
+        """construer_select falls back to a US aws_region: moving it under a
+        set-up model with no region of its own would move the backfill to
+        us-east-1, where the account's model access may differ."""
+        self._probe(monkeypatch, {"us-west-2": False, "us-east-1": True})
+        nmcore.write_json(data / "config.json", {**self.LEGACY, **self.CONSTRUER})
+        nmcore.migrate_legacy_region()
+        raw = json.loads((data / "config.json").read_text())
+        assert raw["aws_region"] == "us-east-1" and raw["construer_region"] == "us-west-2"
+
+    def test_the_construer_keeps_its_region_when_the_graph_moves(self, data, monkeypatch):
+        self._probe(monkeypatch, {"eu-west-1": True})
+        nmcore.write_json(data / "config.json", {"graph_id": "g-abcd1234",
+                                                 "aws_region": "eu-west-1", **self.CONSTRUER})
+        nmcore.migrate_legacy_region()
+        raw = json.loads((data / "config.json").read_text())
+        # eu-west-1 is kept as the graph region; the backfill model's region
+        # did not change, so nothing is copied (and eu-* is no US region).
+        assert raw["aws_region"] == "eu-west-1" and not raw.get("construer_region")
+
+    @pytest.mark.parametrize("cfg", [
+        {"construer_region": "us-east-2"},              # its own region wins
+        {"construer_model_id": ""},                     # no model set up
+        {"construer_account": ""},                      # no account set up
+    ])
+    def test_the_construer_region_is_left_alone(self, cfg):
+        c = {**self.LEGACY, **self.CONSTRUER, **cfg}
+        before = c.get("construer_region")
+        nmcore._keep_construer_region(c, "")
+        assert c.get("construer_region") == before
+
+    def test_a_non_us_region_is_not_copied(self):
+        c = {"aws_region": "eu-west-1", **self.CONSTRUER}
+        nmcore._keep_construer_region(c, "")
+        assert "construer_region" not in c
+
+    def test_a_failure_never_raises(self, data, monkeypatch):
+        def boom(cfg, region):
+            raise RuntimeError("x")
+
+        monkeypatch.setattr(nmcore, "_probe_graph_region", boom)
+        nmcore.write_json(data / "config.json", dict(self.LEGACY))
+        assert "failed" in nmcore.migrate_legacy_region()
+
+    def test_the_probe_does_not_run_without_a_checkout(self, data):
+        assert nmcore._probe_graph_region({"graph_id": "g-abcd1234"}, "us-west-2") is None
+
+    def test_the_probe_refuses_a_malformed_region(self, data):
+        assert nmcore._probe_graph_region({"graph_id": "g-abcd1234"}, "x.example.com") is None
+
+    # -- review findings on -----------------------------------
+
+    def test_an_agent_config_for_another_graph_is_not_evidence(self, data, tmp_path, monkeypatch):
+        """ a config for a different graph on the same host names
+        a region that says nothing about this one, so AWS is asked instead."""
+        root = tmp_path / "checkout"
+        self._agent_config(root, {"NEPTUNE_GRAPH_ID": "g-other999", "NEPTUNE_GRAPH_REGION": "eu-west-1"})
+        monkeypatch.setattr(nmcore, "checkout_candidates", lambda cfg: (str(root),))
+        asked = self._probe(monkeypatch, {"us-east-1": True})
+        nmcore.write_json(data / "config.json", dict(self.LEGACY))
+        nmcore.migrate_legacy_region(now=1000.0)
+        assert asked == ["us-west-2", "us-east-1"]
+        cfg = nmcore.load_config()
+        assert cfg["aws_region"] == "us-east-1" and not nmcore.legacy_region_pending(cfg)
+
+    def test_a_config_without_a_graph_id_is_not_evidence(self, data, tmp_path, monkeypatch):
+        root = tmp_path / "checkout"
+        self._agent_config(root, {"NEPTUNE_GRAPH_ID": "", "NEPTUNE_GRAPH_REGION": "eu-west-1"})
+        monkeypatch.setattr(nmcore, "checkout_candidates", lambda cfg: (str(root),))
+        assert nmcore._agent_config_regions(dict(self.LEGACY)) == set()
+        assert nmcore._agent_config_regions({"graph_id": ""}) == set()
+
+    def test_a_lone_us_east_1_agent_config_is_stored_as_written(self, data, tmp_path, monkeypatch):
+        """ a confirmed us-east-1 is stored one way, as
+        written, whichever branch decided it; "" is only ever "no choice"."""
+        root = tmp_path / "checkout"
+        self._agent_config(root, {"NEPTUNE_GRAPH_REGION": "us-east-1"})
+        monkeypatch.setattr(nmcore, "checkout_candidates", lambda cfg: (str(root),))
+        asked = self._probe(monkeypatch, {})
+        nmcore.write_json(data / "config.json", dict(self.LEGACY))
+        nmcore.migrate_legacy_region()
+        cfg = nmcore.load_config()
+        assert asked == []
+        assert cfg["aws_region"] == "us-east-1" and cfg["config_schema"] == nmcore.CONFIG_SCHEMA
+
+    def test_a_settings_save_during_the_probe_is_kept(self, data, monkeypatch):
+        """ the migration re-reads the config after probing and
+        writes only the region and the schema."""
+        def probe(cfg, region, timeout_s=None):
+            if region == "us-west-2":
+                saved = nmcore.load_config()
+                saved["aws_profile"] = "chosen-while-probing"
+                saved["account_id"] = "123456789012"
+                nmcore.save_config(saved)  # a Settings save lands mid-probe
+                return True
+            return None
+
+        monkeypatch.setattr(nmcore, "_probe_graph_region", probe)
+        nmcore.write_json(data / "config.json", dict(self.LEGACY))
+        assert "us-west-2" in nmcore.migrate_legacy_region()
+        cfg = nmcore.load_config()
+        assert cfg["graph_id"] == self.LEGACY["graph_id"]
+        assert cfg["aws_profile"] == "chosen-while-probing"
+        assert cfg["account_id"] == "123456789012"
+        assert cfg["aws_region"] == "us-west-2" and not nmcore.legacy_region_pending(cfg)
+
+    def test_a_graph_switched_during_the_probe_stays_undecided(self, data, monkeypatch):
+        """ the region was found for the probed graph, so
+        it must not be stamped onto a graph a Settings save switched to."""
+        def probe(cfg, region, timeout_s=None):
+            saved = nmcore.load_config()
+            saved["graph_id"] = "g-newgraph1"  # aws_region left at us-west-2
+            nmcore.save_config(saved)
+            return True
+
+        monkeypatch.setattr(nmcore, "_probe_graph_region", probe)
+        nmcore.write_json(data / "config.json", dict(self.LEGACY))
+        assert "graph changed" in nmcore.migrate_legacy_region()
+        cfg = nmcore.load_config()
+        assert cfg["graph_id"] == "g-newgraph1"
+        assert nmcore.legacy_region_pending(cfg), "the new graph's region is still to be found"
+
+    def test_a_region_typed_during_the_probe_wins(self, data, monkeypatch):
+        def probe(cfg, region, timeout_s=None):
+            saved = nmcore.load_config()
+            saved["aws_region"] = "ap-south-1"
+            saved["config_schema"] = nmcore.CONFIG_SCHEMA
+            nmcore.save_config(saved)
+            return True
+
+        monkeypatch.setattr(nmcore, "_probe_graph_region", probe)
+        nmcore.write_json(data / "config.json", dict(self.LEGACY))
+        assert "meanwhile" in nmcore.migrate_legacy_region()
+        assert nmcore.load_config()["aws_region"] == "ap-south-1"
+
+    # -- the real probe, with the subprocess stubbed ----------
+
+    def _probe_env(self, tmp_path, monkeypatch, stdout=None, exc=None):
+        """A checkout with a venv python, and subprocess.run answering
+        ``stdout`` (or raising ``exc``). Returns the recorded calls."""
+        root = tmp_path / "co"
+        (root / ".venv" / "bin").mkdir(parents=True)
+        (root / ".venv" / "bin" / "python3").write_text("", encoding="utf-8")
+        monkeypatch.setattr(nmcore, "checkout_root", lambda cfg: str(root))
+        monkeypatch.delenv("NEPTUNE_ANALYTICS_ENDPOINT_URL", raising=False)
+        monkeypatch.setenv("AWS_REGION", "us-west-2")
+        monkeypatch.setenv("AWS_DEFAULT_REGION", "us-west-2")
+        monkeypatch.setenv("NEPTUNE_GRAPH_REGION", "us-west-2")
+        calls = []
+
+        def run(argv, **kw):
+            calls.append((argv, kw))
+            if exc is not None:
+                raise exc
+            return subprocess.CompletedProcess(argv, 0, stdout=stdout, stderr="")
+
+        monkeypatch.setattr(nmcore.subprocess, "run", run)
+        return calls
+
+    @pytest.mark.parametrize("stdout, want", [
+        ("found\n", True),
+        ("absent\n", False),
+        ("error:AccessDeniedException\n", None),
+        ("", None),
+        ("noise\nfound\n", True),
+    ])
+    def test_the_probe_reads_the_last_line_as_its_verdict(self, data, tmp_path, monkeypatch, stdout, want):
+        calls = self._probe_env(tmp_path, monkeypatch, stdout=stdout)
+        assert nmcore._probe_graph_region({"graph_id": "g-abcd1234"}, "eu-west-1", timeout_s=3.5) is want
+        (argv, kw), = calls
+        assert argv[-2:] == ["g-abcd1234", "eu-west-1"]
+        assert kw["timeout"] == 3.5
+        # The region under test is the argv one: no inherited region var may
+        # steer the client the probe builds.
+        for name in ("AWS_REGION", "AWS_DEFAULT_REGION", "NEPTUNE_GRAPH_REGION"):
+            assert name not in kw["env"], name
+
+    def test_a_probe_timeout_is_no_answer(self, data, tmp_path, monkeypatch):
+        self._probe_env(tmp_path, monkeypatch, exc=subprocess.TimeoutExpired(["py"], 1))
+        assert nmcore._probe_graph_region({"graph_id": "g-abcd1234"}, "eu-west-1") is None
+
+    def test_a_private_endpoint_is_never_probed(self, data, tmp_path, monkeypatch):
+        calls = self._probe_env(tmp_path, monkeypatch, stdout="found\n")
+        monkeypatch.setenv("NEPTUNE_ANALYTICS_ENDPOINT_URL", "http://localhost:8192")
+        assert nmcore._probe_graph_region({"graph_id": "g-abcd1234"}, "eu-west-1") is None
+        assert calls == []

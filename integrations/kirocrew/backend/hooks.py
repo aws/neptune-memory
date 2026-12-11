@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -96,27 +97,35 @@ def _seed_config_from_gateway(ctx) -> dict:
         # Python, so without it a user's deliberate capture_enabled=False gets
         # flipped back on by the gateway's True at every startup.
         is_unset = cur in (None, "") or (cur == 0 and not isinstance(cur, bool))
-        # aws_region ships a non-empty default ("us-west-2"), so cur is never
-        # "" — without this, a gateway config or exported AWS_REGION naming a
-        # different region is silently ignored while graph_id/aws_profile
-        # (empty defaults) seed fine. The shipped default is
-        # "never configured", not a choice.
-        if key == "aws_region" and cur == nmcore.DEFAULT_CONFIG.get("aws_region"):
+        # An undecided legacy us-west-2 (schema 1) is not a choice either, so
+        # a region from the gateway may replace it. It stays undecided on a
+        # schema-1 file (legacy_region_pending), so migrate_legacy_region()
+        # still checks it before it takes effect.
+        if (key == "aws_region" and nmcore.legacy_region_pending(cfg)
+                and cur == nmcore._LEGACY_REGION_DEFAULT):
             is_unset = True
+        # The gateway may still hold the us-west-2 the manifest shipped as
+        # aws_region's default before config_schema 2. That value was never a
+        # choice; seeding it would move a us-east-1 graph's client to
+        # us-west-2. migrate_legacy_region() settles it instead.
+        if key == "aws_region" and val == nmcore._LEGACY_REGION_DEFAULT:
+            continue
         if val not in (None, "") and is_unset:
             cfg[key] = val
             changed = True
 
     # Ambient env is the next-best source — a developer who already exports
     # these for the CLI gets a working app with no configuration at all.
+    # The region is NOT seeded from AWS_REGION: graph.py never read
+    # it, so an AWS_REGION exported for other work used to change nothing.
+    # Seeded, it would now move the graph client (via NEPTUNE_GRAPH_REGION)
+    # away from a graph that worked. The region comes from Settings, the
+    # gateway config above, or migrate_legacy_region().
     for key, env_name in (
         ("graph_id", "NEPTUNE_GRAPH_ID"),
         ("aws_profile", "AWS_PROFILE"),
-        ("aws_region", "AWS_REGION"),
     ):
-        cur = cfg.get(key)
-        if not cur or (key == "aws_region"
-                       and cur == nmcore.DEFAULT_CONFIG.get("aws_region")):
+        if not cfg.get(key):
             env_val = os.environ.get(env_name, "").strip()
             if env_val:
                 cfg[key] = env_val
@@ -136,6 +145,101 @@ def _seed_config_from_gateway(ctx) -> dict:
     if changed:
         nmcore.save_config(cfg)
     return cfg
+
+
+def _arm_supervisor(cfg: dict) -> None:
+    """Ensure the configured graph's supervisor runs (idempotent); log the result."""
+    try:
+        nmcore.log(f"on_startup: supervisor "
+                   f"{nmcore.start_supervisor(str(cfg['graph_id']), '', cfg)}")
+    except Exception as exc:  # noqa: BLE001 — never block an enable on this
+        nmcore.log(f"on_startup: supervisor launch failed "
+                   f"({type(exc).__name__}: {exc})")
+
+
+#: Held while a region settler runs: a disable and re-enable inside the probe
+#: window must not start a second one.
+_SETTLER_LOCK = threading.Lock()
+
+
+def _settle_region_then_arm() -> None:
+    """Settle an undecided legacy region, then arm the supervisor with it.
+
+    Runs on the region-settler thread (``_start_region_settler``). Never
+    raises: a failure is logged, and the supervisor is armed with whatever
+    the config holds, which is how startup behaved before the migration.
+
+    The routes are live while the probe runs, so a Settings save in that
+    window can start the supervisor with the region still undecided, and a
+    supervisor left from before the gateway restart carries it too. An
+    ``ensure-running`` launch would no-op against either, so when THIS
+    migration wrote the region and the supervisor's environment changed, the
+    running one is restarted, as ``put_config`` does for a changed
+    environment.
+
+    Only that case: a graph switched during the probe, or a region typed in
+    Settings, is handled by ``put_config``'s own restart, and restarting
+    again would stop a correct supervisor and wait up to
+    ``SUPERVISOR_LEASE_S`` for its workers.
+    """
+    try:
+        before = nmcore.load_config()
+        before_gid = str(before.get("graph_id") or "")
+        prev_env = nmcore._supervisor_env(before_gid, "", before) if before_gid else None
+        note = ""
+        try:
+            note = nmcore.migrate_legacy_region()
+            if note:
+                nmcore.log(f"on_startup: {note}")
+        except Exception as exc:  # noqa: BLE001 — a thread must not die silently
+            nmcore.log(f"on_startup: region migration failed ({type(exc).__name__}: {exc})")
+        if _switching_off():
+            return  # a disable landed meanwhile: launch nothing it would not reap
+        cfg = nmcore.load_config()
+        gid = str(cfg.get("graph_id") or "")
+        if not gid:
+            return
+        if (prev_env is not None and gid == before_gid
+                and note.startswith(nmcore.REGION_SET_NOTE)
+                and nmcore._supervisor_env(gid, "", cfg) != prev_env):
+            # Inline on this thread (spawn runs the relaunch here): the stop
+            # waits for the old workers, up to nmcore.SUPERVISOR_LEASE_S, and
+            # a switch-off during that wait calls the new start off.
+            res = nmcore.restart_supervisor_if_older(cfg, force=True, spawn=lambda fn: fn(),
+                                                     abort=_switching_off)
+            nmcore.log(f"on_startup: supervisor restarted for the settled region: {res}")
+        else:
+            _arm_supervisor(cfg)
+    except Exception as exc:  # noqa: BLE001 — a thread must not die silently
+        nmcore.log(f"on_startup: region settler failed ({type(exc).__name__}: {exc})")
+
+
+def _run_region_settler() -> None:
+    """The settler thread's body: ``_settle_region_then_arm``, then the lock."""
+    try:
+        _settle_region_then_arm()
+    finally:
+        _SETTLER_LOCK.release()
+
+
+def _start_region_settler() -> threading.Thread | None:
+    """Run ``_settle_region_then_arm`` off the gateway's event loop:
+    its AWS probes can take up to ``nmcore._REGION_PROBE_BUDGET_S``.
+
+    @returns the thread, or None when a settler is already running: it
+        re-reads the config and arms the supervisor itself when it finishes.
+    """
+    if not _SETTLER_LOCK.acquire(blocking=False):
+        nmcore.log("on_startup: region settler already running")
+        return None
+    try:
+        t = threading.Thread(target=_run_region_settler, name="nm-region-settler",
+                             daemon=True)
+        t.start()
+    except BaseException:
+        _SETTLER_LOCK.release()
+        raise
+    return t
 
 
 def stop_requested() -> dict:
@@ -242,9 +346,16 @@ def on_startup(ctx) -> bool:
     # the health report, not take down the app and the status page with it.
     setup_note = ""
     cfg = {}
+    region_pending = False
     try:
         data_dir.mkdir(parents=True, exist_ok=True)
         cfg = _seed_config_from_gateway(ctx)
+        # An undecided schema-1 region is settled by migrate_legacy_region(),
+        # which can spend up to 20 s on AWS probes. on_startup is a sync hook
+        # on the gateway's event loop, so that runs on a background thread
+        # (_settle_region_then_arm), which also arms the supervisor once the
+        # region is known. Until then the region behaves as before: unset.
+        region_pending = nmcore.legacy_region_pending(cfg)
     except Exception as exc:  # noqa: BLE001 — deliberate: degrade, never abort
         setup_note = f"startup setup failed: {type(exc).__name__}: {exc}"
         if log:
@@ -361,13 +472,13 @@ def on_startup(ctx) -> bool:
     # ensure-running is idempotent, so a live supervisor makes this a no-op.
     # A fresh install without a graph stays allowed — it arms later, when
     # ``put_config`` writes one.
-    if cfg.get("graph_id"):
-        try:
-            nmcore.log(f"on_startup: supervisor "
-                       f"{nmcore.start_supervisor(str(cfg['graph_id']), '', cfg)}")
-        except Exception as exc:  # noqa: BLE001 — never block an enable on this
-            nmcore.log(f"on_startup: supervisor launch failed "
-                       f"({type(exc).__name__}: {exc})")
+    if cfg.get("graph_id") and region_pending:
+        # The supervisor's environment carries the region, so it is armed
+        # after the region is settled, not before. Without a graph there is
+        # nothing to probe and nothing to arm.
+        _start_region_settler()
+    elif cfg.get("graph_id"):
+        _arm_supervisor(cfg)
 
     # A store install lands only the app; the NeptuneMemory checkout the hooks
     # and launchers run is a separate tree. Land it on first enable so a new

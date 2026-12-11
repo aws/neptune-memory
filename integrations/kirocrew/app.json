@@ -150,7 +150,8 @@
         "aws_region": {
           "type": "string",
           "title": "AWS region",
-          "default": "us-west-2"
+          "description": "The graph's region. Empty means none chosen: the graph client uses us-east-1, and an installed checkout keeps the region it was set up with.",
+          "default": ""
         },
         "episode_storage": {
           "type": "string",

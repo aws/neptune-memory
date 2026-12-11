@@ -11,7 +11,8 @@ Sources, each read-only:
   ``neptune-memory`` server env).
 
 Region: none of these sources names the graph's region reliably. KiroCrew's
-``aws_region`` defaults to us-west-2 and is NOT the graph's region — the
+``aws_region`` defaulted to us-west-2 before the app's config_schema 2 and was
+NOT the graph's region — the
 graph client always used ``AWS_DEFAULT_REGION`` or us-east-1 (``graph.py``), so
 that is what these sessions actually reached, and what is imported. ``graph
 import`` and ``setup`` then look for the region the graph really answers in
@@ -227,12 +228,13 @@ def discover(env=None, skipped: list | None = None) -> list:
 
 
 def ambient_region(env=None) -> str:
-    """The shell's region: the first of ``AWS_DEFAULT_REGION`` / ``AWS_REGION``
-    that is a valid region, else "". A malformed value is skipped, as
-    :func:`_from_env` skips one: used as a probe or as the unverified
-    fallback it would fail ``validate_entry`` and drop the graph."""
+    """The shell's region: the first of ``NEPTUNE_GRAPH_REGION`` /
+    ``AWS_DEFAULT_REGION`` / ``AWS_REGION`` that is a valid region, else "".
+    The first two are graph.py's own order (``_aws_region``). A malformed value
+    is skipped, as :func:`_from_env` skips one: used as a probe or as the
+    unverified fallback it would fail ``validate_entry`` and drop the graph."""
     env = os.environ if env is None else env
-    for key in ("AWS_DEFAULT_REGION", "AWS_REGION"):
+    for key in ("NEPTUNE_GRAPH_REGION", "AWS_DEFAULT_REGION", "AWS_REGION"):
         region = (env.get(key) or "").strip()
         if region and registry.is_valid_region(region):
             return region

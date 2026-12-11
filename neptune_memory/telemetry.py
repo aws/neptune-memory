@@ -178,7 +178,15 @@ def _detect_cloud_platform() -> str | None:
 
 
 def _detect_cloud_region() -> str | None:
-    """Resolve AWS region from standard env vars. No API calls."""
+    """OTel ``cloud.region``: the region this PROCESS runs in, from the
+    standard SDK variables (``AWS_DEFAULT_REGION``, then ``AWS_REGION``,
+    which Lambda and ECS set). No API calls.
+
+    This is deliberately NOT the graph's region (``graph._aws_region()``,
+    which reads ``NEPTUNE_GRAPH_REGION`` first and never ``AWS_REGION``):
+    a host in one region may use a graph in another, and the tag describes
+    the host, as features/telemetry-identity-design.md specifies.
+    """
     return (os.environ.get("AWS_DEFAULT_REGION")
             or os.environ.get("AWS_REGION")
             or None)

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from dataclasses import dataclass, field
 from typing import Callable, Mapping, Optional
@@ -66,6 +67,34 @@ class Selection:
                 "needs": list(self.needs), "not_selectable": list(self.notes)}
 
 
+#: Where the Bedrock construer runs when ``construer_region`` is empty and the
+#: graph's ``aws_region`` is no US region: the ``us.`` inference profiles (row 8)
+#: need one, and this was ``aws_region``'s own default before the app's
+#: config_schema 2, so it is where every backfill without a region of its own
+#: has run.
+DEFAULT_CONSTRUER_REGION = "us-west-2"
+
+_US_REGION = re.compile(r"^us-[a-z]+-\d\Z")
+
+
+def construer_region(cfg: Mapping) -> str:
+    """The region the backfill model runs in, from the app's ``config.json``.
+
+    ``construer_region`` as written when set (``check_config`` refuses a bad
+    one); else the graph's ``aws_region`` when that is a US region; else
+    ``DEFAULT_CONSTRUER_REGION``. The app's ``aws_region`` now defaults to ""
+    (us-east-1 by the client's own rule) and may name a non-US region, and
+    neither is a region the model can run in.
+    """
+    own = cfg.get("construer_region")
+    if isinstance(own, str) and own.strip():
+        return own.strip()
+    graph = cfg.get("aws_region")
+    if isinstance(graph, str) and _US_REGION.match(graph.strip()):
+        return graph.strip()
+    return DEFAULT_CONSTRUER_REGION
+
+
 def load_config(environ: Mapping[str, str]) -> Optional[ConstruerConfig]:
     """The approved construer from the app's ``config.json``, or None when it
     names no model or no account."""
@@ -77,7 +106,7 @@ def load_config(environ: Mapping[str, str]) -> Optional[ConstruerConfig]:
     if not isinstance(cfg, dict):
         return None
     model, account = cfg.get("construer_model_id"), cfg.get("construer_account")
-    region = cfg.get("construer_region") or cfg.get("aws_region")
+    region = construer_region(cfg)
     if not (isinstance(model, str) and model and isinstance(account, str) and account):
         return None
     extra = {}
@@ -87,7 +116,7 @@ def load_config(environ: Mapping[str, str]) -> Optional[ConstruerConfig]:
         # fallback to the default.
         extra["max_tokens"] = cfg["construer_max_tokens"]
     return ConstruerConfig(model_id=model, account=account,
-                           region=region if isinstance(region, str) else "", **extra)
+                           region=region, **extra)
 
 
 def concurrency_setting(environ: Mapping[str, str]):

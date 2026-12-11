@@ -1353,6 +1353,33 @@ def test_check_reads_the_graph_and_uses_its_recorded_model(monkeypatch):
     assert report["identity"] == ep.NOVA_MODEL and calls == [("eu-west-1", ep.NOVA_MODEL)]
 
 
+@pytest.mark.parametrize("env, want", [
+    ({"NEPTUNE_GRAPH_REGION": "eu-west-1", "AWS_DEFAULT_REGION": "us-west-2"}, "eu-west-1"),
+    ({"AWS_DEFAULT_REGION": "us-west-2"}, "us-west-2"),
+    ({"AWS_REGION": "ap-south-1"}, "us-east-1"),   # never read, as in graph.py
+    ({}, "us-east-1"),
+])
+def test_check_defaults_to_the_graphs_region(monkeypatch, env, want):
+    """ Bedrock runs in the graph's region, so with no --region
+    the check follows graph.py's rule (NEPTUNE_GRAPH_REGION, then
+    AWS_DEFAULT_REGION, then us-east-1), not AWS_DEFAULT_REGION alone."""
+    from neptune_memory import graph
+    for var in ("NEPTUNE_GRAPH_REGION", "AWS_DEFAULT_REGION", "AWS_REGION"):
+        monkeypatch.delenv(var, raising=False)
+    for var, value in env.items():
+        monkeypatch.setenv(var, value)
+    monkeypatch.setenv("NEPTUNE_GRAPH_ID", "g-example016")
+    monkeypatch.setattr(graph, "_raw_query", lambda *a, **kw: [{"model": ep.NOVA_MODEL, "state": None}])
+    regions = []
+    def context(region, profile=None):
+        regions.append(region)
+        return ep.ProviderContext(invoke_bedrock=lambda model_id, payload: {
+            "embeddings": [{"embeddingType": "TEXT", "embedding": [1.0] * 1024}]})
+    monkeypatch.setattr(setup, "bedrock_context", context)
+    setup.check()
+    assert regions == [want]
+
+
 def test_concurrent_bootstrap_with_another_provider_is_refused(tmp_path, qwen):
     # two hosts bootstrapping one new graph both created a GraphVersion.
     from neptune_memory.bootstrap import bootstrap

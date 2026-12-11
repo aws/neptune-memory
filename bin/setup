@@ -1508,18 +1508,22 @@ def _bootstrap_graph_and_s3(graph_id, region="us-east-1", check=True, strict=Fal
 #   - MCP server is registered via the `claude` CLI: user scope for a global
 #     (--target $HOME) install, project scope (<target>/.mcp.json) otherwise.
 #   - The MCP env and every hook command bake the graph id, the region
-#     (AWS_DEFAULT_REGION, the only region variable NeptuneMemory's AWS clients
-#     read) and the AWS profile (as AWS_PROFILE), so the server and the hooks
+#     (as both NEPTUNE_GRAPH_REGION, which NeptuneMemory's AWS clients read
+#     first, and AWS_DEFAULT_REGION, so an inherited NEPTUNE_GRAPH_REGION
+#     cannot outrank it) and the AWS profile (as AWS_PROFILE), so the server and the hooks
 #     use the graph, region and profile setup ran with instead of the launching
 #     shell's environment plus the `env` from Claude Code's settings files.
-#     The region is baked only when setup was given one (--region, or
-#     AWS_DEFAULT_REGION in its environment): setup's own default, us-east-1,
+#     The region is baked when setup was given one (--region, or
+#     NEPTUNE_GRAPH_REGION or AWS_DEFAULT_REGION in its environment), else the
+#     one the kiro config keeps for this graph from an earlier run
+#     (install_claude). With neither none is baked: setup's own default, us-east-1,
 #     would override a region set where Claude Code runs (see _given_region).
 #     Two things in the launching shell still win over the baked profile:
 #     NEPTUNE_MEMORY_AWS_PROFILE (the server passes it to boto3 by name), and
 #     without it, AWS access keys in the environment (boto3 prefers them to a
 #     profile set by AWS_PROFILE). The kiro MCP env bakes the graph id too,
-#     and the profile when one is set, but not the region; the kiro hook
+#     the profile when one is set, and the region as NEPTUNE_GRAPH_REGION when
+#     setup was given one or an earlier run wrote one; the kiro hook
 #     commands bake none of them. See _claude_aws_profile for which profile is
 #     baked.
 CLAUDE_AGENT_DESCRIPTION = (
@@ -1782,7 +1786,7 @@ def _claude_hook_env_prefix(mcp_env):
     owner records (neptune_memory/tmux_pane.py).
     """
     from neptune_memory.embedding_providers import CONFIG_ENV, persisted_env_keys
-    keys = ("NEPTUNE_GRAPH_ID", "AWS_PROFILE", "AWS_DEFAULT_REGION",
+    keys = ("NEPTUNE_GRAPH_ID", "AWS_PROFILE", "AWS_DEFAULT_REGION", "NEPTUNE_GRAPH_REGION",
             "NEPTUNE_ANALYTICS_ENDPOINT_URL", "NEPTUNE_MEMORY_AGENT_NAME",
             *persisted_env_keys(mcp_env.get(CONFIG_ENV)))
     baked = [f"{k}={shlex.quote(str(mcp_env[k]))}" for k in keys if mcp_env.get(k)]
@@ -2025,10 +2029,12 @@ def _claude_is_global(target_dir):
 
 
 def _given_region(flag):
-    """The region the user gave setup: --region, else AWS_DEFAULT_REGION in
-    setup's environment; None when neither is set (setup then uses
-    us-east-1, and the Claude Code target bakes no region)."""
-    return flag or os.environ.get("AWS_DEFAULT_REGION") or None
+    """The region the user gave setup: --region, else NEPTUNE_GRAPH_REGION,
+    else AWS_DEFAULT_REGION in setup's environment (_resolve_region); None
+    when none is set. install(), check() and --bootstrap-only then use the
+    region an earlier run stored for the same graph, else us-east-1, and the
+    Claude Code target bakes the stored one, else none."""
+    return _resolve_region(flag)
 
 
 def _claude_aws_profile():
@@ -2058,8 +2064,9 @@ def _claude_mcp_config(deployed_server, graph_id, region, profile=None, endpoint
                        named_profile=False, embedding_config=None):
     """Build the Claude Code MCP server registration (stdio) as a dict.
 
-    Bakes the graph id, the region (AWS_DEFAULT_REGION) when one is given
-    (region None: setup was given none) and the AWS profile; see the comment
+    Bakes the graph id, the region (AWS_DEFAULT_REGION and NEPTUNE_GRAPH_REGION) when one is given
+    (region None: setup was given none and the kiro config keeps none for
+    this graph) and the AWS profile; see the comment
     at the top of this section. NEPTUNE_MEMORY_EPISODE_STORAGE
     is not baked: the server and the hooks read it from the launching shell
     and default to 'local', so conversations stay off the remote graph unless
@@ -2080,6 +2087,10 @@ def _claude_mcp_config(deployed_server, graph_id, region, profile=None, endpoint
     }
     if region:
         env["AWS_DEFAULT_REGION"] = region
+        # graph.py reads NEPTUNE_GRAPH_REGION first, and Claude Code passes the
+        # launching shell's environment through: bake it too, or one exported
+        # for another graph would outrank the baked region.
+        env["NEPTUNE_GRAPH_REGION"] = region
     if profile:
         env["AWS_PROFILE"] = profile
         if named_profile:
@@ -2288,9 +2299,12 @@ def install_claude(target_dir, graph_id=None, region=None, kiro_written=None,
     entry inside that folder.
 
     region: the region to bake into the MCP env and the hook commands, or
-    None when setup was given none (_given_region): the server and the hooks
-    then read AWS_DEFAULT_REGION where Claude Code runs, else use us-east-1,
-    as on the kiro path.
+    None when setup was given none (_given_region). With None, the region
+    the kiro agent config names for this graph is baked (install()'s
+    fallback to an earlier run); with none there either, nothing is baked
+    and the server and the hooks read NEPTUNE_GRAPH_REGION, then
+    AWS_DEFAULT_REGION, where Claude Code runs, else use us-east-1, as on
+    the kiro path.
     kiro_written: install()'s return value, the steering files and skills it
     wrote this run; older ones in the kiro tree are not carried over.
     global_agents: also install the steering as Claude Code rules (every
@@ -2317,6 +2331,11 @@ def install_claude(target_dir, graph_id=None, region=None, kiro_written=None,
         fail(f"cannot read the kiro agent config {base_path} — Claude Code files "
              "not written and the MCP server not registered; rerun setup")
         return False
+    # No region given: use the one install() just wrote into the kiro config
+    # for this graph (its own fallback to an earlier run's region), so a
+    # plain re-run keeps the region the Claude Code files were baked with
+    # and both targets name the same one.
+    region = region or _prior_graph_region(base_path, graph_id or "")
 
     # 2. Register the MCP server (scope follows --target)
     profile = _claude_aws_profile()
@@ -2327,9 +2346,9 @@ def install_claude(target_dir, graph_id=None, region=None, kiro_written=None,
              "to pin a profile)")
     endpoint = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL")
     if not region:
-        info("no region given (--region or AWS_DEFAULT_REGION), so none is baked: the "
-             "Claude Code MCP server and hooks use AWS_DEFAULT_REGION where Claude Code "
-             "runs, else us-east-1")
+        info("no region given (--region, NEPTUNE_GRAPH_REGION or AWS_DEFAULT_REGION), so "
+             "none is baked: the Claude Code MCP server and hooks use NEPTUNE_GRAPH_REGION, "
+             "then AWS_DEFAULT_REGION, where Claude Code runs, else us-east-1")
     named_profile = bool(os.environ.get("NEPTUNE_MEMORY_AWS_PROFILE")
                          or os.environ.get("AWS_PROFILE"))
     from neptune_memory.embedding_setup import workspace_config
@@ -2676,7 +2695,63 @@ def _read_json_or_none(path):
         return None
 
 
-def install(target_dir, graph_id=None, region="us-east-1", slack_bridge=False, no_supervisor=False, global_steering=False,
+#: Shape of an AWS region name. Kept equal to neptune_memory.graph's
+#: AWS_REGION_RE (test_setup_region pins that): setup is stdlib-only at this
+#: point and cannot import the package yet.
+_AWS_REGION_RE = re.compile(r"^(?:[a-z]{2}|eusc-[a-z]{2})(-gov)?(-iso[a-z]?)?-[a-z]+-\d\Z")
+
+
+def _prior_graph_region(agent_path, graph_id=None):
+    """NEPTUNE_GRAPH_REGION an earlier run wrote into the agent config, or None.
+
+    Only a well-formed region is returned; anything else is treated as absent
+    so a damaged config cannot steer setup's own AWS calls.
+
+    graph_id: the graph being installed. When given, the stored region is
+    returned only if the same config names that graph (NEPTUNE_GRAPH_ID):
+    a region belongs to its graph, so switching graphs without --region
+    must not pair the new graph with the old one's region (the app
+    has the same guard).
+    """
+    try:
+        with open(agent_path) as f:
+            cfg = json.load(f)
+        env = cfg.get("mcpServers", {}).get(SERVER_NAME, {}).get("env", {})
+        val = env.get("NEPTUNE_GRAPH_REGION") or ""
+        stored_graph = str(env.get("NEPTUNE_GRAPH_ID") or "").strip()
+    except (OSError, ValueError, AttributeError):
+        return None
+    if graph_id is not None and stored_graph != str(graph_id).strip():
+        return None
+    val = str(val).strip()
+    return val if _AWS_REGION_RE.match(val) else None
+
+
+def _resolve_region(explicit=None):
+    """The region setup was asked for, or None.
+
+    An explicit --region must be a region name: a typo there is a hard error,
+    not a silent fallback. The env sources follow graph.py's _aws_region():
+    NEPTUNE_GRAPH_REGION, then AWS_DEFAULT_REGION, blank skipped, a malformed
+    value skipped with a warning.
+    """
+    if explicit is not None:
+        val = str(explicit).strip()
+        if not _AWS_REGION_RE.match(val):
+            fail(f"--region {explicit!r} is not an AWS region name (e.g. eu-west-1)")
+            sys.exit(2)
+        return val
+    for name in ("NEPTUNE_GRAPH_REGION", "AWS_DEFAULT_REGION"):
+        val = (os.environ.get(name) or "").strip()
+        if not val:
+            continue
+        if _AWS_REGION_RE.match(val):
+            return val
+        warn(f"Ignoring {name}={val!r}: not an AWS region name")
+    return None
+
+
+def install(target_dir, graph_id=None, region=None, slack_bridge=False, no_supervisor=False, global_steering=False,
             print_launch=True, graph_checked=False, agent_config_only=False, embedding_provider=None,
             embedding_config=None, choose_embedding_provider=False):
     """Deploy NeptuneMemory and create agent configs.
@@ -2697,16 +2772,26 @@ def install(target_dir, graph_id=None, region="us-east-1", slack_bridge=False, n
     from neptune_memory.embedding_providers import EmbeddingError
     agent_dir = os.path.join(target_dir, '.kiro', 'agents')
     agent_path = os.path.join(agent_dir, f'{AGENT_NAME}.json')
+    # The graph's region: the one __main__ resolved (--region, then
+    # NEPTUNE_GRAPH_REGION, then AWS_DEFAULT_REGION), else the one an earlier
+    # run wrote into the agent config for this same graph. Without that
+    # second source a plain re-run would drop the region: the agent config's
+    # env block is rebuilt from scratch below and replaces the old one
+    # wholesale.
+    region = region or _prior_graph_region(agent_path, graph_id or "") or None
+    aws_region = region or "us-east-1"  # for setup's own AWS calls
     try:
         # Checked against the graph, and with one test embedding, before
         # anything is written: a provider the graph refuses or that cannot
-        # embed leaves no workspace file and no harness wired.
+        # embed leaves no workspace file and no harness wired. In aws_region,
+        # the graph's region as resolved above (`region` is None when no
+        # region was given and no earlier run stored one).
         # --agent-config-only writes agent configs for a graph the caller
         # already checked: the selection is read, but no graph query or test
         # embedding runs.
         verify = None if agent_config_only else (
             lambda provider, adopting=False: _embedding_preflight(
-                graph_id, region, provider, adopting=adopting))
+                graph_id, aws_region, provider, adopting=adopting))
         embedding_path = install_config(
             target_dir, embedding_provider, embedding_config, interactive=choose_embedding_provider,
             verify=verify)
@@ -2714,7 +2799,7 @@ def install(target_dir, graph_id=None, region="us-east-1", slack_bridge=False, n
             # No selection: the graph's own provider. A failed test embedding
             # warns here (nothing about the install changes); bootstrap still
             # refuses another vector space.
-            _embedding_preflight(graph_id, region, None, stop_on_check=False)
+            _embedding_preflight(graph_id, aws_region, None, stop_on_check=False)
     except EmbeddingError as e:
         fail(f"Embedding provider refused: {e}")
         sys.exit(1)
@@ -2755,6 +2840,11 @@ def install(target_dir, graph_id=None, region="us-east-1", slack_bridge=False, n
     env = runtime_environment(embedding_path)
     if graph_id:
         env["NEPTUNE_GRAPH_ID"] = graph_id
+    # The graph's region. `region` is the single value install() resolved
+    # at the top (see there). Without it the MCP server falls back to
+    # us-east-1 and cannot reach a graph anywhere else.
+    if region:
+        env["NEPTUNE_GRAPH_REGION"] = region
     ep_url = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL")
     if ep_url:
         env["NEPTUNE_ANALYTICS_ENDPOINT_URL"] = ep_url
@@ -2997,8 +3087,20 @@ def install(target_dir, graph_id=None, region="us-east-1", slack_bridge=False, n
                 changed = True
             # Propagate required env vars to sibling configs (kiro-cli >=2.26)
             srv_env = srv.setdefault("env", {})
-            if graph_id and srv_env.get("NEPTUNE_GRAPH_ID") != graph_id:
+            graph_changed = bool(graph_id) and srv_env.get("NEPTUNE_GRAPH_ID") != graph_id
+            if graph_changed:
                 srv_env["NEPTUNE_GRAPH_ID"] = graph_id
+                changed = True
+            # Set, and cleared only when the graph changes with no region
+            # resolved: the stored region belonged to the old graph, and the
+            # app's migration reads a graph-id/region pair here as evidence
+            # for that graph. With the same graph an existing value
+            # may be user-owned and is kept.
+            if region and srv_env.get("NEPTUNE_GRAPH_REGION") != region:
+                srv_env["NEPTUNE_GRAPH_REGION"] = region
+                changed = True
+            elif not region and graph_changed and "NEPTUNE_GRAPH_REGION" in srv_env:
+                del srv_env["NEPTUNE_GRAPH_REGION"]
                 changed = True
             ep_url = os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL")
             if ep_url and srv_env.get("NEPTUNE_ANALYTICS_ENDPOINT_URL") != ep_url:
@@ -3175,7 +3277,7 @@ def install(target_dir, graph_id=None, region="us-east-1", slack_bridge=False, n
     if graph_id:
         # The harness gets exactly this selection, so bootstrap checks it, not
         # a configuration this shell happens to export ("" = the default).
-        _bootstrap_graph_and_s3(graph_id, region=region, check=not graph_checked,
+        _bootstrap_graph_and_s3(graph_id, region=aws_region, check=not graph_checked,
                                 embedding_config=embedding_path or "")
 
     # MCA critic procedures ship as files, installed host-globally to
@@ -3192,7 +3294,7 @@ def install(target_dir, graph_id=None, region="us-east-1", slack_bridge=False, n
         warn(f"global procedure install failed: {gp_e}")
     # 4. CloudWatch Logs permission check and log group creation
     if graph_id:
-        _ensure_cloudwatch_logs(region=region)
+        _ensure_cloudwatch_logs(region=aws_region)
 
     # 5. Local audit and episode directories
     _ensure_local_dirs(graph_id)
@@ -3223,14 +3325,17 @@ def install(target_dir, graph_id=None, region="us-east-1", slack_bridge=False, n
 
     # 7. Worker supervisor (required for Submit/Decompose/ProcedureRun)
     if not no_supervisor:
-        if _ensure_supervisor_cron(graph_id=graph_id or "") is False:
+        if _ensure_supervisor_cron(graph_id=graph_id or "", region=region or "") is False:
             warn("Supervisor cron not installed — supervisor will not auto-restart")
-        _ensure_supervisor()
+        _ensure_supervisor(region=region or "")
     else:
         print("\n  Supervisor: skipped (--no-supervisor)")
 
     if print_launch:
-        print(f"\n  Launch: NEPTUNE_GRAPH_ID={graph_id or '<graph-id>'} "
+        # kiro hooks read the graph id and the region from the launching
+        # shell (only the MCP env is baked), so the hint names both.
+        launch_region = f"NEPTUNE_GRAPH_REGION={region} " if region else ""
+        print(f"\n  Launch: NEPTUNE_GRAPH_ID={graph_id or '<graph-id>'} {launch_region}"
               f"kiro-cli chat --agent {AGENT_NAME}")
     written["skills"] = [name for name in written["skills"] if name]
     return written
@@ -5310,7 +5415,34 @@ def _check_kiro_memory() -> None:
         info(f"kiro-cli memory.mode: {mode or 'unset'}")
 
 
-def _ensure_supervisor_cron(graph_id: str = ""):
+def _set_graph_region(env, region):
+    """Give a child's environment the graph's region, in place.
+
+    ``--region`` and a region an earlier run stored never land in
+    os.environ, so a child started on setup's own environment would fall
+    back to us-east-1. With none resolved, anything this shell still exports
+    under the name is blank or malformed (_resolve_region skipped it): it is
+    dropped, not baked into the cron line or handed to the supervisor.
+    """
+    if region:
+        env["NEPTUNE_GRAPH_REGION"] = region
+    else:
+        env.pop("NEPTUNE_GRAPH_REGION", None)
+
+
+def _cron_line_value(line, name):
+    """The value a supervisor cron line gives the variable *name*, or None.
+
+    bin/worker-install single-quotes every value; a line written by hand may
+    use double quotes or none, so all three forms are read.
+    """
+    m = re.search(r"(?:^|\s)" + re.escape(name) + r"=(?:'([^']*)'|\"([^\"]*)\"|([^\s;'\"]+))", line)
+    if not m:
+        return None
+    return next((g for g in m.groups() if g is not None), "") or None
+
+
+def _ensure_supervisor_cron(graph_id: str = "", region: str = ""):
     """Idempotently install the supervisor cron via bin/worker-install.
 
     Returns True on success, False on failure, None on intentional skip
@@ -5320,8 +5452,11 @@ def _ensure_supervisor_cron(graph_id: str = ""):
     Uses os.access(X_OK) for the venv check, matching worker-install's
     ``[ -x "$VENV_PYTHON" ]``.
 
-    Note: only the interpreter path is reconciled. Changes to supervisor
-    arguments require a manual ``bin/worker-install install``.
+    Note: the interpreter path, the graph id and NEPTUNE_GRAPH_REGION are
+    reconciled. The line is one graph's, so a line for another graph is
+    rewritten for this one with the region resolved for it, or none.
+    A line for this graph keeps the region it carries when none is resolved.
+    Changes to supervisor arguments require a manual ``bin/worker-install install``.
 
     Note: Linux cron only. On macOS, kirocrew owns the supervisor lifecycle.
     """
@@ -5357,6 +5492,7 @@ def _ensure_supervisor_cron(graph_id: str = ""):
 
     marker = "neptune-memory-supervisor"
     cron_lines = [l for l in current.splitlines() if marker in l]
+    kept_region = ""
 
     if cron_lines:
         line = cron_lines[0]
@@ -5367,8 +5503,30 @@ def _ensure_supervisor_cron(graph_id: str = ""):
                 existing_python = tokens[i - 1]
                 break
 
+        # The line is one graph's: its graph id and its region go together.
+        line_graph = _cron_line_value(line, "NEPTUNE_GRAPH_ID")
+        line_region = _cron_line_value(line, "NEPTUNE_GRAPH_REGION")
+        new_graph = graph_id or os.environ.get("NEPTUNE_GRAPH_ID", "")
+        # A line for another graph is rewritten for this one, with the region
+        # resolved for it or none, as install() leaves a sibling agent config
+        # whose graph changed. A line whose graph id cannot be read is
+        # not judged by it.
+        graph_changed = bool(new_graph) and line_graph is not None and line_graph != new_graph
+        # A line without the region predates the region fix (or names an old
+        # region): reinstall so the supervisor stops falling back to us-east-1.
+        region_stale = bool(region) and line_region != region
+        if (not region and line_graph is not None and line_graph == new_graph
+                and line_region and _AWS_REGION_RE.match(line_region)):
+            # None resolved, and the line is this graph's: a rewrite for
+            # another reason (the interpreter path) keeps the region it has.
+            kept_region = line_region
+
         if existing_python and os.path.isabs(existing_python) and not os.path.isfile(existing_python):
             info(f"Supervisor cron python path is stale ({existing_python} missing) — reinstalling")
+        elif graph_changed:
+            info(f"Updating supervisor cron: it was installed for another graph ({line_graph})")
+        elif region_stale:
+            info(f"Updating supervisor cron to carry NEPTUNE_GRAPH_REGION={region}")
         elif os.access(venv_python, os.X_OK) and venv_python in line:
             info("Supervisor cron already installed (venv python)")
             return True
@@ -5384,6 +5542,10 @@ def _ensure_supervisor_cron(graph_id: str = ""):
         warn("Cannot install supervisor cron — NEPTUNE_GRAPH_ID not set")
         return False
     env["NEPTUNE_GRAPH_ID"] = gid
+    # Same for the region: --region never lands in os.environ, so without
+    # this the supervisor (and every worker it forks) would fall back to
+    # us-east-1. worker-install bakes NEPTUNE_GRAPH_REGION into the cron line.
+    _set_graph_region(env, region or kept_region)
 
     result = subprocess.run(["bash", worker_install, "install"],
                             env=env, capture_output=True, text=True)
@@ -5395,11 +5557,14 @@ def _ensure_supervisor_cron(graph_id: str = ""):
         return False
 
 
-def _ensure_supervisor() -> bool:
+def _ensure_supervisor(region: str = "") -> bool:
     """Start worker supervisor if not running. Required for Submit/Decompose/ProcedureRun.
 
     Uses the same flock check as dispatch.supervisor_running() — if the lock
-    is free, no supervisor is active. Starts one in the background.
+    is free, no supervisor is active. Starts one in the background, with the
+    graph's region as setup resolved it (*region*): the supervisor started
+    here holds the lock, so the cron line's own region would not apply until
+    it exits.
 
     On platforms without fcntl (Windows), skips — Submit() will fall back to
     synchronous execution.
@@ -5452,10 +5617,12 @@ def _ensure_supervisor() -> bool:
     if opts:
         cmd.extend([f"--worker-options={opts}"])
 
+    sup_env = os.environ.copy()
+    _set_graph_region(sup_env, region)
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        start_new_session=True,
+        start_new_session=True, env=sup_env,
     )
 
     # Verify it took the lock. Poll rather than sleep once: the supervisor
@@ -5492,14 +5659,24 @@ def _ensure_supervisor() -> bool:
 _SUPERVISOR_START_TIMEOUT = 15.0
 
 
-def check(target_dir, target_types=("kiro",), region="us-east-1"):
+def check(target_dir, target_types=("kiro",), region=None, graph_id=None):
     """Verify existing setup. With "claude" in target_types it also checks the
-    Claude Code agent file, its hook scripts and the MCP server registration."""
+    Claude Code agent file, its hook scripts and the MCP server registration.
+
+    region: the one setup was given (--region, NEPTUNE_GRAPH_REGION,
+    AWS_DEFAULT_REGION), else the one install() wrote into the agent config
+    for the graph being checked, else us-east-1 — the same order install()
+    uses, so a check after a cross-region install probes the graph where it is.
+    graph_id: the graph to check (--graph-id), else NEPTUNE_GRAPH_ID."""
     agent_path = os.path.join(target_dir, '.kiro', 'agents', f'{AGENT_NAME}.json')
     ok = True
     if not os.path.exists(agent_path):
         fail(f"No agent config at {agent_path} — run setup first"); return False
     info(f"Agent config exists")
+    gid = graph_id or os.environ.get("NEPTUNE_GRAPH_ID")
+    # The stored region belongs to the graph the config names: with a graph
+    # to check, it is used only for that same graph.
+    region = region or _prior_graph_region(agent_path, gid) or "us-east-1"
 
     # Verify deps importable
     try:
@@ -5516,7 +5693,6 @@ def check(target_dir, target_types=("kiro",), region="us-east-1"):
     else:
         fail(f"Server not found: {srv}"); ok = False
 
-    gid = os.environ.get("NEPTUNE_GRAPH_ID")
     if gid:
         ok = _check_graph(gid, region=region,
                           endpoint=os.environ.get("NEPTUNE_ANALYTICS_ENDPOINT_URL")) and ok
@@ -5559,7 +5735,10 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description="NeptuneMemory setup")
     p.add_argument("--graph-id", help="Neptune Analytics graph ID (default: NEPTUNE_GRAPH_ID env)")
     p.add_argument("--region", default=None,
-                   help="AWS region of the graph (default: AWS_DEFAULT_REGION, else us-east-1)")
+                   help="Graph's AWS region (default: NEPTUNE_GRAPH_REGION, "
+                        "then AWS_DEFAULT_REGION, then the region an earlier "
+                        "run wrote, then us-east-1). Written into the agent "
+                        "config as NEPTUNE_GRAPH_REGION.")
     p.add_argument("--target", default=os.getcwd(), help="Project directory (default: cwd)")
     p.add_argument("--check", action="store_true")
     p.add_argument("--check-only", action="store_true",
@@ -5660,11 +5839,17 @@ if __name__ == "__main__":
         sys.exit(2)
 
     if args.check:
-        sys.exit(0 if check(args.target, targets, region=args.region) else 1)
+        sys.exit(0 if check(args.target, targets, region=given_region, graph_id=graph_id) else 1)
     elif args.bootstrap_only:
         if not graph_id:
             fail("Set NEPTUNE_GRAPH_ID or pass --graph-id")
             sys.exit(1)
+        if not given_region:
+            # As install() and check(): with no region given, the one an
+            # earlier run stored in this target's agent config for this graph.
+            args.region = _prior_graph_region(
+                os.path.join(os.path.abspath(args.target), ".kiro", "agents", f"{AGENT_NAME}.json"),
+                graph_id) or "us-east-1"
         if PROJECT_DIR not in sys.path:
             sys.path.insert(0, PROJECT_DIR)
         from neptune_memory.embedding_providers import EmbeddingError
@@ -5760,11 +5945,11 @@ if __name__ == "__main__":
         # names one (edition/deploy_overlay.py; the public export has none).
         _default_build_edition(PROJECT_DIR)
         if args.agent_config_only:
-            install(args.target, graph_id=graph_id, region=args.region,
+            install(args.target, graph_id=graph_id, region=given_region,
                     graph_checked=True, slack_bridge=False, no_supervisor=True,
                     print_launch=False, agent_config_only=True)
             sys.exit(0)
-        kiro_written = install(args.target, graph_id=graph_id, region=args.region,
+        kiro_written = install(args.target, graph_id=graph_id, region=given_region,
                                graph_checked=True,
                                slack_bridge=slack_bridge,
                                no_supervisor=args.no_supervisor,
