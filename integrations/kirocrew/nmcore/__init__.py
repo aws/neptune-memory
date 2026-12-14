@@ -1340,7 +1340,8 @@ def session_folder(session_key: str, preloaded: dict | None = None) -> dict:
     A chat missing from the map (one the dashboard never showed, such as a
     Bot's own chat) falls back to KiroCrew's transcript metadata
     (:func:`transcript_folder`), and a folder found there is recorded so later
-    turns hit the map. The map wins when both have an answer: the dashboard
+    turns hit the map (only once its name resolves, so a transient
+    ``folders.json`` failure is not cached). The map wins when both have an answer: the dashboard
     records a chat's folder the moment it changes.
     """
     if not session_key:
@@ -1360,7 +1361,12 @@ def session_folder(session_key: str, preloaded: dict | None = None) -> dict:
         fid = transcript_folder(session_key)
         if fid:
             name = kirocrew_folder_name(fid)
-            remember_session_context(session_key, fid, name)
+            # Recorded only with its name: a map entry is never re-read, so an
+            # empty name (folders.json unreadable, or its row not written yet)
+            # would stay in the map for a chat nothing else refreshes. Without
+            # one, the next turn reads the transcript and folders.json again.
+            if name:
+                remember_session_context(session_key, fid, name)
             return {"folder_id": fid, "folder_name": name}
     return {"folder_id": "", "folder_name": ""}
 
@@ -3859,6 +3865,11 @@ def _credentials_check(cfg: dict) -> dict:
     return {"name": name, "ok": answer["ok"], "detail": answer.get("detail", "")[:CREDENTIALS_DETAIL_MAX]}
 
 
+#: Most transcripts the doctor's folder check reads per run. doctor() runs
+#: on a UI poll, and each chat the dashboard never saw costs one file read.
+_FOLDER_CHECK_MAX_READS = 50
+
+
 def _folder_resolution_check(bindings: dict) -> dict:
     """Live chats whose folder is unknown while folder bindings exist.
 
@@ -3872,15 +3883,18 @@ def _folder_resolution_check(bindings: dict) -> dict:
         return {"name": name, "ok": True, "detail": "no folder bindings"}
     fmap = read_json(data_dir() / _SESSION_FOLDER_FILE, {})
     live = [k for k in session_map() if k.startswith("dashboard:")]
-    unknown = [k for k in live
-               if not _match_key(k, fmap.keys()) and transcript_folder(k) is None]
+    unseen = [k for k in live if not _match_key(k, fmap.keys())]
+    checked = unseen[:_FOLDER_CHECK_MAX_READS]
+    unknown = [k for k in checked if transcript_folder(k) is None]
+    capped = (f"; checked {len(checked)} of {len(unseen)} chats the dashboard never saw"
+              if len(unseen) > len(checked) else "")
     if not unknown:
         return {"name": name, "ok": True,
-                "detail": f"every live chat's folder is known ({len(live)} chats)"}
+                "detail": f"every live chat's folder is known ({len(live)} chats){capped}"}
     return {"name": name, "ok": True,
             "detail": (f"{len(unknown)} of {len(live)} live chats have an unknown "
                        "folder, so no folder binding applies to them "
-                       f"(e.g. {unknown[0]})")}
+                       f"(e.g. {unknown[0]}){capped}")}
 
 
 def doctor(cfg: dict | None = None, *, control_center: bool = True) -> dict:

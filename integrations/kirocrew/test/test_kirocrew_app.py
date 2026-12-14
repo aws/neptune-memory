@@ -3427,6 +3427,7 @@ class TestFolderFromTranscript:
         assert why["detail"] == "Bot"
 
     def test_the_answer_is_recorded_so_later_turns_hit_the_map(self, data_dir):
+        _folders([{"id": "f0000folder1", "name": "Bot"}])
         _transcript(self.KEY, {"_type": "metadata", "folder_id": "f0000folder1"})
         nmcore.session_folder(self.KEY)
         m = nmcore.read_json(data_dir / "session-folder.json", {})
@@ -3457,6 +3458,19 @@ class TestFolderFromTranscript:
 
     def test_no_transcript_reads_as_unknown(self, data_dir):
         assert nmcore.transcript_folder(self.KEY) is None
+
+    def test_an_unresolved_folder_name_is_not_recorded(self, data_dir):
+        """folders.json unreadable or missing the row: the folder still
+        applies this turn, but nothing is cached, so the name is picked up
+        on a later turn instead of staying empty in the map."""
+        _transcript(self.KEY, {"_type": "metadata", "folder_id": "f0000folder1"})
+        got = nmcore.session_folder(self.KEY)
+        assert got == {"folder_id": "f0000folder1", "folder_name": ""}
+        assert not (data_dir / "session-folder.json").exists()
+        _folders([{"id": "f0000folder1", "name": "Bot"}])
+        assert nmcore.session_folder(self.KEY)["folder_name"] == "Bot"
+        m = nmcore.read_json(data_dir / "session-folder.json", {})
+        assert m[self.KEY] == {"folder_id": "f0000folder1", "folder_name": "Bot"}
 
     def test_a_sweep_with_a_preloaded_map_reads_no_transcript(self, data_dir):
         _transcript(self.KEY, {"_type": "metadata", "folder_id": "f0000folder1"})
@@ -3490,6 +3504,24 @@ class TestFolderFromTranscript:
                "parent_session_key": self.KEY}, data_dir)
         log_path = data_dir / "nm-kirocrew.log"
         assert not log_path.exists() or "folder-unknown" not in log_path.read_text()
+
+    def test_doctor_reads_a_bounded_number_of_transcripts(self, data_dir, monkeypatch):
+        """doctor() runs on a UI poll: at most _FOLDER_CHECK_MAX_READS
+        transcripts are read, and the row says how many were checked."""
+        self._bind_folder()
+        monkeypatch.setattr(nmcore, "_FOLDER_CHECK_MAX_READS", 3)
+        cfg_dir = nmcore.kirocrew_config_dir()
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        keys = [f"dashboard:chat-1-{i}" for i in range(10)]
+        (cfg_dir / "session_map.json").write_text(json.dumps({k: {"sid": k} for k in keys}))
+        reads = []
+        real = nmcore.transcript_folder
+        monkeypatch.setattr(nmcore, "transcript_folder", lambda k: reads.append(k) or real(k))
+        row = nmcore._folder_resolution_check(nmcore.load_bindings())
+        assert len(reads) == 3
+        assert row["ok"] is True
+        assert row["detail"].startswith("3 of 10 live chats have an unknown folder")
+        assert "checked 3 of 10 chats the dashboard never saw" in row["detail"]
 
     def test_doctor_counts_live_chats_with_an_unknown_folder(self, data_dir):
         self._bind_folder()
