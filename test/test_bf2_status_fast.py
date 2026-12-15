@@ -724,11 +724,31 @@ def _hb_now():
                  "done=2026-11-26T08:10:00Z at=code:run:abc")
 
 
-def test_a_running_source_beside_a_checked_one_keeps_its_live_words(home, capsys):
+def _freeze_status_clock(monkeypatch):
+    """Pin ``status``'s wall clock (``_age_s`` reads ``datetime.now`` when no
+    ``now`` is passed). Its live words carry two clock-derived values: the
+    stall gap (to the minute) and "s per item by the clock" (run age over
+    items read, to 0.1 s, so it moves every ~4 s here). Two status calls that
+    straddle a change print different lines (about 1 run in 60 in CI).
+    Returns the pinned time as status writes it."""
+    fixed = datetime.now(timezone.utc).replace(microsecond=0)
+
+    class _Pinned(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed if tz is None else fixed.astimezone(tz)
+
+    monkeypatch.setattr(ST, "datetime", _Pinned)
+    return fixed.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_a_running_source_beside_a_checked_one_keeps_its_live_words(home, capsys, monkeypatch):
     """The running source is printed before the
     check, and its line carries the heartbeat's live words as it does when
-    nothing is checked."""
-    now, hb = _hb_now()
+    nothing is checked. Both calls run at one pinned clock, so they compare
+    the words, not the moments they were printed at."""
+    now = _freeze_status_clock(monkeypatch)
+    hb = _hb_now()[1]
     fast = {"code:run": ST.SourceEvidence(checked=False, enumerated=9666, exhausted=True,
                                           read=41),
             "code:pkg": ST.SourceEvidence(checked=False, enumerated=3, exhausted=True, read=3)}

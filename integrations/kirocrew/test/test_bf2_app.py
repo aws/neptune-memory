@@ -476,7 +476,7 @@ def bf(tmp_path, monkeypatch):
             ("load_config", lambda: {"graph_id": GRAPH, "aws_profile": "dev"}),
             ("which_cli", lambda n: EXE), ("checkout_version", lambda cfg: WANT),
             ("graph_env", lambda cfg: {"AWS_REGION": "us-west-2"}),
-            ("supervisor_status", lambda g: {**s.status, "partition": str(part)}),
+            ("supervisor_status", lambda g: {**_live_status(s), "partition": str(part)}),
             ("start_supervisor", start),
             ("stop_supervisor", lambda g, ep="", **kw: s.stops.append(
                 json.loads((part / "supervisor.meta").read_text())) or dict(s.stop_result)),
@@ -491,10 +491,23 @@ def bf(tmp_path, monkeypatch):
     return s
 
 
+def _live_status(s) -> dict:
+    """``s.status`` as ``supervisor_status`` reports it: a heartbeat set as
+    ``heartbeat_at`` (an epoch, like the file's mtime) is aged on nmcore's
+    clock at each read, so it grows as time passes. A fixed age would move the
+    heartbeat forward with the clock and, after a restart, look like the new
+    worker's first tick once the whole-second ``started`` stamp is passed."""
+    st = dict(s.status)
+    at = st.pop("heartbeat_at", None)
+    if at is not None:
+        st["heartbeat_age_s"] = max(0.0, NM.time.time() - at)
+    return st
+
+
 def _holder(s, cause):
     if cause != "no-supervisor":
-        s.status = {"running": True,
-                    "heartbeat_age_s": 9999.0 if cause == "supervisor-degraded" else 1.0}
+        age = 9999.0 if cause == "supervisor-degraded" else 1.0
+        s.status = {"running": True, "heartbeat_at": NM.time.time() - age}
         (s.part / "supervisor.meta").write_text(json.dumps(
             {"pid": 4242, "graph_id": GRAPH, "endpoint": "", "started": "2026-01-01T00:00:00Z",
              "version": "2.39.0" if cause == "version-skew" else WANT,
@@ -565,6 +578,34 @@ def test_diagnose_post_force_relaunches(bf, cause):
     (bf.part / "active" / "T-00000001.g1").unlink()
     relaunch()
     assert bf.starts == [True]
+
+
+def test_diagnose_post_force_relaunch_across_a_second(bf, monkeypatch):
+    """The forced restart stamps ``started`` in whole seconds; a probe that
+    falls in the next second must still say starting while the old heartbeat
+    (1 s before the press) is all there is. Reproduces the 8b flake of
+    test_diagnose_post_force_relaunches[supervisor-credentials]
+    deterministically: nmcore's clock stands 0.95 s past a second while the
+    restart stamps the meta, then moves 0.2 s on, into the next second."""
+    import time as real
+
+    now = [1_800_000_000.95]
+    clock = types.SimpleNamespace(**{k: getattr(real, k) for k in dir(real) if not k.startswith("_")})
+    clock.time = lambda: now[0]
+    clock.gmtime = lambda secs=None: real.gmtime(now[0] if secs is None else secs)
+    monkeypatch.setattr(NM, "time", clock)
+    stamp = NM._rewrite_meta_at_start
+
+    def stamp_then_tick(*a, **kw):
+        ok = stamp(*a, **kw)
+        now[0] += 0.2
+        return ok
+    monkeypatch.setattr(NM, "_rewrite_meta_at_start", stamp_then_tick)
+    _holder(bf, "supervisor-credentials")
+    (bf.part / "active" / "T-1.g1").touch()
+    body = _call(R.post_backfill_diagnose, {"project": KEY})[1]
+    assert bf.restarts == [True]
+    assert body["lines"] == ["relaunch requested", _line("starting")]
 
 
 def _frozen_clock(monkeypatch, at: float) -> None:
