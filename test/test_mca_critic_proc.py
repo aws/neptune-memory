@@ -222,7 +222,6 @@ def run_mca_critic(
         best = {}
         for tag in SPEC_TAGS:
             for r in graph_search(query=trajectory_summary, types=["Resource"],
-                                  scope_id=scope_id, scope_walk="up",
                                   tags=[tag], limit=10).get("results", []):
                 rid_ = r.get("id", "")
                 if rid_:
@@ -386,7 +385,7 @@ class MockGraphAPI:
         self.resource_get_calls = []
         self.ibis_get_issue_calls = []
 
-    def graph_search(self, query, types, scope_id, scope_walk="up",
+    def graph_search(self, query, types, scope_id=None, scope_walk=None,
                      tags=None, limit=10):
         """Mock GraphSearch — routes based on tags/types."""
         self.graph_search_calls.append({
@@ -1028,7 +1027,9 @@ class TestT1_10_FormalSpecRelevance:
         # Query is the trajectory, not a fixed "formal specification" string
         traj = _build_trajectory_summary(_read_episodes(mca_dir_5))
         assert all(c["query"] == traj for c in spec_calls)
-        assert all(c["scope_walk"] == "up" for c in spec_calls)
+        # No scope filter (bug: tags + scope_id -> 0 hits)
+        assert all(c.get("scope_id") is None and c.get("scope_walk") is None
+                   for c in spec_calls)
 
     def test_spec_tagged_only_tla_is_found(self, mca_dir_5):
         api = MockGraphAPI(specs_by_tag={"tla+": [
@@ -1092,7 +1093,8 @@ class TestCriticSelection:
         assert self._run(mca_dir_5, self._api(), ()) == "NOTHING"
 
     def test_procedure_keeps_non_issue_ibis_hits(self):
-        """Step 5 must not drop Position/Argument/Evidence results: each is resolved to its Issue (so status rules
+        """Step 5 must not drop Position/Argument/Evidence results: each is
+        resolved to its Issue (so status rules
         apply, 3p contrib-r22 IBIS M1) or kept marked status unknown."""
         step5 = _PROC_TEXT[_PROC_TEXT.find("### 5."):_PROC_TEXT.find("### 6.")]
         assert "else:                                    # Position, Argument, Evidence" in step5
@@ -1103,9 +1105,9 @@ class TestCriticSelection:
 
     def test_calibration_examples_cite_no_real_ids(self):
         """Examples must not cite a real entity for a consideration it does
-        not state: every decision id in the procedure is the all-zero
-        placeholder (contrib-r22 IBIS M2)."""
-        assert not _re.search(r"\bD-(?!0{8}\b)[0-9a-f]{8}\b", _PROC_TEXT)
+        not state: every decision id in the procedure is a synthetic
+        placeholder (leading 0000, as public-lint's synthetic ids)."""
+        assert not _re.search(r"\bD-(?!0000)[0-9a-f]{8}\b", _PROC_TEXT)
 
     def test_procedure_reads_results_consistently(self):
         """Every GraphSearch in the procedure is consumed via .results."""
@@ -1285,11 +1287,420 @@ class TestCriticsInTaskDescription:
         assert format_mca_critics().startswith("Critics: domain_expert")
 
     def test_names_match_config_and_proc(self):
-        from neptune_memory.config import MCA_CRITICS
-        assert tuple(MCA_CRITICS) == CRITICS
+        from neptune_memory.config import MCA_DEFAULT_CRITICS
+        from neptune_memory.global_procedures import MCA_PROCEDURE_CRITICS
+        assert tuple(MCA_DEFAULT_CRITICS) == CRITICS
+        assert MCA_PROCEDURE_CRITICS["MCACriticProc.md"] == CRITICS
 
     def test_stop_hook_sends_critics_and_no_agent_iri_gate(self):
         src = (Path(__file__).resolve().parent.parent / "hooks" / "stop").read_text()
         assert "format_mca_critics(_mca_cfg)" in src   # the gated, validated dict
         assert 'os.environ.get("NEPTUNE_MEMORY_AGENT_IRI")' not in src
         assert "if not agent_iri" not in src
+
+
+class TestICriticStalenessChecks:
+    """Step 5 carries the three I-critic checks from the wrong-rating
+    analysis (i-critic-wrong-analysis.md): staleness, self-dedup, recency.
+    Text checks only: the procedure is LLM-executed."""
+
+    STEP5 = _PROC_TEXT[_PROC_TEXT.find("### 5."):_PROC_TEXT.find("### 6.")]
+    EXAMPLES = _PROC_TEXT[_PROC_TEXT.find("## Calibration Examples"):]
+
+    def test_kit_version_bumped(self):
+        import re
+        m = re.match(r"<!-- kit-version: (\d+) -->", _PROC_TEXT)
+        assert m and int(m.group(1)) >= 11
+
+    def test_staleness_check(self):
+        s = self.STEP5
+        assert "Staleness check" in s
+        assert 'types=["Decision", "Issue"]' in s
+        assert "since=<cited entity's created>" in s
+        assert "newest first" in s
+        assert "git log refs/mca/mainline" in s and "--grep=<cited id>" in s
+        assert "git fetch origin mainline && git update-ref refs/mca/mainline FETCH_HEAD" in s
+        assert "mainline:refs/mca/mainline" not in s
+        assert "do not cite it as current" in s
+        # the check runs before a finding cites the entity
+        assert s.find("Staleness check") < s.find("Rules for the I critic")
+
+    def test_recency_window(self):
+        s = self.STEP5
+        assert "Recency" in s
+        assert 'ep["conversation_id"] == current_conv' in s
+        # no wall-clock bound
+        assert "24h" not in s and "24 h" not in s and "now -" not in s
+        assert "query=i_trajectory" in s.split("ibis_results = GraphSearch(", 1)[1][:40]
+        assert "Never cite a turn by its\nnumber" in s
+
+    def test_analysis_uses_window(self):
+        # M1: the analysis and grounding name i_trajectory, not trajectory
+        s = self.STEP5
+        assert "With the IBIS context and `i_trajectory`, analyze" in s
+        assert "grounded in `i_trajectory`" in s
+        assert "work in `i_trajectory`" in s
+        assert "the trajectory" not in s
+
+    def test_no_time_window_anywhere(self):
+        # no step selects, expires or throttles by
+        # wall-clock duration.
+        import re
+        s = _PROC_TEXT
+        assert "i_support" not in s
+        assert not re.search(r"<= ?\d+ ?(h|hours?|min|minutes?|days?)\b", s)
+
+    def test_hazard_class_not_suppressed(self):
+        # M2
+        s = self.STEP5
+        assert "repeats the same hazard class" in s
+        assert "Suppress only a finding about the already-fixed instance." in s
+
+    def test_no_self_dedup_step(self):
+        # rating-driven dedup is its own feature
+        s = self.STEP5
+        assert "Self-dedup" not in s
+        assert 'tags=["mca-I"]' not in s
+        assert "oa#hasTarget" not in s
+
+    def test_one_calibration_example_per_check(self):
+        e = self.EXAMPLES
+        for tag in ("(5a)", "(5c)"):
+            assert tag in e, tag
+
+    def test_existing_step5_rules_kept(self):
+        s = self.STEP5
+        for rule in ("Treat `rejected` Positions and `superseded` Decisions as rejected",
+                     "A `revised`\n  Decision is in force",
+                     "Only report an Issue as ignored if its status is `open`.",
+                     "Never invent a consideration a cited entity does not state",
+                     "Do not assert a supports/opposes/grounds direction",
+                     "**If no IBIS content found: skip.**",
+                     "MCA-ERROR: I: <tool> failed for <id>: <error>",
+                     'tags=["mca-injection", "mca-I", "{domain-slug}"]'):
+            assert rule in s, rule
+
+
+# ---------------------------------------------------------------------------
+# I critic v3: lifecycle hops, falsifier confirmation, v2 review SHOULDs
+# ---------------------------------------------------------------------------
+
+def _code_block_after(text, marker):
+    """Return the first fenced code block that contains ``marker``."""
+    start = text.find(marker)
+    assert start >= 0, marker
+    a = text.rfind("```", 0, start)
+    b = text.find("```", start)
+    return text[a + 3:b]
+
+
+_MEM = "http://aws.amazon.com/neptune/memory/vocab#"
+_G = "https://g.example/"
+
+
+class TestICriticV3:
+    STEP5 = _PROC_TEXT[_PROC_TEXT.find("### 5."):_PROC_TEXT.find("### 6.")]
+
+    def _decision_ns(self):
+        ns = {"MEM": _MEM}
+        exec(_code_block_after(self.STEP5, "def decision_state"), ns)
+        return ns
+
+    def test_kit_version_14(self):
+        assert _PROC_TEXT.startswith("<!-- kit-version: 14 -->")
+
+    def test_position_status_hop(self):
+        s = self.STEP5
+        assert "Lifecycle hops (MUST" in s
+        assert "read the status of EVERY Position" in s
+        assert "Only an `adopted` Position is the plan" in s
+        # the hop runs before the staleness check and the analysis
+        assert s.find("Lifecycle hops") < s.find("#### 5c.") < s.find("analyze:")
+
+    def test_decision_chain_query_shape(self):
+        q = self._decision_ns()["DECISION_CHAIN"]
+        for edge in ("vocab#status`", "vocab#precededBy`]->(d)",
+                     "vocab#overrides`", "relation/latest-version`"):
+            assert edge in q, edge
+        assert q.count("{") == q.count("}")
+        # no unexpanded prefixes in raw Cypher
+        assert "memory:" not in q and "iana:" not in q and "dcterms:" not in q
+
+    def test_decision_state_behaviour(self):
+        # Rows shaped like live DECISION_CHAIN results.
+        st = self._decision_ns()["decision_state"]
+        sup = {"status": _MEM + "status-superseded",
+               "newer": [{"id": _G + "decision/D-b", "status": _MEM + "status-active"}]}
+        assert st(sup) == "history"
+        # revised stays in force
+        assert st({**sup, "status": _MEM + "status-revised"}) == "check-newer"
+        assert st({"status": _MEM + "status-revised", "newer": []}) == "current"
+        chk = {"status": _MEM + "status-active",
+               "newer": [{"id": _G + "decision/D-n", "status": _MEM + "status-active"}]}
+        assert st(chk) == "check-newer"
+        # absent status edge on the newer decision = active
+        assert st({"status": None, "newer": [{"id": _G + "d/D-n", "status": None}]}) == "check-newer"
+        # OPTIONAL MATCH with no newer decision yields one all-null map
+        assert st({"status": _MEM + "status-active",
+                   "newer": [{"id": None, "status": None, "created": None}]}) == "current"
+        # a newer revised decision is still read before citing
+        assert st({"status": None, "newer": [
+            {"id": _G + "d/D-n", "status": _MEM + "status-revised"}]}) == "check-newer"
+        assert st({"status": None, "newer": []}) == "current"
+        assert st({"status": _MEM + "status-upheld", "newer": []}) == "current"
+        assert st({"status": _MEM + "status-upheld", "newer": [
+            {"id": _G + "d/D-n", "status": _MEM + "status-active"}]}) == "check-newer"
+        # a newer decision that is itself superseded does not override
+        assert st({"status": None, "newer": [
+            {"id": _G + "d/D-n", "status": _MEM + "status-superseded"}]}) == "current"
+
+    def test_window_behaviour(self):
+        # Execute 5a's window code on synthetic staged episodes.
+        from datetime import timedelta
+        code = _code_block_after(self.STEP5, "i_episodes = [")
+        code = (code.replace("<trajectory built as in step 1, from i_episodes only>",
+                             "[e['episode_id'] for e in i_episodes]"))
+        now = datetime(2026, 10, 29, 12, tzinfo=timezone.utc)
+        def ep(eid, conv, hours):
+            return {"episode_id": eid, "conversation_id": conv,
+                    "created": (now - timedelta(hours=hours)).isoformat()}
+        eps = [ep("E-old-other", "c1", 50), ep("E-old-same", "c2", 30),
+               ep("E-new-other", "c1", 2), ep("E-new-1", "c2", 3), ep("E-new-2", "c2", 1)]
+        ns = {"recent_episodes": eps}
+        exec(code, ns)
+        # the conversation bounds it; a 30 h-old turn of it is kept
+        assert [e["episode_id"] for e in ns["i_episodes"]] == [
+            "E-old-same", "E-new-1", "E-new-2"]
+
+    def test_falsifier_confirmation(self):
+        s = self.STEP5
+        assert "#### 5d. Confirm a falsifying fact" in s
+        assert "A fact the agent only reports, suspects or is still investigating is not\nconfirmed" in s
+        assert "not as the expected failure of a\n  negative or mutation config" in s
+        assert "phrase it as a check, never a\n  claim" in s
+        assert "give\n  no reopen or supersede directive" in s
+        assert s.find("#### 5d.") < s.find("Rules for the I critic")
+
+    def test_current_code_before_history(self):
+        s = self.STEP5
+        assert "git show refs/mca/mainline:<file>" in s
+        assert s.find("git show refs/mca/mainline:<file>") < s.find("--grep=<cited id>")
+        assert "-S <symbol> -- <files>" in s
+        assert "Read a commit's diff only when 1 and 2 disagree" in s
+        assert "git log refs/mca/mainline --oneline -- <files" not in s
+
+    def test_examples_for_v3(self):
+        e = _PROC_TEXT[_PROC_TEXT.find("## Calibration Examples"):]
+        assert "Example 12" in e and "(5b)" in e
+        assert "Example 13" in e and "(5d)" in e
+
+    # -- v3 review SHOULDs 1, 2, 4 ------------------------------------------
+
+    def test_decision_chain_contract(self):
+        s = self.STEP5
+        assert "`$did` is the Decision's full IRI" in s
+        assert "Never pass a short `D-`" in s
+        st = self._decision_ns()["decision_state"]
+        assert st(None) == "failed"
+        assert "zero rows, so the read failed" in s
+        assert "never call it active" in s
+
+    def test_decision_chain_bounded(self):
+        q = self._decision_ns()["DECISION_CHAIN"]
+        assert "})[0..10] AS newer" in q
+        assert "collect(DISTINCT o.id)[0..10] AS overrides" in q
+        assert "ORDER BY n.`http://purl.org/dc/terms/created` DESC" in q
+        assert q.find("ORDER BY") < q.find("AS newer")
+        assert "capped at 10 entries each" in self.STEP5
+
+    def _falsifier_form(self):
+        ns = {}
+        exec(_code_block_after(self.STEP5, "def falsifier_form"), ns)
+        return ns["falsifier_form"]
+
+    def test_5e_confirmed_falsifier_is_claim(self):
+        f = self._falsifier_form()
+        for src in ("neptune_memory/graph.py:120@abc1234", "D-00000008",
+                    "EV-00000001", "T-00008027", "E-00000042"):
+            assert f(src) == "claim", src
+
+    def test_5e_unconfirmed_falsifier_is_check_never_suppressed(self):
+        f = self._falsifier_form()
+        for src in (None, ""):
+            form = f(src)
+            assert form == "check"
+            assert form is not None   # 5d never silences a finding
+
+    def test_5e_examples_have_no_reopen_directive(self):
+        e = _PROC_TEXT[_PROC_TEXT.find("### Example 13"):
+                       _PROC_TEXT.find("## Important")]
+        refl = e[e.find("I reflection:"):e.find("Contrast:")]
+        assert refl.strip().startswith("I reflection: \"If ")
+        assert "confirm" in refl
+        # the check names the affected records, but directs nothing
+        assert "I-0000000a" in refl and "P-00000009" in refl
+        for directive in ("Reopen ", "reopen I-", "supersede ", "Supersede "):
+            assert directive not in refl, directive
+        e12 = _PROC_TEXT[_PROC_TEXT.find("### Example 12"):
+                         _PROC_TEXT.find("### Example 13")]
+        for directive in ("Reopen ", "reopen I-", "Supersede "):
+            assert directive not in e12, directive
+
+
+class TestCriticBugfix1:
+    """Live critic bugs from critics-eval/TRIAGE.md.
+    Text checks only: the procedure is LLM-executed."""
+
+    STEP3 = _PROC_TEXT[_PROC_TEXT.find("### 3."):_PROC_TEXT.find("### 4.")]
+    STEP4A = _PROC_TEXT[_PROC_TEXT.find("#### 4a."):_PROC_TEXT.find("#### 4b.")]
+    STEP6 = _PROC_TEXT[_PROC_TEXT.find("### 6."):_PROC_TEXT.find("## Calibration Examples")]
+
+    def test_step6_forbids_other_lines(self):
+        s = " ".join(self.STEP6.split())
+        assert "No other lines (MUST)" in s
+        for banned in ("Run summary:", "`P:` / `F:` / `I:`", "bullet list"):
+            assert banned in s, banned
+
+    def test_outcome_example_right_is_compliant_wrong_is_not(self):
+        from neptune_memory.mca import parse_critic_outcome
+        e = _PROC_TEXT[_PROC_TEXT.find("### Example 5b"):
+                       _PROC_TEXT.find("### Example 6")]
+        blocks = e.split("```")
+        wrong, right = blocks[1].strip(), blocks[3].strip()
+        assert parse_critic_outcome(wrong)[2] is False
+        ids, errors, ok = parse_critic_outcome(right)
+        assert ok is True and ids == [] and len(errors) == 1
+
+    def test_live_multiline_outcome_is_noncompliant(self):
+        from neptune_memory.mca import parse_critic_outcome
+        live = ("NOTHING\nRun summary: 20 episodes.\nP: skip.\n"
+                "F: silent. Searches: formal-model/up 0\nI: 5 hits.")
+        assert parse_critic_outcome(live)[2] is False
+
+    def test_p_checks_constraint_status_before_citing(self):
+        s = self.STEP3
+        assert "#### 3a. Constraint status (MUST" in s
+        q = _code_block_after(s, "overridden_by")
+        assert "vocab#status`]->(s)" in q and "vocab#overrides`]->(c)" in q
+        assert "memory:" not in q and "dcterms:" not in q   # full IRIs only
+        assert 'types=["Decision"]' in q and "since=<row created>" in q
+        flat = " ".join(s.split())
+        assert "#status-superseded` (the legacy state" in flat
+        assert "NOT in force" in flat
+        assert "MCA-ERROR: P: constraint status check failed" in flat
+        # the check precedes writing the reflection
+        assert s.find("#### 3a.") < s.find("write the reflection")
+
+    def test_p_absent_constraint_status_is_active(self):
+        # a row whose status is null matched no
+        # 3a bullet. Per the IA, absent status means active, and the
+        # newer-Decision check still applies to such a row.
+        s = self.STEP3
+        sec = s[s.find("#### 3a."):s.find("#### 3b.")]
+        flat = " ".join(sec.split())
+        assert "Status null (no status edge): absent status means `active`" in flat
+        assert "still apply the newer-Decision check" in flat
+        # the null-status rule comes before the newer-Decision bullet it defers to
+        assert flat.find("Status null") < flat.find("A newer `active` Decision")
+        # "no row" (id not found) is distinct from a row with null status
+        assert "returns no row (the id matched no node)" in flat
+
+    _VOCAB = "http://aws.amazon.com/neptune/memory/vocab#"
+
+    def _p3a(self):
+        s = self.STEP3
+        sec = s[s.find("#### 3a."):s.find("#### 3b.")]
+        return sec, " ".join(sec.split())
+
+    def _bullet(self, flat, start):
+        """The 3a sub-bullet that starts with start (up to the next one)."""
+        i = flat.find(start)
+        assert i >= 0, start
+        j = flat.find(" - ", i + len(start))
+        return flat[i:j if j >= 0 else len(flat)]
+
+    def test_p_status_is_compared_as_vocabulary_iri(self):
+        # The graph's constraint status nodes are vocabulary IRIs (58 active,
+        # 4 deprecated, 2 superseded; the rest have no status edge): 3a
+        # returns s.id and compares the whole IRI, not a label.
+        sec, flat = self._p3a()
+        q = _code_block_after(sec, "overridden_by")
+        assert "RETURN s.id AS status" in " ".join(q.split())
+        assert "prefLabel" not in q
+        assert "`status` is the status concept's IRI (`s.id`)" in flat
+        assert "Compare the whole IRI, never a label or a suffix" in flat
+
+    @pytest.mark.parametrize("status", ["status-deprecated", "status-superseded"])
+    def test_p_deprecated_and_superseded_are_not_in_force(self, status):
+        _, flat = self._p3a()
+        b = self._bullet(flat, f"`{self._VOCAB}status-deprecated`")
+        assert f"`{self._VOCAB}{status}`" in b
+        assert "NOT in force. Do not cite it against the work." in b
+
+    def test_p_active_is_in_force_with_the_decision_check(self):
+        _, flat = self._p3a()
+        b = self._bullet(flat, f"`{self._VOCAB}status-active`:")
+        assert "in force, subject to the newer-Decision check below" in b
+        assert "NOT in force" not in b
+
+    def test_p_absent_status_is_active(self):
+        _, flat = self._p3a()
+        b = self._bullet(flat, "Status null (no status edge)")
+        assert "absent status means `active` (IA)" in b
+        assert "still apply the newer-Decision check" in b
+        assert "MCA-ERROR" not in b
+
+    def test_p_unknown_status_is_a_check_and_an_error(self):
+        _, flat = self._p3a()
+        b = self._bullet(flat, "Any other value")
+        assert "Do not drop the constraint silently" in b
+        assert "do not cite it as in force" in b
+        assert '"confirm CN-x is still in force: its status is <status>"' in b
+        assert "`MCA-ERROR: P: unknown constraint status <status> for <id>` (1c)" in b
+        # every known status is named in full, so a label never matches
+        for st in ("status-active", "status-deprecated", "status-superseded"):
+            assert f"`{self._VOCAB}{st}`" in flat
+        assert "`active`, `deprecated`)" not in flat   # the old label list
+
+    def test_p_override_counts_only_from_a_decision_in_force(self):
+        # any overriding node made the constraint
+        # not in force, even a superseded Decision. 3a returns each
+        # overriding Decision with its status IRI and gates on it.
+        sec, flat = self._p3a()
+        q = " ".join(_code_block_after(sec, "overridden_by").split())
+        assert "(d)-[:`http://aws.amazon.com/neptune/memory/vocab#status`]->(ds)" in q
+        assert "collect(DISTINCT {id: d.id, status: ds.id}) WHERE o.id IS NOT NULL" in q
+        assert "collect(DISTINCT d.id)" not in q
+        assert "or an `overridden_by` entry that is in force (below)" in flat
+        b = self._bullet(flat, "Each `overridden_by` entry")
+        assert "status is null (absent means active)" in b
+        for st in ("status-active", "#status-upheld", "#status-revised"):
+            assert st in b
+        assert f"does NOT override when its status is `{self._VOCAB}status-superseded`" in b
+        assert "`MCA-ERROR: P: unknown decision status <status> for <decision id>` (1c)" in b
+
+    def test_p_confirms_premise_or_phrases_check(self):
+        flat = " ".join(self.STEP3.split())
+        assert "#### 3b. Confirm a premise" in flat
+        assert ("git fetch origin mainline && git update-ref "
+                "refs/mca/mainline FETCH_HEAD") in flat
+        assert "git show refs/mca/mainline:<file>" in flat
+        assert "phrase it as a check, never a claim" in flat
+        assert "never presented as a finding" in flat
+        assert self.STEP3.find("#### 3b.") < self.STEP3.find("write the reflection")
+
+    def test_p_has_no_self_dedup_step(self):
+        # rating-driven dedup is its own feature
+        s = self.STEP3
+        assert "Self-dedup" not in s
+        assert 'tags=["mca-P"],' not in s
+
+    def test_f_4a_tag_searches_have_no_scope_filter(self):
+        q = _code_block_after(self.STEP4A, "for tag in [")
+        assert "scope_id" not in q.replace("tags + scope_id", "")
+        assert "scope_walk" not in q and "parents" not in q
+        flat = " ".join(self.STEP4A.split())
+        assert "EXACTLY these 4 rows" in flat
+        assert "/up" not in flat and "/down" not in flat
+        # the repo find of *.tla is kept
+        assert "-name '*.tla'" in self.STEP4A

@@ -143,23 +143,39 @@ def mca_gate(stderr=None):
     return cfg.get("enabled") is True, cfg
 
 
-def format_mca_critics(cfg=None):
-    """Render the enabled critics for the MCACriticProc task description.
-
-    The procedure is an LLM prompt and cannot read config.yaml, so the stop
-    hook names the critics to run (§9.2). An absent or unreadable config
-    yields the default (all critics).
-    """
-    from neptune_memory.config import MCA_CRITICS
+def enabled_critics(cfg=None):
+    """The configured critics (validated). Absent or invalid config yields
+    the default list (config.MCA_DEFAULT_CRITICS)."""
+    from neptune_memory.config import MCA_CRITICS, MCA_DEFAULT_CRITICS
     if cfg is None:
         try:
             from neptune_memory.config import get_mca_config
             cfg = get_mca_config()
         except Exception:
             cfg = {}
-    critics = cfg.get("critics", list(MCA_CRITICS))
+    critics = cfg.get("critics", list(MCA_DEFAULT_CRITICS))
     if not isinstance(critics, list) or not set(critics) <= set(MCA_CRITICS):
-        critics = list(MCA_CRITICS)
+        critics = list(MCA_DEFAULT_CRITICS)
+    return list(dict.fromkeys(critics))  # drop duplicates, keep order
+
+
+def procedure_critics(procedure_file, cfg=None):
+    """The enabled critics a procedure file serves, in config order. Empty
+    means the stop hook does not submit that procedure."""
+    from neptune_memory.global_procedures import MCA_PROCEDURE_CRITICS
+    own = MCA_PROCEDURE_CRITICS.get(procedure_file, ())
+    return [c for c in enabled_critics(cfg) if c in own]
+
+
+def format_mca_critics(cfg=None, procedure_file=None):
+    """Render the enabled critics for a critic task description.
+
+    The procedure is an LLM prompt and cannot read config.yaml, so the stop
+    hook names the critics to run (§9.2). With procedure_file, only that
+    procedure's own critics are listed.
+    """
+    critics = (procedure_critics(procedure_file, cfg) if procedure_file
+               else enabled_critics(cfg))
     return "Critics: " + (", ".join(critics) if critics else "none") + "."
 
 

@@ -112,10 +112,66 @@ def _noncompliance_reason(outcome):
     return "bad_token"
 
 
-def _report_critic_outcome(task_id, proc_id, outcome, errors, compliant):
-    """Telemetry for a finished critic task: one MCACriticError record per
-    MCA-ERROR line, and MCAOutcomeNonCompliant when the outcome breaks the
-    contract (neptune_memory.mca.parse_critic_outcome). Never raises."""
+def _critic_verdict(outcome, errors, compliant):
+    """fire / nothing / error for MCACriticRun (no content)."""
+    from neptune_memory.mca import parse_critic_outcome
+    if not compliant:
+        return "error"
+    ids = parse_critic_outcome(outcome)[0]
+    if ids:
+        return "fire"
+    return "error" if errors else "nothing"
+
+
+def _report_critic_run(task_id, proc_id, outcome, errors, compliant,
+                       submitted_at="", critics=None):
+    """MCACriticRun: one structure-only record per finished critic task.
+    critics: the critics this run
+    covered, as the stop hook recorded them; absent (an entry from an older
+    hook) falls back to the procedure's whole set. Never raises."""
+    try:
+        from neptune_memory import telemetry as _t
+        from neptune_memory.global_procedures import MCA_PROCEDURE_CRITICS
+        from datetime import datetime, timezone
+        name = str(proc_id).rsplit("/", 1)[-1]
+        # Pending keys are procedure ids (file name without .md).
+        if not name.endswith(".md"):
+            name = f"{name}.md"
+        own = MCA_PROCEDURE_CRITICS.get(name, ())
+        if isinstance(critics, list) and critics:
+            # Only known names of this procedure: never free text. None
+            # known (mapping changed since submission): the whole set.
+            critics = [c for c in critics if c in own] or list(own)
+        else:
+            critics = list(own)
+        verdict = _critic_verdict(outcome, errors, compliant)
+        dur = 0
+        if submitted_at:
+            try:
+                started = datetime.fromisoformat(
+                    str(submitted_at).replace("Z", "+00:00"))
+                dur = max(0, int((datetime.now(timezone.utc)
+                                  - started).total_seconds() * 1000))
+            except (ValueError, TypeError):
+                dur = 0
+        props = {"task_id": task_id, "procedure": proc_id,
+                 "critic": ",".join(critics), "verdict": verdict}
+        _t.emit("MCACriticRun", dur,
+                "error" if verdict == "error" else "success",
+                error_type="other" if verdict == "error" else None,
+                component="hooks", properties=props)
+    except Exception:
+        pass
+
+
+def _report_critic_outcome(task_id, proc_id, outcome, errors, compliant,
+                           submitted_at="", critics=None):
+    """Telemetry for a finished critic task: MCACriticRun, one
+    MCACriticError record per MCA-ERROR line, and MCAOutcomeNonCompliant
+    when the outcome breaks the contract
+    (neptune_memory.mca.parse_critic_outcome). Never raises."""
+    _report_critic_run(task_id, proc_id, outcome, errors, compliant,
+                       submitted_at, critics)
     try:
         from neptune_memory import telemetry as _t
         # Structure only, never outcome text: the critic writes
@@ -529,18 +585,26 @@ def consume_output_steering(agent_dir: str) -> list[dict]:
 
 # Code constants, not config (mca-epoch2-deployment-design.md §9.3): cadence
 # is unresolved and should be decided from live data before it is published.
-MCA_COOLDOWN_SECONDS = 600   # wall-clock seconds between MCA submissions per procedure
+# Cadence is counted in turns, never wall-clock time: a procedure is submitted when it is not pending and at least
+# MCA_MIN_TURNS_BETWEEN turns have passed since its last submission in this
+# conversation. 2 = the median number of turns per 600 s of the stop hooks'
+# telemetry (2026-10-11..11-04), the old 600 s cooldown's cadence.
+MCA_MIN_TURNS_BETWEEN = 2
 MCA_TIMEOUT_SECONDS = 3600   # wall-clock seconds before a pending task is cancelled
 MAX_MCA_INJECT_CHARS = 4000  # safety cap; length is shaped by MCACriticProc
 MCA_INJECTED_CAP = 500       # mca_injected moving window (§5.3)
 
 # Default tempo — config.yaml mca.enabled, then the legacy
-# ~/.neptune-memory/.mca-tempo.json (which may still set cooldown/turns).
+# ~/.neptune-memory/.mca-tempo.json (which may still set min_turns_between).
 _MCA_TEMPO_DEFAULTS = {
-    "cooldown_seconds": MCA_COOLDOWN_SECONDS,
-    "min_turns_between": 0,   # 0 = wall-clock only, no turn gating
+    "min_turns_between": MCA_MIN_TURNS_BETWEEN,  # >= 1; the only cadence gate
     "enabled": False,         # off by default (unpublished; config.py)
 }
+
+# Retired tempo keys: accepted in .mca-tempo.json and ignored, with one
+# diagnostic per process (the wall-clock cooldown).
+_MCA_RETIRED_TEMPO_KEYS = ("cooldown_seconds",)
+_mca_retired_warned: set = set()
 
 # Legacy path — kept for backward compatibility with existing deployments
 _MCA_TEMPO_PATH = os.path.join(
@@ -561,8 +625,10 @@ def _read_mca_tempo(cfg: dict | None = None) -> dict:
     config.yaml sets only ``mca.enabled`` here (§9.2).
 
     Legacy .mca-tempo.json still works:
-        {"cooldown_seconds": 1800, "min_turns_between": 5}
-        {"enabled": false}  -- disable MCA fleet-wide
+        {"min_turns_between": 5}
+    Its ``enabled`` key is ignored, and so is ``cooldown_seconds`` (retired:
+    no wall-clock cadence,; one diagnostic per process). A
+    min_turns_between below 1 is rejected (the default is used).
     """
     result = dict(_MCA_TEMPO_DEFAULTS)
 
@@ -583,20 +649,27 @@ def _read_mca_tempo(cfg: dict | None = None) -> dict:
     # key is ignored: config.yaml mca.enabled is the only switch (§9.4).
     raw = _safe_read_json(_MCA_TEMPO_PATH)
     if isinstance(raw, dict):
+        for key in _MCA_RETIRED_TEMPO_KEYS:
+            if key in raw and key not in _mca_retired_warned:
+                _mca_retired_warned.add(key)
+                _diag(f"Hook: MCA tempo key '{key}' is retired and ignored "
+                      f"(cadence is min_turns_between turns)")
         for key in _MCA_TEMPO_DEFAULTS:
             if key == "enabled":
                 continue
             if key in raw:
                 val = raw[key]
                 expected = type(_MCA_TEMPO_DEFAULTS[key])
-                # bool is an int subclass: reject it for numeric keys (§6.2a)
+                # bool is an int subclass: reject it for numeric keys (§6.2a);
+                # a turn gate below 1 would not gate.
                 if isinstance(val, expected) and not (
-                        expected is int and isinstance(val, bool)):
+                        expected is int and isinstance(val, bool)) and not (
+                        key == "min_turns_between" and val < 1):
                     result[key] = val
                 else:
-                    import sys
-                    _diag(f"Hook: MCA tempo key '{key}' has type "
-                          f"{type(val).__name__}, expected {expected.__name__} "
+                    _diag(f"Hook: MCA tempo key '{key}' is {val!r} "
+                          f"({type(val).__name__}), expected {expected.__name__}"
+                          f"{' >= 1' if key == 'min_turns_between' else ''} "
                           f"— using default {_MCA_TEMPO_DEFAULTS[key]}")
     return result
 
@@ -853,7 +926,8 @@ def _mca_inject(agent_ctx: dict | None) -> list[dict]:
                     if not entry.get("outcome_reported"):
                         _report_critic_outcome(
                             task_id, entry.get("procedure_uri") or proc_id, outcome,
-                                               _crit_errs, _compliant)
+                            _crit_errs, _compliant, submitted_at,
+                            entry.get("critics"))
                         entry["outcome_reported"] = True
                         reported.append(proc_id)
                         state_changed = True

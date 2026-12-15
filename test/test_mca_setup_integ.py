@@ -5,14 +5,18 @@
 """MCA procedures through the REAL bin/setup and the REAL stop hook
 (container integration test).
 
-  SU-INT-01  bin/setup installs every resources/procedures/<group>/*.md to
-             $HOME/.neptune-memory/procedures/<group>/, byte-identical
-  SU-INT-02  a second bin/setup reports every file current, changes nothing
-  SU-INT-03  two concurrent bin/setup runs: files complete, no temp files left
-  SU-INT-04  an edited installed file is replaced by the shipped one
+  SU-INT-01  bin/setup deploys every resources/procedures/mca/*.md into
+             <target>/neptune-memory, byte-identical, and creates no
+             $HOME/.neptune-memory/procedures
+  SU-INT-02  a file already in $HOME/.neptune-memory/procedures (older
+             setup) is left byte-identical
+  SU-INT-03  two concurrent bin/setup runs: each target's copy complete,
+             no host procedures
+  SU-INT-04  an edited deployed copy is replaced by the shipped one
   SU-INT-05  the install creates no Session node (T-SESS-09)
-  SU-INT-06  the DEPLOYED stop hook submits a critic task naming the
-             installed procedure file, with MCA on and enough staged turns
+  SU-INT-06  the DEPLOYED stop hook submits a critic task naming a pinned
+             copy in the agent's state folder (sha256 in the task), with
+             the shipped bytes, never the host path
 
 Requires: NEPTUNE_GRAPH_ID, NEPTUNE_ANALYTICS_ENDPOINT_URL, AWS_DEFAULT_REGION
 
@@ -94,17 +98,20 @@ def _setup(target, home):
 
 def _shipped():
     out = {}
-    for g in gp.GLOBAL_PROCEDURE_GROUPS:
-        d = os.path.join(PROJECT, gp.PROCEDURES_SRC_DIR, g)
-        for n in sorted(os.listdir(d)):
-            if n.endswith(".md"):
-                out[os.path.join(g, n)] = open(os.path.join(d, n), "rb").read()
+    d = os.path.join(PROJECT, gp.PROCEDURES_SRC_DIR, gp.MCA_GROUP)
+    for n in sorted(os.listdir(d)):
+        if n.endswith(".md"):
+            out[os.path.join(gp.MCA_GROUP, n)] = open(os.path.join(d, n), "rb").read()
     assert out, "no shipped procedures"
     return out
 
 
-def _installed(home):
+def _host(home):
     return os.path.join(home, ".neptune-memory", "procedures")
+
+
+def _deployed(target):
+    return os.path.join(target, "neptune-memory", gp.PROCEDURES_SRC_DIR)
 
 
 def _sessions():
@@ -123,27 +130,34 @@ class _Sandbox:
         shutil.rmtree(self.target, ignore_errors=True)
 
 
-def _assert_installed(home):
-    root = _installed(home)
+def _assert_deployed(target):
+    root = _deployed(target)
     for rel, data in _shipped().items():
         p = os.path.join(root, rel)
         assert open(p, "rb").read() == data, f"{rel} differs from the shipped file"
-        assert not [f for f in os.listdir(os.path.dirname(p)) if f.endswith(".tmp")]
 
 
-def test_SU_INT_01_02_install_then_current():
+def test_SU_INT_01_deployed_with_the_package_no_host_copy():
     _preamble()
     with _Sandbox() as sb:
         r = _setup(sb.target, sb.home)
         assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
-        _assert_installed(sb.home)
-        for rel in _shipped():
-            assert f"procedure {rel}: installed" in r.stdout, r.stdout[-2000:]
-        r2 = _setup(sb.target, sb.home)
-        assert r2.returncode == 0, r2.stderr[-2000:]
-        for rel in _shipped():
-            assert f"procedure {rel}: current" in r2.stdout, r2.stdout[-2000:]
-        _assert_installed(sb.home)
+        _assert_deployed(sb.target)
+        assert not os.path.exists(_host(sb.home)), \
+            "bin/setup created $HOME/.neptune-memory/procedures"
+
+
+def test_SU_INT_02_existing_host_file_left_alone():
+    _preamble()
+    with _Sandbox() as sb:
+        old = os.path.join(_host(sb.home), gp.MCA_GROUP, "MCACriticProc.md")
+        os.makedirs(os.path.dirname(old))
+        with open(old, "wb") as f:
+            f.write(b"<!-- kit-version: 9 -->\nolder setup\n")
+        r = _setup(sb.target, sb.home)
+        assert r.returncode == 0, r.stderr[-2000:]
+        assert open(old, "rb").read() == b"<!-- kit-version: 9 -->\nolder setup\n"
+        assert os.listdir(os.path.dirname(old)) == ["MCACriticProc.md"]
 
 
 def test_SU_INT_03_concurrent_setups():
@@ -160,7 +174,9 @@ def test_SU_INT_03_concurrent_setups():
                 th.join()
             assert [x.returncode for x in res] == [0, 0], \
                 [x.stdout[-1500:] for x in res]
-            _assert_installed(sb.home)
+            _assert_deployed(sb.target)
+            _assert_deployed(t2)
+            assert not os.path.exists(_host(sb.home))
         finally:
             shutil.rmtree(t2, ignore_errors=True)
 
@@ -170,11 +186,11 @@ def test_SU_INT_04_edited_file_is_replaced():
     with _Sandbox() as sb:
         assert _setup(sb.target, sb.home).returncode == 0
         rel = next(iter(_shipped()))
-        with open(os.path.join(_installed(sb.home), rel), "w") as f:
+        with open(os.path.join(_deployed(sb.target), rel), "w") as f:
             f.write("hand edit\n")
         r = _setup(sb.target, sb.home)
-        assert f"procedure {rel}: installed" in r.stdout, r.stdout[-2000:]
-        _assert_installed(sb.home)
+        assert r.returncode == 0, r.stderr[-2000:]
+        _assert_deployed(sb.target)
 
 
 def test_SU_INT_05_install_creates_no_session():
@@ -187,42 +203,62 @@ def test_SU_INT_05_install_creates_no_session():
         assert not new, f"bin/setup created Session node(s): {new}"
 
 
+def _run_deployed_stop_hook(sb, config_yaml):
+    """bin/setup, then one stop-hook turn with config_yaml; returns the
+    agent's mca-state.json."""
+    r = _setup(sb.target, sb.home)
+    assert r.returncode == 0, r.stderr[-2000:]
+    os.makedirs(os.path.join(sb.home, ".neptune-memory"), exist_ok=True)
+    with open(os.path.join(sb.home, ".neptune-memory", "config.yaml"), "w") as f:
+        f.write(config_yaml)
+    scope = json.loads(ScopeCreate(name="su-int", kind="project"))["id"]
+    with open(os.path.join(sb.target, "neptune-memory-state", "scope-id"), "w") as f:
+        f.write(scope)
+    agent_dir = os.path.join(sb.target, "neptune-memory-state", "su-int")
+    os.makedirs(agent_dir, exist_ok=True)
+    for i in range(2):
+        stage_episode(os.path.join(agent_dir, "mca-recent"), f"E-su{i:06d}",
+                      f"prior prompt {i}", f"prior response {i}", scope)
+    with open(os.path.join(agent_dir, "last-prompt.json"), "w") as f:
+        json.dump({"prompt": "fix the caching bug"}, f)
+    env = _env(sb.home)
+    env["NEPTUNE_MEMORY_AGENT"] = "su-int"
+    env["NEPTUNE_MEMORY_EPISODE_STORAGE"] = "graph"
+    hook = os.path.join(sb.target, "neptune-memory", "hooks", "stop")
+    assert os.path.isfile(hook), "bin/setup did not deploy hooks/stop"
+    h = subprocess.run(
+        [sys.executable, hook],
+        input=json.dumps({"hook_event_name": "stop", "cwd": sb.target,
+                          "assistant_response": "I fixed the caching bug."}),
+        capture_output=True, text=True, env=env, cwd=sb.target, timeout=120)
+    assert h.returncode == 0, h.stderr[-2000:]
+    return json.load(open(os.path.join(agent_dir, "mca-state.json")))
+
+
+def _assert_task_names(sb, st, name, critics_line):
+    pid = gp.procedure_id(name)
+    assert pid in st.get("mca_pending", {}), f"no {name} task submitted: {st}"
+    tid = st["mca_pending"][pid]["task_id"].rsplit("/", 1)[-1]
+    full = json.dumps(json.loads(TaskGet(task_id=tid)))
+    import hashlib
+    shipped = _shipped()[os.path.join(gp.MCA_GROUP, name)]
+    sha = hashlib.sha256(shipped).hexdigest()
+    agent_dir = os.path.join(sb.target, "neptune-memory-state", "su-int")
+    pinned = os.path.join(agent_dir, gp.PINNED_DIR_NAME, f"{pid}.{sha[:12]}.md")
+    assert pinned in full, f"task does not name the pinned copy {pinned}"
+    assert f"sha256 {sha}" in full, "task lacks the procedure's sha256"
+    assert open(pinned, "rb").read() == shipped, "pinned copy differs from shipped"
+    assert _host(sb.home) not in full, "task names the host-global file"
+    assert critics_line in full, f"task lacks {critics_line!r}"
+
+
 def test_SU_INT_06_deployed_stop_hook_submits_critic_task():
     _preamble()
     with _Sandbox() as sb:
-        r = _setup(sb.target, sb.home)
-        assert r.returncode == 0, r.stderr[-2000:]
-        os.makedirs(os.path.join(sb.home, ".neptune-memory"), exist_ok=True)
-        with open(os.path.join(sb.home, ".neptune-memory", "config.yaml"), "w") as f:
-            f.write("mca:\n  enabled: true\n")
-        scope = json.loads(ScopeCreate(name="su-int", kind="project"))["id"]
-        with open(os.path.join(sb.target, "neptune-memory-state", "scope-id"), "w") as f:
-            f.write(scope)
-        agent_dir = os.path.join(sb.target, "neptune-memory-state", "su-int")
-        os.makedirs(agent_dir, exist_ok=True)
-        for i in range(2):
-            stage_episode(os.path.join(agent_dir, "mca-recent"), f"E-su{i:06d}",
-                          f"prior prompt {i}", f"prior response {i}", scope)
-        with open(os.path.join(agent_dir, "last-prompt.json"), "w") as f:
-            json.dump({"prompt": "fix the caching bug"}, f)
-        env = _env(sb.home)
-        env["NEPTUNE_MEMORY_AGENT"] = "su-int"
-        env["NEPTUNE_MEMORY_EPISODE_STORAGE"] = "graph"
-        hook = os.path.join(sb.target, "neptune-memory", "hooks", "stop")
-        assert os.path.isfile(hook), "bin/setup did not deploy hooks/stop"
-        h = subprocess.run(
-            [sys.executable, hook],
-            input=json.dumps({"hook_event_name": "stop", "cwd": sb.target,
-                              "assistant_response": "I fixed the caching bug."}),
-            capture_output=True, text=True, env=env, cwd=sb.target, timeout=120)
-        assert h.returncode == 0, h.stderr[-2000:]
-        st = json.load(open(os.path.join(agent_dir, "mca-state.json")))
-        pid = gp.procedure_id(gp.MCA_PROCEDURE_FILES[0])
-        assert pid in st.get("mca_pending", {}), f"no critic task submitted: {st}"
-        tid = st["mca_pending"][pid]["task_id"].rsplit("/", 1)[-1]
-        full = json.dumps(json.loads(TaskGet(task_id=tid)))
-        path = os.path.join(_installed(sb.home), gp.MCA_GROUP, gp.MCA_PROCEDURE_FILES[0])
-        assert path in full, f"task does not name the installed file {path}"
+        st = _run_deployed_stop_hook(sb, "mca:\n  enabled: true\n")
+        _assert_task_names(sb, st, "MCACriticProc.md",
+                           "Critics: domain_expert, formal_spec, ibis_connections.")
+        assert len(st["mca_pending"]) == 1, st
 
 
 if __name__ == "__main__":

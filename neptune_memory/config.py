@@ -83,10 +83,13 @@ _DEFAULTS: dict[str, dict[str, Any]] = {
 # MCA and output steering are experiments (mca-epoch2-deployment-design.md
 # §9.1): every key is unpublished, so nothing is frozen into installs while
 # we learn. Other MCA numbers are code constants (§9.3).
+# Every known critic (what mca.critics may name). formal_spec is the F critic
+# (unchanged in this release; the Models merge is a later change).
 MCA_CRITICS = ("domain_expert", "formal_spec", "ibis_connections")
+MCA_DEFAULT_CRITICS = ("domain_expert", "formal_spec", "ibis_connections")
 
 _UNPUBLISHED_DEFAULTS: dict[str, dict[str, Any]] = {
-    "mca": {"enabled": False, "critics": list(MCA_CRITICS)},
+    "mca": {"enabled": False, "critics": list(MCA_DEFAULT_CRITICS)},
     "output_steering": {"enabled": False},
 }
 

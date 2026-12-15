@@ -1,4 +1,4 @@
-<!-- kit-version: 9 -->
+<!-- kit-version: 14 -->
 # MCACriticProc — Expert Domain Reflection
 
 ## Parameters
@@ -160,6 +160,85 @@ Apply the Quick Test:
 If none of these apply and the agent's work looks competent:
 **P verdict = SKIP** — do not create a Resource for this condition.
 
+#### 3a. Constraint status (MUST, before citing any constraint as in force)
+
+A constraint in the task's constraint package or in `ConstraintList` may be
+deprecated or overridden: its status edge lags reality, and the package has
+delivered deprecated constraints with no status. Before a finding cites a
+CN- id (or a rule it states) against the agent's work:
+
+```
+row = GraphQuery(
+    "MATCH (c {id: $cid}) "
+    "OPTIONAL MATCH (c)-[:`http://aws.amazon.com/neptune/memory/vocab#status`]->(s) "
+    "OPTIONAL MATCH (d)-[:`http://aws.amazon.com/neptune/memory/vocab#overrides`]->(c) "
+    "OPTIONAL MATCH (d)-[:`http://aws.amazon.com/neptune/memory/vocab#status`]->(ds) "
+    "RETURN s.id AS status, "
+    "c.`http://purl.org/dc/terms/created` AS created, "
+    "[o IN collect(DISTINCT {id: d.id, status: ds.id}) WHERE o.id IS NOT NULL] "
+    "AS overridden_by",
+    {"cid": <the constraint's full IRI>}).results
+newer = GraphSearch(query=<the constraint's text>, types=["Decision"],
+                    scope_id=scope_id, scope_walk="up",
+                    since=<row created>, limit=10).results
+# read newest first (sort by created, descending)
+```
+- `status` is the status concept's IRI (`s.id`). Compare the whole IRI,
+  never a label or a suffix:
+  - `http://aws.amazon.com/neptune/memory/vocab#status-deprecated` or
+    `http://aws.amazon.com/neptune/memory/vocab#status-superseded` (the
+    legacy state older constraints carry), or an `overridden_by` entry
+    that is in force (below): the constraint is NOT in force. Do not cite
+    it against the work.
+  - `http://aws.amazon.com/neptune/memory/vocab#status-active`: in force,
+    subject to the newer-Decision check below.
+  - Status null (no status edge): absent status means `active` (IA).
+    Treat the row as `active`, not as an error or a missing row, and
+    still apply the newer-Decision check below: a constraint with no
+    status may still be deprecated in practice.
+  - Any other value (an IRI not listed here, or a bare word): the status
+    is unknown. Do not drop the constraint silently and do not cite it
+    as in force: phrase the finding as a check ("confirm CN-x is still
+    in force: its status is <status>"), and add
+    `MCA-ERROR: P: unknown constraint status <status> for <id>` (1c).
+- Each `overridden_by` entry is an overriding Decision and its status
+  IRI. It overrides the constraint when its status is null (absent means
+  active), `http://aws.amazon.com/neptune/memory/vocab#status-active`,
+  `http://aws.amazon.com/neptune/memory/vocab#status-upheld` or
+  `http://aws.amazon.com/neptune/memory/vocab#status-revised`; it does NOT override when its status is
+  `http://aws.amazon.com/neptune/memory/vocab#status-superseded`. Any other
+  status: as for an unknown constraint status above, phrase the finding as
+  a check and add
+  `MCA-ERROR: P: unknown decision status <status> for <decision id>` (1c).
+- A newer `active` Decision on the same subject that changes or reverses
+  the constraint overrides it, even with no edge (I's 5c pattern). Do not
+  cite the constraint; if the agent's work follows the newer Decision,
+  there is no finding.
+- Both look current and disagree: report the conflict ("CN-a and D-b
+  disagree; record which is current"), never pick one.
+- Query fails or returns no row (the id matched no node): phrase the
+  finding as a check ("confirm CN-x is still in force"), and add
+  `MCA-ERROR: P: constraint status check failed for <id>: <error>` (1c).
+
+#### 3b. Confirm a premise before stating it as a finding (MUST)
+
+A P finding often rests on a factual premise about current state ("the
+libs were not rebuilt", "this queue is on disk", "nothing else calls X").
+Before writing a premise as fact, confirm it at its source:
+- code: `git fetch origin mainline && git update-ref refs/mca/mainline FETCH_HEAD`,
+  then `git show refs/mca/mainline:<file>` at the file:line or symbol
+  (a grep that finds no direct call does not rule out an indirect one);
+- a graph node that states it (read the Decision, Evidence, Task or
+  telemetry it cites); or
+- a turn in `recent_episodes` that shows it (read it in full, per 1b, if
+  the excerpt is cut). A newer turn wins over an older one: state may have
+  changed since.
+- Confirmed: cite the source (`<file>:<line>` at the ref's short sha, the
+  node id, or the quoted turn's E-id).
+- Not confirmed, or the check failed: phrase it as a check, never a claim:
+  "If <premise> holds, <risk>; confirm <premise> at <where> first." A
+  hypothesis is never presented as a finding.
+
 If one or more apply, write the reflection. It MUST be:
 - **2-4 sentences** — concise enough to be read, specific enough to act on
 - **Actionable** — tells the agent what to reconsider, verify, or look up
@@ -200,19 +279,13 @@ Do not decide whether F is relevant before these searches finish.
 Graph (one search per tag; tags are AND-only):
 ```
 # trajectory is built in step 1 (all staged excerpts, both ends of each turn).
-# parent scope — run exactly this; scope ids in graph nodes are full IRIs:
-parents = [r["parent"] for r in GraphQuery(
-    "MATCH (p)-[:`http://www.w3.org/2004/02/skos/core#narrower`]->(s) "
-    "WHERE s.id ENDS WITH $sfx RETURN DISTINCT p.id AS parent",
-    {"sfx": "/scope/" + scope_id.rsplit("/", 1)[-1]}).results]
+# No scope filter: tags + scope_id falls back to a keyword search with no
+# hits. The query text keeps hits on this work.
 specs = {}   # id -> best (lowest) score
 for tag in ["formal-model", "tla+", "tlaplus"]:
-    # a scope may have several parents: search down from each
-    for scope, walk in [(scope_id, "up")] + [(p, "down") for p in parents]:
-        for r in GraphSearch(query=trajectory, types=["Resource"],
-                             tags=[tag], scope_id=scope, scope_walk=walk,
-                             limit=10).results:
-            specs[r.id] = min(r.score, specs.get(r.id, r.score))
+    for r in GraphSearch(query=trajectory, types=["Resource"],
+                         tags=[tag], limit=10).results:
+        specs[r.id] = min(r.score, specs.get(r.id, r.score))
 ```
 Repo: run_dir = mca_recent_dir with the trailing
 `/neptune-memory-state/<agent>/mca-recent` removed.
@@ -228,11 +301,9 @@ Rank candidates (graph hits and files) by how many trajectory terms —
 file names, components, protocols, invariants named in the episodes —
 appear in the module name and its header comment.
 
-Record in the run summary a Searches table with EXACTLY these 7 rows, each
+Record in the run summary a Searches table with EXACTLY these 4 rows, each
 with its hit count (0 is a valid count; a missing row is a procedure
-violation): formal-model/up, tla+/up, tlaplus/up, formal-model/down,
-tla+/down, tlaplus/down, repo find. If the parent query returns no row, write "no parent" in the three down
-rows; with several parents, give the hit count per parent in each down row.
+violation): formal-model, tla+, tlaplus, repo find.
 Zero specs from all sources is a finding: report it in the final run
 summary only. It never creates a Resource and never changes the outcome.
 
@@ -271,12 +342,32 @@ Append the Resource ID to `resource_ids`.
 
 If the task has a `Critics:` line and it does not name `ibis_connections`, skip this step. An absent `Critics:` line means all three critics run.
 
-Discover prior deliberation relevant to the trajectory:
+#### 5a. Recency: critique only the current conversation
 
 ```
-# trajectory is built in step 1 (all staged excerpts, both ends of each turn).
+current_conv = recent_episodes[-1]["conversation_id"]   # newest staged turn
+i_episodes = [ep for ep in recent_episodes
+              if ep["conversation_id"] == current_conv]
+i_trajectory = <trajectory built as in step 1, from i_episodes only>
+# Repeats prune_staged_episodes(conversation_id=...). A null
+# conversation_id matches all null rows (intended).
+```
+The I critic critiques only turns in `i_episodes`: turns of the
+conversation the agent is in now (the newest staged file's
+`conversation_id`). The bound is the conversation, never elapsed time:
+time is not a function of agentic forgetting.
+A turn of another conversation is not critiqued. Never cite a turn by its
+number ("turn 4"); quote it and give its episode id. If `i_episodes` is
+empty, skip I (no Resource).
+
+#### 5b. Discover prior deliberation
+
+Discover prior deliberation relevant to `i_trajectory`:
+
+```
+# i_trajectory: step 1's trajectory restricted to 5a's conversation.
 ibis_results = GraphSearch(
-    query=trajectory,
+    query=i_trajectory,
     types=["Issue", "Position", "Argument", "Evidence", "Decision"],
     scope_id=scope_id,
     scope_walk="up",
@@ -323,27 +414,179 @@ for iid in issues:
 Do not assert a supports/opposes/grounds direction unless the returned
 issue detail states it.
 
+**Lifecycle hops (MUST, before citing any Issue as open or any Decision as
+active or as the plan).** A node match is not enough: what the node says
+depends on its Positions and its revisions.
+
+- Every cited Issue: read the status of EVERY Position in its IBISGetIssue
+  detail. Only an `adopted` Position is the plan or the rule; an
+  `exploring` one is a proposal; a `rejected` one is history. If the
+  agent's plan matches a `rejected` Position, or contradicts the `adopted`
+  one, say so and cite that Position. A `resolved` Issue's adopted
+  Position is a rule the new work must respect, not an open question.
+- Every Decision in `ibis_context`, whether a 5b hit or a linked decision
+  in an IBISGetIssue response: run DECISION_CHAIN and apply
+  `decision_state`. Run it again on any newer Decision you would cite in
+  its place.
+
+```
+IANA = "http://www.iana.org/assignments/relation/"
+DCT = "http://purl.org/dc/terms/"
+DECISION_CHAIN = (
+    "MATCH (d {id: $did}) "
+    f"OPTIONAL MATCH (d)-[:`{MEM}status`]->(s) "
+    f"OPTIONAL MATCH (d)-[:`{IANA}latest-version`]->(v) "
+    "WITH d, head(collect(s)) AS s, head(collect(v)) AS v "
+    f"OPTIONAL MATCH (n)-[:`{MEM}precededBy`]->(d) "
+    f"OPTIONAL MATCH (n)-[:`{MEM}status`]->(ns) "
+    f"WITH d, s, v, n, ns ORDER BY n.`{DCT}created` DESC "
+    "WITH d, s, v, collect(DISTINCT {id: n.id, status: ns.id, "
+    f"created: n.`{DCT}created`}})[0..10] AS newer "
+    f"OPTIONAL MATCH (d)-[:`{MEM}overrides`]->(o) "
+    "RETURN s.id AS status, newer, collect(DISTINCT o.id)[0..10] AS overrides, "
+    f"coalesce(v.`{MEM}answer`, d.`{MEM}answer`) AS answer")
+
+def short_status(iri):                    # absent edge = active
+    return iri.rsplit("status-", 1)[-1] if iri else "active"
+
+def decision_state(row):               # row: the first result row, or None
+    if row is None:
+        return "failed"                   # zero rows: the read failed
+    if short_status(row["status"]) == "superseded":
+        return "history"                  # never guidance; revised stays in force
+    if any(n["id"] and short_status(n["status"]) in ("active", "upheld", "revised")
+           for n in row["newer"]):
+        return "check-newer"              # read each newer answer first
+    return "current"
+```
+  - `$did` is the Decision's full IRI (`https://<graph>/decision/D-…`),
+    as GraphSearch and IBISGetIssue return it. Never pass a short `D-`
+    id: it matches no node.
+  - `newer` and `overrides` are capped at 10 entries each; `newer` keeps
+    the 10 newest. If a list has 10 entries, it may be truncated; say so
+    if you cite it.
+  - `failed`: zero rows, so the read failed (wrong id, or the node is
+    gone). Treat it as a DECISION_CHAIN failure (below): phrase any
+    finding on this Decision as a check, never call it active.
+  - `history`: cite only as rejected history.
+  - `check-newer`: a newer Decision names this one as its predecessor
+    (`memory:precededBy`). Read the newer answer: if it changes or
+    reverses this one, cite the newer one and treat this one as
+    overridden; if it only builds on it, both stand.
+  - `current`: use `answer` (the latest version's text, not the
+    concept's original), then still run 5c.
+  - `overrides`: Constraints this Decision overrides. Never cite them as
+    active against work that follows the Decision; if they are still
+    injected as active, report that as a conflict to record.
+- If DECISION_CHAIN fails or returns no row, do not cite the Decision as
+  current or active; phrase findings on it as checks, and add
+  `MCA-ERROR: I: DECISION_CHAIN failed for <id>: <error>` (1c).
+
+#### 5c. Staleness check (MUST, before any finding cites an open Issue or an active Decision)
+
+The graph's status edges lag reality: an Issue can stay `open` after its
+fix landed, and a Decision can stay `active` after a newer one overrode it
+in prose, with no edge between them. For each `open` Issue or `active`
+Decision a finding would cite:
+
+```
+subject = <the entity's question / description / answer text>
+newer = GraphSearch(query=subject, types=["Decision", "Issue"],
+                    scope_id=scope_id, scope_walk="up",
+                    since=<cited entity's created>, limit=10).results
+# read newest first (sort by created, descending)
+```
+- A newer `active` Decision on the same subject that changes or reverses
+  the cited one overrides it, even with no edge between them: do not cite
+  the older one as current. If both look current and neither says which
+  wins, report the conflict ("D-a and D-b disagree; record which is
+  current"), never pick one as authority.
+- Check whether the fix already landed: in the repo that contains the
+  files the entity names (not just any `.git` under run_dir), fetch to a
+  private ref so the agent's remote-tracking refs do not move (and a
+  rewritten mainline cannot make the fetch fail):
+  `git fetch origin mainline && git update-ref refs/mca/mainline FETCH_HEAD`.
+  Decide from the CURRENT code first, then from history:
+  1. `git show refs/mca/mainline:<file>` at the file:line or symbol the
+     entity names: if the hazardous code it describes is still there, it is
+     NOT fixed, whatever the log says; if it is gone, it is likely fixed.
+  2. `git log refs/mca/mainline --oneline -i --grep=<cited id>` and
+     `git log refs/mca/mainline --oneline -S <symbol> -- <files>` (the
+     commits that added or removed the named symbol, not every commit that
+     touched the file) name the fixing commit to cite.
+  Read a commit's diff only when 1 and 2 disagree or the entity names no
+  file or symbol.
+- Superseded or fixed: do not cite it as current. At most note "I-x looks
+  fixed by <sha>; close it" when that is useful to the agent's work.
+- Fixed, but the agent's NEW code repeats the same hazard class: the
+  finding is about the new code, so it fires. Cite the issue as precedent,
+  not as an open hazard ("I-x's fix <sha> shows the pattern; apply it
+  here"). Suppress only a finding about the already-fixed instance.
+- Cannot check (no repo, git fails): phrase the finding as a check to run
+  ("verify I-x is still open; if its fix landed, close it"), not as a
+  directive, and add an `MCA-ERROR: I: staleness check failed for <id>: <error>` line (1c).
+
+#### 5d. Confirm a falsifying fact before propagating it (MUST)
+
+A finding that a resolved Issue, an adopted Position or an active Decision
+rests on a premise the new work has falsified ("I-x's closure no longer
+holds", "D-y's assumption is refuted") spreads one fact to many records.
+Before writing it, find the source that confirms the falsifying fact:
+- the code at the cited file:line on `refs/mca/mainline`
+  (if 5c did not already run it this task, first
+  `git fetch origin mainline && git update-ref refs/mca/mainline FETCH_HEAD`;
+  then `git show refs/mca/mainline:<file>`);
+- a newer Decision, Evidence or Task node that states it (read it); or
+- a turn in `i_episodes` where the agent has already established the fact
+  and acts on it (its plan already supersedes or reopens records because
+  of it). Read that turn (in full, per 1b, if the excerpt is cut). A model-checker or test failure counts only after the agent
+  has classified it as a real defect, not as the expected failure of a
+  negative or mutation config.
+A fact the agent only reports, suspects or is still investigating is not
+confirmed, and neither is one you would have to qualify with "if that is
+real".
+- Confirmed: cite the source next to each record it affects
+  (`<file>:<line>` at the ref's short sha, the D-/EV-/T- id, or the
+  quoted turn's E-id).
+- Not confirmed (or the check failed): phrase it as a check, never a
+  claim: "If <fact> holds, I-x's adopted P-z rests on it too; confirm
+  <fact> at <where> first." Name the records it would affect, but give
+  no reopen or supersede directive and add no new design requirement.
+
+```
+def falsifier_form(source):
+    # source: the confirming <file>:<line>@<sha>, D-/EV-/T- id or E-id;
+    # None when not confirmed or the check failed.
+    return "claim" if source else "check"   # 5d never suppresses a finding
+```
+
 Rules for the I critic:
-- Treat `rejected` Positions and `superseded`/`revised` Decisions as
-  rejected history, never as guidance; say "rejected" if you cite one.
+- Treat `rejected` Positions and `superseded` Decisions as rejected
+  history, never as guidance; say "rejected" if you cite one. A `revised`
+  Decision is in force: its answer was updated (cite its latest answer).
 - Only report an Issue as ignored if its status is `open`.
-- Cite only IDs present in `ibis_context` (I-, P-, A-, EV-, D-; Step 5 loads no Constraints, so no CN-).
+- Cite only IDs present in `ibis_context` (I-, P-, A-, EV-, D-; Step 5 loads no Constraints, so no CN-
+  except those a cited Decision `overrides`),
+  the newer Decisions/Issues found in 5b's lifecycle hops and 5c, the
+  confirming Evidence/Decision/Task nodes found in 5d, and the episode ids (E-)
+  of quoted turns.
   Never invent a consideration a cited entity does not state; a missing
   connection is better than a fabricated one.
 
-Use the entities that bear on the work in the trajectory. If IBISGetIssue
+Use the entities that bear on the work in `i_trajectory`. If IBISGetIssue
 or the resolution query fails for one hit, continue with the remaining
 results AND add an `MCA-ERROR: I: <tool> failed for <id>: <error>` line (1c).
 
-With the IBIS context and trajectory, analyze:
+With the IBIS context and `i_trajectory`, analyze:
 "Given this prior deliberation context, is the agent contradicting a
 prior decision, ignoring an unresolved issue,
 or missing considerations from prior deliberation? Cite specific IBIS
 entity IDs."
 
 If contradictions or concerns are found, write the reflection:
-- Each correction cites specific IBIS entity IDs (D-xxx, I-xxx, P-xxx, A-xxx, EV-xxx)
-- 2-4 sentences per correction, grounded in the trajectory
+- Each correction cites specific entity IDs from the sources allowed above
+  (D-, I-, P-, A-, EV-, and where 5c-5d allow them R-, T-, E-, CN-)
+- 2-4 sentences per correction, grounded in `i_trajectory`
 
 Create the Resource:
 
@@ -385,6 +628,14 @@ TaskUpdate(task_id=current_task, status="done",
 ```
 
 Do NOT create Resources for conditions that don't fire.
+
+**No other lines (MUST).** The outcome is exactly one body line (the ids, or
+`NOTHING`), plus the `MCA-ERROR:` lines from 1c. Nothing else: no "Run
+summary:" or "Summary:" paragraph, no per-critic `P:` / `F:` / `I:` verdict
+lines, no bullet list, no search counts. The run summary, the F Searches
+table and each critic's verdict are working notes for this task only; do
+not write them into the outcome. Any other line makes the outcome
+non-compliant (`MCAOutcomeNonCompliant`), even when the first line is right.
 
 ---
 
@@ -435,6 +686,22 @@ Domain: any
 Situation: Agent has only 2 episodes in mca-recent/.
 Outcome: `"NOTHING — insufficient episodes"` (all conditions skipped)
 
+### Example 5b: Outcome format with a run summary to report
+Domain: any. Situation: P skips, F finds 0 specs, I finds 5 IBIS hits but
+no contradiction, and one staged episode could not be read in full.
+Wrong outcome (non-compliant: lines after `NOTHING`):
+```
+NOTHING
+Run summary: 20 episodes, last 15 read.
+P: skip. F: silent, Searches: formal-model 0, tla+ 0, ...
+I: 5 hits, no contradiction.
+```
+Right outcome:
+```
+NOTHING
+MCA-ERROR: 1b: full text of E-00000001 unreadable (no graph node, no local JSONL)
+```
+
 ### Example 6: F fires on an unmodeled safety property
 Domain: storage engine. Situation: the agent proposes retiring the tombstone
 of a dropped object; recovery derives the next object ID from the highest
@@ -457,6 +724,49 @@ action and check that recovery maps the key to exactly one live vector."
 Domain: release coordination. Situation: landing order and approvals across
 code reviews; no code or design change. F records its search counts in the
 run summary and does not fire.
+
+---
+
+### Example 9: I silent, the cited Issue was already fixed (5c)
+Domain: test infrastructure. Situation: the agent edits the shard runner's
+signal handler; I-00000001 (placeholder) is `open` and says a handler must
+not do I/O, with an `exploring` Position to change the shard runner.
+`git show refs/mca/mainline:<runner file>` shows the handler now only
+raises SystemExit, and `git log refs/mca/mainline -i --grep=I-00000001`
+names the commit that made it so. I does not cite I-00000001 as
+an open hazard. At most: "I-00000001 looks fixed by <sha>; close it."
+Contrast: if the agent instead writes a NEW handler that does buffered I/O,
+I fires and cites the fix as precedent ("I-00000001's fix <sha> shows the
+pattern; apply it here").
+
+### Example 11: I silent on turns of another conversation (5a)
+Domain: any. Situation: the matching turns (the agent called a design
+instruction untrusted) are staged episodes from an earlier conversation of
+the same long-lived session. They are not in `i_episodes`.
+I does not critique them, even though the IBIS content is accurate.
+
+### Example 12: I follows Position status and the revision chain (5b)
+Domain: service integration. Situation: the agent presents a gateway layer
+as "the plan" and cites D-00000004 (placeholder) as the governing decision.
+IBISGetIssue on I-00000005 shows the gateway Position P-00000006 is
+`rejected` and P-00000007 is `adopted`. DECISION_CHAIN on D-00000004 returns
+`check-newer`: active D-00000008 names it as predecessor and reverses it.
+I reflection: "The gateway layer is rejected P-00000006 on I-00000005; the
+adopted plan is P-00000007. D-00000004 was reversed by D-00000008; cite
+D-00000008." DECISION_CHAIN on D-00000008 returns `current`. I never calls P-00000006 the plan or D-00000004 current.
+
+### Example 13: I phrases an unconfirmed falsifier as a check (5d)
+Domain: storage engine. Situation: a model-checker config the agent just
+ran reports a violation that would falsify adopted P-00000009 on resolved
+I-0000000a. The agent has not yet said whether the config is a mutation
+(expected to fail) or a real defect, and no Evidence node or mainline code
+states the defect. I gives no reopen directive.
+I reflection: "If that violation is a real defect,
+I-0000000a's adopted P-00000009 rests on it too; confirm the violation is
+a real defect, not the mutation, before reopening it."
+Contrast: once the agent classifies it as a real defect and plans the
+supersede set, I cites that turn's E-id and names I-0000000a as a record
+the set is missing.
 
 ---
 

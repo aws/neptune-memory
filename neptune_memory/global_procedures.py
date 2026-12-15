@@ -1,48 +1,54 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Globally deployed procedure files (MCA critic procedures, and later others).
+"""Procedure files shipped with a deploy (MCA critic procedures, and later others).
 
-bin/setup copies every ``*.md`` under ``resources/procedures/<group>/`` for each
-group in GLOBAL_PROCEDURE_GROUPS to ``~/.neptune-memory/procedures/<group>/``.
-Each file is installed atomically on its own: written to a temporary file in
-the destination directory, fsynced, then renamed over the old file (rename is
-atomic on POSIX), and the directory is fsynced. A reader therefore sees either
-the complete old file or the complete new file, never a partial one. There is
-no lock and no graph write.
+Each procedure ships in the package under ``resources/procedures/<group>/``.
+bin/setup copies ``resources/`` into every ``<dir>/neptune-memory`` deploy, so
+every agent reads the procedure that came with its own code (reversing the
+2.43.0 host-global ``~/.neptune-memory/procedures`` design).
+Nothing writes ``~/.neptune-memory/procedures`` any more. A file left there by
+an older setup is not touched: agents still on older code keep reading it.
 
-Whichever checkout ran setup last wins: a downgrade is accepted, whether
-deliberate or a side effect of fleet churn.
+A critic task does not name the deploy's file. A relaunch or rollback replaces
+the deploy and could change or remove the file while a worker
+reads it. ``pin_procedure`` copies the text the stop hook read into the agent's
+state folder, which deploys never replace, under a name carrying its sha256.
+The task names that copy and its sha256.
 
-Readers (the stop hook) use ``procedure_path``/``read_procedure``. A missing or
-unreadable file is an error the caller must report, never a silent skip.
+Readers use ``procedure_path``/``read_procedure``. A missing or unreadable file
+is an error the caller must report, never a silent skip.
 """
 
 import errno
+import hashlib
 import os
-import stat
-import tempfile
+import re
 
-# Groups of procedure files installed globally, one subdirectory each.
-GLOBAL_PROCEDURE_GROUPS = ("mca",)
 # Source directory, relative to the project/deploy root.
 PROCEDURES_SRC_DIR = os.path.join("resources", "procedures")
-# MCA critic procedures the stop hook submits, in order.
-MCA_PROCEDURE_FILES = ("MCACriticProc.md",)
+# This deploy's root: the directory holding neptune_memory/ and resources/.
+_DEPLOY_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# MCA critic procedures the stop hook submits, in order, and the critics
+# each one serves (one task per procedure). A procedure is
+# submitted only when mca.critics names at least one of its critics.
+MCA_PROCEDURE_CRITICS = {
+    "MCACriticProc.md": ("domain_expert", "formal_spec", "ibis_connections"),
+}
+MCA_PROCEDURE_FILES = tuple(MCA_PROCEDURE_CRITICS)
 MCA_GROUP = "mca"
-# Mode for installed files and directories (owner only).
-_FILE_MODE = 0o600
-_DIR_MODE = 0o700
+# Pinned copies, in the agent's state folder (pin_procedure).
+PINNED_DIR_NAME = "mca-procedures"
+_PIN_SHA_CHARS = 12
 
 
-def global_procedures_dir():
-    """``$HOME/.neptune-memory/procedures`` (not probed for existence)."""
-    home = os.environ.get("HOME") or os.path.expanduser("~")
-    return os.path.join(home, ".neptune-memory", "procedures")
+def deploy_procedures_dir():
+    """``<this deploy>/resources/procedures`` (not probed for existence)."""
+    return os.path.join(_DEPLOY_ROOT, PROCEDURES_SRC_DIR)
 
 
 def procedure_path(group, name, root=None):
-    return os.path.join(root or global_procedures_dir(), group, name)
+    return os.path.join(root or deploy_procedures_dir(), group, name)
 
 
 def procedure_id(name):
@@ -67,114 +73,67 @@ def read_procedure(group, name, root=None):
     return text
 
 
-def _fsync_dir(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+def procedure_sha256(text):
+    """sha256 hex of the procedure text as written to disk (UTF-8)."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _current_bytes(dst):
-    """dst's bytes if it is a regular file we own (read O_NOFOLLOW), else
-    None. A symlink, foreign file or other type is replaced by the rename."""
+# Pins kept per procedure besides the current one (by count, never by time,
+#): a worker of the previous version may still be reading its
+# pin, e.g. after a TaskCancel that failed or a blocked task re-dispatched.
+PIN_KEEP_PREVIOUS = 1
+
+
+def pin_procedure(state_dir, name, text):
+    """Pin ``text`` for one critic task. Returns ``(path, sha256)``.
+
+    Writes ``<state_dir>/mca-procedures/<id>.<sha12>.md`` atomically (tmp +
+    replace, owner-only; reused when it already holds this text). sha256 is
+    of the pinned file's text as written (UTF-8), which is what the worker
+    reads. Then removes this procedure's pins beyond the current one and the
+    ``PIN_KEEP_PREVIOUS`` newest others, and its leftover temp files.
+    Removing an old pin is best-effort: a failure there is only disk space.
+    Raises OSError like safe_write.
+
+    Works only when imported from a deploy or a checkout: the procedures sit
+    beside the package (``resources/`` is not in a wheel).
+    """
+    from neptune_memory.mca import safe_delete, safe_read, safe_write
+    sha = procedure_sha256(text)
+    pid = procedure_id(name)
+    pin_dir = os.path.join(state_dir, PINNED_DIR_NAME)
+    base = f"{pid}.{sha[:_PIN_SHA_CHARS]}.md"
+    path = os.path.join(pin_dir, base)
     try:
-        fd = os.open(dst, os.O_RDONLY | os.O_NOFOLLOW)
+        current = safe_read(path)
     except OSError:
-        return None
+        current = None
+    if current != text:
+        safe_write(path, text)
+    pin_re = re.compile(rf"^{re.escape(pid)}\.[0-9a-f]{{{_PIN_SHA_CHARS}}}\.md$")
+    tmp_re = re.compile(rf"^{re.escape(pid)}\.[0-9a-f]{{{_PIN_SHA_CHARS}}}\.md\.\d+\.tmp$")
     try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
-            return None
-        if stat.S_IMODE(st.st_mode) != _FILE_MODE:
-            os.fchmod(fd, _FILE_MODE)
-        chunks = []
-        while True:
-            b = os.read(fd, 1 << 16)
-            if not b:
-                return b"".join(chunks)
-            chunks.append(b)
-    finally:
-        os.close(fd)
-
-
-def install_file(src, dst):
-    """Atomically install src at dst. Returns "current" or "installed".
-
-    "installed (directory fsync failed: ...)" when the rename landed but the
-    directory fsync did not: the file is in place, its durability across a
-    crash is unconfirmed.
-
-    Refuses (OSError) when an ancestor of dst is a symlink owned by another
-    user. A "current" file still gets its mode tightened to _FILE_MODE.
-    """
-    from neptune_memory.mca import _validate_path_no_symlink_parents
-    _validate_path_no_symlink_parents(dst)
-    with open(src, "rb") as f:
-        data = f.read()
-    if _current_bytes(dst) == data:
-        return "current"
-    d = os.path.dirname(dst)
-    fd, tmp = tempfile.mkstemp(dir=d, prefix="." + os.path.basename(dst) + ".",
-                               suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp, _FILE_MODE)
-        os.rename(tmp, dst)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-    # The rename has landed: the new file is in place. A failed directory
-    # fsync only leaves the rename's durability unconfirmed across a crash,
-    # so report it with the result instead of as a failed install.
-    try:
-        _fsync_dir(d)
-    except OSError as e:
-        return f"installed (directory fsync failed: {e})"
-    return "installed"
-
-
-def install_global_procedures(project_dir, root=None):
-    """Install every group's files. Returns [(relpath, action)] in order.
-
-    action is "installed", "current", "installed (directory fsync failed:
-    ...)", or "error: <reason>"; one file's error
-    never stops the others.
-    """
-    root = root or global_procedures_dir()
-    results = []
-    for group in GLOBAL_PROCEDURE_GROUPS:
-        src_dir = os.path.join(project_dir, PROCEDURES_SRC_DIR, group)
-        dst_dir = os.path.join(root, group)
-        try:
-            names = sorted(n for n in os.listdir(src_dir) if n.endswith(".md"))
-            # CN-034 before any mkdir/chmod: no foreign-symlink ancestor, and
-            # neither root nor the group dir may itself be a symlink.
-            from neptune_memory.mca import _validate_path_no_symlink_parents
-            _validate_path_no_symlink_parents(os.path.join(dst_dir, "x"))
-            for _d in (root, dst_dir):
-                if os.path.islink(_d):
-                    raise OSError(errno.ELOOP, f"symlinked directory: {_d}")
-            os.makedirs(dst_dir, mode=_DIR_MODE, exist_ok=True)
-            # mode is ignored for an existing dir (and umask-masked on
-            # create): tighten it, it holds critic instructions.
-            for _d in (root, dst_dir):
-                if stat.S_IMODE(os.stat(_d).st_mode) != _DIR_MODE:
-                    os.chmod(_d, _DIR_MODE)
-        except OSError as e:
-            results.append((group, f"error: {e}"))
-            continue
-        for name in names:
-            rel = os.path.join(group, name)
+        others = []
+        for entry in os.listdir(pin_dir):
+            full = os.path.join(pin_dir, entry)
+            if entry == base:
+                continue
+            if tmp_re.match(entry):
+                try:
+                    safe_delete(full)
+                except OSError:
+                    pass
+            elif pin_re.match(entry):
+                try:
+                    others.append((os.lstat(full).st_mtime, full))
+                except OSError:
+                    pass
+        others.sort(reverse=True)
+        for _, old in others[PIN_KEEP_PREVIOUS:]:
             try:
-                results.append((rel, install_file(os.path.join(src_dir, name),
-                                                  os.path.join(dst_dir, name))))
-            except OSError as e:
-                results.append((rel, f"error: {e}"))
-    return results
+                safe_delete(old)
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return path, sha

@@ -530,7 +530,7 @@ class TestStopHookWiring:
     def test_skips_precede_staging_and_procedure_read(self, src):
         """No staging I/O or procedure-file read when MCA cannot run."""
         tempo = src.index('_STOP_PROPS["mca"] = "skip_no_critics"')
-        crit = src.index('if _mca_cfg.get("critics") == []:')
+        crit = src.index('if enabled_critics(_mca_cfg) == []:')
         stage = src.index("_stage_ep(mca_recent_dir")
         search = src.index("for _pf in MCA_PROCEDURE_FILES:")
         assert tempo < stage and crit < stage < search

@@ -130,6 +130,14 @@ def _run_hook(prompt, cwd, scope_id=None, home=None):
     return result.stdout, result.stderr, result.returncode
 
 
+def _one_turn_short(proc_id):
+    """An mca-state.json with no pending task whose procedure is one turn
+    short of the default cadence (MCA_MIN_TURNS_BETWEEN): the next Stop's
+    turn submits it."""
+    from neptune_memory.steering import MCA_MIN_TURNS_BETWEEN
+    return {"mca_turn_counts": {proc_id: MCA_MIN_TURNS_BETWEEN - 1}}
+
+
 def _enable_mca(home):
     """Opt in to MCA via the temp HOME's config.yaml (default is off)."""
     d = os.path.join(home, ".neptune-memory")
@@ -706,15 +714,38 @@ def test_mca_task_poll_drops_reflection_from_another_run():
         shutil.rmtree(home, ignore_errors=True)
 
 
+def _deploy_dir(home):
+    return os.path.join(home, "deploy")
+
 def _install_mca_proc(home):
-    """Install the shipped MCA procedure file where bin/setup puts it."""
+    """A deploy of this checkout under home (hooks, package, shipped
+    procedures), as bin/setup makes <dir>/neptune-memory: the stop hook
+    reads the procedure from its own deploy. Returns the
+    procedure id and the deploy's procedure file (tests may break it
+    without touching the checkout)."""
     from neptune_memory.global_procedures import (
-        install_global_procedures, MCA_GROUP, MCA_PROCEDURE_FILES, procedure_id)
-    root = os.path.join(home, ".neptune-memory", "procedures")
-    res = install_global_procedures(PROJECT_DIR, root=root)
-    assert all(not a.startswith("error") for _, a in res), res
+        MCA_GROUP, MCA_PROCEDURE_FILES, PROCEDURES_SRC_DIR, procedure_id)
+    dst = _deploy_dir(home)
+    if not os.path.isdir(dst):
+        ign = shutil.ignore_patterns("__pycache__", "*.pyc")
+        for part in ("bin", "hooks", "neptune_memory", "resources"):
+            shutil.copytree(os.path.join(PROJECT_DIR, part),
+                            os.path.join(dst, part), ignore=ign)
     return procedure_id(MCA_PROCEDURE_FILES[0]), os.path.join(
-        root, MCA_GROUP, MCA_PROCEDURE_FILES[0])
+        dst, PROCEDURES_SRC_DIR, MCA_GROUP, MCA_PROCEDURE_FILES[0])
+
+def _stop_hook_path(home):
+    d = _deploy_dir(home)
+    return os.path.join(d if os.path.isdir(d) else PROJECT_DIR, "hooks", "stop")
+
+def _pinned(agent_dir, proc_path):
+    """The pinned copy and sha256 the stop hook names for proc_path."""
+    import hashlib
+    from neptune_memory.global_procedures import PINNED_DIR_NAME, procedure_id
+    data = open(proc_path, "rb").read()
+    sha = hashlib.sha256(data).hexdigest()
+    return os.path.join(agent_dir, PINNED_DIR_NAME,
+                        f"{procedure_id(proc_path)}.{sha[:12]}.md"), sha
 
 def _prestage(agent_dir, n=2):
     """Stage n prior episodes; the stop hook stages the 3rd (MIN_EPISODES)."""
@@ -727,8 +758,9 @@ def _prestage(agent_dir, n=2):
 # ── Test 13: MCA producer — stop hook submits task ──
 
 def test_mca_producer():
-    """Stop hook reads the MCA procedure file, submits tasks,
-    records in keyed mca_pending state with wall-clock timestamp."""
+    """Stop hook reads the MCA procedure file, submits tasks once the
+    procedure has min_turns_between turns, records in keyed mca_pending
+    state with its submitted_at."""
     home = _make_test_home()
     try:
         with tempfile.TemporaryDirectory() as cwd:
@@ -742,16 +774,17 @@ def test_mca_producer():
             with open(os.path.join(agent_dir, "last-prompt.json"), "w") as f:
                 json.dump({"prompt": "fix the caching bug"}, f)
 
-            # Empty MCA state (no pending, no cooldowns)
+            # No pending task; one turn short of the default cadence,
+            # so this Stop's turn submits
             mca_state_file = os.path.join(agent_dir, "mca-state.json")
             with open(mca_state_file, "w") as f:
-                json.dump({}, f)
+                json.dump(_one_turn_short(proc_id), f)
 
             # MCA is off by default (unpublished default) — opt in.
             _enable_mca(home)
             _prestage(agent_dir)
 
-            stop_hook = os.path.join(PROJECT_DIR, "hooks", "stop")
+            stop_hook = _stop_hook_path(home)
             stop_input = json.dumps({
                 "hook_event_name": "stop",
                 "cwd": cwd,
@@ -801,13 +834,17 @@ def test_mca_producer():
             assert ("Critics: domain_expert, formal_spec, "
                     "ibis_connections.") in full, \
                 f"task description lacks the Critics line: {full[:800]}"
-            assert proc_path in full, \
-                f"task description lacks the procedure file path: {full[:800]}"
+            pinned, sha = _pinned(agent_dir, proc_path)
+            assert pinned in full and f"sha256 {sha}" in full, \
+                f"task does not name the pinned procedure copy: {full[:800]}"
+            assert open(pinned, "rb").read() == open(proc_path, "rb").read()
+            assert os.path.join(home, ".neptune-memory", "procedures") not in full
 
-            # Verify: cooldown recorded
-            cooldowns = mca_state.get("mca_cooldowns", {})
-            assert proc_id in cooldowns, \
-                f"Cooldown not recorded for {proc_id}: {mca_state}"
+            # Verify: the claim recorded, its turn count restarted
+            assert proc_id in mca_state.get("mca_cooldowns", {}), \
+                f"Claim not recorded for {proc_id}: {mca_state}"
+            assert mca_state.get("mca_turn_counts", {}).get(proc_id) == 0, \
+                f"Turn count not restarted for {proc_id}: {mca_state}"
     finally:
         shutil.rmtree(home, ignore_errors=True)
 
@@ -819,19 +856,21 @@ def _run_stop(cwd, home, response, extra_env=None):
         f"{ENDPOINT}/scope/{scope_id}" if not scope_id.startswith("http") else scope_id
     stop_env.update(extra_env or {})
     return subprocess.run(
-        [sys.executable, os.path.join(PROJECT_DIR, "hooks", "stop")],
+        [sys.executable, _stop_hook_path(home)],
         input=json.dumps({"hook_event_name": "stop", "cwd": cwd,
                           "assistant_response": response}),
         capture_output=True, text=True, env=stop_env, timeout=60)
 
 def test_mca_producer_missing_procedure_file_is_telemetry_error():
-    """No installed procedure file: nothing submitted, and an
+    """The deploy has no procedure file: nothing submitted, and an
     MCAProcedureUnavailable error is recorded (never a silent skip)."""
     home = _make_test_home()
     try:
         with tempfile.TemporaryDirectory() as cwd:
             agent_dir = os.path.join(cwd, "neptune-memory-state", "test-hook")
             os.makedirs(agent_dir, exist_ok=True)
+            _, path = _install_mca_proc(home)
+            os.unlink(path)
             _enable_mca(home)
             _prestage(agent_dir)
             with open(os.path.join(agent_dir, "last-prompt.json"), "w") as f:
@@ -898,9 +937,10 @@ def test_mca_producer_non_utf8_procedure_file_is_telemetry_error():
 
 def test_mca_producer_killed_before_submit_persists_cooldown_and_pending():
     """Write-ahead (contrib-r22 consistency M1): the hook dies hard inside
-    Submit (os._exit, like a timeout SIGKILL: no finally). The cooldown
-    and the pending entry for the created task are already on disk, so
-    the next turn neither resubmits nor leaks the task."""
+    Submit (os._exit, like a timeout SIGKILL: no finally). The claim (its
+    restarted turn count) and the pending entry for the created task are
+    already on disk, so the next turn neither resubmits nor leaks the
+    task."""
     home = _make_test_home()
     try:
         with tempfile.TemporaryDirectory() as cwd:
@@ -909,6 +949,8 @@ def test_mca_producer_killed_before_submit_persists_cooldown_and_pending():
             pid, _ = _install_mca_proc(home)
             _enable_mca(home)
             _prestage(agent_dir)
+            with open(os.path.join(agent_dir, "mca-state.json"), "w") as f:
+                json.dump(_one_turn_short(pid), f)
             with open(os.path.join(agent_dir, "last-prompt.json"), "w") as f:
                 json.dump({"prompt": "fix the caching bug"}, f)
             shim = os.path.join(home, "shim")
@@ -924,6 +966,7 @@ def test_mca_producer_killed_before_submit_persists_cooldown_and_pending():
             assert r.returncode == 9, f"shim did not fire: rc={r.returncode} {r.stderr[-300:]}"
             st = json.load(open(os.path.join(agent_dir, "mca-state.json")))
             assert pid in st.get("mca_cooldowns", {}), st
+            assert st.get("mca_turn_counts", {}).get(pid) == 0, st
             entry = st.get("mca_pending", {}).get(pid)
             assert entry and entry.get("task_id"), st
             assert entry["procedure_uri"].startswith("file:///")
@@ -984,9 +1027,10 @@ def test_mca_producer_off_by_default():
 
 
 def test_mca_producer_min_turns_counts_every_turn():
-    """Legacy .mca-tempo.json min_turns_between=2, cooldown 0: the first
-    stop counts a turn and submits nothing; the second submits. Turns are
-    counted since the last submission, not after the cooldown."""
+    """Legacy .mca-tempo.json min_turns_between=2, and a retired
+    cooldown_seconds (a day: ignored, no wall-clock gate):
+    the first stop counts a turn and submits nothing; the second
+    submits. Turns are counted since the last submission."""
     home = _make_test_home()
     try:
         with tempfile.TemporaryDirectory() as cwd:
@@ -995,7 +1039,7 @@ def test_mca_producer_min_turns_counts_every_turn():
             pid, _ = _install_mca_proc(home)
             _enable_mca(home)
             with open(os.path.join(home, ".neptune-memory", ".mca-tempo.json"), "w") as f:
-                json.dump({"cooldown_seconds": 0, "min_turns_between": 2}, f)
+                json.dump({"cooldown_seconds": 86400, "min_turns_between": 2}, f)
             _prestage(agent_dir)
             state_file = os.path.join(agent_dir, "mca-state.json")
 

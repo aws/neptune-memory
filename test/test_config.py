@@ -259,9 +259,10 @@ class TestFeatureSectionValidation:
                "output_steering:\n  enabled: true\n  every_n_turns: 0\n")
         assert get_mca_config()["enabled"] is True
         assert get_output_steering_config()["enabled"] is True
-        # ...and have no effect: cadence is a code constant (§9.3).
+        # ...and have no effect: cadence is a code constant (§9.3), in
+        # turns.
         from neptune_memory.steering import (
-            MCA_COOLDOWN_SECONDS, _read_mca_tempo)
+            MCA_MIN_TURNS_BETWEEN, _read_mca_tempo)
         import neptune_memory.steering as st
         orig = st._MCA_TEMPO_PATH
         st._MCA_TEMPO_PATH = str(config_mod.CONFIG_DIR / "absent.json")
@@ -269,13 +270,16 @@ class TestFeatureSectionValidation:
             tempo = _read_mca_tempo(get_mca_config())
         finally:
             st._MCA_TEMPO_PATH = orig
-        assert tempo["cooldown_seconds"] == MCA_COOLDOWN_SECONDS
+        assert "cooldown_seconds" not in tempo
+        assert tempo["min_turns_between"] == MCA_MIN_TURNS_BETWEEN
         assert tempo["enabled"] is True
 
     @pytest.mark.parametrize("raw, key, want", [
-        ({"cooldown_seconds": True}, "cooldown_seconds", None),   # bool rejected
-        ({"min_turns_between": False}, "min_turns_between", 0),
-        ({"cooldown_seconds": 30}, "cooldown_seconds", 30),
+        ({"min_turns_between": False}, "min_turns_between", None),  # bool rejected
+        ({"min_turns_between": 0}, "min_turns_between", None),      # < 1 rejected
+        ({"min_turns_between": -3}, "min_turns_between", None),
+        ({"min_turns_between": "5"}, "min_turns_between", None),
+        ({"min_turns_between": 5}, "min_turns_between", 5),
         ({"enabled": False}, "enabled", True),     # ignored: config.yaml is the only switch
     ])
     def test_legacy_tempo_file_types(self, raw, key, want):
@@ -289,5 +293,31 @@ class TestFeatureSectionValidation:
         finally:
             st._MCA_TEMPO_PATH = orig
         if want is None:
-            want = st.MCA_COOLDOWN_SECONDS
+            want = st.MCA_MIN_TURNS_BETWEEN
         assert tempo[key] == want and type(tempo[key]) is type(want)
+
+    @pytest.mark.parametrize("cooldown", [600, 0, True, "x"])
+    def test_legacy_tempo_cooldown_seconds_is_ignored_with_one_warning(
+            self, cooldown, monkeypatch):
+        """cooldown_seconds is retired (no wall-clock cadence):
+        a legacy .mca-tempo.json that still sets it loads, the key has no
+        effect, and the process says so once."""
+        import neptune_memory.steering as st
+        f = config_mod.CONFIG_DIR / ".mca-tempo.json"
+        f.write_text(json.dumps({"cooldown_seconds": cooldown, "min_turns_between": 4}))
+        monkeypatch.setattr(st, "_MCA_TEMPO_PATH", str(f))
+        monkeypatch.setattr(st, "_mca_retired_warned", set())
+        said = []
+        monkeypatch.setattr(st, "_diag", said.append)
+        for _ in range(3):
+            tempo = st._read_mca_tempo({"enabled": True})
+            assert "cooldown_seconds" not in tempo
+            assert tempo["min_turns_between"] == 4
+        assert len(said) == 1 and "cooldown_seconds" in said[0] and "ignored" in said[0]
+
+    def test_the_default_mca_cadence_is_turns(self):
+        """A non-zero turn gate and no wall-clock constant."""
+        import neptune_memory.steering as st
+        assert type(st.MCA_MIN_TURNS_BETWEEN) is int and st.MCA_MIN_TURNS_BETWEEN >= 1
+        assert not hasattr(st, "MCA_COOLDOWN_SECONDS")
+        assert "cooldown_seconds" not in st._MCA_TEMPO_DEFAULTS

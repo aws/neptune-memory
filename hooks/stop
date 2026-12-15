@@ -1262,11 +1262,13 @@ def _main():
             pass  # telemetry must never break hook
 
     # ── MCA task submission (§3b — two-hook cooperation) ──────────
-    # After episode creation, submit tasks for the MCA procedures whose
-    # cooldown has elapsed. Default is OFF (config.yaml mca.enabled,
+    # After episode creation, submit tasks for the MCA procedures that are
+    # not pending and are min_turns_between turns past their last
+    # submission (turns, never wall-clock time:). Default is
+    # OFF (config.yaml mca.enabled,
     # unpublished default — see config.py _UNPUBLISHED_DEFAULTS). An empty
     # mca.critics list submits nothing.
-    # Tempo: code constants; legacy .mca-tempo.json may override cadence.
+    # Tempo: code constants; legacy .mca-tempo.json may override the turns.
     class _McaSkip(Exception):
         """Sentinel: MCA cannot run this turn (reason in _STOP_PROPS)."""
 
@@ -1285,13 +1287,12 @@ def _main():
             _mca_diag = lambda _m: None  # noqa: E731  (never break the hook)
         try:
             from neptune_memory.steering import (
-                _read_mca_tempo, MCA_COOLDOWN_SECONDS, update_mca_state)
-            import time as _time
+                _read_mca_tempo, MCA_MIN_TURNS_BETWEEN, update_mca_state)
 
             # Skips first: no staging I/O when MCA cannot run this turn.
             tempo = _read_mca_tempo(_mca_cfg)
-            from neptune_memory.mca import format_mca_critics
-            if _mca_cfg.get("critics") == []:
+            from neptune_memory.mca import enabled_critics, format_mca_critics
+            if enabled_critics(_mca_cfg) == []:
                 _STOP_PROPS["mca"] = "skip_no_critics"
                 raise _McaSkip()
             _critics_line = format_mca_critics(_mca_cfg)
@@ -1329,8 +1330,11 @@ def _main():
                 _STOP_PROPS["mca"] = "skip_min_episodes"
                 raise _McaSkip()
 
-            cooldown_secs = tempo.get("cooldown_seconds", MCA_COOLDOWN_SECONDS)
-            min_turns = tempo.get("min_turns_between", 0)
+            # The only cadence gate is turns: no
+            # wall-clock cooldown. _read_mca_tempo keeps it >= 1.
+            min_turns = tempo.get("min_turns_between", MCA_MIN_TURNS_BETWEEN)
+            if type(min_turns) is not int or min_turns < 1:
+                min_turns = MCA_MIN_TURNS_BETWEEN
 
             mca_state_file = os.path.join(agent_dir, "mca-state.json")
             try:
@@ -1346,22 +1350,28 @@ def _main():
 
             mca_pending = mca_state.get("mca_pending")
             mca_pending = mca_pending if isinstance(mca_pending, dict) else {}
-            mca_cooldowns = mca_state.get("mca_cooldowns")
-            mca_cooldowns = mca_cooldowns if isinstance(mca_cooldowns, dict) else {}
             mca_turn_counts = {}  # as saved this turn (below)
             now_iso = datetime.now(timezone.utc).isoformat()
-            now_ts = _time.time()
+            # kiro's conversation id (as for the staged episodes above): a new
+            # one (compaction, restart, new chat) restarts every turn count.
+            _mca_conv = hook_input.get("session_id") or None
 
-            # MCA procedures are files installed host-globally by bin/setup
-            # (neptune_memory/global_procedures.py): no graph search, no
+            # MCA procedures are files shipped in this agent's own deploy
+            # (<dir>/neptune-memory/resources/procedures;
+            # neptune_memory/global_procedures.py): no graph search, no
             # embedding, no scan. A missing or unreadable file is a telemetry
             # error, never a silent skip.
             from neptune_memory.server import TaskCreate, Submit
             from neptune_memory.global_procedures import (
                 MCA_GROUP, MCA_PROCEDURE_FILES, procedure_path, procedure_id,
-                read_procedure)
+                read_procedure, pin_procedure)
+            from neptune_memory.mca import procedure_critics as _proc_critics
             mca_procs = []
             for _pf in MCA_PROCEDURE_FILES:
+                # One task per procedure: submit it only when
+                # mca.critics names one of its critics, and name only those.
+                if not _proc_critics(_pf, _mca_cfg):
+                    continue
                 _pp = procedure_path(MCA_GROUP, _pf)
                 try:
                     # O_NOFOLLOW + owner check: the file becomes the critic's
@@ -1371,7 +1381,11 @@ def _main():
                                    for ln in _body.splitlines()
                                    if ln.startswith("# ")), procedure_id(_pf))
                     mca_procs.append({"id": procedure_id(_pf), "path": _pp,
-                                      "title": _title})
+                                      "file": _pf, "body": _body,
+                                      "title": _title,
+                                      "critics": _proc_critics(_pf, _mca_cfg),
+                                      "critics_line": format_mca_critics(
+                                          _mca_cfg, procedure_file=_pf)})
                 except (OSError, UnicodeDecodeError) as _pe:
                     _STOP_PROPS["mca_procedure_error"] = type(_pe).__name__
                     try:
@@ -1398,17 +1412,6 @@ def _main():
             # it since the read (and may end a task between two saves).
             mine = {"mca_pending": {}}
 
-            def _cooling(last_sub):
-                """True while a submission at last_sub is within the cooldown."""
-                if not last_sub:
-                    return False
-                try:
-                    from datetime import datetime as _dt
-                    last_ts = _dt.fromisoformat(str(last_sub).replace("Z", "+00:00")).timestamp()
-                except (ValueError, OSError):
-                    return False  # malformed timestamp — allow submission
-                return now_ts - last_ts < cooldown_secs
-
             def _counts(state):
                 counts = state.get("mca_turn_counts")
                 counts = counts if isinstance(counts, dict) else {}
@@ -1434,43 +1437,46 @@ def _main():
                 mine["mca_pending"].clear()
                 return True
 
-            if min_turns > 0:
-                # Count this turn first, so min_turns_between means turns
-                # since the last submission, not turns after the cooldown:
-                # one more turn for each procedure not pending, onto the
-                # counts the file holds now.
-                def _count_turn(state):
-                    counts = _counts(state)
-                    for _p in mca_procs:
-                        sid = _short(_p)
-                        if sid and sid not in state["mca_pending"]:
-                            n = counts.get(sid)
-                            counts[sid] = (n if type(n) is int else 0) + 1
-                    mca_turn_counts.update(counts)
-                _save(_count_turn)
+            # Count this turn first, so min_turns_between means turns since the
+            # last submission (a turn while its task is pending counts too):
+            # one more turn for each procedure, onto the counts the file holds
+            # now. A new conversation (its context is gone) first restarts
+            # every count from 0.
+            def _count_turn(state):
+                counts = _counts(state)
+                if _mca_conv and state.get("mca_conversation") != _mca_conv:
+                    counts.clear()
+                    state["mca_conversation"] = _mca_conv
+                for _p in mca_procs:
+                    sid = _short(_p)
+                    if sid:
+                        n = counts.get(sid)
+                        counts[sid] = (n if type(n) is int and n >= 0 else 0) + 1
+                mca_turn_counts.update(counts)
+            _save(_count_turn)
 
             def _claim(short_id):
                 """Take the procedure for this Stop, deciding on what the file
                 holds now, under the folder's lock: another Stop of this folder
                 may have taken it since this one read the file, and two tasks
-                for one procedure leave one that no prompt hook polls. Its
-                cooldown starts here, before TaskCreate, so a failing graph does
+                for one procedure leave one that no prompt hook polls. Its turn
+                count restarts here, before TaskCreate, so a failing graph does
                 not bring a submission on every turn."""
                 took = []
 
                 def take(state):
-                    cooldowns = state.get("mca_cooldowns")
-                    cooldowns = cooldowns if isinstance(cooldowns, dict) else {}
-                    if short_id in state["mca_pending"] or _cooling(cooldowns.get(short_id)):
+                    if short_id in state["mca_pending"]:
                         return
-                    if min_turns > 0:
-                        counts = _counts(state)
-                        n = counts.get(short_id)
-                        if (n if type(n) is int else 0) < min_turns:
-                            return  # not enough turns since the last MCA run
-                        counts[short_id] = 0  # reset — will fire
-                    cooldowns[short_id] = now_iso
-                    state["mca_cooldowns"] = cooldowns
+                    counts = _counts(state)
+                    n = counts.get(short_id)
+                    if (n if type(n) is int else 0) < min_turns:
+                        return  # not enough turns since the last MCA run
+                    counts[short_id] = 0  # restart — will fire
+                    # When it was last taken: a record only, no gate reads it.
+                    taken = state.get("mca_cooldowns")
+                    taken = taken if isinstance(taken, dict) else {}
+                    taken[short_id] = now_iso
+                    state["mca_cooldowns"] = taken
                     took.append(short_id)
                 return _save(take) and bool(took)
 
@@ -1498,16 +1504,16 @@ def _main():
                 if not short_id:
                     continue
 
-                # Pending, in its wall-clock cooldown, or short of turns, in
-                # the file as read (_claim decides again on what the file
-                # holds then)
-                if short_id in mca_pending or _cooling(mca_cooldowns.get(short_id, "")):
+                # Pending, or short of turns, in the file as read (_claim
+                # decides again on what the file holds then)
+                if short_id in mca_pending:
                     continue
-                if min_turns > 0 and mca_turn_counts.get(short_id, 0) < min_turns:
+                n_turns = mca_turn_counts.get(short_id, 0)
+                if (n_turns if type(n_turns) is int else 0) < min_turns:
                     continue
 
                 # Submit task for this procedure — wrapped in try/except
-                # so an exception on one proc doesn't discard cooldown
+                # so an exception on one proc doesn't discard turn-count
                 # advances from earlier procs.
                 try:
                     ep_ref = f"Latest episode: {eid}. " if episode_created else ""
@@ -1525,15 +1531,37 @@ def _main():
                     if not _claim(short_id):
                         continue  # taken by another Stop meanwhile, or not saved
 
+                    # Pin the text read above in the state folder: a relaunch
+                    # or rollback replaces the deploy mid-task.
+                    # After _claim, so no task of this procedure is pending.
+                    try:
+                        _pin_path, _pin_sha = pin_procedure(
+                            agent_dir, proc["file"], proc["body"])
+                    except OSError as _pin_e:
+                        # Never a silent skip: report like an unreadable file.
+                        _STOP_PROPS["mca_procedure_error"] = type(_pin_e).__name__
+                        try:
+                            if _telemetry_emit:
+                                _telemetry_emit(
+                                    "MCAProcedureUnavailable", 0, "error",
+                                    error_type="other", component="hooks",
+                                    properties={"procedure": "file://" + proc["path"],
+                                                "step": "pin",
+                                                "error_message": _sanitize_error(_pin_e)})
+                        except Exception:
+                            pass
+                        raise
+
                     task_result = json.loads(TaskCreate(
                         title=f"MCA: {proc_title} for {_who}",
                         description=(
-                            f"Run the MCA procedure in file {proc['path']} "
-                            f"(read it in full and follow it) for agent "
+                            f"Run the MCA procedure in file {_pin_path} "
+                            f"(sha256 {_pin_sha}; read it in full and follow "
+                            f"it) for agent "
                             f"{_who_ref} in scope {scope_id}. "
                             f"{ep_ref}"
                             f"Recent episodes: {mca_recent_dir} "
-                            f"{_critics_line} "
+                            f"{proc.get('critics_line', _critics_line)} "
                             f"Create reflection as Resource(s) tagged "
                             f"mca-injection. Record Resource IDs in task outcome."
                         ),
@@ -1546,14 +1574,21 @@ def _main():
                         # the task instead of leaking it.
                         mine["mca_pending"][short_id] = {
                             "task_id": task_id,
+                            # The procedure's identity (telemetry looks its
+                            # critics up by file name); the pin is the copy
+                            # the worker reads.
                             "procedure_uri": "file://" + proc["path"],
+                            "procedure_pin": _pin_path,
+                            "procedure_sha256": _pin_sha,
+                            # The critics this run covers (MCACriticRun).
+                            "critics": proc.get("critics", []),
                             "submitted_at": now_iso,
                         }
                         if not _save():
                             # Cannot record it (the save failed, or found the
                             # folder's lock held too long): no prompt hook
                             # would poll it, so cancel it. Its procedure's
-                            # cooldown is saved already.
+                            # restarted turn count is saved already.
                             mine["mca_pending"].pop(short_id, None)
                             try:
                                 from neptune_memory.server import TaskCancel as _TC

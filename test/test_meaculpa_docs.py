@@ -89,14 +89,15 @@ def test_md03_tool_docstring():
 
 
 def test_md04_rca_procedure_installs_and_names_required_items():
-    """MD-04: MeaCulpaRCAProc.md exists, installs like MCACriticProc.md, and its body names the required items."""
+    """MD-04: MeaCulpaRCAProc.md ships next to MCACriticProc.md in the deploy (no host copy) and its body names the required items."""
     body = _read(RCA)
-    from neptune_memory.global_procedures import install_global_procedures
-    with tempfile.TemporaryDirectory() as root:
-        install_global_procedures(ROOT, root=root)
-        assert os.path.isfile(os.path.join(root, "mca", "MCACriticProc.md")), "baseline install broken"
-        assert os.path.isfile(os.path.join(root, "mca", "MeaCulpaRCAProc.md")), \
-            "MeaCulpaRCAProc.md not installed with MCACriticProc.md"
+    from neptune_memory.global_procedures import MCA_GROUP, procedure_path, read_procedure
+    for name in ("MCACriticProc.md", "MeaCulpaRCAProc.md"):
+        path = procedure_path(MCA_GROUP, name)
+        assert os.path.isfile(path), f"{name} not in the deploy at {path}"
+        assert read_procedure(MCA_GROUP, name), f"{name} not readable through read_procedure"
+    assert read_procedure(MCA_GROUP, "MeaCulpaRCAProc.md") == body, \
+        "the deploy's MeaCulpaRCAProc.md is not the checkout's file"
     for needle in ("/__MCA", "prov:wasDerivedFrom", "memory:assessedSeverity") + FACETS3:
         assert needle in body, f"RCA procedure lacks {needle}"
     f = _flat(body)

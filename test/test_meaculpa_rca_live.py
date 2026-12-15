@@ -54,7 +54,7 @@ STATE = {}
 # Bound by graph_env: the temp HOME, the real XDG data dir (kiro-cli's login
 # lives there), the neptune_memory modules and the procedure installer.
 TMP_HOME = REAL_XDG = None
-G = S = install_global_procedures = None
+G = S = None
 
 
 def _runs(argv):
@@ -92,7 +92,7 @@ def graph_env():
     The environment is restored and the temp HOME removed afterwards:
     another file may share the pytest process.
     """
-    global TMP_HOME, REAL_XDG, G, S, install_global_procedures
+    global TMP_HOME, REAL_XDG, G, S
     _require_local_graph()
     _require_kiro_cli()
     saved = os.environ.copy()
@@ -117,7 +117,6 @@ def graph_env():
     import harness  # noqa: F401 — re-guards the endpoint; MI-03 uses its preamble
     import neptune_memory.graph as G
     import neptune_memory.server as S
-    from neptune_memory.global_procedures import install_global_procedures
     try:
         yield
     finally:
@@ -164,8 +163,9 @@ def _run_logs():
 
 def test_mi03_real_rca_runs_to_done(fresh_graph):
     """MI-03: real supervisor + worker + kiro-cli run MeaCulpaRCAProc to done; /__MCA holds the Issue (wasDerivedFrom filing, grounded Argument, assessedSeverity, facet tag)."""
-    for rel, action in install_global_procedures(PROJECT_DIR):
-        print(f"  procedure {rel}: {action}")
+    # The RCA procedure travels with the deploy: no host install.
+    from neptune_memory.global_procedures import MCA_GROUP, procedure_path
+    assert os.path.isfile(procedure_path(MCA_GROUP, "MeaCulpaRCAProc.md"))
     G.pin_session_id("session/s-" + secrets.token_hex(6))
     scope = json.loads(S.ScopeCreate(name=f"mi03-filer-{secrets.token_hex(4)}", kind="project"))["id"]
     os.environ["NEPTUNE_MEMORY_SCOPE_ID"] = scope

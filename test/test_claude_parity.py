@@ -3441,7 +3441,8 @@ def test_a_stop_keeps_what_the_prompt_hook_wrote_to_the_mca_state_meanwhile(
 def _stop_submits(tmp_path, monkeypatch, mca_state, procedures, on_task_create=None,
                   session=None, budget=None, on_search=None, env=None, graph_fakes=None,
                   spend_after=None, cancelled=None, answer="the answer",
-                  output_steering=False, props=None, out_of_time=None):
+                  output_steering=False, props=None, out_of_time=None,
+                  min_turns=1, conversation="s", calls=None):
     """Run the Stop in this process with MCA on, against these MCA procedure
     files (fake server tools) and this mca-state.json; return the file as the
     Stop left it. on_task_create(path, task_id) runs before TaskCreate returns
@@ -3453,7 +3454,12 @@ def _stop_submits(tmp_path, monkeypatch, mca_state, procedures, on_task_create=N
     cancelled: a list that gets the id of each task TaskCancel is called for;
     answer: the Claude Code answer (None: no text, so no answer field);
     output_steering: turns that on too; props: a dict that gets the stop's
-    HookExecution properties; out_of_time stands for the Stop's budget check."""
+    HookExecution properties; out_of_time stands for the Stop's budget check;
+    min_turns: the MCA min_turns_between (1: a procedure not pending is
+    submitted on every turn, which is not what most of these test; None: the
+    hook's own tempo); conversation: the hook input's session_id (kiro's
+    conversation id); calls: a list that gets each TaskCreate's keyword
+    arguments."""
     import types
     import neptune_memory
     from neptune_memory import prompt_file
@@ -3463,15 +3469,23 @@ def _stop_submits(tmp_path, monkeypatch, mca_state, procedures, on_task_create=N
     mca = state / "mca-state.json"
     mca.write_text(json.dumps(mca_state))
     _config(monkeypatch, tmp_path, mca=True, output_steering=output_steering)
-    # The procedure files bin/setup installs, in the hook's HOME
+    # The procedure files the deploy ships: a fake deploy root
     from neptune_memory import global_procedures, mca as mca_mod
-    proc_dir = tmp_path / "hook-home" / ".neptune-memory" / "procedures" / "mca"
+    procs_root = tmp_path / "deploy-procedures"
+    proc_dir = procs_root / "mca"
     proc_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    monkeypatch.setattr(global_procedures, "deploy_procedures_dir",
+                        lambda: str(procs_root))
     for p in procedures:
         (proc_dir / f"{p}.md").write_text("# reflect\n")
         (proc_dir / f"{p}.md").chmod(0o600)
     monkeypatch.setattr(global_procedures, "MCA_PROCEDURE_FILES",
                         tuple(f"{p}.md" for p in procedures))
+    # The stop submits a procedure only when mca.critics names one of its
+    # critics (MCA_PROCEDURE_CRITICS): each fake procedure serves the defaults.
+    from neptune_memory.config import MCA_DEFAULT_CRITICS
+    monkeypatch.setattr(global_procedures, "MCA_PROCEDURE_CRITICS",
+                        {f"{p}.md": tuple(MCA_DEFAULT_CRITICS) for p in procedures})
     read_procedure, searched = global_procedures.read_procedure, []
 
     def read_procedure_once(*a, **k):
@@ -3483,6 +3497,10 @@ def _stop_submits(tmp_path, monkeypatch, mca_state, procedures, on_task_create=N
     monkeypatch.setattr(global_procedures, "read_procedure", read_procedure_once)
     # Enough staged turns for the critic (MIN_EPISODES): not what these test
     monkeypatch.setattr(mca_mod, "has_sufficient_episodes", lambda *a, **k: True)
+    from neptune_memory import steering
+    if min_turns is not None:
+        monkeypatch.setattr(steering, "_read_mca_tempo",
+                            lambda cfg=None: {"min_turns_between": min_turns})
     stop = _stop_in_this_process(monkeypatch, _hook_env(
         tmp_path, NEPTUNE_GRAPH_ID="g-test",
         NEPTUNE_MEMORY_SCOPE_ID="https://g-test.example/scope/S-00000001",
@@ -3501,6 +3519,8 @@ def _stop_submits(tmp_path, monkeypatch, mca_state, procedures, on_task_create=N
     created = []
 
     def task_create(**kwargs):
+        if calls is not None:
+            calls.append(kwargs)
         created.append(f"T-{len(created) + 1}")
         if on_task_create:
             on_task_create(mca, created[-1])
@@ -3520,7 +3540,7 @@ def _stop_submits(tmp_path, monkeypatch, mca_state, procedures, on_task_create=N
     server.TaskCancel = task_cancel
     monkeypatch.setitem(sys.modules, "neptune_memory.server", server)
     monkeypatch.setattr(neptune_memory, "server", server, raising=False)
-    hook_input = {"hook_event_name": "Stop", "cwd": str(proj), "session_id": "s"}
+    hook_input = {"hook_event_name": "Stop", "cwd": str(proj), "session_id": conversation}
     if answer is not None:
         hook_input["last_assistant_message"] = answer
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(hook_input)))
@@ -3553,18 +3573,86 @@ def test_a_claude_code_answer_with_no_text_is_not_staged_or_matched(tmp_path, mo
 def test_a_stop_that_makes_no_graph_calls_still_counts_the_turn(tmp_path, monkeypatch):
     """min_turns_between counts every turn, as on mainline: a Stop that makes
     no MCA task after a graph failure still counts its turn (a local file)."""
-    from neptune_memory import steering
-    monkeypatch.setattr(steering, "_read_mca_tempo", lambda cfg=None: {"min_turns_between": 3})
-
     def no_answer():
         raise RuntimeError("the graph did not answer")
 
     props = {}
     saved = _stop_submits(tmp_path, monkeypatch, {}, ["PR-00000001"], session=no_answer,
-                          props=props)
+                          props=props, min_turns=3)
     assert saved.get("mca_turn_counts") == {"PR-00000001": 1}
     assert not saved.get("mca_cooldowns") and not saved.get("mca_pending")
     assert props["mca"] == "skip_graph_error"
+
+
+def _stops(tmp_path, monkeypatch, state, n, **kw):
+    """Run n Stops in a row on one state folder; return what each one made
+    (its TaskCreate ids) and the file as the last left it."""
+    made = []
+    for _ in range(n):
+        created = []
+        state = _stop_submits(tmp_path, monkeypatch, state, ["PR-00000001"],
+                              lambda mca, task_id: created.append(task_id), **kw)
+        made.append(created)
+    return made, state
+
+
+def test_no_mca_task_before_min_turns_between_turns(tmp_path, monkeypatch):
+    """The cadence is turns: with min_turns_between 3, the first
+    two turns of a conversation make no task and the third makes one."""
+    made, saved = _stops(tmp_path, monkeypatch, {}, 3, min_turns=3)
+    assert made == [[], [], ["T-1"]]
+    assert saved["mca_turn_counts"] == {"PR-00000001": 0}
+    assert list(saved["mca_pending"]) == ["PR-00000001"]
+
+
+def test_the_next_mca_task_waits_min_turns_between_turns_after_the_last(
+        tmp_path, monkeypatch):
+    """After a submission the count starts again from 0, and turns while the
+    task is pending count: with the task done (no longer pending) after the
+    first of two turns, the second makes the next task."""
+    state = {"mca_conversation": "s", "mca_turn_counts": {"PR-00000001": 0},
+             "mca_pending": {"PR-00000001": {"task_id": "T-0",
+                                             "submitted_at": "2026-10-05T00:00:00+00:00"}}}
+    made, state = _stops(tmp_path, monkeypatch, state, 1, min_turns=2)
+    assert made == [[]] and state["mca_turn_counts"] == {"PR-00000001": 1}
+    state["mca_pending"] = {}  # the prompt hook ended T-0
+    made, state = _stops(tmp_path, monkeypatch, state, 1, min_turns=2)
+    assert made == [["T-1"]] and state["mca_turn_counts"] == {"PR-00000001": 0}
+
+
+def test_a_new_conversation_restarts_the_mca_turn_counts(tmp_path, monkeypatch):
+    """Compaction or a restart starts a new conversation (kiro's session_id),
+    and the context the counted turns built is gone: the counts start again,
+    with this Stop as the new conversation's first turn."""
+    held = {"mca_conversation": "old", "mca_turn_counts": {"PR-00000001": 5,
+                                                          "PR-gone": 9}}
+    made, saved = _stops(tmp_path, monkeypatch, held, 1, min_turns=2,
+                               conversation="new")
+    assert made == [[]]
+    assert saved["mca_conversation"] == "new"
+    assert saved["mca_turn_counts"] == {"PR-00000001": 1}
+    made, saved = _stops(tmp_path, monkeypatch, saved, 1, min_turns=2,
+                               conversation="new")
+    assert made == [["T-1"]]
+
+
+def test_a_recent_mca_submission_time_is_no_gate(tmp_path, monkeypatch):
+    """No wall-clock cooldown: a procedure taken a moment ago
+    (mca_cooldowns, now only a record) is submitted again once it has its
+    turns, here with the hook's own tempo (legacy cooldown_seconds in
+    .mca-tempo.json ignored)."""
+    from datetime import datetime, timezone
+    from neptune_memory import steering
+    tempo = tmp_path / "tempo.json"
+    tempo.write_text(json.dumps({"cooldown_seconds": 86400}))
+    monkeypatch.setattr(steering, "_MCA_TEMPO_PATH", str(tempo))
+    now = datetime.now(timezone.utc).isoformat()
+    n = steering.MCA_MIN_TURNS_BETWEEN
+    held = {"mca_conversation": "s", "mca_cooldowns": {"PR-00000001": now},
+            "mca_turn_counts": {"PR-00000001": n - 1}}
+    made, saved = _stops(tmp_path, monkeypatch, held, 1, min_turns=None)
+    assert made == [["T-1"]]
+    assert saved["mca_turn_counts"] == {"PR-00000001": 0}
 
 
 def test_a_both_mode_stop_out_of_time_says_so(tmp_path, monkeypatch):
@@ -3607,6 +3695,13 @@ def test_a_task_whose_pending_entry_is_not_saved_is_cancelled(tmp_path, monkeypa
     assert not saved.get("mca_pending")
 
 
+def _no_mca_task(saved):
+    """The Stop took no procedure and made no task; it counted the turn (a
+    local file), as every Stop does."""
+    assert not saved.get("mca_pending") and not saved.get("mca_cooldowns"), saved
+    assert saved.get("mca_turn_counts") == {"PR-00000001": 1}, saved
+
+
 def test_no_mca_task_when_the_graph_did_not_answer(tmp_path, monkeypatch):
     """The MCA submission is graph writes (TaskCreate, Submit). After a graph
     call failed in this Stop (here the session id), it is not tried: a hook
@@ -3614,7 +3709,7 @@ def test_no_mca_task_when_the_graph_did_not_answer(tmp_path, monkeypatch):
     def no_answer():
         raise RuntimeError("the graph did not answer")
 
-    assert _stop_submits(tmp_path, monkeypatch, {}, ["PR-00000001"], session=no_answer) == {}
+    _no_mca_task(_stop_submits(tmp_path, monkeypatch, {}, ["PR-00000001"], session=no_answer))
 
 
 def test_no_mca_task_with_no_time_left(tmp_path, monkeypatch):
@@ -3645,8 +3740,8 @@ def test_no_mca_task_after_the_graph_ids_were_made_locally(tmp_path, monkeypatch
     """An id without the graph address (graph.py keeps "" as the endpoint
     after a failed lookup) is a local id, in local mode too: the graph did not
     answer in this process."""
-    assert _stop_submits(tmp_path, monkeypatch, {}, ["PR-00000001"],
-                         graph_fakes={"_episode_id": lambda: "/episode/E-00000001"}) == {}
+    _no_mca_task(_stop_submits(tmp_path, monkeypatch, {}, ["PR-00000001"],
+                               graph_fakes={"_episode_id": lambda: "/episode/E-00000001"}))
     assert _episodes(tmp_path) == [("the prompt", "the answer")]
 
 
@@ -3659,30 +3754,35 @@ def test_the_mca_loop_stops_once_the_time_budget_is_spent(tmp_path, monkeypatch)
     assert "PR-00000002" not in saved.get("mca_cooldowns", {})
 
 
-@pytest.mark.parametrize("took", ["pending", "cooldown"])
+@pytest.mark.parametrize("took", ["pending", "claimed"])
 def test_two_stops_at_once_submit_one_mca_task_for_a_procedure(tmp_path, monkeypatch, took):
     """Two Stops of one state folder end at the same moment, and the other one
-    takes the procedure after this one read mca-state.json: it has saved the
-    cooldown (and then its task). This Stop decides again on what the file
-    holds, under the folder's lock, and submits no second task (no prompt hook
-    would poll it: the file keeps one task for each procedure)."""
+    takes the procedure after this one read mca-state.json: it has restarted
+    the procedure's turn count (and then saved its task). This Stop decides
+    again on what the file holds, under the folder's lock, and submits no
+    second task (no prompt hook would poll it: the file keeps one task for
+    each procedure)."""
     from datetime import datetime, timezone
     now = datetime.now(timezone.utc).isoformat()
 
     def the_other_stop_takes_it(mca):
         state = json.loads(mca.read_text())
         state.setdefault("mca_cooldowns", {})["PR-00000001"] = now
+        state.setdefault("mca_turn_counts", {})["PR-00000001"] = 0
         if took == "pending":
             state.setdefault("mca_pending", {})["PR-00000001"] = {
                 "task_id": "T-other", "submitted_at": now}
         mca.write_text(json.dumps(state))
 
     created = []
-    saved = _stop_submits(tmp_path, monkeypatch, {}, ["PR-00000001"],
+    # One turn short: this Stop's turn would make it 2 (and submit).
+    held = {"mca_conversation": "s", "mca_turn_counts": {"PR-00000001": 1}}
+    saved = _stop_submits(tmp_path, monkeypatch, held, ["PR-00000001"],
                           lambda mca, task_id: created.append(task_id),
-                          on_search=the_other_stop_takes_it)
+                          on_search=the_other_stop_takes_it, min_turns=2)
     assert created == []
     assert saved["mca_cooldowns"] == {"PR-00000001": now}
+    assert saved["mca_turn_counts"] == {"PR-00000001": 1}
     assert saved.get("mca_pending", {}) == (
         {"PR-00000001": {"task_id": "T-other", "submitted_at": now}} if took == "pending" else {})
 
@@ -3726,15 +3826,15 @@ def test_a_failed_pending_save_cancels_its_task_and_the_next_procedure_goes_on(
 
     def save(path, state):
         saves.append(path)
-        return False if len(saves) == 2 else real_save(path, state)
+        return False if len(saves) == 3 else real_save(path, state)
 
     monkeypatch.setattr(steering, "_save_mca_state", save)
     cancelled = []
     saved = _stop_submits(tmp_path, monkeypatch, {}, ["PR-00000001", "PR-00000002"],
                           cancelled=cancelled)
-    # For each procedure, the claim and then its task: the 2nd save, of the
-    # first task, failed.
-    assert len(saves) == 4 and cancelled == ["T-1"]
+    # The turn count, then for each procedure the claim and then its task:
+    # the 3rd save, of the first task, failed.
+    assert len(saves) == 5 and cancelled == ["T-1"]
     assert {p: e["task_id"] for p, e in saved["mca_pending"].items()} == {"PR-00000002": "T-2"}
     assert sorted(saved["mca_cooldowns"]) == ["PR-00000001", "PR-00000002"]
 
@@ -4993,3 +5093,57 @@ def test_check_reads_a_hook_path_with_a_character_outside_the_bmp(tmp_path):
     md = tmp_path / "x.md"
     md.write_text("---\n" + "\n".join(setup._yaml_block(front)) + "\n---\n\nbody\n")
     assert setup._claude_hook_scripts_ok(str(md)) is True
+
+
+def test_stop_names_a_pinned_copy_of_its_deploys_procedure(tmp_path, monkeypatch):
+    """, real Stop: the critic task names the pinned
+    copy in the agent's state folder and its sha256, not the deploy's file,
+    and the copy holds the text the deploy shipped."""
+    import hashlib
+    from neptune_memory import global_procedures as gp
+    calls = []
+    saved = _stop_submits(tmp_path, monkeypatch, {}, ["PR-00000001"], calls=calls)
+    assert "PR-00000001" in saved.get("mca_pending", {}), saved
+    desc = calls[0]["description"]
+    sha = hashlib.sha256(b"# reflect\n").hexdigest()
+    pin_name = f"PR-00000001.{sha[:12]}.md"
+    assert f"{gp.PINNED_DIR_NAME}/{pin_name} " in desc and f"(sha256 {sha};" in desc, desc
+    deploy_file = str(tmp_path / "deploy-procedures" / "mca" / "PR-00000001.md")
+    assert deploy_file not in desc
+    pinned = desc.split("Run the MCA procedure in file ", 1)[1].split(" ", 1)[0]
+    assert open(pinned).read() == "# reflect\n"
+    entry = saved["mca_pending"]["PR-00000001"]
+    # procedure_uri stays the procedure's identity: MCACriticRun looks its
+    # critics up by file name; the pin has its own field.
+    assert entry["procedure_uri"] == "file://" + deploy_file
+    assert entry["procedure_pin"] == pinned and entry["procedure_sha256"] == sha
+    # The real MCACriticRun reporter, fed this entry, still finds the critics.
+    from neptune_memory import steering, telemetry
+    got = []
+    monkeypatch.setattr(telemetry, "emit",
+                        lambda name, *a, **k: got.append((name, k)))
+    monkeypatch.setattr(gp, "MCA_PROCEDURE_CRITICS",
+                        {"PR-00000001.md": ("domain_expert", "formal_spec")})
+    steering._report_critic_run("T-1", entry["procedure_uri"],
+                                "NOTHING", [], True, critics=entry.get("critics"))
+    run = [k for n2, k in got if n2 == "MCACriticRun"]
+    assert run and run[0]["properties"]["critic"], got
+
+
+def test_stop_pin_failure_is_reported_and_submits_nothing(tmp_path, monkeypatch):
+    """A failed pin is never a silent skip: MCAProcedureUnavailable with
+    step=pin, no task created, no pending entry."""
+    from neptune_memory import global_procedures as gp, telemetry
+    emitted = []
+    real_emit = telemetry.emit
+    monkeypatch.setattr(telemetry, "emit",
+                        lambda name, *a, **k: (emitted.append((name, k)), real_emit(name, *a, **k))[1])
+
+    def boom(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(gp, "pin_procedure", boom)
+    calls = []
+    saved = _stop_submits(tmp_path, monkeypatch, {}, ["PR-00000001"], calls=calls)
+    assert calls == [] and not saved.get("mca_pending"), saved
+    hits = [k for n, k in emitted if n == "MCAProcedureUnavailable"]
+    assert hits and hits[0]["properties"]["step"] == "pin", emitted

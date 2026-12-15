@@ -72,17 +72,18 @@ def test_report_emits_one_record_per_error_and_one_for_non_compliance(monkeypatc
     steering._report_critic_outcome("T-1", "MCACriticProc", "bad prose",
                                     ["a", "b"], False)
     names = [c[0] for c in calls]
-    assert names == ["MCACriticError", "MCACriticError", "MCAOutcomeNonCompliant"]
+    assert names == ["MCACriticRun", "MCACriticError", "MCACriticError",
+                     "MCAOutcomeNonCompliant"]
     assert all(c[1] == "error" and c[2]["component"] == "hooks" for c in calls)
-    assert calls[0][2]["properties"]["task_id"] == "T-1"
+    assert calls[1][2]["properties"]["task_id"] == "T-1"
 
 
-def test_report_compliant_without_errors_emits_nothing(monkeypatch):
+def test_report_compliant_without_errors_emits_only_the_run(monkeypatch):
     from neptune_memory import telemetry
     calls = []
     monkeypatch.setattr(telemetry, "emit", lambda *a, **k: calls.append(a))
     steering._report_critic_outcome("T-1", "P", "R-00008000", [], True)
-    assert calls == []
+    assert [c[0] for c in calls] == ["MCACriticRun"]
 
 
 def test_report_never_raises(monkeypatch):
@@ -101,13 +102,13 @@ def test_prompt_hook_uses_the_parser():
 
 
 def test_over_long_id_is_not_truncated_into_a_valid_one():
-    ids, _, ok = parse_critic_outcome("R-0123abcdef")
+    ids, _, ok = parse_critic_outcome("R-00008000ef")
     assert ids == [] and ok is False
     ids, _, ok = parse_critic_outcome(f"{IRI}ff")
     assert ids == [] and ok is False
 
 
-@pytest.mark.parametrize("outcome", ["PR-00008000", "CR-0123abcd", "xR-0123abcd"])
+@pytest.mark.parametrize("outcome", ["PR-00008000", "QR-00008000", "xR-00008000"])
 def test_ids_inside_other_ids_are_not_salvaged(outcome):
     ids, _, ok = parse_critic_outcome(outcome)
     assert ids == [] and ok is False
@@ -139,3 +140,21 @@ def test_report_carries_no_outcome_text(monkeypatch):
     ("NOTHING. fine", "nothing_with_text"), ("Created R-00008000", "bad_token")])
 def test_noncompliance_reason(outcome, reason):
     assert steering._noncompliance_reason(outcome) == reason
+
+
+@pytest.mark.parametrize("critics, want", [
+    (["ibis_connections"], "ibis_connections"),
+    (["no_such_critic"], None),  # none known: the procedure's whole set
+    ([], None),
+    (None, None),
+])
+def test_critic_run_record_never_has_an_empty_critic(monkeypatch, critics, want):
+    """ (steering.py:142): unknown critic names fall back to the procedure's set."""
+    from neptune_memory import telemetry
+    from neptune_memory.global_procedures import MCA_PROCEDURE_CRITICS
+    calls = []
+    monkeypatch.setattr(telemetry, "emit", lambda name, d, status, **kw: calls.append((name, kw)))
+    steering._report_critic_run("T-1", "MCACriticProc", "R-00008000", [], True, critics=critics)
+    got = calls[0][1]["properties"]["critic"]
+    assert got == (want or ",".join(MCA_PROCEDURE_CRITICS["MCACriticProc.md"]))
+    assert got

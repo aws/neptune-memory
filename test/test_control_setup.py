@@ -433,7 +433,7 @@ def _run_bin_setup_main(monkeypatch, argv, **stubs):
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     noop = lambda m: lambda *a, **k: None  # noqa: E731
-    for name in ("_ensure_state_gitignore", "_install_global_procedures", "_ensure_cloudwatch_logs",
+    for name in ("_ensure_state_gitignore", "_ensure_cloudwatch_logs",
                  "_ensure_daemon", "_embedding_preflight", "_ensure_embedding_gitignore"):
         stubs.setdefault(name, noop)
     for name, fn in stubs.items():
