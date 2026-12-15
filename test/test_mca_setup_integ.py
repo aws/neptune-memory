@@ -203,9 +203,10 @@ def test_SU_INT_05_install_creates_no_session():
         assert not new, f"bin/setup created Session node(s): {new}"
 
 
-def _run_deployed_stop_hook(sb, config_yaml):
-    """bin/setup, then one stop-hook turn with config_yaml; returns the
-    agent's mca-state.json."""
+def _run_deployed_stop_hook(sb, config_yaml, turns=2):
+    """bin/setup, then `turns` stop-hook turns with config_yaml (default 2:
+    the default MCA cadence submits on the 2nd turn); returns the agent's
+    mca-state.json."""
     r = _setup(sb.target, sb.home)
     assert r.returncode == 0, r.stderr[-2000:]
     os.makedirs(os.path.join(sb.home, ".neptune-memory"), exist_ok=True)
@@ -219,19 +220,22 @@ def _run_deployed_stop_hook(sb, config_yaml):
     for i in range(2):
         stage_episode(os.path.join(agent_dir, "mca-recent"), f"E-su{i:06d}",
                       f"prior prompt {i}", f"prior response {i}", scope)
-    with open(os.path.join(agent_dir, "last-prompt.json"), "w") as f:
-        json.dump({"prompt": "fix the caching bug"}, f)
     env = _env(sb.home)
     env["NEPTUNE_MEMORY_AGENT"] = "su-int"
     env["NEPTUNE_MEMORY_EPISODE_STORAGE"] = "graph"
     hook = os.path.join(sb.target, "neptune-memory", "hooks", "stop")
     assert os.path.isfile(hook), "bin/setup did not deploy hooks/stop"
-    h = subprocess.run(
-        [sys.executable, hook],
-        input=json.dumps({"hook_event_name": "stop", "cwd": sb.target,
-                          "assistant_response": "I fixed the caching bug."}),
-        capture_output=True, text=True, env=env, cwd=sb.target, timeout=120)
-    assert h.returncode == 0, h.stderr[-2000:]
+    for _ in range(turns):
+        # The hook consumes the saved prompt, as the prompt hook writes one
+        # per real turn.
+        with open(os.path.join(agent_dir, "last-prompt.json"), "w") as f:
+            json.dump({"prompt": "fix the caching bug"}, f)
+        h = subprocess.run(
+            [sys.executable, hook],
+            input=json.dumps({"hook_event_name": "stop", "cwd": sb.target,
+                              "assistant_response": "I fixed the caching bug."}),
+            capture_output=True, text=True, env=env, cwd=sb.target, timeout=120)
+        assert h.returncode == 0, h.stderr[-2000:]
     return json.load(open(os.path.join(agent_dir, "mca-state.json")))
 
 
