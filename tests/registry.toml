@@ -2301,6 +2301,7 @@ supervisor = false
 needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
+floor_reason = "15 host-wide procedure install cases removed with the install itself: procedures now ship with each deploy (bin/install-procedures is gone); 8 deploy and pinning cases added"
 baseline = "fargate"
 
 [[file]]
