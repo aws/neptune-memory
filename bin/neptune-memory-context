@@ -193,6 +193,7 @@ def main() -> None:
         from neptune_memory.graph import _query, _resolve_id
         from neptune_memory.vocab import (
             DCTERMS_IS_PART_OF, DCTERMS_DESC, MEMORY_CONSTRAINT,
+            MEMORY_STATUS, STATUS_DEPRECATED,
         )
         sid = _resolve_id(scope_id)
 
@@ -200,6 +201,10 @@ def main() -> None:
 
         rows = _query(
             f"MATCH (c:`{MEMORY_CONSTRAINT}`)-[:`{DCTERMS_IS_PART_OF}`]->(s {{id: $sid}}) "
+            # An absent status edge is active (architecture skill); only a
+            # deprecated constraint is left out, before the LIMIT so it takes
+            # no slot. Same predicate as hooks/userPromptSubmit.
+            f"WHERE NOT (c)-[:`{MEMORY_STATUS}`]->({{id: '{STATUS_DEPRECATED}'}}) "
             f"RETURN c.id AS id, c.`{DCTERMS_DESC}` AS text "
             f"LIMIT {max_constraints + 1}",
             {"sid": sid})

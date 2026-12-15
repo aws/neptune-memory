@@ -93,6 +93,30 @@ class TestBlockRendering:
         assert "- CN-001: Never delete tests" in out
         assert "- CN-002: Redact secrets" in out
 
+    def test_constraint_query_excludes_deprecated_status(self):
+        """The constraint query leaves out a deprecated constraint before the
+        LIMIT (so it takes no slot) and keeps one with no status edge."""
+        from neptune_memory.vocab import MEMORY_STATUS, STATUS_DEPRECATED
+        mod = _load_cli()
+        captured = []
+
+        def fake_query(q, *args, **kwargs):
+            captured.append(q)
+            return []
+
+        with patch.dict(os.environ, {"NEPTUNE_GRAPH_ID": "g-test"}):
+            with patch("sys.stdin", io.StringIO(json.dumps({"scope_id": "scope/S-abc"}))):
+                with patch("neptune_memory.graph._query", side_effect=fake_query):
+                    with patch("neptune_memory.graph._resolve_id",
+                               side_effect=lambda s: s):
+                        with patch("sys.stdout", io.StringIO()):
+                            mod.main()
+        q = captured[0]
+        pred = f"WHERE NOT (c)-[:`{MEMORY_STATUS}`]->({{id: '{STATUS_DEPRECATED}'}})"
+        assert pred in q
+        assert q.index(pred) < q.index("LIMIT")
+        assert q.index(pred) < q.index("RETURN")
+
     def test_empty_scope_prints_nothing(self):
         out = self._run_main({"scope_id": "scope/S-abc"}, [])
         assert out == ""

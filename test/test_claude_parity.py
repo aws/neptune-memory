@@ -2435,7 +2435,12 @@ class _FakeGraph:
         if "topK" in q:                               # the vector match
             return [dict(r) for r in self.rules]
         if "ORDER BY c.id" in q:                      # the scope's constraints
-            return [dict(c) for c in self.constraints]
+            rows = [dict(c) for c in self.constraints]
+            if "status-deprecated" in q:              # the status filter (absent = active)
+                rows = [c for c in rows if not c.get("deprecated")]
+            rows = [{k: v for k, v in c.items() if k != "deprecated"} for c in rows]
+            m = re.search(r"LIMIT (\d+)", q)
+            return rows[:int(m.group(1))] if m else rows
         if "injectionCount" in q:                     # the bump of the shown ones
             self.bumped.extend(params["ids"])
             return []
@@ -3058,6 +3063,32 @@ def test_the_more_constraints_note_comes_only_when_all_ten_are_shown(tmp_path, m
     second, _ = _turn(tmp_path / "b", monkeypatch, fake)
     assert 0 < len(_shown(first)) < 10 and len(_shown(first)) + len(_shown(second)) == 10
     assert "constraints shown" not in first + second
+
+
+def test_a_deprecated_constraint_is_not_injected(tmp_path, monkeypatch):
+    """A constraint with a deprecated status is left out, and takes no slot of
+    the ten: the one after them is shown in its place. A constraint with no
+    status edge is active and stays."""
+    cs = [{"id": f"x/CN-{i:08x}", "text": f"constraint {i}"} for i in range(12)]
+    cs[0]["deprecated"] = cs[3]["deprecated"] = True
+    out, _ = _turn(tmp_path, monkeypatch, _FakeGraph(constraints=cs))
+    assert _shown(out) == [f"CN-{i:08x}" for i in (1, 2, 4, 5, 6, 7, 8, 9, 10, 11)]
+    assert "constraints shown" not in out
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "design proposal, not shipped: selection is still ORDER BY id "
+    "LIMIT 10, so constraint 11+ of a scope is never injected; see "
+    "features/constraint-delivery.md"))
+def test_a_constraint_past_the_tenth_can_be_injected(tmp_path, monkeypatch):
+    """Constraint 11+ of a scope is injectable on some turn, whatever its id."""
+    cs = [{"id": f"x/CN-{i:08x}", "text": f"constraint {i}"} for i in range(12)]
+    seen = set()
+    for n in range(4):
+        (tmp_path / str(n)).mkdir()
+        out, _ = _turn(tmp_path / str(n), monkeypatch, _FakeGraph(constraints=cs))
+        seen.update(_shown(out))
+    assert {"CN-0000000a", "CN-0000000b"} <= seen
 
 
 def test_old_prompt_files_go_and_a_fresh_save_stays(tmp_path, monkeypatch):

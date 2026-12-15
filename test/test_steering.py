@@ -489,3 +489,66 @@ class TestConstants:
         assert result is not None
         parsed = json.loads(result)
         assert parsed["steering"][0]["score"] == 0.0  # max(0.0, 0.2-0.3)
+
+
+# ── Deprecated steering rules are not selected ──────────────────────
+
+class TestDeprecatedSteeringRules:
+    """_get_steering_ids leaves out a Resource whose memory:status edge points
+    at status-deprecated; no status edge counts as active."""
+
+    DEPRECATED = "http://aws.amazon.com/neptune/memory/vocab#status-deprecated"
+
+    def _ids(self):
+        from neptune_memory.steering import _get_steering_ids
+        from neptune_memory.vocab import (
+            DCTERMS_SUBJECT, DCTERMS_IS_PART_OF, SKOS_CONCEPT, SKOS_PREF_LABEL)
+        return _get_steering_ids, (DCTERMS_SUBJECT, DCTERMS_IS_PART_OF,
+                                   SKOS_CONCEPT, SKOS_PREF_LABEL)
+
+    def _fake_query(self):
+        """Behaves like the graph for the tag query: a deprecated rule comes
+        back unless the query excludes it."""
+        def q(cypher, params):
+            if "steering" in cypher and "RETURN n.id" in cypher:
+                rows = [{"id": "R-active"}, {"id": "R-nostatus"}]
+                if self.DEPRECATED not in cypher or "NOT (n)-[" not in cypher:
+                    rows.append({"id": "R-deprecated"})
+                return rows
+            return [{"id": "R-active"}, {"id": "R-nostatus"},
+                    {"id": "R-deprecated"}]  # scope query
+        return q
+
+    def test_deprecated_rule_excluded_in_scope(self):
+        fn, consts = self._ids()
+        out = fn("S-x", self._fake_query(), lambda s: {"S-x"}, *consts)
+        assert out == {"R-active", "R-nostatus"}
+
+    def test_deprecated_rule_excluded_without_scope(self):
+        fn, consts = self._ids()
+        out = fn(None, self._fake_query(), lambda s: {"S-x"}, *consts)
+        assert out == {"R-active", "R-nostatus"}
+
+    def test_deprecated_rule_not_injected_end_to_end(self):
+        """The match path never offers a deprecated rule (vector top-K only
+        sees the ids _get_steering_ids returns)."""
+        seen = {}
+
+        def q(cypher, params):
+            if "RETURN n.id AS id" in cypher and "steering" in cypher:
+                rows = [{"id": "R-active"}]
+                if "NOT (n)-[" not in cypher:
+                    rows.append({"id": "R-deprecated"})
+                return rows
+            if "RETURN DISTINCT n.id" in cypher:
+                return [{"id": "R-active"}, {"id": "R-deprecated"}]
+            seen["vf"] = cypher
+            return []
+        with patch("neptune_memory.graph._embed", return_value=[0.0] * 8), \
+             patch("neptune_memory.graph._query", side_effect=q), \
+             patch("neptune_memory.graph._resolve_scope_ancestors",
+                   return_value={"S-x"}):
+            from neptune_memory.steering import _steering_candidates
+            _steering_candidates("anything", "S-x")
+        assert "R-active" in seen["vf"]
+        assert "R-deprecated" not in seen["vf"]

@@ -1083,10 +1083,16 @@ def _get_steering_ids(scope_id, _query, _resolve_scope_ancestors,
 
     Returns id values (IRIs) suitable for vertexFilter {in: {property: "id", ...}}.
     """
-    # Get all nodes tagged "steering"
+    from neptune_memory.vocab import MEMORY_STATUS, STATUS_DEPRECATED
+
+    # Get all nodes tagged "steering". An absent status edge is active
+    # (architecture skill); only a deprecated rule is left out, here, before
+    # the vector top-K, so it takes no slot and is never injected.
     tagged = _query(
         f"MATCH (n)-[:`{DCTERMS_SUBJECT}`]->(c:`{SKOS_CONCEPT}` "
-        f"{{`{SKOS_PREF_LABEL}`: 'steering'}}) RETURN n.id AS id",
+        f"{{`{SKOS_PREF_LABEL}`: 'steering'}}) "
+        f"WHERE NOT (n)-[:`{MEMORY_STATUS}`]->({{id: '{STATUS_DEPRECATED}'}}) "
+        f"RETURN n.id AS id",
         {})
 
     if not tagged:
