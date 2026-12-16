@@ -65,7 +65,7 @@ while IFS= read -r line 2>/dev/null; do
     /quit)
       RESUME_ID="12345678-abcd-ef01-2345-678901234567"
       echo ""
-      echo "Resume with: kiro-cli --resume-id $RESUME_ID"
+      [ -n "${FAKE_NO_RESUME:-}" ] || echo "Resume with: kiro-cli --resume-id $RESUME_ID"
       exit 0
       ;;
     /chat\ save\ *)
@@ -91,7 +91,7 @@ echo "=== Test 1: Stop agent ==="
 
 PROJ_DIR="$TMPDIR_TEST/test-project"
 mkdir -p "$PROJ_DIR"
-"$SCRIPT_DIR/tmux-window-create" --label StopTest --dir "$PROJ_DIR" --group cold 2>&1
+"$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label StopTest --dir "$PROJ_DIR" --group cold 2>&1
 
 # Start fake-kiro in the window
 STOP_IDX=$(tmux list-windows -t work -F '#{window_index} #{window_name}' \
@@ -108,6 +108,45 @@ check "stop printed success" "$(echo "$stop_output" | grep -q 'Stopped StopTest'
 # Window should still exist (stop doesn't remove it)
 win_exists=$(tmux list-windows -t work -F '#{window_name}' | grep -cx 'StopTest')
 check "window still exists after stop" "$((win_exists == 1))"
+
+# ---------------------------------------------------------------------------
+# Test 1b: the screen's id beats an older hook record; the record is the
+# fallback when the screen shows none; another harness's record is not used.
+# One directory per window (tmux-window-create refuses a shared one).
+# ---------------------------------------------------------------------------
+echo "=== Test 1b: Stop: screen first, recorded harness session second ==="
+SCREEN_ID="12345678-abcd-ef01-2345-678901234567"
+rec_case() {  # rec_case LABEL HARNESS FAKE_ENV
+  local label="$1" harness="$2" fenv="$3" dir="$TMPDIR_TEST/rec-$1"
+  mkdir -p "$dir/neptune-memory-state"
+  printf '{"harness":"%s","session_id":"sess_rec-%s","updated":"2026-12-13T00:00:00Z"}\n' "$harness" "$label" \
+    > "$dir/neptune-memory-state/harness-session"
+  "$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label "$label" --dir "$dir" --group cold >/dev/null 2>&1
+  local idx; idx=$(tmux list-windows -t work -F '#{window_index} #{window_name}' | awk -v l="$label" '$2 == l {print $1}')
+  tmux send-keys -t "work:$idx" "$fenv $FAKE_KIRO $dir" Enter
+  sleep 2
+  REC_OUT=$("$SCRIPT_DIR/tmux-agent-stop" "$label" 2>&1); REC_RC=$?
+  REC_GOT=$(jq -r --arg l "$label" '.windows[] | select(.label == $l) | .resume_id // "none"' "$WORKSPACE")
+}
+rec_case RecScreen kiro-cli ""
+check "stop keeps the screen's id over an older record" "$([ "$REC_GOT" = "$SCREEN_ID" ] && echo 1 || echo 0)"
+check "stop writes the screen's id back into the record" "$(jq -r .session_id "$TMPDIR_TEST/rec-RecScreen/neptune-memory-state/harness-session" | grep -qx "$SCREEN_ID" && echo 1 || echo 0)"
+rec_case RecFallback kiro-cli FAKE_NO_RESUME=1
+check "no id on screen: stop records the hook's id" "$([ "$REC_GOT" = "sess_rec-RecFallback" ] && echo 1 || echo 0)"
+check "stop says it used the recorded id" "$(echo "$REC_OUT" | grep -q 'prompt hook recorded' && echo 1 || echo 0)"
+check "stop printed success (recorded id)" "$(echo "$REC_OUT" | grep -q 'Stopped RecFallback' && echo 1 || echo 0)"
+# A kiro that ignores /quit and prints nothing: stop refuses, record unused
+# tmux names a script by its interpreter, so the stuck fake runs under a copy
+# of bash named kiro-cli (pane_current_command = kiro-cli, as for real kiro).
+mkdir -p "$TMPDIR_TEST/stuck"; cp "$(command -v bash)" "$TMPDIR_TEST/stuck/kiro-cli"
+printf 'stty -echo 2>/dev/null\necho\necho "›  ask a question or describe a task ↵"\nwhile read -r _l; do echo "›  ask a question or describe a task ↵"; done\n' > "$TMPDIR_TEST/stuck/body.sh"
+SAVE_FAKE="$FAKE_KIRO"; FAKE_KIRO="$TMPDIR_TEST/stuck/kiro-cli $TMPDIR_TEST/stuck/body.sh"
+rec_case RecStuck kiro-cli ""
+FAKE_KIRO="$SAVE_FAKE"
+check "kiro did not quit: stop refuses, record unused" "$([ "$REC_GOT" = "none" ] && [ "$REC_RC" != 0 ] && echo 1 || echo 0)"
+check "stop says kiro is still running" "$(echo "$REC_OUT" | grep -q 'still running in the pane' && echo 1 || echo 0)"
+rec_case RecOther claude-code FAKE_NO_RESUME=1
+check "another harness's record is not used" "$([ "$REC_GOT" = "none" ] && [ "$REC_RC" != 0 ] && echo 1 || echo 0)"
 
 # ---------------------------------------------------------------------------
 # Test 2: tmux-agent-start — start agent with resume-id
@@ -240,7 +279,7 @@ rm -f "$RACE_HELD"
 ( _race_holder ) &
 RACE_HOLDER=$!
 _wait_holder_locked
-race_out=$("$SCRIPT_DIR/tmux-window-create" --label RaceTest --dir "$RACE_DIR" --group cold --parked 2>&1) && race_rc=0 || race_rc=$?
+race_out=$("$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label RaceTest --dir "$RACE_DIR" --group cold --parked 2>&1) && race_rc=0 || race_rc=$?
 wait "$RACE_HOLDER" 2>/dev/null
 check "parked create refused when the template changed under it" "$([ "$race_rc" != "0" ] && echo 1 || echo 0)"
 check "refusal says the template changed" "$(echo "$race_out" | grep -q 'launch template changed' && echo 1 || echo 0)"
@@ -269,7 +308,7 @@ rm -f "$RACE_HELD"
 ( _race_holder ) &
 RACE_HOLDER=$!
 _wait_holder_locked
-race_out=$("$SCRIPT_DIR/tmux-window-create" --label RaceWin --dir "$RACE_DIR" --group cold 2>&1) && race_rc=0 || race_rc=$?
+race_out=$("$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label RaceWin --dir "$RACE_DIR" --group cold 2>&1) && race_rc=0 || race_rc=$?
 wait "$RACE_HOLDER" 2>/dev/null
 check "unparked create refused when the template changed under it" "$([ "$race_rc" != "0" ] && echo 1 || echo 0)"
 # The refusal exits before the window step, so this guards ordering, not rollback.
@@ -294,7 +333,7 @@ echo "=== Test 3: Stop busy agent ==="
 # Create a window showing "Kiro is working"
 BUSY_PROJ_DIR="$TMPDIR_TEST/busy-project"
 mkdir -p "$BUSY_PROJ_DIR"
-"$SCRIPT_DIR/tmux-window-create" --label BusyTest --dir "$BUSY_PROJ_DIR" --group cold 2>&1
+"$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label BusyTest --dir "$BUSY_PROJ_DIR" --group cold 2>&1
 BUSY_IDX=$(tmux list-windows -t work -F '#{window_index} #{window_name}' \
   | awk '$2 == "BusyTest" {print $1}')
 # Use a script that prints "Kiro is working" and blocks (echo exits immediately)
@@ -321,7 +360,7 @@ echo ""
 echo "=== Test 3b: Stop waits through the end-of-turn redraw ==="
 REDRAW_DIR="$TMPDIR_TEST/redraw-project"
 mkdir -p "$REDRAW_DIR"
-"$SCRIPT_DIR/tmux-window-create" --label RedrawTest --dir "$REDRAW_DIR" --group cold 2>&1
+"$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label RedrawTest --dir "$REDRAW_DIR" --group cold 2>&1
 REDRAW_IDX=$(tmux list-windows -t work -F '#{window_index} #{window_name}' \
   | awk '$2 == "RedrawTest" {print $1}')
 REDRAW_SCRIPT="$TMPDIR_TEST/redraw.sh"
@@ -377,7 +416,7 @@ echo "=== Test 5: Restore banner detection ==="
 # Create a window with fake-kiro (no welcome banner — simulates resumed session)
 BANNER_PROJ="$TMPDIR_TEST/banner-project"
 mkdir -p "$BANNER_PROJ"
-"$SCRIPT_DIR/tmux-window-create" --label BannerTest --dir "$BANNER_PROJ" --group cold 2>&1
+"$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label BannerTest --dir "$BANNER_PROJ" --group cold 2>&1
 BANNER_IDX=$(tmux list-windows -t work -F '#{window_index} #{window_name}' \
   | awk '$2 == "BannerTest" {print $1}')
 tmux send-keys -t "work:$BANNER_IDX" "cd $BANNER_PROJ && $FAKE_KIRO $BANNER_PROJ" Enter
@@ -432,7 +471,7 @@ exec 6>"$LOCK_PROJ_DIR/.worker-lock"
 flock 6
 
 # Create a window with idle content — must cd to LOCK_PROJ_DIR so pane_current_path matches
-"$SCRIPT_DIR/tmux-window-create" --label LockTest --dir "$LOCK_PROJ_DIR" --group cold 2>&1
+"$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label LockTest --dir "$LOCK_PROJ_DIR" --group cold 2>&1
 LOCK_IDX=$(tmux list-windows -t work -F '#{window_index} #{window_name}' \
   | awk '$2 == "LockTest" {print $1}')
 tmux send-keys -t "work:$LOCK_IDX" "cd $LOCK_PROJ_DIR && $FAKE_KIRO $LOCK_PROJ_DIR" Enter
@@ -459,7 +498,7 @@ echo "=== Test 7: Checkpoint agent ==="
 
 CKPT_PROJ="$TMPDIR_TEST/ckpt-project"
 mkdir -p "$CKPT_PROJ"
-"$SCRIPT_DIR/tmux-window-create" --label CkptTest --dir "$CKPT_PROJ" --group cold 2>&1
+"$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label CkptTest --dir "$CKPT_PROJ" --group cold 2>&1
 CKPT_IDX=$(tmux list-windows -t work -F '#{window_index} #{window_name}' \
   | awk '$2 == "CkptTest" {print $1}')
 tmux send-keys -t "work:$CKPT_IDX" "cd $CKPT_PROJ && $FAKE_KIRO $CKPT_PROJ" Enter

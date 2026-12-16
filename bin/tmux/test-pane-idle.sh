@@ -93,6 +93,89 @@ check "planner/tangent hint after the placeholder on the input line is idle" "$(
 ›  ask a question or describe a task ↵  · ctrl+c to cancel")"
 
 echo ""
+echo "=== Test: background tool running behind the idle placeholder ==="
+# kiro V3 shows the placeholder on the input line while a backgrounded tool
+# still runs; the turn is not over. Live capture, pane %19, 2026-12-13 19:48Z.
+RULE='────────────────'
+BG_STATUS="$RULE
+ Trust All Tools active, confirmations are off · /quit to exit
+$RULE
+NeptuneMemory · claude-opus-5.5 · low · ◑ 29% · Session: 14h 22m"
+check "'⊙ 1 tool running' above the idle input line is not idle" "$(not_idle " ⊙ 1 tool running · ctrl+g to view
+$BG_STATUS
+›  ask a question or describe a task ↵")"
+check "'⊙ 3 tools running' above the idle input line is not idle" "$(not_idle " ⊙ 3 tools running · ctrl+g to view
+$BG_STATUS
+›  ask a question or describe a task ↵")"
+check "'⊙ 2 tools running' with no trailer is not idle" "$(not_idle "• Shell sleep 300
+ ⊙ 2 tools running
+$BG_STATUS
+›  ask a question or describe a task ↵")"
+check "old '⊙ 1 tool running' far up in scrollback is still idle" "$(idle " ⊙ 1 tool running · ctrl+g to view
+$(seq 1 20 | sed 's/^/tool output line /')
+$BG_STATUS
+›  ask a question or describe a task ↵")"
+check "same screen without the background line is idle" "$(idle "• Done.
+$BG_STATUS
+›  ask a question or describe a task ↵")"
+
+echo ""
+echo "=== Test: background-tool line only counts in the status block ==="
+# Implementer tests. A '⊙ N tool running' line in agent output above the
+# status block (quoted, or scrolled) must not make an idle pane busy, or
+# park/stop/checkpoint refuse an idle agent.
+QUOTED_SCREEN="• The pane showed this line while the tool ran:
+ ⊙ 1 tool running · ctrl+g to view
+  It is gone now.
+• Done.
+$BG_STATUS
+›  ask a question or describe a task ↵"
+check "quoted '⊙ 1 tool running' in agent output above the status block is idle" "$(idle "$QUOTED_SCREEN")"
+check "'⊙ 1 tool running' as the last output line, not on a rule row, is idle" "$(idle "• Shell sleep 1
+ ⊙ 1 tool running · ctrl+g to view
+NeptuneMemory · claude-opus-5.5 · low · ◑ 29% · Session: 14h 22m
+›  ask a question or describe a task ↵")"
+check "live '⊙' row with only one rule and a status row is not idle" "$(not_idle " ⊙ 1 tool running · ctrl+g to view
+$RULE
+NeptuneMemory · claude-opus-5.5 · low · ◑ 29% · Session: 14h 22m
+›  ask a question or describe a task ↵")"
+check "'⊙ 1 agent running' (subagent) above the idle input line is not idle" "$(not_idle " ⊙ 1 agent running · ctrl+g to view
+$BG_STATUS
+›  ask a question or describe a task ↵")"
+check "'⊙ 2 agents running' above the idle input line is not idle" "$(not_idle " ⊙ 2 agents running · ctrl+g to view
+$BG_STATUS
+›  ask a question or describe a task ↵")"
+check "quoted '⊙ 1 agent running' in agent output above the status block is idle" "$(idle "• The subagent showed:
+ ⊙ 1 agent running · ctrl+g to view
+  It finished.
+• Done.
+$BG_STATUS
+›  ask a question or describe a task ↵")"
+# The park/stop/checkpoint gate: _pane_wait_idle over a stub tmux.
+STUB_DIR=$(mktemp -d); trap 'rm -rf -- "${STUB_DIR:?}"' EXIT
+printf '%s\n' "$QUOTED_SCREEN" > "$STUB_DIR/screen"
+cat > "$STUB_DIR/tmux" <<STUB
+#!/bin/bash
+[ "\$1" = capture-pane ] && cat "$STUB_DIR/screen"
+STUB
+chmod +x "$STUB_DIR/tmux"
+wait_ok=0; PATH="$STUB_DIR:$PATH" _pane_wait_idle "%0" 1 && wait_ok=1
+check "_pane_wait_idle (park/stop gate) accepts the quoted-line screen" "$wait_ok"
+printf '%s\n' " ⊙ 1 tool running · ctrl+g to view" "$BG_STATUS" "›  ask a question or describe a task ↵" > "$STUB_DIR/screen"
+wait_ok=1; PATH="$STUB_DIR:$PATH" _pane_wait_idle "%0" 1 && wait_ok=0
+check "_pane_wait_idle (park/stop gate) refuses a live background tool" "$wait_ok"
+
+echo ""
+echo "=== Test: the same cases in a C/POSIX locale ==="
+# Cron and some supervisors run with LC_ALL=C; multibyte glyphs (─, ⊙, ›)
+# must still match. The child run is guarded so it does not recurse.
+if [ -z "${_PANE_IDLE_C_CHILD:-}" ]; then
+  c_ok=0
+  _PANE_IDLE_C_CHILD=1 LC_ALL=C LANG=C bash "$0" >/dev/null 2>&1 && c_ok=1
+  check "every case also passes under LC_ALL=C" "$c_ok"
+fi
+
+echo ""
 echo "=== Test: placeholder pinned to the installed kiro-cli TUI ==="
 # The idle test is an exact string match: if kiro rewords its prompt, bells
 # stop firing silently. Fail here instead. With kiro-cli installed the pin is

@@ -74,13 +74,13 @@ PY
 echo "=== AI01: create without --template writes agent_iri ==="
 write_ws ""
 L1="AiPlain$RUN"
-"$SCRIPT_DIR/tmux-window-create" --label "$L1" --dir "$TMPDIR_TEST/p1" >/dev/null 2>&1
+"$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label "$L1" --dir "$TMPDIR_TEST/p1" >/dev/null 2>&1
 rc=$?
 iri=$(ws_field "$L1" agent_iri)
 check "exit 0" "$((rc == 0))"
 check "agent_iri is actor/AG-* ($iri)" "$(yes_no is_agent_iri "$iri")"
 check "graph SoftwareAgent named $L1" "$([ "$(graph_agent_name "$iri")" = "$(qn "$L1")" ] && echo 1 || echo 0)"
-check "no scope_id without --template" "$([ -z "$(ws_field "$L1" scope_id)" ] && echo 1 || echo 0)"
+check "scope_id from --parent-scope ($(ws_field "$L1" scope_id))" "$([[ "$(ws_field "$L1" scope_id)" =~ ^scope/S-[0-9a-f]+$ ]] && echo 1 || echo 0)"
 tmux kill-window -t "work:=$L1" 2>/dev/null
 
 echo "=== AI01b: a same-named agent already in the graph is not reused ==="
@@ -94,7 +94,7 @@ r = _store_jsonld({"@type": PROV_SOFTWARE_AGENT, "name": sys.argv[2]}, validate=
 print("/".join(r["id"].rsplit("/", 2)[-2:]))
 PY2
 )
-"$SCRIPT_DIR/tmux-window-create" --label "$L1b" --dir "$TMPDIR_TEST/p1b" >/dev/null 2>&1
+"$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label "$L1b" --dir "$TMPDIR_TEST/p1b" >/dev/null 2>&1
 iri1b=$(ws_field "$L1b" agent_iri)
 check "new agent minted, not the existing $pre ($iri1b)" "$(is_agent_iri "$iri1b" && [ "$iri1b" != "$pre" ] && echo 1 || echo 0)"
 check "two agents now share the name $L1b" "$([ "$(graph_agent_count "$L1b")" = 2 ] && echo 1 || echo 0)"
@@ -102,7 +102,7 @@ tmux kill-window -t "work:=$L1b" 2>/dev/null
 
 echo "=== AI02: --parked create writes agent_iri ==="
 L2="AiParked$RUN"
-"$SCRIPT_DIR/tmux-window-create" --label "$L2" --dir "$TMPDIR_TEST/p2" --parked >/dev/null 2>&1
+"$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label "$L2" --dir "$TMPDIR_TEST/p2" --parked >/dev/null 2>&1
 check "parked entry has agent_iri" "$(yes_no is_agent_iri "$(ws_field "$L2" agent_iri)")"
 
 echo "=== AI03: create with --template writes agent_iri and scope_id ==="
@@ -154,8 +154,12 @@ check "scope linked under --parent-scope exactly once ($nedge)" "$([ "$nedge" = 
 
 echo "=== AI03c: --template on a parked entry with agent_iri but no scope mints only the scope ==="
 L9c="AiScopeOnly$RUN"
-"$SCRIPT_DIR/tmux-window-create" --label "$L9c" --dir "$TMPDIR_TEST/p9c" --parked >/dev/null 2>&1
+"$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label "$L9c" --dir "$TMPDIR_TEST/p9c" --parked >/dev/null 2>&1
 iri9c=$(ws_field "$L9c" agent_iri)
+# Every create now gives a scope; make this a legacy parked entry without one,
+# so the --template create below has to mint it.
+jq --arg l "$L9c" '(.windows[] | select(.label==$l)) |= del(.scope_id)' "$WORKSPACE" > "$WORKSPACE.tmp" && mv "$WORKSPACE.tmp" "$WORKSPACE"
+check "legacy entry has no scope_id before the --template create" "$([ -z "$(ws_field "$L9c" scope_id)" ] && echo 1 || echo 0)"
 "$SCRIPT_DIR/tmux-window-create" --label "$L9c" --dir "$TMPDIR_TEST/p9c" --parked --template "$TMPL" >/dev/null 2>&1
 check "agent_iri unchanged ($iri9c)" "$(is_agent_iri "$iri9c" && [ "$(ws_field "$L9c" agent_iri)" = "$iri9c" ] && echo 1 || echo 0)"
 check "scope_id added" "$([[ "$(ws_field "$L9c" scope_id)" =~ ^scope/S-[0-9a-f]+$ ]] && echo 1 || echo 0)"
@@ -165,7 +169,7 @@ echo "=== AI04: registration failure (no graph configured) exits non-zero, write
 write_ws ""
 before=$(sha256sum "$WORKSPACE")
 L4="AiNoGraph$RUN"
-out=$(env -u NEPTUNE_GRAPH_ID "$SCRIPT_DIR/tmux-window-create" --label "$L4" --dir "$TMPDIR_TEST/p4" --start 2>&1)
+out=$(env -u NEPTUNE_GRAPH_ID "$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label "$L4" --dir "$TMPDIR_TEST/p4" --start 2>&1)
 rc=$?
 check "exit non-zero" "$((rc != 0))"
 check "error names graph registration" "$(yes_no grep -q 'graph registration failed' <<<"$out")"
@@ -176,7 +180,7 @@ check "directory not created" "$([ ! -e "$TMPDIR_TEST/p4" ] && echo 1 || echo 0)
 echo "=== AI05: registration failure (unreachable graph) exits non-zero, writes nothing ==="
 L5="AiDown$RUN"
 out=$(NEPTUNE_ANALYTICS_ENDPOINT_URL=http://localhost:9 AWS_MAX_ATTEMPTS=1 \
-      timeout 120 "$SCRIPT_DIR/tmux-window-create" --label "$L5" --dir "$TMPDIR_TEST/p5" --parked 2>&1)
+      timeout 120 "$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label "$L5" --dir "$TMPDIR_TEST/p5" --parked 2>&1)
 rc=$?
 check "exit non-zero" "$((rc != 0))"
 check "error names graph registration" "$(yes_no grep -q 'graph registration failed' <<<"$out")"
@@ -187,17 +191,17 @@ check "directory not created" "$([ ! -e "$TMPDIR_TEST/p5" ] && echo 1 || echo 0)
 echo "=== AI05b: a create rejected by validation registers nothing ==="
 write_ws "{\"id\": \"W5\", \"label\": \"Holder$RUN\", \"title\": \"h\", \"directory\": \"$TMPDIR_TEST/held\", \"command\": \"kiro\", \"group\": \"cold\"}"
 L5b="AiRejected$RUN"
-"$SCRIPT_DIR/tmux-window-create" --label "$L5b" --dir "$TMPDIR_TEST/held" --parked >/dev/null 2>&1
+"$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label "$L5b" --dir "$TMPDIR_TEST/held" --parked >/dev/null 2>&1
 rc=$?
 check "directory collision rejected" "$((rc != 0))"
 check "no SoftwareAgent created for $L5b" "$([ "$(graph_agent_count "$(qn "$L5b")")" = 0 ] && echo 1 || echo 0)"
-"$SCRIPT_DIR/tmux-window-create" --label "${L5b}nid" --id "WN$RUN" --dir "$TMPDIR_TEST/p5nid" --parked >/dev/null 2>&1
+"$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label "${L5b}nid" --id "WN$RUN" --dir "$TMPDIR_TEST/p5nid" --parked >/dev/null 2>&1
 check "fresh --id accepted" "$([ $? -eq 0 ] && [ "$(jq -r --arg l "${L5b}nid" '.windows[] | select(.label == $l) | .id' "$WORKSPACE")" = "WN$RUN" ] && echo 1 || echo 0)"
-"$SCRIPT_DIR/tmux-window-create" --label "${L5b}id" --id W0 --dir "$TMPDIR_TEST/p5id" --parked >/dev/null 2>&1
+"$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label "${L5b}id" --id W0 --dir "$TMPDIR_TEST/p5id" --parked >/dev/null 2>&1
 check "duplicate --id rejected, nothing registered" "$([ $? -ne 0 ] && [ "$(graph_agent_count "$(qn "${L5b}id")")" = 0 ] && echo 1 || echo 0)"
-"$SCRIPT_DIR/tmux-window-create" --label "${L5b}x" --dir "$TMPDIR_TEST/p5b" --after "NoSuchWindow$RUN" --parked >/dev/null 2>&1
+"$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label "${L5b}x" --dir "$TMPDIR_TEST/p5b" --after "NoSuchWindow$RUN" --parked >/dev/null 2>&1
 check "unknown --after rejected, nothing registered" "$([ $? -ne 0 ] && [ "$(graph_agent_count "$(qn "${L5b}x")")" = 0 ] && echo 1 || echo 0)"
-out=$(NM_REGISTER_TIMEOUT=abc "$SCRIPT_DIR/tmux-window-create" --label "${L5b}t" --dir "$TMPDIR_TEST/p5t" --parked 2>&1)
+out=$(NM_REGISTER_TIMEOUT=abc "$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label "${L5b}t" --dir "$TMPDIR_TEST/p5t" --parked 2>&1)
 check "non-integer NM_REGISTER_TIMEOUT rejected, nothing registered" "$([ $? -ne 0 ] && grep -q 'positive integer' <<<"$out" && [ "$(graph_agent_count "$(qn "${L5b}t")")" = 0 ] && echo 1 || echo 0)"
 
 echo "=== AI06: resume fills in a missing agent_iri ==="
@@ -261,7 +265,7 @@ check "installed create is a link into the runtime" "$([ -L "$FAKE_HOME/.neptune
 check "install left the shared session's work:0 @nm_id as it was" "$([ "$(tmux show-option -wqv -t work:0 @nm_id 2>/dev/null)" = "$_ai08_before" ] && echo 1 || echo 0)"
 write_ws ""
 L8="AiInstalled$RUN"
-"$FAKE_HOME/.neptune-memory/bin/tmux-window-create" --label "$L8" --dir "$TMPDIR_TEST/p8" --parked >/dev/null 2>&1
+"$FAKE_HOME/.neptune-memory/bin/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label "$L8" --dir "$TMPDIR_TEST/p8" --parked >/dev/null 2>&1
 iri8=$(ws_field "$L8" agent_iri)
 check "agent_iri via installed copy ($iri8)" "$(yes_no is_agent_iri "$iri8")"
 check "graph SoftwareAgent named $L8" "$([ "$(graph_agent_name "$iri8")" = "$(qn "$L8")" ] && echo 1 || echo 0)"

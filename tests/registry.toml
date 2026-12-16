@@ -249,6 +249,20 @@ needs_neptune = true
 baseline = "static"
 
 [[file]]
+path = "bin/tmux/test-resume-id.sh"
+lane = "H"
+shard = "nm-shard-8a"
+via = "test/test_tmux_shell.py"
+harness = "tmux"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+baseline = "new"
+min_executed = 28
+
+[[file]]
 path = "bin/tmux/test-park.sh"
 lane = "T"
 shard = "nm-shard-8a"
@@ -4020,6 +4034,19 @@ needs_neptune = true
 engine_image = "ENGINE_IMAGE_DIGEST"
 embedding_source = "bedrock-titan-v2"
 baseline = "fargate"
+
+[[file]]
+path = "test/test_user_scope.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+baseline = "new"
+min_executed = 7
 
 [[file]]
 path = "test/test_validate_procedure_summary.py"

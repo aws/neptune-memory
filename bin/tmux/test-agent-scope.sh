@@ -60,7 +60,7 @@ SA=$(new_scope "ScopeA$RUN"); SB=$(new_scope "ScopeB$RUN")
 
 echo "=== AS01: tmux-agent-scope sets all three records ==="
 L1="AsPlain$RUN"; D1="$TMPDIR_TEST/p1"
-"$SCRIPT_DIR/tmux-window-create" --label "$L1" --dir "$D1" --parked >/dev/null 2>&1
+"$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label "$L1" --dir "$D1" --parked >/dev/null 2>&1
 A1=$(ws_field "$L1" agent_iri)
 out=$("$SCRIPT_DIR/tmux-agent-scope" "$L1" --scope "$SA" 2>&1) && rc=0 || rc=$?
 check "exit 0" "$((rc == 0))"
@@ -95,14 +95,15 @@ echo "=== AS05: bad input and unknown label ==="
 
 echo "=== AS06: a failed file write undoes the graph and workspace.json ==="
 L6="AsRo$RUN"; D6="$TMPDIR_TEST/p6"
-"$SCRIPT_DIR/tmux-window-create" --label "$L6" --dir "$D6" --parked >/dev/null 2>&1
+"$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label "$L6" --dir "$D6" --parked >/dev/null 2>&1
 A6=$(ws_field "$L6" agent_iri)
+S6=$(ws_field "$L6" scope_id); M6=$(members "$A6")  # its own scope, from --parent-scope
 # A regular file where the state dir goes: the write fails even as root (CI).
 rm -rf -- "${D6:?}/neptune-memory-state"; echo x > "$D6/neptune-memory-state"
 out=$("$SCRIPT_DIR/tmux-agent-scope" "$L6" --scope "$SA" 2>&1) && rc=0 || rc=$?
 check "refused" "$([ "$rc" != 0 ] && echo 1 || echo 0)"
-check "workspace.json scope_id not set" "$([ -z "$(ws_field "$L6" scope_id)" ] && echo 1 || echo 0)"
-check "graph membership undone" "$([ -z "$(members "$A6")" ] && echo 1 || echo 0)"
+check "workspace.json scope_id unchanged ($S6)" "$([ -n "$S6" ] && [ "$(ws_field "$L6" scope_id)" = "$S6" ] && echo 1 || echo 0)"
+check "graph membership undone (still only ${M6:-?})" "$([ -n "$M6" ] && [ "$(members "$A6")" = "$M6" ] && echo 1 || echo 0)"
 
 echo "=== AS07: tmux-window-create --scope sets the scope for a new agent ==="
 L7="AsCreate$RUN"; D7="$TMPDIR_TEST/p7"
@@ -133,7 +134,7 @@ check "graph membership of the template scope" "$([ -n "$S9" ] && [ "$(members "
 echo ""
 echo "=== AS10: legacy bare/upper-case old scope_id and a scope/-prefixed --scope ==="
 L10="AsLegacy$RUN"; D10="$TMPDIR_TEST/p10"
-"$SCRIPT_DIR/tmux-window-create" --label "$L10" --dir "$D10" --parked >/dev/null 2>&1
+"$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label "$L10" --dir "$D10" --parked >/dev/null 2>&1
 A10=$(ws_field "$L10" agent_iri)
 "$SCRIPT_DIR/tmux-agent-scope" "$L10" --scope "$SA" >/dev/null 2>&1
 # Most live entries carry the bare form (fixture edit, not the code under test).
@@ -161,7 +162,7 @@ check "rollback reported" "$(echo "$out" | grep -q 'not created; workspace.json 
 
 echo "=== AS13: a failed scope-id backup is refused before anything changes ==="
 L13="AsNoBackup$RUN"; D13="$TMPDIR_TEST/p13"
-"$SCRIPT_DIR/tmux-window-create" --label "$L13" --dir "$D13" --parked >/dev/null 2>&1
+"$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label "$L13" --dir "$D13" --parked >/dev/null 2>&1
 A13=$(ws_field "$L13" agent_iri)
 "$SCRIPT_DIR/tmux-agent-scope" "$L13" --scope "$SA" >/dev/null 2>&1
 # A cp that fails only for the scope-id backup (ENOSPC, say); a shim
@@ -185,7 +186,7 @@ check "graph unchanged (member of $SA only)" "$([ "$(members "$A13")" = "$SA" ] 
 
 echo "=== AS14: a failed restore of the scope-id file is reported as a disagreement ==="
 L14="AsNoRestore$RUN"; D14="$TMPDIR_TEST/p14"
-"$SCRIPT_DIR/tmux-window-create" --label "$L14" --dir "$D14" --parked >/dev/null 2>&1
+"$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label "$L14" --dir "$D14" --parked >/dev/null 2>&1
 "$SCRIPT_DIR/tmux-agent-scope" "$L14" --scope "$SA" >/dev/null 2>&1
 # A copy of the script whose nm-run-state writes the file and then fails
 # (step 3 fails after changing the file), and a cp that fails only the
@@ -216,7 +217,7 @@ echo "$out" | grep -q "records disagree" || echo "$out" | sed 's/^/    /'
 echo "=== AS15: a failed restore of workspace.json is reported as a disagreement ==="
 WS15="$TMPDIR_TEST/ws15.json"; jq '.windows = []' "$WORKSPACE" > "$WS15"
 L15="AsNoWsRestore$RUN"; D15="$TMPDIR_TEST/p15"
-NEPTUNE_MEMORY_WORKSPACE="$WS15" "$SCRIPT_DIR/tmux-window-create" --label "$L15" --dir "$D15" --parked >/dev/null 2>&1
+NEPTUNE_MEMORY_WORKSPACE="$WS15" "$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label "$L15" --dir "$D15" --parked >/dev/null 2>&1
 FAKE15="$TMPDIR_TEST/fake15/bin/tmux"; mkdir -p "$FAKE15"
 cp -p -- "$SCRIPT_DIR/tmux-agent-scope" "$FAKE15/"
 # Step 3 fails after making workspace.json unreadable, so its restore fails.

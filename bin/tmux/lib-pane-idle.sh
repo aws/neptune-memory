@@ -31,6 +31,15 @@
 # "/command"-led row. Anything else below (tool output, a y/n approval, an echoed copy of
 # the idle prompt above live output) is not idle. Captures use -J so a narrow
 # pane's wrapped input line reads as one line.
+# A kiro V3 background-work line ("⊙ N <word> running": tools, agents for
+# subagents, jobs) in the status block
+# directly above the input line means a tool is still running: not idle,
+# whatever the input line shows. The status block is the run of rule rows
+# (only "─"), " · "-separated rows (Trust All Tools, model/status) and the ⊙
+# row itself, read upward from the input line; the ⊙ row must sit directly
+# above a rule row, as kiro draws it. Agent output above that block (a quoted
+# or scrolled ⊙ line) does not count, so park/stop are not refused on stale
+# text.
 # Classic (non-TUI) mode is idle iff the last non-empty line is its "!>" prompt.
 
 _PANE_IDLE_TAIL=${_PANE_IDLE_TAIL:-15}  # non-empty bottom lines to consider
@@ -65,6 +74,26 @@ _pane_text_is_idle() (
     # escape processing of the line text).
     n=$(printf '%s\n' "$tail_lines" | grep -nFx -- "$input_line" | tail -n 1 | cut -d: -f1)
     [ -n "$n" ] || exit 1
+    # kiro V3 keeps the placeholder on the input line while a backgrounded
+    # tool or subagent still runs, with " ⊙ N tool(s) running" or " ⊙ N
+    # agent(s) running" (· ctrl+g to view) on top of
+    # the rule/status rows. Walk up through that block only (at most 8 rows).
+    _bg_re='^[[:space:]]*⊙[[:space:]]+[0-9]+[[:space:]]+[[:alpha:]]+[[:space:]]+running([[:space:]]|$)'
+    # (─)+ not ─+: in a C/POSIX locale ─ is three bytes and ─+ repeats
+    # only the last byte, so a rule row would not match.
+    _rule_re='^[[:space:]]*(─)+[[:space:]]*$'
+    prev_rule=0; i=$((n - 1)); steps=0
+    while [ "$i" -ge 1 ] && [ "$steps" -lt 8 ]; do
+      row=$(printf '%s\n' "$tail_lines" | sed -n "${i}p")
+      if [[ "$row" =~ $_rule_re ]]; then prev_rule=1
+      elif [[ "$row" =~ $_bg_re ]]; then
+        [ "$prev_rule" -eq 1 ] && exit 1
+        break
+      elif [[ "$row" == *" · "* ]]; then prev_rule=0
+      else break
+      fi
+      i=$((i - 1)); steps=$((steps + 1))
+    done
     below=$(printf '%s\n' "$tail_lines" | tail -n "+$((n + 1))")
     [ -z "$below" ] && exit 0
     # Every line below must be a slash-command hint/popup row: "/word" then

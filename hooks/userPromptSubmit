@@ -611,6 +611,15 @@ def main():
     # Claude Code also runs this hook when it hands Claude the notice of a
     # finished background task; that is not the user's prompt.
     notice = claude_code and prompt.lstrip().startswith("<task-notification>")
+    # The id that resumes this run dir (neptune_memory.harness_session): the
+    # fleet copies it into workspace.json resume_id at stop, park and parked
+    # dispatch. Every harness sends session_id; a failure never stops the turn.
+    if session and not notice:
+        try:
+            from neptune_memory import harness_session
+            harness_session.write(state_root, harness_session.harness_of(session), session)
+        except Exception as exc:
+            _diag(f"Hook: harness session not recorded: {_sanitize_error(str(exc))}")
     saved_record = None  # the record saved here, for _save_prompt below
     if prompt and not notice:
         os.makedirs(prompt_dir, mode=0o700, exist_ok=True)

@@ -42,6 +42,14 @@ done
 # --- Validate workspace.json exists ---
 [ -f "$WORKSPACE" ] || { echo "Error: $WORKSPACE not found" >&2; exit 1; }
 
+# --- The agent's last recorded session into resume_id, for a parked entry
+# only (the parked check below repeats under the lock). The CLI takes the
+# lock itself, so this runs before ours. A failure keeps the entry's id. ---
+if [ "$(jq -r --arg l "$LABEL" '.windows[] | select(.label == $l) | .parked // false' "$WORKSPACE" 2>/dev/null)" = "true" ]; then
+  "$(dirname "${BASH_SOURCE[0]}")/tmux-agent-resume-id" "$LABEL" >/dev/null 2>&1 \
+    || echo "Warning: the recorded session was not copied into resume_id for '$LABEL'." >&2
+fi
+
 # --- Read entry (under lock for consistency) ---
 exec 9>"$LOCKFILE"
 flock 9

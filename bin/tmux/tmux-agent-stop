@@ -169,6 +169,31 @@ if [ -z "${RESUME_ID:-}" ]; then
     | tail -1 || true)
 fi
 
+# --- No id on screen: the id the prompt hook recorded ---
+# (neptune-memory-state/harness-session). The screen's id comes first: it is
+# the session that just quit, and a record is only as new as the last prompt.
+_RI_CLI="$(dirname "${BASH_SOURCE[0]}")/tmux-agent-resume-id"
+# kiro still the pane's foreground process: it did not quit, so the record
+# (only as new as the last prompt) is not used and the refusal below stands.
+_RI_FG=$(tmux display-message -p -t "$TARGET" '#{pane_current_command}' 2>/dev/null || true)
+if [ -z "$RESUME_ID" ] && [[ "$_RI_FG" == kiro* ]]; then
+  echo "kiro is still running in the pane ($_RI_FG): not using the recorded id." >&2
+elif [ -z "$RESUME_ID" ]; then
+  if [ -x "$_RI_CLI" ]; then
+    RESUME_ID=$("$_RI_CLI" --print "$LABEL" 2>/dev/null || true)
+    [ -n "$RESUME_ID" ] && echo "No resume-id on screen; using the one the prompt hook recorded." >&2
+  else
+    echo "Warning: $_RI_CLI not found; the hook's recorded id was not tried." >&2
+  fi
+fi
+
+# The screen's id becomes the folder's record too, so the next parked
+# dispatch (which copies the record into resume_id) cannot bring back an older one.
+if [ -n "$RESUME_ID" ] && [ -x "${_RI_CLI:-}" ]; then
+  "$_RI_CLI" --record "$RESUME_ID" "$LABEL" 2>/dev/null \
+    || echo "Warning: the folder's session record was not updated." >&2
+fi
+
 if [ -z "$RESUME_ID" ]; then
   echo "Error: could not capture resume-id for '$LABEL'." >&2
   echo "  Window left at shell prompt for investigation." >&2

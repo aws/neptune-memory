@@ -18,16 +18,27 @@ Every window operation uses the scripts in `bin/tmux/` — never raw `tmux new-w
 ### Create an Agent
 
 ```bash
-tmux-window-create --label LABEL --dir ~/project-dir --group GROUP [--after EXISTING_LABEL] [--start]
+tmux-window-create --label LABEL --dir ~/project-dir --group GROUP \
+  [--scope S-… | --parent-scope S-… | --template DIR] [--after EXISTING_LABEL] [--start]
 ```
+
+- A new agent always gets a scope: `--scope S-…` (an existing scope), or
+  `--parent-scope S-…` / `--template DIR`, which create the agent's feature
+  scope named after LABEL (under `--parent-scope` when given). With none of them it
+  gets the human user's default scope `/Users/{login}` (login =
+  `NEPTUNE_MEMORY_USER_LOGIN`, else the OS user; `neptune_memory/user_scope.py`
+  ensures it, so every caller gets the same scope). If no login resolves, the
+  create is refused and nothing is written. Prefer a real work scope; the
+  default scope is the simple default. Resuming a parked entry is not a
+  create: one without `scope_id` is resumed with a warning
 
 - Creates workspace.json entry + tmux window atomically (flock)
 - Always registers the agent in the graph (`prov:SoftwareAgent` named LABEL)
   and stores its `actor/AG-*` id as `agent_iri` — the agent is dispatchable
   as soon as the command returns. Needs `NEPTUNE_GRAPH_ID`; if registration
   fails the command exits non-zero and writes nothing.
-- `--template DIR` is optional: it writes AGENTS.md and also creates the
-  agent's feature scope (`--parent-scope S-xxx` to nest it)
+- `--template DIR` writes AGENTS.md and also creates the agent's feature
+  scope (`--parent-scope S-xxx` to nest it)
 - Every launch (`--start`, resume, reboot via `tmux-setup-v3.sh`,
   `tmux-agent-start`, parked dispatch) writes the entry's `agent_iri` to
   `DIR/neptune-memory-state/agent-iri` (Rooms reads it) via
@@ -66,7 +77,7 @@ tmux-agent-scope LABEL --scope S-xxxxxxxx
 tmux-window-park LABEL
 ```
 
-- Sends `/quit`, captures resume-id, writes to workspace.json, kills window
+- Sends `/quit`, records the resume-id in workspace.json, kills window
 - Agent must be idle (not mid-turn)
 - Checks `.worker-lock` — refuses to park if a headless task is running
 - Records the agent's context level first (see "Find an Agent's Context Level")
@@ -193,15 +204,16 @@ To add a new specialist agent to the fleet:
 
 2. **Create AGENTS.md** in the project directory with:
    - Agent identity and purpose
-   - Scope ID (create one if needed: `ScopeCreate(name="project-name", kind="feature")`)
+   - The parent scope it works under (its lead's or project's scope);
+     step 3 creates the agent's own scope beneath it
    - First-boot checklist
 
 3. **Create the tmux window:**
    ```bash
-   tmux-window-create --label LABEL --dir ~/project-dir --after NEIGHBOR --group GROUP --start
+   tmux-window-create --label LABEL --dir ~/project-dir --after NEIGHBOR --group GROUP --parent-scope S-… --start
    ```
 
-4. **Bootstrap the agent:** Send it instructions to read AGENTS.md, create its scope, and verify graph access.
+4. **Bootstrap the agent:** Send it instructions to read AGENTS.md and verify graph access.
 
 4b. **Set the agent's scope** in its run directory. The hooks read it every
     turn for steering, constraint injection and episode scoping. Set the
@@ -237,6 +249,11 @@ answer it in the window.
 - **Never `tmux kill-window` directly** — leaves workspace.json stale + orphan processes
 - **Never `tmux new-window` directly** — no workspace.json entry, no @nm_id
 - **Always use `--resume-id {UUID}`** not bare `--resume` (25% miss rate with bare resume)
+- **Where the resume-id comes from**: the prompt hook records each turn's
+  harness session id in `{directory}/neptune-memory-state/harness-session`.
+  Parked dispatch copies it into the entry's `resume_id`; stop and park use
+  it when no `Resume with:` line is on screen and kiro has quit. For a live agent:
+  `tmux-agent-resume-id LABEL` (no restart; `--print` only shows it)
 - **Checkpoint file on disk is a hard gate** — verify before proceeding
 - **Scripts must NOT call `tmux select-window`** — only `send-keys -t` and `capture-pane -t`
 - **workspace.json `directory` is canonical** — `.dir` accepted as fallback

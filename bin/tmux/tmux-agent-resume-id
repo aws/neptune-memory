@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""tmux-agent-resume-id: copy an agent's harness session id into workspace.json.
+
+Usage: tmux-agent-resume-id [--print | --record ID] LABEL
+
+The prompt hook records the session id of every turn in the agent's run
+directory, {directory}/neptune-memory-state/harness-session
+(neptune_memory/harness_session.py). This copies it into the entry's
+resume_id under the workspace.json flock, and prints the entry's resume_id
+afterwards (empty when neither has one). The agent keeps running.
+
+--print   print the recorded id only (workspace.json is read for the entry's
+          directory, never written).
+
+--record ID  write ID as the folder's record (kiro-cli), so record and entry
+          agree: stop and park call it with the id they took from the screen.
+          workspace.json is not written.
+
+Only a record of the harness the fleet launches (kiro-cli) is used: an id
+another harness left in the folder would not resume.
+
+Exit: 0 done (also when nothing is recorded), 1 no such label, 2 usage,
+3 workspace.json or the record unreadable or unwritable.
+Stdlib only: installed to ~/.neptune-memory/bin without the venv.
+"""
+
+import fcntl
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+
+#: The harness every fleet launch path starts (tmux-dispatch-task, lib-launch-command).
+HARNESS = "kiro-cli"
+SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,127}$")
+
+
+def recorded(run_dir):
+    try:
+        with open(os.path.join(run_dir, "neptune-memory-state", "harness-session")) as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(doc, dict) or doc.get("harness") != HARNESS:
+        return ""
+    sid = doc.get("session_id")
+    return sid if isinstance(sid, str) and SESSION_ID_RE.match(sid) else ""
+
+
+def write_record(run_dir, sid):
+    d = os.path.join(run_dir, "neptune-memory-state")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".harness-session-")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump({"harness": HARNESS, "session_id": sid,
+                       "updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, f)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.rename(tmp, os.path.join(d, "harness-session"))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def entry_dir(w):
+    return os.path.expanduser(w.get("directory") or w.get("dir") or "")
+
+
+def main(argv):
+    args, only_print, record = [], False, None
+    it = iter(argv)
+    for a in it:
+        if a == "--print":
+            only_print = True
+        elif a == "--record":
+            record = next(it, None)
+            if not record or not SESSION_ID_RE.match(record):
+                print("Error: --record takes a session id", file=sys.stderr)
+                return 2
+        else:
+            args.append(a)
+    if len(args) != 1 or args[0].startswith("-") or (only_print and record):
+        print(__doc__.split("\n\n")[1], file=sys.stderr)
+        return 2
+    label = args[0]
+    ws_path = os.environ.get("NEPTUNE_MEMORY_WORKSPACE",
+                             os.path.expanduser("~/.neptune-memory/workspace.json"))
+    try:
+        return _run(ws_path, label, only_print, record)
+    except (OSError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 3
+
+
+def _run(ws_path, label, only_print, record):
+    with open(ws_path + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with open(ws_path) as f:
+            ws = json.load(f)
+        entry = next((w for w in ws.get("windows", []) if w.get("label") == label), None)
+        if entry is None:
+            print(f"Error: label '{label}' not found in workspace.json", file=sys.stderr)
+            return 1
+        if record:
+            write_record(entry_dir(entry), record)
+            return 0
+        sid = recorded(entry_dir(entry))
+        if only_print:
+            print(sid)
+            return 0
+        if sid and entry.get("resume_id") != sid:
+            entry["resume_id"] = sid
+            mode = os.stat(ws_path).st_mode & 0o777
+            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(ws_path), suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w") as f:
+                    json.dump(ws, f, indent=2)
+                    f.write("\n")
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.chmod(tmp, mode)
+                os.rename(tmp, ws_path)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+        print(entry.get("resume_id") or "")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

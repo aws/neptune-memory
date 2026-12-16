@@ -65,7 +65,7 @@ while IFS= read -r _input 2>/dev/null; do
 done
 RESUME_ID="12345678-abcd-ef01-2345-678901234567"
 echo ""
-echo "Resume with: kiro-cli --resume-id $RESUME_ID"
+[ -n "${FAKE_NO_RESUME:-}" ] || echo "Resume with: kiro-cli --resume-id $RESUME_ID"
 exit 0
 SCRIPT
 chmod +x "$FAKE_KIRO"
@@ -78,7 +78,7 @@ echo "=== Test 1: Park a window ==="
 # Create a window running fake-kiro
 PROJ_DIR="$TMPDIR_TEST/test-project"
 mkdir -p "$PROJ_DIR"
-"$SCRIPT_DIR/tmux-window-create" --label ParkTest --dir "$PROJ_DIR" --group cold 2>&1
+"$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label ParkTest --dir "$PROJ_DIR" --group cold 2>&1
 
 # Verify window exists
 win_exists=$(tmux list-windows -t work -F '#{window_name}' | grep -cx 'ParkTest')
@@ -104,6 +104,30 @@ check "resume_id captured" "$([ "$resume_id" = "12345678-abcd-ef01-2345-67890123
 # Verify window is killed
 win_exists=$(tmux list-windows -t work -F '#{window_name}' | grep -cx 'ParkTest')
 check "window killed after park" "$((win_exists == 0))"
+
+# ---------------------------------------------------------------------------
+# Test 1r: no id on screen: park records the id the prompt hook recorded
+# ---------------------------------------------------------------------------
+echo ""
+echo "=== Test 1r: Park falls back to the recorded harness session ==="
+PREC_DIR="$TMPDIR_TEST/park-rec"
+mkdir -p "$PREC_DIR/neptune-memory-state"
+printf '{"harness":"kiro-cli","session_id":"sess_park-rec-1","updated":"2026-12-13T00:00:00Z"}\n' \
+  > "$PREC_DIR/neptune-memory-state/harness-session"
+"$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label ParkRec --dir "$PREC_DIR" --group cold 2>&1
+PREC_IDX=$(tmux list-windows -t work -F '#{window_index} #{window_name}' | awk '$2 == "ParkRec" {print $1}')
+tmux send-keys -t "work:$PREC_IDX" "FAKE_NO_RESUME=1 $FAKE_KIRO" Enter
+wait_fake_prompt ParkRec || check "fake-kiro prompt rendered before park (ParkRec)" 0
+"$SCRIPT_DIR/tmux-window-park" ParkRec 2>&1 || true
+prec_id=$(jq -r '.windows[] | select(.label == "ParkRec") | .resume_id' "$WORKSPACE")
+check "park records the hook's id when the screen has none" "$([ "$prec_id" = "sess_park-rec-1" ] && echo 1 || echo 0)"
+check "ParkRec parked" "$(jq -r '.windows[] | select(.label == "ParkRec") | .parked' "$WORKSPACE" | grep -qx true && echo 1 || echo 0)"
+# A headless run while parked started a new session: resume picks it up
+printf '{"harness":"kiro-cli","session_id":"sess_park-later-2","updated":"2026-12-13T01:00:00Z"}\n' \
+  > "$PREC_DIR/neptune-memory-state/harness-session"
+"$SCRIPT_DIR/tmux-window-resume" ParkRec >/dev/null 2>&1 || true
+prec_id=$(jq -r '.windows[] | select(.label == "ParkRec") | .resume_id' "$WORKSPACE")
+check "resume copies the newer record into resume_id" "$([ "$prec_id" = "sess_park-later-2" ] && echo 1 || echo 0)"
 
 # ---------------------------------------------------------------------------
 # Test 2: Resume the parked window
@@ -219,7 +243,7 @@ printf '#!/bin/sh\ntouch "$PWD/kiro-launched"\n' > "$TMPDIR_TEST/fbin/kiro-cli";
 _SAVED_WS=$(cat "$WORKSPACE")
 jq --arg c "(export DEPLOY_MARK=from-template FAKE_AGENT_ARG=\${AGENT} && python3 $FAKE_SRC/bin/setup --agent \${AGENT} && kiro-cli chat --agent \${AGENT})" \
   '.commands.kiro = $c' "$WORKSPACE" > "$WORKSPACE.tmp" && mv "$WORKSPACE.tmp" "$WORKSPACE"
-mk() { PATH="$TMPDIR_TEST/fbin:$PATH" "$SCRIPT_DIR/tmux-window-create" "$@" 2>&1; }
+mk() { PATH="$TMPDIR_TEST/fbin:$PATH" "$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} "$@" 2>&1; }
 entry_of() { jq -c --arg l "$1" 'first(.windows[] | select(.label == $l)) // empty' "$WORKSPACE"; }
 ws_ok() { jq -e '.windows | type == "array"' "$WORKSPACE" >/dev/null 2>&1; }
 
@@ -298,7 +322,7 @@ check "timeout entry rolled back" "$([ -z "$(entry_of ParkSlow)" ] && echo 1 || 
 
 echo ""
 echo "=== Test 12b: SIGTERM during the deploy stops it and rolls back at once ==="
-FAKE_SETUP_SLEEP=60 PATH="$TMPDIR_TEST/fbin:$PATH" "$SCRIPT_DIR/tmux-window-create" \
+FAKE_SETUP_SLEEP=60 PATH="$TMPDIR_TEST/fbin:$PATH" "$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} \
   --label ParkKill --parked --dir "$TMPDIR_TEST/parked-kill" > "$TMPDIR_TEST/kill.out" 2>&1 &
 _kp=$!
 for _i in $(seq 1 50); do [ -n "$(entry_of ParkKill)" ] && break; sleep 0.2; done

@@ -18,7 +18,7 @@ Isolation (WORKER-GUIDE hard rules 1 and 8):
   - tmux goes through a PATH shim that forces a private socket,
   - ``crontab`` is shimmed to refuse, ``bin/setup`` runs with --no-supervisor,
   - the graph is the CI sidecar only: NEPTUNE_GRAPH_ID must be ``local``.
-T-SESS-13 stubs kiro-cli and needs no graph; it runs anywhere tmux exists.
+T-SESS-13 stubs kiro-cli; its creates register the agent and its scope, so it needs the local graph too.
 T-SESS-11/12/14 need the Neptune sidecar and kiro auth: run on Fargate CI
 (shards nm-shard-13a..13c), never on another agent's local container.
 
@@ -32,7 +32,7 @@ each run one gate, so each fits one Fargate shard.
 Usage (Fargate shard sets these):
     NEPTUNE_GRAPH_ID=local NEPTUNE_ANALYTICS_ENDPOINT_URL=http://localhost:8192 \\
         python3 test/test_sess_11.py
-    python3 test/_sess_integration.py --only 13    # T-SESS-13 needs no graph
+    python3 test/_sess_integration.py --only 13    # T-SESS-13 (stub kiro)
 """
 import hashlib
 import json
@@ -72,6 +72,18 @@ _GUARDED = ("audit", "episodes", "telemetry")
 
 
 _NM_HOME = None
+_PARENT_SCOPE = None
+
+
+def _parent_scope():
+    """S-... of one Project scope per run: tmux-window-create refuses a new
+    agent without a scope, so the cases create agents under it."""
+    global _PARENT_SCOPE
+    if _PARENT_SCOPE is None:
+        from neptune_memory.server import ScopeCreate
+        r = json.loads(ScopeCreate(name=f"sess-integ-{secrets.token_hex(6)}", kind="project"))
+        _PARENT_SCOPE = r["id"].rsplit("/", 1)[-1]
+    return _PARENT_SCOPE
 
 
 def _nm_home():
@@ -458,7 +470,7 @@ def _():
     sb.write_ws([], _t13_template())
     sb.tmux("new-session", "-d", "-s", "work", "-n", "shell")
     sb.run([str(BIN_TMUX / "tmux-window-create"), "--label", "A13", "--dir", str(d),
-            "--start", "--agent", "NeptuneMemory"])
+            "--start", "--agent", "NeptuneMemory", "--parent-scope", _parent_scope()])
     _assert_contract(sb, "A13", d)
 
 
@@ -543,7 +555,7 @@ def _():
     sb.write_ws([], bad)
     sb.tmux("new-session", "-d", "-s", "work", "-n", "shell")
     sb.run([str(BIN_TMUX / "tmux-window-create"), "--label", "N13", "--dir", str(d),
-            "--start", "--agent", "NeptuneMemory"])
+            "--start", "--agent", "NeptuneMemory", "--parent-scope", _parent_scope()])
     try:
         _assert_contract(sb, "N13", d)
     except AssertionError as e:
@@ -845,7 +857,7 @@ def _launch(sb, label, d, template):
     sb.write_ws([], template)
     sb.tmux("new-session", "-d", "-s", "work", "-n", "shell", "-x", "200", "-y", "50")
     sb.run([str(BIN_TMUX / "tmux-window-create"), "--label", label, "--dir", str(d),
-            "--start", "--agent", "NeptuneMemory"])
+            "--start", "--agent", "NeptuneMemory", "--parent-scope", _parent_scope()])
     sid = sb.entry(label).get("session_id")
     check(si.valid_session_id(sid), f"{label}: launcher wrote no session_id")
     return sid

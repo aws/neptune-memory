@@ -1924,6 +1924,21 @@ def _dispatch_named_worker(task_id: str, label: str, entry: dict):
         os.environ["NEPTUNE_DISPATCH_PARKED"] = "1"
         os.environ["NEPTUNE_DISPATCH_AGENT_DIR"] = project_dir
         resume_id = entry.get("resume_id", "")
+        # The last session the agent's own hook recorded in its run dir is
+        # copied into workspace.json first. We hold its .worker-lock and it is
+        # parked, so no session of it is running; the record is its last one
+        # (each fleet agent has its own run dir). A failure keeps the entry's.
+        try:
+            _sync = subprocess.run(
+                [os.path.join(os.path.dirname(dispatch_script), "tmux-agent-resume-id"), label],
+                capture_output=True, text=True, timeout=30,
+                # the file _lookup_named_worker read, never another one
+                env={**os.environ, "NEPTUNE_MEMORY_WORKSPACE":
+                     str(Path.home() / ".neptune-memory" / "workspace.json")})
+            if _sync.returncode == 0 and _sync.stdout.strip():
+                resume_id = _sync.stdout.strip()
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"[worker] resume id not synced for '{label}': {e}", file=sys.stderr)
         if resume_id:
             os.environ["NEPTUNE_DISPATCH_RESUME_ID"] = resume_id
         os.environ["NEPTUNE_DISPATCH_AGENT"] = entry.get("agent", "NeptuneMemory")

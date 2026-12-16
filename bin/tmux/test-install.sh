@@ -45,7 +45,7 @@ for script in tmux-bell tmux-bell-age tmux-bell-check tmux-bell-color \
   tmux-dispatch-task tmux-dispatch-placeholder tmux-swap-back \
   lib-staging-check.sh lib-pane-idle.sh lib-launch-command.sh tmux-setup-v3.sh nm-run-state \
   nm-session-list pane-has-agent \
-  tmux-agent-checkpoint tmux-agent-stop tmux-agent-start tmux-agent-restore \
+  tmux-agent-checkpoint tmux-agent-stop tmux-agent-start tmux-agent-restore tmux-agent-resume-id \
   tmux-checkpoint-all tmux-restore-all tmux-rolling-restart; do
   check "$script installed" "$([[ -f "$FAKE_HOME/.neptune-memory/bin/$script" ]] && echo 1 || echo 0)"
 done

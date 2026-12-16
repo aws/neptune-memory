@@ -56,11 +56,17 @@ while [ $# -gt 0 ]; do
       echo "  --template DIR     Apply template (AGENTS.md) and create the agent's scope"
       echo "  --param KEY=VALUE  Template parameter (repeatable)"
       echo "  --model MODEL      Foundation model (e.g., sonnet-4, haiku-3)"
-      echo "  --parent-scope ID  Parent scope to nest agent scope under (e.g.)"
+      echo "  --parent-scope ID  Create the agent's scope (named after --label) under this parent"
       echo "  --scope ID         Set the agent's scope (an existing scope; see tmux-agent-scope)"
       echo ""
+      echo "A new agent always gets a scope: --scope, --template or --parent-scope; with"
+      echo "none, your default scope /Users/{login} (login = NEPTUNE_MEMORY_USER_LOGIN,"
+      echo "else the OS user). No login resolves: refused. Resuming a parked entry is not a create."
+      echo ""
       echo "Every create registers the agent in the graph (NEPTUNE_GRAPH_ID required)"
-      echo "and stores its actor/AG-* id as agent_iri; failure exits non-zero, writes nothing."
+      echo "and stores its actor/AG-* id as agent_iri; failure exits non-zero and writes no"
+      echo "entry, window or agent (the shared Users and /Users/{login} scopes may already"
+      echo "exist; they are the same for every caller)."
       echo ""
       echo "Each agent MUST have its own directory — two agents sharing a directory"
       echo "clobber .kiro/run/ session state. Use e.g. ~/project-review for a review agent."
@@ -79,8 +85,8 @@ while [ $# -gt 0 ]; do
     --template) [ $# -ge 2 ] || { echo "Error: --template requires a value" >&2; exit 1; }; TEMPLATE="$2"; shift 2 ;;
     --param)  [ $# -ge 2 ] || { echo "Error: --param requires KEY=VALUE" >&2; exit 1; }; PARAMS+=("$2"); shift 2 ;;
     --model)  [ $# -ge 2 ] || { echo "Error: --model requires a value" >&2; exit 1; }; MODEL="$2"; shift 2 ;;
-    --parent-scope) [ $# -ge 2 ] || { echo "Error: --parent-scope requires a value" >&2; exit 1; }; PARENT_SCOPE="$2"; shift 2 ;;
-    --scope) [ $# -ge 2 ] || { echo "Error: --scope requires a value" >&2; exit 1; }; SCOPE_ARG="$2"; shift 2 ;;
+    --parent-scope) [ $# -ge 2 ] && [ -n "$2" ] || { echo "Error: --parent-scope requires a value" >&2; exit 1; }; PARENT_SCOPE="$2"; shift 2 ;;
+    --scope) [ $# -ge 2 ] && [ -n "$2" ] || { echo "Error: --scope requires a value" >&2; exit 1; }; SCOPE_ARG="$2"; shift 2 ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -213,6 +219,28 @@ fi
 # dispatch. --template additionally creates the agent's feature scope.
 # register_agent is the single place a label becomes a graph identity; owner
 # scoping slots in here. Mints a new agent named by the label. Prints {"agent_iri", "scope_id"} JSON.
+user_scope() {  # prints "scope/S-..." then the login, for the human's /Users/{login}
+  [ -n "${NEPTUNE_GRAPH_ID:-}" ] || { echo "NEPTUNE_GRAPH_ID is not set" >&2; return 1; }
+  [ -x "$NM_PYTHON" ] || { echo "no venv at $NM_ROOT/.venv — run bin/setup (or set NEPTUNE_MEMORY_HOME)" >&2; return 1; }
+  local tmo=()
+  command -v timeout >/dev/null 2>&1 && tmo=(timeout -k 5 "$(( ${NM_REGISTER_TIMEOUT:-120} + 10 ))")
+  "${tmo[@]+"${tmo[@]}"}" "$NM_PYTHON" -c '
+import signal, sys
+_tmo = int(sys.argv[2])
+signal.signal(signal.SIGALRM, lambda *_: sys.exit(f"default-scope lookup timed out after {_tmo}s"))
+signal.alarm(_tmo)
+sys.path.insert(0, sys.argv[1])
+from neptune_memory.user_scope import ensure_user_scope, user_login
+login = user_login()
+try:
+    sid = ensure_user_scope(login)
+except Exception as e:  # LoginRequired, UserScopeConflict, a graph error
+    sys.exit(f"{type(e).__name__}: {e}")
+print(sid)
+print(login)
+' "$NM_ROOT" "${NM_REGISTER_TIMEOUT:-120}"
+}
+
 register_agent() {  # $1 = label, $2 = 1 to create a scope, $3 = parent scope, $4 = 1 to mint the agent
   [ -n "${NEPTUNE_GRAPH_ID:-}" ] || { echo "NEPTUNE_GRAPH_ID is not set" >&2; return 1; }
   [ -x "$NM_PYTHON" ] || { echo "no venv at $NM_ROOT/.venv — run bin/setup (or set NEPTUNE_MEMORY_HOME)" >&2; return 1; }
@@ -358,6 +386,31 @@ if [ "$START" != "1" ]; then
   fi
 fi
 
+if [ -n "$PARENT_SCOPE" ]; then
+  [[ "${PARENT_SCOPE#scope/}" =~ ^S-([0-9a-fA-F]{8}|[0-9a-fA-F]{12})$ ]] \
+    || { echo "Error: --parent-scope must be S-<8 or 12 hex> (got: $PARENT_SCOPE)" >&2; exit 1; }
+  _p="${PARENT_SCOPE#scope/}"; PARENT_SCOPE="S-$(printf '%s' "${_p#S-}" | tr 'A-F' 'a-f')"
+  [ -n "$SCOPE_ARG" ] && { echo "Error: --scope and --parent-scope are mutually exclusive" >&2; exit 1; }
+fi
+# --- No scope given: the human user's default scope ---
+# A new agent with no --scope, --template or --parent-scope gets /Users/{login}
+# (neptune_memory/user_scope.py: the one login resolver and ScopeCreate(ensure)),
+# then takes the --scope path below. No usable login: refused. The shared
+# Users root and /Users/{login} are idempotent nodes: a create that fails
+# later leaves them, which is harmless (every caller reaches the same ones).
+if [ "$REUSE_PARKED" = "0" ] && [ -z "$SCOPE_ARG" ] && [ -z "$TEMPLATE" ] && [ -z "$PARENT_SCOPE" ]; then
+  _us_rc=0
+  _US_OUT=$(user_scope) || _us_rc=$?
+  if [ "$_us_rc" -ne 0 ]; then
+    [ "$_us_rc" -eq 124 ] || [ "$_us_rc" -eq 137 ] && echo "Error: the default-scope lookup hung past NM_REGISTER_TIMEOUT=${NM_REGISTER_TIMEOUT:-120}s" >&2
+    echo "Error: '$LABEL' not created: no --scope given and your default scope /Users/{login} could not be resolved (see above)." >&2
+    echo "  Give --scope S-... (existing), or --parent-scope S-... / --template DIR (creates one)." >&2
+    exit 1
+  fi
+  SCOPE_ARG=$(printf '%s\n' "$_US_OUT" | tail -2 | head -1)
+  _US_LOGIN=$(printf '%s\n' "$_US_OUT" | tail -1)
+  echo "  scope: none given; using your default scope /Users/$_US_LOGIN ($SCOPE_ARG)"
+fi
 # --- --scope pre-flight, before graph registration ---
 # The scope must exist (and be a scope) before anything is registered or
 # written; tmux-agent-scope sets it after the create (set_agent_scope).
@@ -380,8 +433,16 @@ EXISTING_IRI=$(jq -r --arg l "$LABEL" \
 EXISTING_SCOPE=$(jq -r --arg l "$LABEL" \
   'first(.windows[] | select(.label == $l and .parked == true) | .scope_id // empty) // empty' \
   "$WORKSPACE" 2>/dev/null || true)
+# A new agent always gets a scope: --scope (existing), --template /
+# --parent-scope (created here, named after the label), or else the human's
+# /Users/{login} (above). A parked entry that is
+# resumed is not a new agent: a legacy one without scope_id is still resumed
+# (warned), so no agent is stranded; tmux-agent-scope sets it later.
+if [ "$REUSE_PARKED" = "1" ] && [ -z "$EXISTING_SCOPE" ] && [ -z "$SCOPE_ARG" ] && [ -z "$TEMPLATE" ] && [ -z "$PARENT_SCOPE" ]; then
+  echo "Warning: '$LABEL' has no scope_id; set one with tmux-agent-scope $LABEL --scope S-..." >&2
+fi
 WANT_SCOPE=0
-[ -n "$TEMPLATE" ] && [ -z "$EXISTING_SCOPE" ] && [ -z "$SCOPE_ARG" ] && WANT_SCOPE=1
+{ [ -n "$TEMPLATE" ] || [ -n "$PARENT_SCOPE" ]; } && [ -z "$EXISTING_SCOPE" ] && [ -z "$SCOPE_ARG" ] && WANT_SCOPE=1
 WANT_AGENT=0
 [ -z "$EXISTING_IRI" ] && WANT_AGENT=1
 if [ "$WANT_AGENT" = 1 ] || [ "$WANT_SCOPE" = 1 ]; then

@@ -244,6 +244,18 @@ def gq(q, params=None):
     return r if isinstance(r, list) else r.get("results", r.get("rows", []))
 
 
+_PARENT_SCOPE = []
+
+
+def _parent_scope():
+    """One Project scope per run: tmux-window-create refuses a new agent
+    without a scope."""
+    if not _PARENT_SCOPE:
+        r = _j(S.ScopeCreate(name=f"rooms-live-parent-{RUN}", kind="project"))
+        _PARENT_SCOPE.append(r["id"].rsplit("/", 1)[-1])
+    return _PARENT_SCOPE[0]
+
+
 def short(iri):
     return iri.rsplit("/", 1)[-1] if iri else iri
 
@@ -318,7 +330,7 @@ class Agent:
 
     def create(self):
         r = sh(os.path.join(TMUXBIN, "tmux-window-create"), "--label", self.label,
-               "--dir", self.dir, "--start", timeout=300)
+               "--dir", self.dir, "--start", "--parent-scope", _parent_scope(), timeout=300)
         ok = r.returncode == 0
         if not ok:
             print(r.stdout[-1500:], r.stderr[-1500:])

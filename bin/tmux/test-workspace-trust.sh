@@ -122,7 +122,7 @@ echo "=== TR-S01: tmux-window-create --start ==="
 D1=$(newdir s01-refused); make_unusable "$D1"
 write_ws "$FK" ""
 before=$(wsum)
-out=$("$SCRIPT_DIR/tmux-window-create" --label "S01r$RUN" --dir "$D1" --start 2>&1); rc=$?
+out=$("$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label "S01r$RUN" --dir "$D1" --start 2>&1); rc=$?
 check "S01: refused dir exits non-zero (rc=$rc)" "$((rc != 0))"
 check "S01: refusal names workspace trust" "$(grep -q 'trust' <<<"$out" && echo 1 || echo 0)"
 check "S01: refused by the pre-check's own message (no shell error first)" \
@@ -138,7 +138,7 @@ check "S01: kiro not started" "$([ ! -e "$D1/started" ] && echo 1 || echo 0)"
 D1p=$(newdir s01-gw-parent); chmod 0775 "$D1p"
 D1m="$D1p/new/agent"
 before=$(wsum)
-out=$("$SCRIPT_DIR/tmux-window-create" --label "S01m$RUN" --dir "$D1m" --start 2>&1); rc=$?
+out=$("$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label "S01m$RUN" --dir "$D1m" --start 2>&1); rc=$?
 check "S01m: missing dir under unsafe parent exits non-zero (rc=$rc)" "$((rc != 0))"
 check "S01m: refused by the trust pre-check (not a later step)" \
   "$(grep -q "'S01m$RUN' not created (workspace trust)" <<<"$out" && echo 1 || echo 0)"
@@ -148,7 +148,7 @@ check "S01m: created components removed, parent kept" \
   "$([ ! -e "$D1p/new" ] && [ -d "$D1p" ] && echo 1 || echo 0)"
 if [ "${_TMUX_TEST_GRAPH:-0}" = "1" ]; then
   D1n=$(newdir s01-ok)
-  "$SCRIPT_DIR/tmux-window-create" --label "S01n$RUN" --dir "$D1n" --start >/dev/null 2>&1; rc=$?
+  "$SCRIPT_DIR/tmux-window-create" ${NM_TEST_PARENT_SCOPE:+--parent-scope "$NM_TEST_PARENT_SCOPE"} --label "S01n$RUN" --dir "$D1n" --start >/dev/null 2>&1; rc=$?
   check "S01: normal dir exits 0 (rc=$rc)" "$((rc == 0))"
   check "S01: normal dir record written" "$(ok trusted "$D1n")"
   check "S01: normal dir kiro started" "$(ok wait_file "$D1n/started")"

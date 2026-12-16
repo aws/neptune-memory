@@ -188,6 +188,44 @@ def _():
             f"Project dir not referenced: {_diag(capture_dir, proc)}"
 
 
+@test("NW-INT-01b: Parked dispatch copies the recorded harness session into resume_id")
+def _():
+    """The agent's prompt hook recorded a newer session in its run dir
+    (neptune-memory-state/harness-session): worker-loop copies it into the
+    workspace.json entry before the parked launch, so the agent resumes the
+    session it last ran, not the stale one."""
+
+    with tempfile.TemporaryDirectory() as fake_home, \
+         tempfile.TemporaryDirectory() as capture_dir:
+
+        project_dir = os.path.join(fake_home, "test-project")
+        os.makedirs(os.path.join(project_dir, "neptune-memory-state"))
+        with open(os.path.join(project_dir, "neptune-memory-state", "harness-session"), "w") as f:
+            json.dump({"harness": "kiro-cli", "session_id": "sess_recorded-01b",
+                       "updated": "2026-12-13T00:00:00Z"}, f)
+
+        test_iri = f"urn:neptune-memory:test:host:nw-int-01b-{os.getpid()}"
+        agent_id = _create_agent(test_iri)
+        _setup_workspace(fake_home, [{
+            "label": "nw-int-01b",
+            "directory": project_dir,
+            "parked": True,
+            "agent_iri": _short(agent_id),
+            "session_id": f"session/s-{os.getpid() & 0xffffffff:08x}01b0",
+            "resume_id": "stale-0000",
+        }])
+        task_id = _create_task_with_assigned(
+            "NW-INT-01b integration test", "Recorded session reaches resume_id", agent_id)
+        Claim(task_id=task_id)
+
+        proc = _run_worker_loop(task_id, capture_dir, home_dir=fake_home, timeout=45)
+
+        with open(os.path.join(fake_home, ".neptune-memory", "workspace.json")) as f:
+            entry = json.load(f)["windows"][0]
+        assert entry.get("resume_id") == "sess_recorded-01b", \
+            f"resume_id {entry.get('resume_id')!r}: {_diag(capture_dir, proc)}"
+
+
 @test("NW-INT-02: Assigned agent missing from workspace.json -> blocked, nothing spawned")
 def _():
     """assigned_to an agent with no workspace.json entry must NOT fall back to

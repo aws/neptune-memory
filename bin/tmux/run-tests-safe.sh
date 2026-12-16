@@ -122,6 +122,26 @@ if [ -z "${NEPTUNE_MEMORY_HOME:-}" ] && [ ! -x "$_REPO_ROOT/.venv/bin/python3" ]
   export NEPTUNE_MEMORY_HOME="$_NMHOME"
 fi
 
+# A new agent always gets a scope (with none, tmux-window-create falls back to
+# the user's /Users/{login}). Tests create agents with --parent-scope
+# "$NM_TEST_PARENT_SCOPE": one Project scope per run, made here in the local
+# test graph.
+NM_TEST_PARENT_SCOPE=""
+if [ "$_TMUX_TEST_GRAPH" = 1 ]; then
+  _NMR="${NEPTUNE_MEMORY_HOME:-$_REPO_ROOT}"
+  NM_TEST_PARENT_SCOPE=$("$_NMR/.venv/bin/python3" - "$_NMR" <<'PY_EOF' || true
+import json, re, sys, uuid
+sys.path.insert(0, sys.argv[1])
+from neptune_memory.server import ScopeCreate
+r = json.loads(ScopeCreate(name="tmux-tests-" + uuid.uuid4().hex[:12], kind="project", echo=False))
+m = re.search(r"S-[0-9a-f]+$", r.get("id", ""))
+print(m.group(0) if m else "")
+PY_EOF
+)
+  [ -n "$NM_TEST_PARENT_SCOPE" ] || { echo "ERROR: could not create the tests' parent scope in the local test graph; without it every create would fall back to /Users/{login} and the --parent-scope tests would pass for the wrong reason" >&2; exit 1; }
+fi
+export NM_TEST_PARENT_SCOPE
+
 # --- Start isolated server with mock "work" session ---
 # Panes run a plain bash (no rc files): user prompt frameworks would redraw a
 # prompt under the fixture's TUI input line (lib-pane-idle.sh: not idle).
@@ -278,6 +298,10 @@ case "$suite" in
         bash "$TEST_DIR/test-lifecycle.sh" || ((rc+=1))
 
         echo ""
+        echo "=== Running resume-id test ==="
+        bash "$TEST_DIR/test-resume-id.sh" || ((rc+=1))
+
+        echo ""
         echo "=== Running template test ==="
         bash "$TEST_DIR/test-template.sh" || ((rc+=1))
         echo "=== Running agent-iri test ==="
@@ -312,6 +336,10 @@ case "$suite" in
     template)
         echo "=== Running template test ==="
         bash "$TEST_DIR/test-template.sh" || ((rc+=1))
+        ;;
+    resume-id)
+        echo "=== Running resume-id test ==="
+        bash "$TEST_DIR/test-resume-id.sh" || rc=$?
         ;;
     lifecycle)
         echo "=== Running lifecycle test ==="
