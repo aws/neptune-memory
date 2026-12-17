@@ -85,6 +85,7 @@ SCRIPTS=(
   nm-agent-context lib-context-capture.sh
   # Session tools
   nm-session-list pane-has-agent
+  kiro-mcp-ready  # V3 parked dispatch waits for the MCP connect
   # Agent lifecycle
   tmux-agent-checkpoint tmux-agent-stop tmux-agent-start tmux-agent-restore tmux-agent-resume-id
   tmux-checkpoint-all tmux-restore-all tmux-rolling-restart

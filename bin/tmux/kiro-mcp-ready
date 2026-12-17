@@ -1,0 +1,111 @@
+#!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+# kiro-mcp-ready: has the kiro in a tmux pane connected its neptune-memory MCP server?
+#
+# kiro-cli V3 draws its prompt before its MCP servers are connected, so a
+# prompt sent as soon as the prompt glyph shows can start a turn with no
+# NeptuneMemory tools. The neptune-memory MCP server writes a
+# readiness marker we own (neptune_memory/mcp_ready.py) when it
+# answers kiro's first tools/list (kiro fills its tool catalog from it):
+#   RUN_DIR/neptune-memory-state/mcp-ready.<server pid>
+#     boot_id server_pid server_start parent_pid parent_start
+#     (start = /proc stat f22, clock ticks since boot)
+# One file per server pid (a kiro restarting its server briefly has two).
+#
+# Ready = some marker whose server is ALIVE (that pid has that start time and
+# is still a child of parent_pid) and whose (parent_pid, parent_start) is a
+# process in THIS pane's process tree, written in THIS boot (boot_id matches).
+# Start times reset at boot, so pid + start time names one process only
+# within one boot; with the boot id, a marker from an earlier boot or launch (park/unpark), from a server that has
+# exited, or naming a reused pid never matches. A marker whose server is not
+# alive is stale and is deleted; a live server's marker owned by another
+# process is left alone. Cleanup is not needed for correctness.
+#
+# Usage: kiro-mcp-ready PANE_ID RUN_DIR [-v]
+#        -v: on "not ready", print the markers seen and the pane's processes.
+# Exit:  0 ready (prints the matching marker's file name); 1 not yet (no
+#        matching marker, or no pane); 2 usage error.
+set -uo pipefail
+
+PANE_ID="${1:-}"
+RUN_DIR="${2:-}"
+VERBOSE=0; [ "${3:-}" = "-v" ] && VERBOSE=1
+[ -n "$PANE_ID" ] && [ -n "$RUN_DIR" ] || { echo "usage: kiro-mcp-ready PANE_ID RUN_DIR [-v]" >&2; exit 2; }
+
+# "<ppid> <start>" of a pid (start = clock ticks since boot), or empty
+pid_ppid_start() {
+  local line
+  line=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+  line="${line##*) }"            # drop "pid (comm) "; comm may hold spaces
+  set -- $line
+  printf '%s %s' "${2:-}" "${20:-}"   # field 4 = ppid, field 22 = start
+}
+pid_start() { local x; x=$(pid_ppid_start "$1") || return 1; printf '%s' "${x#* }"; }
+
+PANE_PID=$(tmux display-message -p -t "$PANE_ID" '#{pane_pid}' 2>/dev/null) || exit 1
+[ -n "$PANE_PID" ] || exit 1
+
+# The pane's process tree as "pid:start" words.
+MAX_VISITED=500
+QUEUE="$PANE_PID"
+VISITED=0
+TREE=" "
+while [ -n "$QUEUE" ]; do
+  NEXT=""
+  for pid in $QUEUE; do
+    VISITED=$((VISITED + 1))
+    [ "$VISITED" -gt "$MAX_VISITED" ] && break 2
+    st=$(pid_start "$pid") && [ -n "$st" ] && TREE="$TREE$pid:$st "
+    for tid_file in /proc/"$pid"/task/*/children; do
+      [ -r "$tid_file" ] && NEXT="$NEXT $(<"$tid_file")"
+    done
+  done
+  QUEUE="$NEXT"
+done
+
+SDIR="$RUN_DIR/neptune-memory-state"
+[ -d "$SDIR" ] && [ ! -L "$SDIR" ] || { [ "$VERBOSE" = 1 ] && echo "kiro-mcp-ready: no state dir $SDIR"; exit 1; }
+
+BOOT=$(tr -d '[:space:]' < /proc/sys/kernel/random/boot_id 2>/dev/null || true)
+# Boot unknown: not ready, and delete nothing (another pane's live marker
+# must survive).
+if [ -z "$BOOT" ]; then
+  [ "$VERBOSE" = 1 ] && echo "kiro-mcp-ready: cannot read /proc/sys/kernel/random/boot_id"
+  exit 1
+fi
+SEEN=""
+for m in "$SDIR"/mcp-ready.*; do
+  [ -f "$m" ] && [ ! -L "$m" ] || continue
+  spid=""; sstart=""; ppid=""; pstart=""; mboot=""
+  while IFS='=' read -r k v; do
+    case "$k" in
+      boot_id) [[ "$v" =~ ^[0-9a-f-]+$ ]] && mboot=$v ;;
+      server_pid) [[ "$v" =~ ^[0-9]+$ ]] && spid=$v ;;
+      server_start) [[ "$v" =~ ^[0-9]+$ ]] && sstart=$v ;;
+      parent_pid) [[ "$v" =~ ^[0-9]+$ ]] && ppid=$v ;;
+      parent_start) [[ "$v" =~ ^[0-9]+$ ]] && pstart=$v ;;
+    esac
+  done < "$m"
+  SEEN="$SEEN $(basename "$m")(boot=${mboot:-none} server=$spid:$sstart parent=$ppid:$pstart)"
+  [ -n "$spid" ] && [ -n "$sstart" ] && [ -n "$ppid" ] && [ -n "$pstart" ] || continue
+  # Start times reset at boot: a marker from an earlier boot is stale even
+  # if its pid and start time recur.
+  if [ "$mboot" != "$BOOT" ]; then
+    rm -f -- "$m" 2>/dev/null
+    continue
+  fi
+  # The server must be alive: same pid, same start time, same parent.
+  if [ "$(pid_ppid_start "$spid" 2>/dev/null)" != "$ppid $sstart" ]; then
+    rm -f -- "$m" 2>/dev/null   # stale: that server is gone
+    continue
+  fi
+  case "$TREE" in *" $ppid:$pstart "*) basename "$m"; exit 0 ;; esac
+  # A live server of another process: not ours, left alone.
+done
+
+if [ "$VERBOSE" = 1 ]; then
+  echo "kiro-mcp-ready: no marker owned by pane $PANE_ID's processes:$TREE"
+  echo "kiro-mcp-ready: markers seen in $SDIR:${SEEN:- none}"
+fi
+exit 1

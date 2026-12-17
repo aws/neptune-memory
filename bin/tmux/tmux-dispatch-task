@@ -731,8 +731,49 @@ print(t[-cap:] if len(t) > cap else t)
   # If the prompt wait times out (exit 5), cleanup fires with
   # PLACEHOLDER_CREATED="" — rollback destroys the staging pane correctly.
   echo "[dispatch] waiting for parked agent prompt..." >&2
+  # Two readiness budgets, one per wait: the prompt wait and
+  # the V3 MCP-connect wait. A large --resume-id transcript load can use up
+  # the prompt budget; it must not also eat the MCP wait, which starts only
+  # once the prompt shows. The caller kills this script at 120 s
+  # (live_dispatch.py _PARKED_DISPATCH_TIMEOUT_S); 60 + 30 ends before that.
+  # NEPTUNE_DISPATCH_{PROMPT,MCP}_BUDGET override them (whole seconds, tests).
+  _PROMPT_BUDGET=60
+  _MCP_BUDGET=30
+  [[ "${NEPTUNE_DISPATCH_PROMPT_BUDGET:-}" =~ ^[1-9][0-9]{0,2}$ ]] && _PROMPT_BUDGET=$NEPTUNE_DISPATCH_PROMPT_BUDGET
+  [[ "${NEPTUNE_DISPATCH_MCP_BUDGET:-}" =~ ^[1-9][0-9]{0,2}$ ]] && _MCP_BUDGET=$NEPTUNE_DISPATCH_MCP_BUDGET
+  # On a readiness exit 5, save what the staging pane shows, so the next RCA
+  # has evidence (the pane is destroyed by the rollback). Never fails the exit.
+  capture_staging_pane() {
+    # Raw pane text can hold transcript content: owner-only dir and file.
+    local dir="$HOME/.local/share/neptune-memory/dispatch/captures" f
+    mkdir -p "$dir" 2>/dev/null && chmod 700 "$dir" 2>/dev/null || return 0
+    f="$dir/${SHORT_TASK}-$(printf '%s' "$LABEL" | tr -c 'A-Za-z0-9_-' '_')-$(date -u +%Y%m%dT%H%M%SZ).txt"
+    ( umask 077; : > "$f" ) 2>/dev/null && chmod 600 "$f" 2>/dev/null || return 0
+    { echo "# tmux-dispatch-task readiness exit 5: $1"
+      echo "# task=$SHORT_TASK label=$LABEL pane=$STAGING_PANE_ID engine=${_DISPATCH_ENGINE:-v2}"
+      tmux capture-pane -t "$STAGING_PANE_ID" -p -J -S -200 2>&1; } > "$f" 2>/dev/null \
+      && echo "[dispatch] staging pane saved to $f" >&2
+    return 0
+  }
+  # One JSON line per parked readiness wait, so prompt and MCP latency can be
+  # measured and the real-V3 canary can see the marker wait ran.
+  # Owner-only; never fails the dispatch.
+  log_readiness() {   # rc prompt_s mcp_s marker
+    local dir="$HOME/.local/share/neptune-memory/dispatch" f lbl
+    f="$dir/readiness.jsonl"
+    mkdir -p "$dir" 2>/dev/null || return 0
+    lbl=$(printf '%s' "$LABEL" | tr -c 'A-Za-z0-9_.-' '_')
+    ( umask 077
+      printf '{"ts":"%s","task":"%s","label":"%s","engine":"%s","rc":%s,"prompt_s":%s,"mcp_s":%s,"marker":"%s"}\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$SHORT_TASK" "$lbl" "${_DISPATCH_ENGINE:-v2}" \
+        "$1" "${2:-null}" "${3:-null}" "$(printf '%s' "${4:-}" | tr -c 'A-Za-z0-9_.-' '_')" >> "$f" ) 2>/dev/null
+    return 0
+  }
   _READY=0
   _HOME_ANSWERED_AT=""
+  # The prompt budget is wall-clock and starts here, so the home trust
+  # answer counts against it and slow capture-pane calls cannot stretch it.
+  _PROMPT_T0=$SECONDS
   if [ "$LAUNCH_TRUST_HOME" = "1" ]; then
     # Launch in $HOME: kiro cannot save trust; give it for this session
     # (once; the helper waits for the dialog to go away).
@@ -742,7 +783,7 @@ print(t[-cap:] if len(t) > cap else t)
     fi
     _HOME_ANSWERED_AT=$SECONDS
   fi
-  for _attempt in $(seq 1 60); do
+  while [ $((SECONDS - _PROMPT_T0)) -lt "$_PROMPT_BUDGET" ]; do
     _PC=$(tmux capture-pane -t "$STAGING_PANE_ID" -p -S -5 2>/dev/null || true)
     if pane_at_trust_dialog "$STAGING_PANE_ID"; then
       # After a home answer, tolerate a not-yet-redrawn dialog for 10 s.
@@ -755,7 +796,8 @@ print(t[-cap:] if len(t) > cap else t)
     fi
     case "$_PC" in
       *"›"*|*"ask a question"*)
-        echo "[dispatch] parked agent ready after ${_attempt}s" >&2
+        _PROMPT_S=$((SECONDS - _PROMPT_T0))
+        echo "[dispatch] parked agent ready after ${_PROMPT_S}s" >&2
         _READY=1
         break
         ;;
@@ -764,8 +806,51 @@ print(t[-cap:] if len(t) > cap else t)
   done
   if [ "$_READY" -eq 0 ]; then
     ready_timeout_diag "$STAGING_PANE_ID" "${_STAGING_PANE_PID:-}" "$_LAUNCH_EPOCH" >&2 || true
-    echo "Error: parked agent not ready after 60s — MCP startup timeout" >&2
+    capture_staging_pane "no prompt within ${_PROMPT_BUDGET}s"
+    log_readiness 5 null null ""
+    # The Error: line stays last on stderr: live_dispatch keeps only its tail.
+    echo "Error: parked agent not ready after ${_PROMPT_BUDGET}s — MCP startup timeout" >&2
     exit 5
+  fi
+  # kiro-cli V3 draws its prompt BEFORE its MCP servers connect; a prompt
+  # sent then starts a turn without the NeptuneMemory tools and the task
+  # never ends. Phase 2 of readiness: wait for the readiness
+  # marker the neptune-memory MCP server writes when it answers its first
+  # tools/list, from this boot, whose server is alive and whose parent is a
+  # process in this staging pane (a marker from an earlier
+  # launch or boot never counts). Own budget from the prompt. Not seen in
+  # time: exit 5 (not ready), never send.
+  if [ "$_DISPATCH_ENGINE" = "v3" ]; then
+    # A missing helper (an install not yet refreshed) must not look like a
+    # server that never connected.
+    if [ ! -x "$SCRIPT_DIR/kiro-mcp-ready" ]; then
+      echo "Error: $SCRIPT_DIR/kiro-mcp-ready is missing or not executable — run bin/tmux/install; not dispatched" >&2
+      capture_staging_pane "kiro-mcp-ready missing"
+      log_readiness 5 "$_PROMPT_S" null ""
+      exit 5
+    fi
+    _MCP_READY=0
+    _MCP_T0=$SECONDS
+    while [ $((SECONDS - _MCP_T0)) -lt "$_MCP_BUDGET" ]; do
+      if _MARKER=$("$SCRIPT_DIR/kiro-mcp-ready" "$STAGING_PANE_ID" "$AGENT_DIR"); then
+        _MCP_READY=1
+        _MCP_S=$((SECONDS - _MCP_T0))
+        echo "[dispatch] parked V3 agent: neptune-memory MCP connected ${_MCP_S}s after the prompt ($_MARKER)" >&2
+        log_readiness 0 "$_PROMPT_S" "$_MCP_S" "$_MARKER"
+        break
+      fi
+      sleep 0.5
+    done
+    if [ "$_MCP_READY" -eq 0 ]; then
+      # Loud, not silent: name the markers seen and the pane's processes.
+      echo "Error: parked V3 agent: neptune-memory MCP not connected within ${_MCP_BUDGET}s of the prompt — not dispatched" >&2
+      "$SCRIPT_DIR/kiro-mcp-ready" "$STAGING_PANE_ID" "$AGENT_DIR" -v >&2 || true
+      capture_staging_pane "neptune-memory MCP not connected within ${_MCP_BUDGET}s of the prompt"
+      log_readiness 5 "$_PROMPT_S" null ""
+      exit 5
+    fi
+  else
+    log_readiness 0 "$_PROMPT_S" null ""
   fi
 else
   # --- LIVE PATH: break-pane from work → staging ---

@@ -187,6 +187,7 @@
       "needs_neptune": true,
       "task_role": "nm-ci-kiro",
       "files": [
+        "test/test_named_v3_marker_e2e.py",
         "test/test_sess_09.py",
         "test/test_sess_15.py"
       ]
@@ -211,8 +212,10 @@
         "test/ci/test_workflow_hardening.py",
         "test/edition_contract/test_contract_suite.py",
         "test/test_credential_seam.py",
+        "test/test_dispatch_budgets.py",
         "test/test_graph_region.py",
         "test/test_s3_emulator.py",
+        "test/test_mcp_ready.py",
         "test/test_setup_check_only.py",
         "test/test_setup_region.py",
         "test/test_user_scope.py",

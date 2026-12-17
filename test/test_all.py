@@ -339,6 +339,8 @@ SUITES = [
     ("test_named_worker.py",              "Named worker (unit)",        None),
     ("test_named_worker_integ.py",        "Named worker (integration)", None),
     ("test_live_dispatch.py",             "Live dispatch (unit)",       None),
+    ("test_dispatch_budgets.py",          "Parked dispatch readiness budgets", "PYTEST"),
+    ("test_mcp_ready.py",                 "MCP readiness marker", "PYTEST"),
     ("test_staging_dispatch.py",          "Staging dispatch (unit)",    None),
     ("test_game_day_live_dispatch.py",    "Game day live dispatch (E2E)", None),
     ("test_kiro_live_dispatch.py",       "Kiro-CLI live dispatch (real agent)", None),
@@ -350,6 +352,7 @@ SUITES = [
     ("test_sess_12.py",                   "USI T-SESS-12 redeploy survival", None),
     ("test_sess_13.py",                   "USI T-SESS-13 launch-path contract", None),
     ("test_sess_14.py",                   "USI T-SESS-14 named dispatch session", None),
+    ("test_named_v3_marker_e2e.py",       "Real V3 parked dispatch waits for the MCP readiness marker", None),
     ("test_sess_09.py",                   "USI T-SESS-09 bare CLI convergence", None),
     ("test_sess_15.py",                   "USI T-SESS-15 engine switch keeps the session", None),
     # Shell tests — no graph needed, requires tmux

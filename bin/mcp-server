@@ -35,4 +35,12 @@ if __name__ == "__main__":
     except Exception as e:
         print(f"[NeptuneMemory audit] the clean-up of old audit and episode files did "
               f"not start: {type(e).__name__}: {e}", file=sys.stderr)
+    # Readiness marker for named dispatch: written once the
+    # client finishes the MCP handshake. Never fatal.
+    try:
+        from neptune_memory.mcp_ready import install as _install_ready_marker
+        _install_ready_marker(mcp)
+    except Exception as e:
+        print(f"[NeptuneMemory] readiness marker hook not installed: "
+              f"{type(e).__name__}: {e}", file=sys.stderr)
     mcp.run(transport="stdio")

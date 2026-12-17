@@ -206,6 +206,11 @@ def _build_dispatch_env(task_id: str, parked: bool) -> dict:
     return env
 
 
+# tmux-dispatch-task parked readiness: prompt budget 60 s + V3 MCP budget
+# 30 s; this kill must come after both (test_dispatch_budgets checks it).
+_PARKED_DISPATCH_TIMEOUT_S = 120
+
+
 def _run_dispatch_script(dispatch_script: str, label: str, task_id: str,
                          project_dir: str, parked: bool,
                          env: dict) -> "subprocess.CompletedProcess | None":
@@ -214,9 +219,10 @@ def _run_dispatch_script(dispatch_script: str, label: str, task_id: str,
     Returns CompletedProcess on success, None on exception (after marking
     task failed).
     """
-    # Parked path has a 60s prompt-wait loop inside the script —
-    # subprocess timeout must exceed that to avoid SIGKILL mid-wait.
-    _dispatch_timeout = 90 if parked else 30
+    # The parked path waits up to 60 s for the prompt and then, for V3, up
+    # to 30 s for the MCP connect (separate budgets). The
+    # subprocess timeout must exceed their sum to avoid SIGKILL mid-wait.
+    _dispatch_timeout = _PARKED_DISPATCH_TIMEOUT_S if parked else 30
     try:
         dr = _sp.run(
             [dispatch_script, "--label", label, "--task", task_id]

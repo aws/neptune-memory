@@ -2030,6 +2030,19 @@ embedding_source = "bedrock-titan-v2"
 baseline = "fargate"
 
 [[file]]
+path = "test/test_dispatch_budgets.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+baseline = "new"
+min_executed = 3
+
+[[file]]
 path = "test/test_dispatch_gen.py"
 lane = "T"
 shard = "nm-shard-7"
@@ -2582,6 +2595,19 @@ needs_neptune = true
 baseline = "fargate"
 
 [[file]]
+path = "test/test_mcp_ready.py"
+lane = "H"
+shard = "nm-shard-14"
+harness = "none"
+kiro_auth = false
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = false
+baseline = "new"
+min_executed = 12
+
+[[file]]
 path = "test/test_mca_critic_proc.py"
 lane = "H"
 shard = "nm-shard-8b"
@@ -2778,6 +2804,21 @@ needs_claude = false
 needs_kirocrew = true
 needs_neptune = true
 baseline = "fargate"
+
+[[file]]
+path = "test/test_named_v3_marker_e2e.py"
+lane = "T"
+shard = "nm-shard-13d"
+harness = "kiro-cli"
+kiro_auth = true
+supervisor = false
+needs_claude = false
+needs_kirocrew = false
+needs_neptune = true
+engine_image = "ENGINE_IMAGE_DIGEST"
+embedding_source = "bedrock-titan-v2"
+baseline = "new"
+min_executed = 2
 
 [[file]]
 path = "test/test_named_worker_integ.py"

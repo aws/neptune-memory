@@ -336,6 +336,151 @@ check "parked dispatch wrote agent-iri" "$([ "$(cat "$TMPDIR_TEST/p11/neptune-me
 check "parked dispatch wrote session-id" "$([ "$(cat "$TMPDIR_TEST/p11/neptune-memory-state/session-id" 2>/dev/null)" = "session/s-a11a11a11a11" ] && echo 1 || echo 0)"
 tmux kill-session -t "work-staging-0" 2>/dev/null  # isolated tmux server; $H11 goes with TMPDIR_TEST
 
+echo "=== AI15: V3 parked dispatch waits for the neptune-memory readiness marker ==="
+# A fake V3 kiro: prompt at once (V3 draws it before MCP connects). After a
+# delay (or never) a child "MCP server" (python, stays alive) writes the
+# readiness marker with the real writer (neptune_memory/mcp_ready.py), owned
+# by this kiro. Before that, the run dir already holds decoys that must never
+# count: a marker of an exited server from an earlier launch (stale) and one
+# naming a live pid with another start time (pid reuse), and one naming a
+# live child of this kiro with its true start times but an earlier boot id.
+REPO_ROOT=$(cd "$SCRIPT_DIR/../.." && pwd); PY=$(command -v python3)
+for case13 in delayed never; do
+  L13="AiV3$case13$RUN"; P13="$TMPDIR_TEST/p13$case13"; H13="$TMPDIR_TEST/h13$case13"; mkdir -p "$P13/neptune-memory-state" "$H13"
+  write_ws "{\"id\": \"W14\", \"label\": \"$L13\", \"directory\": \"$P13\", \"command\": \"kiro\", \"parked\": true, \"agent_iri\": \"actor/AG-0123abcd\"}"
+  # Stale: the owner was a real process that has exited.
+  sleep 0 & old=$!; wait $old
+  printf 'boot_id=%s\nserver_pid=%s\nserver_start=12345\nparent_pid=%s\nparent_start=12345\n' "$(tr -d '[:space:]' < /proc/sys/kernel/random/boot_id)" "$old" "$$" > "$P13/neptune-memory-state/mcp-ready.1"
+  [ "$case13" = delayed ] && dly=4 || dly=never
+  FK3="$TMPDIR_TEST/fake-kiro-v3-$case13"; KO="$TMPDIR_TEST/k13$case13"
+  cat > "$FK3" <<FK3EOF
+#!/bin/bash
+cd "$P13"
+printf 'boot_id=%s\\nserver_pid=%s\\nserver_start=1\\nparent_pid=%s\\nparent_start=1\\n' "\$(tr -d '[:space:]' < /proc/sys/kernel/random/boot_id)" "\$\$" "\$PPID" > neptune-memory-state/mcp-ready.2
+# Earlier boot: a LIVE child of this kiro with its true start times, but
+# another boot id. Without the boot check it would count at once.
+sleep 60 & cp=\$!
+"$PY" -c "import sys; sys.path.insert(0,'$REPO_ROOT'); from neptune_memory.mcp_ready import marker_text, start_time; k,c=int(sys.argv[1]),int(sys.argv[2]); open('neptune-memory-state/mcp-ready.3','w').write(marker_text(c, start_time(c), k, start_time(k), '00000000-0000-0000-0000-000000000000'))" "\$\$" "\$cp"
+echo "›  ask a question"
+if [ "$dly" != never ]; then
+  "$PY" -c "import sys,time; time.sleep($dly); sys.path.insert(0,'$REPO_ROOT'); from neptune_memory.mcp_ready import write_marker; write_marker('$P13'); open('$KO.connect','w').write('%.6f' % time.time()); time.sleep(60)" &
+fi
+read -r _ && date +%s.%N > "$KO.prompt"
+sleep 30
+FK3EOF
+  chmod +x "$FK3"
+  t13=$SECONDS
+  out13=$(HOME="$H13" NEPTUNE_DISPATCH_SESSION_ID="session/s-a13a13a13a13" \
+    NEPTUNE_KIRO_CMD="exec -a kiro-cli $FK3" NEPTUNE_DISPATCH_ENGINE=v3 timeout 100 "$SCRIPT_DIR/tmux-dispatch-task" \
+    --label "$L13" --task T-0000aa13 --session work --parked --agent-dir "$P13" 2>&1); rc13=$?
+  check "V3 $case13: the stale marker was deleted" "$([ ! -e "$P13/neptune-memory-state/mcp-ready.1" ] && echo 1 || echo 0)"
+  if [ "$case13" = delayed ]; then
+    pr=$(cat "$TMPDIR_TEST/k13$case13.prompt" 2>/dev/null); cn=$(cat "$TMPDIR_TEST/k13$case13.connect" 2>/dev/null)
+    check "V3: prompt sent only after this kiro's marker (prompt=$pr marker=$cn)" \
+      "$([ -n "$pr" ] && [ -n "$cn" ] && python3 -c "import sys; sys.exit(0 if float('$pr') >= float('$cn') else 1)" && echo 1 || echo 0)"
+    check "V3: dispatch logs the wait" "$(grep -qE 'neptune-memory MCP connected [0-9]+s after the prompt' <<<"$out13" && echo 1 || echo 0)"
+    rl13=$(tail -1 "$H13/.local/share/neptune-memory/dispatch/readiness.jsonl" 2>/dev/null)
+    check "V3: readiness.jsonl records the marker wait ($rl13)" "$(python3 -c "import json,sys; r=json.loads(sys.argv[1]); sys.exit(0 if r['rc']==0 and r['engine']=='v3' and r['mcp_s'] is not None and r['marker'].startswith('mcp-ready.') and r['marker']!='mcp-ready.3' and r['task']=='T-0000aa13' else 1)" "$rl13" && echo 1 || echo 0)"
+  else
+    check "V3 never connected (stale, pid-reuse and earlier-boot markers only): exit 5 (rc=$rc13)" "$([ "$rc13" -eq 5 ] && echo 1 || echo 0)"
+    check "V3 never connected: no prompt sent" "$([ ! -e "$TMPDIR_TEST/k13$case13.prompt" ] && echo 1 || echo 0)"
+    # Default budgets (60 s prompt + 30 s MCP) end inside the caller's 120 s kill.
+    check "V3 never connected: dispatch ended in $((SECONDS - t13))s (< 110s)" "$([ $((SECONDS - t13)) -lt 110 ] && echo 1 || echo 0)"
+    check "V3 never connected: says no marker is owned by the pane" "$(grep -q 'kiro-mcp-ready: no marker owned by pane' <<<"$out13" && echo 1 || echo 0)"
+    check "V3 never connected: the earlier-boot marker was deleted" "$([ ! -e "$P13/neptune-memory-state/mcp-ready.3" ] && echo 1 || echo 0)"
+    check "V3 never connected: the pid-reuse marker was deleted" "$([ ! -e "$P13/neptune-memory-state/mcp-ready.2" ] && echo 1 || echo 0)"
+    cap13=$(ls "$H13/.local/share/neptune-memory/dispatch/captures/"T-0000aa13-*.txt 2>/dev/null | head -1)
+    check "V3 never connected: staging pane saved to a file" "$([ -n "$cap13" ] && grep -q 'MCP not connected' "$cap13" && grep -q 'ask a question' "$cap13" && echo 1 || echo 0)"
+    rl13=$(tail -1 "$H13/.local/share/neptune-memory/dispatch/readiness.jsonl" 2>/dev/null)
+    check "V3 never connected: readiness.jsonl rc 5, prompt seen, no MCP ($rl13)" "$(python3 -c "import json,sys; r=json.loads(sys.argv[1]); sys.exit(0 if r['rc']==5 and r['prompt_s'] is not None and r['mcp_s'] is None else 1)" "$rl13" && echo 1 || echo 0)"
+    check "V3 never connected: dispatch names the capture file" "$(grep -qF "staging pane saved to $cap13" <<<"$out13" && echo 1 || echo 0)"
+  fi
+  tmux kill-session -t "work-staging-0" 2>/dev/null
+done
+
+echo "=== AI17: the MCP wait has its own budget; a slow prompt does not use it up ==="
+# Prompt after 7 s (a large --resume-id load), connect 6 s after the prompt.
+# Budgets 10 s each: one shared 10 s budget would end at 10 s, before the
+# connect at 13 s; separate budgets dispatch.
+L17="AiV3slow$RUN"; P17="$TMPDIR_TEST/p17"; H17="$TMPDIR_TEST/h17"; mkdir -p "$P17" "$H17"
+write_ws "{\"id\": \"W17\", \"label\": \"$L17\", \"directory\": \"$P17\", \"command\": \"kiro\", \"parked\": true, \"agent_iri\": \"actor/AG-0123abcd\"}"
+FK17="$TMPDIR_TEST/fake-kiro-v3-slow"; KO17="$TMPDIR_TEST/k17"
+cat > "$FK17" <<FK17EOF
+#!/bin/bash
+cd "$P17"
+sleep 7
+echo "›  ask a question"
+"$PY" -c "import sys,time; time.sleep(6); sys.path.insert(0,'$REPO_ROOT'); from neptune_memory.mcp_ready import write_marker; write_marker('$P17'); open('$KO17.connect','w').write('%.6f' % time.time()); time.sleep(60)" &
+read -r _ && date +%s.%N > "$KO17.prompt"
+sleep 30
+FK17EOF
+chmod +x "$FK17"
+out17=$(HOME="$H17" NEPTUNE_DISPATCH_SESSION_ID="session/s-a17a17a17a17" \
+  NEPTUNE_DISPATCH_PROMPT_BUDGET=10 NEPTUNE_DISPATCH_MCP_BUDGET=10 \
+  NEPTUNE_KIRO_CMD="exec -a kiro-cli $FK17" NEPTUNE_DISPATCH_ENGINE=v3 timeout 100 "$SCRIPT_DIR/tmux-dispatch-task" \
+  --label "$L17" --task T-0000aa17 --session work --parked --agent-dir "$P17" 2>&1); rc17=$?
+pr17=$(cat "$KO17.prompt" 2>/dev/null); cn17=$(cat "$KO17.connect" 2>/dev/null)
+check "slow prompt + slow connect: dispatched (rc=$rc17)" "$([ "$rc17" -eq 0 ] && echo 1 || echo 0)"
+check "slow prompt: prompt sent only after the connect (prompt=$pr17 connect=$cn17)" \
+  "$([ -n "$pr17" ] && [ -n "$cn17" ] && python3 -c "import sys; sys.exit(0 if float('$pr17') >= float('$cn17') else 1)" && echo 1 || echo 0)"
+check "slow prompt: MCP wait timed from the prompt" "$(grep -qE 'MCP connected [0-9]+s after the prompt' <<<"$out17" && echo 1 || echo 0)"
+check "slow prompt: no capture file on success" "$([ -z "$(ls "$H17/.local/share/neptune-memory/dispatch/captures/" 2>/dev/null)" ] && echo 1 || echo 0)"
+tmux kill-session -t "work-staging-0" 2>/dev/null
+
+echo "=== AI18: a prompt-wait exit 5 saves the staging pane to a file ==="
+L18="AiNoPrompt$RUN"; P18="$TMPDIR_TEST/p18"; H18="$TMPDIR_TEST/h18"; mkdir -p "$P18" "$H18"
+write_ws "{\"id\": \"W18\", \"label\": \"$L18\", \"directory\": \"$P18\", \"command\": \"kiro\", \"parked\": true, \"agent_iri\": \"actor/AG-0123abcd\"}"
+FK18="$TMPDIR_TEST/fake-kiro-noprompt"
+printf '#!/bin/bash\necho "loading transcript marker-a18"\nsleep 60\n' > "$FK18"; chmod +x "$FK18"
+out18=$(HOME="$H18" NEPTUNE_DISPATCH_SESSION_ID="session/s-a18a18a18a18" NEPTUNE_DISPATCH_PROMPT_BUDGET=3 \
+  NEPTUNE_KIRO_CMD="exec -a kiro-cli $FK18" NEPTUNE_DISPATCH_ENGINE=v3 timeout 100 "$SCRIPT_DIR/tmux-dispatch-task" \
+  --label "$L18" --task T-0000aa18 --session work --parked --agent-dir "$P18" 2>&1); rc18=$?
+cap18=$(ls "$H18/.local/share/neptune-memory/dispatch/captures/"T-0000aa18-*.txt 2>/dev/null | head -1)
+check "no prompt: exit 5 (rc=$rc18)" "$([ "$rc18" -eq 5 ] && echo 1 || echo 0)"
+check "no prompt: budget named in the error" "$(grep -q 'not ready after 3s' <<<"$out18" && echo 1 || echo 0)"
+check "no prompt: capture dir is 0700, file 0600" "$([ -n "$cap18" ] && [ "$(stat -c %a "$(dirname "$cap18")")" = 700 ] && [ "$(stat -c %a "$cap18")" = 600 ] && echo 1 || echo 0)"
+check "no prompt: capture holds the pane text" "$([ -n "$cap18" ] && grep -q 'marker-a18' "$cap18" && grep -q 'no prompt within 3s' "$cap18" && echo 1 || echo 0)"
+tmux kill-session -t "work-staging-0" 2>/dev/null
+
+echo "=== AI16: kiro-mcp-ready accepts only a live server's marker owned by its pane's processes ==="
+P16="$TMPDIR_TEST/p16"; SD16="$P16/neptune-memory-state"; mkdir -p "$SD16"
+# The pane's process stands in for kiro; its two sleep children stand in for
+# two neptune-memory servers.
+tmux new-session -d -s "kmr$RUN" "bash -c 'sleep 300 & echo \$! > $P16/s1; sleep 300 & echo \$! > $P16/s2; wait'"
+for i in $(seq 1 50); do [ -s "$P16/s2" ] && break; sleep 0.1; done
+KP=$(tmux display-message -p -t "kmr$RUN" '#{pane_pid}'); S1=$(cat "$P16/s1"); S2=$(cat "$P16/s2")
+kst() { local l; l=$(cat /proc/$1/stat); l="${l##*) }"; set -- $l; echo "${20}"; }
+KS=$(kst "$KP")
+BOOT16=$(tr -d '[:space:]' < /proc/sys/kernel/random/boot_id)
+mk() { printf 'boot_id=%s\nserver_pid=%s\nserver_start=%s\nparent_pid=%s\nparent_start=%s\n' "$BOOT16" "$2" "$3" "$4" "$5" > "$SD16/mcp-ready.$1"; }
+ready16() { "$SCRIPT_DIR/kiro-mcp-ready" "kmr$RUN" "$P16" >/dev/null; echo $?; }
+check "usage error without a run dir" "$("$SCRIPT_DIR/kiro-mcp-ready" "kmr$RUN" 2>/dev/null; [ $? -eq 2 ] && echo 1 || echo 0)"
+check "usage error without a pane" "$("$SCRIPT_DIR/kiro-mcp-ready" 2>/dev/null; [ $? -eq 2 ] && echo 1 || echo 0)"
+check "no marker: not ready" "$([ "$(ready16)" = 1 ] && echo 1 || echo 0)"
+sleep 0 & gone=$!; wait $gone
+mk a "$gone" 777 "$KP" "$KS"
+check "stale marker (server exited): not ready" "$([ "$(ready16)" = 1 ] && echo 1 || echo 0)"
+check "stale marker deleted" "$([ ! -e "$SD16/mcp-ready.a" ] && echo 1 || echo 0)"
+mk b "$S1" $(( $(kst "$S1") + 1 )) "$KP" "$KS"
+check "server pid reuse (live pid, other start time): not ready, deleted" "$([ "$(ready16)" = 1 ] && [ ! -e "$SD16/mcp-ready.b" ] && echo 1 || echo 0)"
+mk c "$S1" "$(kst "$S1")" "$KP" $((KS + 1))
+check "parent pid reuse (pane pid, other start time): not ready" "$([ "$(ready16)" = 1 ] && echo 1 || echo 0)"
+rm -f "$SD16/mcp-ready.c"
+sleep 300 & other=$!
+mk d "$other" "$(kst "$other")" "$$" "$(kst $$)"
+check "live server of another process: not ready" "$([ "$(ready16)" = 1 ] && echo 1 || echo 0)"
+check "another process's live marker is kept" "$([ -e "$SD16/mcp-ready.d" ] && echo 1 || echo 0)"
+kill "$other" 2>/dev/null; wait "$other" 2>/dev/null
+mk e "$S1" "$(kst "$S1")" "$KP" "$KS"; mk f "$S2" "$(kst "$S2")" "$KP" "$KS"
+check "two neptune-memory servers of this kiro: ready" "$([ "$(ready16)" = 0 ] && echo 1 || echo 0)"
+check "ready prints the matching marker" "$("$SCRIPT_DIR/kiro-mcp-ready" "kmr$RUN" "$P16" | grep -qx 'mcp-ready\.[ef]' && echo 1 || echo 0)"
+kill "$S1"; for i in $(seq 1 30); do [ -d /proc/$S1 ] || break; sleep 0.1; done
+check "one server exited, the other alive: still ready" "$([ "$(ready16)" = 0 ] && echo 1 || echo 0)"
+check "the exited server's marker is gone after a not-ready scan" "$(rm -f "$SD16/mcp-ready.f"; [ "$(ready16)" = 1 ] && [ ! -e "$SD16/mcp-ready.e" ] && echo 1 || echo 0)"
+rm -f "$SD16"/mcp-ready.*; ln -sfn /etc/hostname "$SD16/mcp-ready.g"
+check "a symlinked marker is not read" "$([ "$(ready16)" = 1 ] && echo 1 || echo 0)"
+tmux kill-session -t "kmr$RUN" 2>/dev/null
+
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]
