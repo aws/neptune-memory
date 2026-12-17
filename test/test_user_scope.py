@@ -26,6 +26,8 @@ import json
 import os
 import sys
 import unittest
+
+import pytest
 from pathlib import Path
 from unittest import mock
 
@@ -134,4 +136,6 @@ class TestUserScope(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    # A script run goes through pytest, so every lane runs and counts
+    # the same cases.
+    sys.exit(pytest.main([__file__, "-v", "-p", "no:cacheprovider"]))
