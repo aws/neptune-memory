@@ -553,6 +553,7 @@
         "test/test_strands_worker.py",
         "test/test_supervisor_log.py",
         "test/test_supervisor_rollup.py",
+        "test/test_taskget_deprecated_constraints.py",
         "test/test_telemetry_epic.py",
         "test/test_tmux_context_capture.py",
         "test/test_tmux_dotted_label.py",

@@ -4212,6 +4212,9 @@ def TaskGet(task_id: str, include_children: bool = True,
         scope_rows = _query_read(
             f"MATCH (cn:`{MEMORY_CONSTRAINT}`)-[:`{DCTERMS_IS_PART_OF}`]->(s) "
             f"WHERE s.id IN [{sid_list}] "
+            # A deprecated constraint is not operative. An absent status edge
+            # is active (architecture skill), so only the deprecated one goes.
+            f"AND NOT (cn)-[:`{MEMORY_STATUS}`]->({{id: '{STATUS_DEPRECATED}'}}) "
             f"RETURN cn.id AS id, cn.`{DCTERMS_DESC}` AS text, cn.`{MEMORY_VERIFIABLE}` AS verifiable",
             scope_params)
         if scope_rows:
@@ -6398,6 +6401,9 @@ def _decompose(
     constraint_rows = _query_read(
         f"MATCH (c:`{MEMORY_CONSTRAINT}`)-[:`{DCTERMS_IS_PART_OF}`]->(s) "
         f"WHERE s.id IN $sids "
+        # Deprecated constraints are not handed to a decomposition task; an
+        # absent status edge is active.
+        f"AND NOT (c)-[:`{MEMORY_STATUS}`]->({{id: '{STATUS_DEPRECATED}'}}) "
         f"WITH DISTINCT c "
         f"RETURN c.`{DCTERMS_DESC}` AS text",
         {"sids": context_scopes})

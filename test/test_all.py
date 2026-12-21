@@ -289,6 +289,7 @@ SUITES = [
     ("test_context_scope.py",              "contextScope inheritance",  None),
     ("test_steering.py",                   "Steering (unit)",           "PYTEST"),
     ("test_steering_rule_create.py",       "SteeringRuleCreate (unit)", "PYTEST"),
+    ("test_taskget_deprecated_constraints.py", "TaskGet skips deprecated constraints (unit)", "PYTEST"),
     ("test_mca_staging.py",                "MCA episode staging",       "PYTEST"),
     ("test_mca_inject.py",                 "MCA start hook injection",  "PYTEST"),
     ("test_mca_critic_proc.py",            "MCA critic procedure",      "PYTEST"),
