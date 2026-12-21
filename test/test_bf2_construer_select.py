@@ -728,3 +728,38 @@ def test_a_throttled_model_call_is_retried_with_bounds(monkeypatch, codes, sent,
             construer_bedrock._invoke_retrying(c, {})
     assert c.sent == sent
     assert len(slept) == min(sent - 1, graph._EMBED_MAX_RETRIES) and sum(slept) <= 2.5
+
+
+def test_sdk_never_retries_expired_keys_but_keeps_throttle_retries():
+    # botocore's standard mode retries ExpiredToken once on the same keys in
+    # newer releases; the construer's needs-retry hook stops that so the keys
+    # are read again on the first expired answer. Throttling stays botocore's.
+    from neptune_memory.backfill import construer_bedrock as cb
+    for code in cb.REREAD_CODES:
+        assert cb._no_retry_on_expired_keys(response=(None, {"Error": {"Code": code}})) is False
+    for code in ("ThrottlingException", "ServiceUnavailableException", None):
+        err = {"Error": {"Code": code}} if code else {}
+        assert cb._no_retry_on_expired_keys(response=(None, err)) is None
+    assert cb._no_retry_on_expired_keys(response=None) is None
+
+
+def test_the_expired_keys_hook_is_registered_only_where_botocore_retries_them(monkeypatch):
+    # Before botocore 1.43.3 a False needs-retry answer means "retry after 0 s":
+    # registering the hook there would loop on expired keys. It is
+    # registered only when botocore has its own ExpiredToken retry.
+    from types import SimpleNamespace
+    from botocore import utils
+    from neptune_memory.backfill import construer_bedrock as cb
+    def registered(has_checker):
+        if has_checker:
+            monkeypatch.setattr(utils, "INVALID_CREDENTIAL_ERROR_CODES",
+                                frozenset({"ExpiredToken"}), raising=False)
+        else:
+            monkeypatch.delattr(utils, "INVALID_CREDENTIAL_ERROR_CODES", raising=False)
+        names = []
+        events = SimpleNamespace(register=lambda name, fn: names.append(name))
+        cb.BedrockConstruer(SimpleNamespace(meta=SimpleNamespace(events=events)),
+                            cb.ConstruerConfig.__new__(cb.ConstruerConfig))
+        return names
+    assert "needs-retry.bedrock-runtime.InvokeModel" in registered(True)
+    assert "needs-retry.bedrock-runtime.InvokeModel" not in registered(False)

@@ -175,6 +175,37 @@ def _keys_expired(exc: BaseException) -> bool:
     return type(exc).__name__ in REREAD_ERRORS
 
 
+def _sdk_retries_expired_keys() -> bool:
+    """True when this botocore's standard mode retries ExpiredToken itself.
+
+    The checker ships with ``botocore.utils.INVALID_CREDENTIAL_ERROR_CODES``
+    (botocore 1.45.0 and later). Only such a botocore gets the hook: botocore before
+    1.43.3 reads a ``False`` needs-retry answer as "retry after 0 s", so the
+    hook would loop on the same expired keys there. Every botocore with the
+    checker reads ``False`` as "no retry"."""
+    try:
+        from botocore import utils
+    except ImportError:
+        return False
+    return hasattr(utils, "INVALID_CREDENTIAL_ERROR_CODES")
+
+
+def _no_retry_on_expired_keys(response=None, **_kwargs):
+    """botocore ``needs-retry`` for InvokeModel: no SDK retry for a
+    :data:`REREAD_CODES` answer. botocore's standard mode retries
+    ExpiredToken / ExpiredTokenException once on the same keys (its
+    ``InvalidCredentialRetryableChecker``, in newer releases); that request
+    can only fail again, so :meth:`BedrockConstruer.complete` reads the keys
+    again at once instead. ``False`` stops the retry (botocore's endpoint
+    treats it as "no retry" and stops at the first non-None answer); ``None``
+    leaves every other error, throttling included, to botocore."""
+    if not response:
+        return None
+    parsed = response[1] if isinstance(response, tuple) and len(response) > 1 else None
+    code = ((parsed or {}).get("Error") or {}).get("Code") if isinstance(parsed, dict) else None
+    return False if code in REREAD_CODES else None
+
+
 def _client_for(session, cfg: ConstruerConfig):
     from botocore.config import Config
     return session.client(
@@ -222,6 +253,12 @@ class BedrockConstruer:
         events = getattr(getattr(client, "meta", None), "events", None)
         if events is not None:
             events.register("before-send.bedrock-runtime.InvokeModel", self._before_send)
+            if _sdk_retries_expired_keys():
+                # Registered on the operation event, so it runs before
+                # botocore's service-level standard retry handler and its
+                # answer wins.
+                events.register("needs-retry.bedrock-runtime.InvokeModel",
+                                _no_retry_on_expired_keys)
 
     def _fresh_client(self, failed):
         """A client over keys read again, made once per expiry: a thread whose
