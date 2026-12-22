@@ -1593,6 +1593,19 @@ def test_closing_keywords_pinned_edge_cases(body, want):
                                                  for n in want]
 
 
+@pytest.mark.parametrize("fence", ["````", "~~~~"])
+def test_closing_keywords_inside_nested_fence_examples(fence):
+    inner = fence[:3]
+    body = f"{fence}markdown\n{inner}\nFixes #11\n{inner}\n{fence}\nCloses #22"
+    assert G.closing_issue_links(body, REPO) == [f"https://github.com/{REPO}/issues/22"]
+
+
+@pytest.mark.parametrize("end", ["````", "`````"])
+def test_closing_keywords_resume_after_matching_or_longer_fence(end):
+    body = f"````\n```\nFixes #11\n{end}\nCloses #22"
+    assert G.closing_issue_links(body, REPO) == [f"https://github.com/{REPO}/issues/22"]
+
+
 def test_closing_keywords_capped():
     body = " ".join(f"fixes #{n}" for n in range(1, G.MAX_LINKED + 5))
     assert len(G.closing_issue_links(body, REPO)) == G.MAX_LINKED

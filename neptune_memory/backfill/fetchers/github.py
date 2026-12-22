@@ -203,8 +203,12 @@ _CLOSING = re.compile(
 #: Text GitHub does not act on: fenced code blocks (``` and ~~~), inline code
 #: and HTML comments (a pull request template's ``<!-- Fixes #123 -->`` or
 #: `` `Fixes #123` `` example).
-_NOT_ACTED = re.compile(r"```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|<!--.*?(?:-->|\Z)|`[^`\n]*`",
-                        re.DOTALL)
+# A closing fence must use the same marker at least as many times as the opener.
+_NOT_ACTED = re.compile(
+    r"^ {0,3}(?P<fence>(?P<marker>[`~])(?P=marker){2,}).*?"
+    r"(?:^ {0,3}(?P=fence)(?P=marker)*[ \t]*\r?$|\Z)"
+    r"|<!--.*?(?:-->|\Z)|`[^`\n]*`",
+    re.DOTALL | re.MULTILINE)
 _RATE = re.compile(r"(?i)rate limit|HTTP 429|abuse detection")
 _AUTH = re.compile(r"(?i)HTTP 401|Bad credentials|gh auth login|not logged in|"
                    r"authentication required|requires authentication")
