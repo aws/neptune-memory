@@ -61,6 +61,27 @@ class TestAbsentMeansDefault:
 
 
 class TestPresentMustBeValid:
+    def test_config_parent_is_a_file(self, monkeypatch, tmp_path):
+        parent = tmp_path / "home"
+        parent.touch()
+        monkeypatch.setattr(config_mod, "CONFIG_PATH", parent / "config.yaml")
+        with pytest.raises(ConfigError, match="cannot open"):
+            get_supervisor_config()
+
+    def test_config_parent_denies_access(self, monkeypatch):
+        parent = config_mod.CONFIG_DIR / "private"
+        parent.mkdir(mode=0o700)
+        monkeypatch.setattr(config_mod, "CONFIG_PATH", parent / "config.yaml")
+        _write("supervisor:\n  worker_command: strands\n")
+        parent.chmod(0)
+        try:
+            if os.access(parent, os.X_OK):
+                pytest.skip("process can traverse mode-000 directories")
+            with pytest.raises(ConfigError, match="cannot open"):
+                get_supervisor_config()
+        finally:
+            parent.chmod(0o700)
+
     @pytest.mark.parametrize("text, needle", [
         (":\n  - [\n", "not valid YAML"),
         ("42\n", "must be a mapping"),

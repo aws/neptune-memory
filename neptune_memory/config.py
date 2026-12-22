@@ -147,10 +147,10 @@ def load_config() -> dict[str, Any]:
     Returns {} when the file does not exist or holds no settings (empty or
     comments only). Raises ConfigError when it exists but cannot be used.
     """
-    if not os.path.lexists(CONFIG_PATH):
-        return {}
     try:
         fd = os.open(str(CONFIG_PATH), os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return {}
     except OSError as e:
         import errno
         hint = "; a symlink is refused" if e.errno == errno.ELOOP else ""
