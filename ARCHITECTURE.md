@@ -268,6 +268,11 @@ accepted.
     oa:hasTarget               MeaCulpa → Episode/Session         Cited graph-stored episodes; the caller's Session when none
                                                                   (a local-only episode is never a target: its id is in
                                                                   memory:citedEpisodes)
+    prov:wasAttributedTo       MeaCulpa → SoftwareAgent           The filing agent: the run directory's neptune-memory-state/agent-iri
+                                                                  (as RoomPost); absent when the identity is unknown or not a
+                                                                  prov:SoftwareAgent. The filer's Session is reached by the PROV path
+                                                                  prov:wasGeneratedBy → Interaction → dcterms:isPartOf → Session;
+                                                                  dcterms:isPartOf on a filing is its scope only
     memory:reportedSeverity    MeaCulpa → Concept                 Filer's rating (memory:facet-meaculpa-severity)
     memory:assessedSeverity    Issue → Concept                    RCA's rubric rating (same scheme), on the RCA Issue
     iana:latest-version        Procedure/Resource/Constraint/Decision → *Version  Current version pointer
@@ -695,6 +700,14 @@ do not confuse `s.dcterms:created` (when the session was created) with
   attributes a harvested decision to its source's author). A harvested
   Decision or Argument quoted from a document comment is attributed
   to that comment's author instead (`records.citation_author`).
+  On a MeaCulpa filing, `prov:wasAttributedTo` means the agent that filed
+  it: the `prov:SoftwareAgent` named by the run directory's
+  `neptune-memory-state/agent-iri`, as for a room post. This is the
+  author to read. The filing's Interaction is also attributed to the
+  graph-wide agent-by-name node (`_ensure_agent_node`), which names the
+  agent program, not the run directory. The filer's Session is reached
+  through the Interaction (`prov:wasGeneratedBy` → Interaction →
+  `dcterms:isPartOf` → Session), never by a direct edge.
 
 - **Room type: one materialized entailment.** NeptuneMemory infers
   subclass membership at query time and does not materialize entailments.

@@ -108,6 +108,28 @@ def test_md04_rca_procedure_installs_and_names_required_items():
         "RCA procedure does not say it never edits the filing"
 
 
+def test_md06_rca_procedure_gives_exact_severity_edge():
+    """MD-06: the RCA procedure gives the full-IRI assessedSeverity edge and the concept IRI spelling, with a count check."""
+    b = _read(RCA)
+    assert "`http://aws.amazon.com/neptune/memory/vocab#assessedSeverity`" in b
+    assert "http://aws.amazon.com/neptune/memory/vocab#meaculpa-severity-sN" in b
+    assert "RETURN count(*) AS n" in b
+
+
+def test_md07_architecture_lists_meaculpa_attribution():
+    """MD-07: ARCHITECTURE.md, the tool docstring and the API guide name the MeaCulpa -> SoftwareAgent attribution and the PROV path to the Session; none documents a direct MeaCulpa -> Session dcterms:isPartOf edge (dcterms:isPartOf on a filing is scope membership only)."""
+    import neptune_memory.server as S
+    arch = _read(ARCH)
+    assert re.search(r"prov:wasAttributedTo\s+MeaCulpa . SoftwareAgent", arch)
+    assert not re.search(r"dcterms:isPartOf\s+MeaCulpa . Session", arch)
+    assert re.search(r"On a MeaCulpa filing,\s+`prov:wasAttributedTo`", re.sub(r"\s+", " ", arch))
+    d = _flat(inspect.getdoc(S.MeaCulpa) or "")
+    assert "prov:wasattributedto" in d and "agent-iri" in d and "prov:softwareagent" in d
+    assert "prov:wasgeneratedby" in d and "dcterms:ispartof -> your session" not in d
+    g = _read(GUIDE)
+    assert "MeaCulpa filing" in g and "wasAttributedTo" in g and "isPartOf -> your Session" not in g
+
+
 def test_md05_rca_procedure_cites_local_episodes_by_id():
     """MD-05: the RCA procedure never quotes or copies local episode text; it cites by id and paraphrases."""
     f = _flat(_read(RCA))

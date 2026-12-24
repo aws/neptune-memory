@@ -33,9 +33,9 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from neptune_memory.vocab import (  # noqa: E402 — constants only, no graph
-    DCTERMS_CREATED, DCTERMS_IS_PART_OF, MEMORY, MEMORY_CONTEXT_SCOPE, OA_BODY_VALUE,
-    OA_HAS_TARGET, PROV_GENERATED_BY, RDFS_LABEL, SKOS_CONCEPT, SKOS_IN_SCHEME,
-    SKOS_PREF_LABEL,
+    DCTERMS_CREATED, DCTERMS_IS_PART_OF, MEMORY, MEMORY_CONTEXT_SCOPE, OA_BODY_VALUE, PROV,
+    OA_HAS_TARGET, ORG_ORGANIZATION, PROV_GENERATED_BY, RDFS_LABEL, SKOS_CONCEPT,
+    SKOS_IN_SCHEME, SKOS_PREF_LABEL,
 )
 
 _LOCAL_HOSTS = ("://localhost", "://127.0.0.1", "://[::1]")
@@ -564,6 +564,90 @@ def test_mc19_prior_episode_and_host(fresh_graph):
     import platform
     assert props.get(f"{MEMORY}filedOnHost") == platform.node().split(".")[0], props
 
+
+def test_mc22_plain_scope_has_no_abstract_label_and_filing_succeeds(fresh_graph):
+    """MC-22: a caller scope made by plain ScopeCreate carries only its kind label (no memory:Scope); the filing still succeeds with no partial_write, and its only dcterms:isPartOf edge is that scope"""
+    _, scope = _setup()
+    labels = q("MATCH (s {id: $s}) RETURN labels(s) AS l", {"s": G._resolve_id(scope)})[0]["l"]
+    assert f"{MEMORY}Project" in labels and f"{MEMORY}Scope" not in labels, labels
+    r = call(severity="S4", what_went_wrong="MC-22 plain scope")
+    assert r.get("error") is None, r
+    fid = _filing_id(r)
+    rows = q(f"MATCH (n {{id: $id}})-[:`{DCTERMS_IS_PART_OF}`]->(s) RETURN s.id AS s",
+             {"id": fid})
+    assert [x["s"] for x in rows] == [G._resolve_id(scope)], rows
+
+
+def _run_dir_with_agent(name):
+    """A run directory whose neptune-memory-state/agent-iri names a new SoftwareAgent."""
+    ag = json.loads(S.ActorCreate(kind="agent", name=name))["id"]
+    d = tempfile.mkdtemp()
+    st = os.path.join(d, "neptune-memory-state")
+    os.makedirs(st, mode=0o700)
+    fd = os.open(os.path.join(st, "agent-iri"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.write(fd, ("actor/" + ag.rsplit("/", 1)[-1] + "\n").encode())
+    os.close(fd)
+    return d, ag
+
+
+def test_mc20_attributed_to_filing_agent_and_session(fresh_graph):
+    """MC-20: the filing has prov:wasAttributedTo -> the run directory's agent; its only dcterms:isPartOf is the scope, and the caller's Session is reached by prov:wasGeneratedBy -> Interaction -> dcterms:isPartOf (also when episodes are cited)"""
+    sess, scope = _setup()
+    d, ag = _run_dir_with_agent(f"mc20-{secrets.token_hex(3)}")
+    ep = _episode("mc20 cited")
+    old = os.getcwd()
+    os.chdir(d)
+    try:
+        f1 = _filing_id(call(severity="S4", what_went_wrong="MC-20 no episodes"))
+        f2 = _filing_id(call(severity="S4", what_went_wrong="MC-20 cited",
+                             episodes=[{"id": ep, "summary": "mc20"}]))
+    finally:
+        os.chdir(old)
+    for fid in (f1, f2):
+        who = [r["g"] for r in q(f"MATCH (n {{id: $id}})-[:`{PROV}wasAttributedTo`]->(g) RETURN g.id AS g", {"id": fid})]
+        assert who == [ag], (fid, who)
+        part = [r["s"] for r in q(f"MATCH (n {{id: $id}})-[:`{DCTERMS_IS_PART_OF}`]->(s) RETURN s.id AS s", {"id": fid})]
+        assert part == [G._resolve_id(scope)], (fid, part)
+        via = [r["s"] for r in q(
+            f"MATCH (n {{id: $id}})-[:`{PROV_GENERATED_BY}`]->(i)-[:`{DCTERMS_IS_PART_OF}`]->(s:`{MEMORY}Session`) "
+            f"RETURN DISTINCT s.id AS s", {"id": fid})]
+        assert via == [sess], (fid, via)
+
+
+def test_mc21_unknown_identity_still_files(fresh_graph):
+    """MC-21: with no agent-iri the filing is written with no wasAttributedTo edge (never a generic agent)"""
+    _setup()
+    d = tempfile.mkdtemp()
+    old = os.getcwd()
+    os.chdir(d)
+    try:
+        fid = _filing_id(call(severity="S4", what_went_wrong="MC-21 no identity"))
+    finally:
+        os.chdir(old)
+    assert not q(f"MATCH (n {{id: $id}})-[:`{PROV}wasAttributedTo`]->(g) RETURN g.id AS g", {"id": fid})
+
+
+def test_mc23_agent_iri_naming_a_non_agent_gets_no_attribution(fresh_graph):
+    """MC-23: an agent-iri of the valid actor/AG- form that names a node which is not a prov:SoftwareAgent (here an org:Organization) gives no wasAttributedTo edge, as RoomPost refuses it; the filing still succeeds"""
+    _setup()
+    short = "actor/AG-" + secrets.token_hex(4)
+    full = G._resolve_id(short)
+    q(f"CREATE (o:`{ORG_ORGANIZATION}` {{id: $id}})", {"id": full})
+    d = tempfile.mkdtemp()
+    st = os.path.join(d, "neptune-memory-state")
+    os.makedirs(st, mode=0o700)
+    fd = os.open(os.path.join(st, "agent-iri"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.write(fd, (short + "\n").encode())
+    os.close(fd)
+    old = os.getcwd()
+    os.chdir(d)
+    try:
+        r = call(severity="S4", what_went_wrong="MC-23 non-agent identity")
+    finally:
+        os.chdir(old)
+    assert r.get("error") is None, r
+    fid = _filing_id(r)
+    assert not q(f"MATCH (n {{id: $id}})-[:`{PROV}wasAttributedTo`]->(g) RETURN g.id AS g", {"id": fid})
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__]))
