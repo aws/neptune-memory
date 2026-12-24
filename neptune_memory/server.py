@@ -8792,6 +8792,13 @@ def MeaCulpa(
                           reversed it
         S5 Informational  no impact: a near miss caught before any effect
 
+    The filing is attributed to you: prov:wasAttributedTo -> the
+    prov:SoftwareAgent named by your run directory's
+    neptune-memory-state/agent-iri (left out if that is unknown or is not a
+    SoftwareAgent). Your Session is reached the PROV way, like every other
+    write's: prov:wasGeneratedBy -> Interaction -> dcterms:isPartOf ->
+    Session. dcterms:isPartOf on the filing itself is only its scope.
+
     The filing is one graph write (memory:MeaCulpa, graph only). A
     root-cause analysis task is then queued in /__MCA with Submit(); if
     queueing fails the filing stays and rca_queued is false.
@@ -8876,6 +8883,21 @@ def MeaCulpa(
             return json.dumps({"error": "no_target",
                                "message": "no graph episode cited and no session"})
         targets = [session]
+    # Per-agent attribution: the run directory's agent-iri,
+    # read as RoomPost reads it. Unknown identity, or a node that is not a
+    # prov:SoftwareAgent (RoomPost refuses it too), leaves the edge out; it
+    # never fails the filing.
+    agent_full = None
+    try:
+        from neptune_memory.rooms import current_agent_iri
+        a_iri = current_agent_iri(os.getcwd())
+        if a_iri:
+            cand = _resolve_id(a_iri)
+            if _query_read(f"MATCH (g:`{PROV_SOFTWARE_AGENT}` {{id: $id}}) RETURN g.id AS id",
+                           {"id": cand}):
+                agent_full = cand
+    except Exception:  # noqa: BLE001 — attribution is best effort
+        agent_full = None
 
     # The caller session's latest local episode: the RCA's starting point
     # for the current turn, which has no episode yet.
@@ -8923,6 +8945,11 @@ def MeaCulpa(
             f"MATCH (a {{id: $fid}}), (i {{id: $iid}}) "
             f"MERGE (a)-[:`{PROV_GENERATED_BY}`]->(i)",
             {"fid": fid, "iid": iid})
+    if agent_full:
+        batch.add(
+            f"MATCH (a {{id: $fid}}), (g:`{PROV_SOFTWARE_AGENT}` {{id: $gid}}) "
+            f"MERGE (a)-[:`{PROV_ATTRIBUTED_TO}`]->(g)",
+            {"fid": fid, "gid": agent_full})
     batch.execute(retry_on_conflict=False)
     if not _query_read("MATCH (a {id: $fid}) RETURN a.id AS id", {"fid": fid}):
         return json.dumps({"error": "create_failed"})
@@ -8932,15 +8959,28 @@ def MeaCulpa(
         f"MATCH (a {{id: $fid}}) "
         f"OPTIONAL MATCH (a)-[:`{OA_HAS_TARGET}`]->(t) "
         f"WITH a, count(DISTINCT t) AS nt "
+        # dcterms:isPartOf on a filing means scope membership only, so every
+        # isPartOf edge counts as the scope; no label test is needed.
         f"OPTIONAL MATCH (a)-[:`{DCTERMS_IS_PART_OF}`]->(s) "
         f"WITH a, nt, count(DISTINCT s) AS ns "
+        f"OPTIONAL MATCH (a)-[:`{PROV_ATTRIBUTED_TO}`]->(g) "
+        f"WITH a, nt, ns, count(DISTINCT g) AS ng "
         f"OPTIONAL MATCH (a)-[:`{PROV_GENERATED_BY}`]->(i) "
-        f"RETURN nt, ns, count(DISTINCT i) AS ni", {"fid": fid})[0]
+        f"RETURN nt, ns, ng, count(DISTINCT i) AS ni",
+        {"fid": fid})[0]
     gaps = [k for k, ok in (("targets", got["nt"] == len(targets)),
                             ("scope", got["ns"] == (1 if scope_iri else 0)),
+                            ("agent", got["ng"] == (1 if agent_full else 0)),
                             ("provenance", got["ni"] == (1 if iid else 0))) if not ok]
     if gaps:
+        want = {"targets": len(targets), "scope": 1 if scope_iri else 0,
+                "agent": 1 if agent_full else 0,
+                "provenance": 1 if iid else 0}
+        have = {"targets": got["nt"], "scope": got["ns"],
+                "agent": got["ng"], "provenance": got["ni"]}
         return json.dumps({"error": "partial_write", "id": fid, "missing": gaps,
+                           "got": {k: have[k] for k in gaps},
+                           "expected": {k: want[k] for k in gaps},
                            "message": "the filing exists; do not file it again"})
 
     # ── RCA: queued after, never the filing's fate ────────────────────
