@@ -20,7 +20,10 @@ def _on_prod(cypher):
 
 def _on_local(cypher):
     """Call _check_destructive as if on a local endpoint."""
-    with patch("neptune_memory.graph._is_local_endpoint", return_value=True):
+    # Local means the configured endpoint AND the sending client/graph id;
+    # the sending half has its own cases at the end.
+    with patch("neptune_memory.graph._is_local_endpoint", return_value=True), \
+         patch("neptune_memory.graph._sending_graph_is_local", return_value=True):
         _check_destructive(cypher)
 
 # ── BLOCKED on production ─────────────────────────────────────────────
@@ -383,9 +386,63 @@ def test_cypherbatch_unbounded_set_wipe_blocked_at_add():
 
 def test_cypherbatch_dangerous_batch_allowed_on_local():
     """Local endpoint: dangerous batch allowed."""
-    with patch("neptune_memory.graph._is_local_endpoint", return_value=True):
+    with patch("neptune_memory.graph._is_local_endpoint", return_value=True), \
+         patch("neptune_memory.graph._sending_graph_is_local", return_value=True):
         b = CypherBatch()
         b.add("MATCH (n) DETACH DELETE n")
+
+
+# ── Sending client: a remote-built client, endpoint later made local ──
+# A client built for a REMOTE graph, then `_endpoint` and the env pointed
+# at localhost. The configured endpoint reads local, but the cached client
+# would still send to the remote graph with its graph id, so the guard
+# must refuse.
+
+_REMOTE = "https://g-0000abcd.us-east-1.neptune-graph.amazonaws.com"
+_LOCAL = "http://localhost:9876"
+
+SENDING_CASES = [
+    # (label, client endpoint, graph id, blocked?, query)
+    ("remote client + remote graph id", _REMOTE, "g-0000abcd", True, None),
+    ("remote client + graph id local", _REMOTE, "local", True, None),
+    ("local client + remote graph id", _LOCAL, "g-0000abcd", True, None),
+    ("no client yet + remote graph id in env", None, "g-0000abcd", True, None),
+    ("local client + graph id local", _LOCAL, "local", False, None),
+    ("no client yet + graph id local", None, "local", False, None),
+    # No client and no graph id: _get_client would raise before any send,
+    # so there is nothing to protect and the configured endpoint decides.
+    ("no client yet + no graph id", None, None, False, None),
+    # An id-scoped delete is allowed even on the remote client.
+    ("remote client, id-scoped delete", _REMOTE, "g-0000abcd", False,
+     "MATCH (n {id: $nid}) DETACH DELETE n"),
+]
+
+
+@pytest.mark.parametrize("via", ["_check_destructive", "CypherBatch.add"])
+@pytest.mark.parametrize("label,client_url,graph_id,blocked,query", SENDING_CASES,
+                         ids=[c[0] for c in SENDING_CASES])
+def test_guard_checks_the_sending_client(label, client_url, graph_id, blocked, query, via):
+    import neptune_memory.graph as g
+    from types import SimpleNamespace
+    q = query or "MATCH (n) DETACH DELETE n"
+    client = None if client_url is None else SimpleNamespace(
+        meta=SimpleNamespace(endpoint_url=client_url))
+    env = {"NEPTUNE_ANALYTICS_ENDPOINT_URL": _LOCAL}
+    if graph_id is not None:
+        env["NEPTUNE_GRAPH_ID"] = graph_id
+    got = False
+    with patch.object(g, "_client", client), patch.object(g, "_endpoint", _LOCAL), \
+         patch.object(g, "_graph_id", graph_id), patch.dict(os.environ, env):
+        if graph_id is None:
+            os.environ.pop("NEPTUNE_GRAPH_ID", None)
+        try:
+            if via == "_check_destructive":
+                g._check_destructive(q)
+            else:
+                CypherBatch().add(q)
+        except GraphError:
+            got = True
+    assert got == blocked, f"{label} via {via}"
 
 
 if __name__ == "__main__":

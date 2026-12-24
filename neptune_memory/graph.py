@@ -1672,8 +1672,11 @@ def _check_destructive(cypher: str) -> None:
        introduce a new MATCH/OPTIONAL MATCH (which creates unbound variables
        that the prior ID does not constrain).
     5. Backtick content (except `~id`) is neutralized before ID check
+
+    "Local" means both the configured endpoint AND the client/graph id
+    that would send the query (``_sending_graph_is_local``).
     """
-    if _is_local_endpoint():
+    if _is_local_endpoint() and _sending_graph_is_local():
         return
     # Strip string literals and comments to prevent bypass
     stripped = _strip_non_code(cypher)
