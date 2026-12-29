@@ -83,10 +83,18 @@ on mainline or a branch, in production, whose work was touched):
 Redact all text the same way as RoomPost (the typed tools redact secrets;
 never quote a secret, token or credential from an episode).
 1. `IBISCreateIssue(text="Why did this fault happen?", scope_id=mca_scope)`.
-2. `CreateEntity` / `GraphQuery` for the `prov:wasDerivedFrom` edge Issue →
-   filing and the `memory:assessedSeverity` edge Issue → severity concept
-   (no typed tool exists for these two edges). The edges start at the
-   Issue; nothing starts or ends at the filing except `prov:wasDerivedFrom`.
+2. One `GraphQuery` for the two edges (no typed tool exists for them). `$i`,
+   `$f` are the Issue and filing full IRIs; `$s` is the full IRI
+   `http://aws.amazon.com/neptune/memory/vocab#meaculpa-severity-sN` (N = 1..5,
+   the assessed severity). The edges start at the Issue; nothing starts or
+   ends at the filing except `prov:wasDerivedFrom`. The query is MERGE, so a
+   re-run adds no duplicate edge. Check the returned count is 1; if not, stop and fix it before step 3:
+   ```
+   MATCH (i {id: $i}), (f {id: $f}), (s {id: $s})
+   MERGE (i)-[:`http://www.w3.org/ns/prov#wasDerivedFrom`]->(f)
+   MERGE (i)-[:`http://aws.amazon.com/neptune/memory/vocab#assessedSeverity`]->(s)
+   RETURN count(*) AS n
+   ```
 3. `IBISAddPosition` for the causal account, `IBISAddArgument` per link
    (`qualifier` = confidence; role stated in the claim), `IBISAddEvidence`
    citing the episodes by id, paraphrased (step 3: no local episode text).
