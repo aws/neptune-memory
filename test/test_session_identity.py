@@ -136,6 +136,15 @@ def test_require_violation_creates_nothing(tmp_path, monkeypatch):
     assert emitted[0][1]["properties"]["run_dir"] == str(tmp_path)
 
 
+def test_violation_text_quotes_the_folder():
+    """The text names a command an agent may run: a folder with a space or
+    ';' comes back as one --target argument."""
+    text = str(si.SessionContractViolation("/w/my proj;x"))
+    command = text.split("; run ", 1)[1].split(" (session file", 1)[0]
+    assert shlex.split(command) == [
+        "bin/setup", "--session-only", "--target", "/w/my proj;x"]
+
+
 # ── T-UNIT-13: write safety ───────────────────────────────────────────
 
 def test_write_atomic_mode_and_roundtrip(tmp_path):
@@ -1098,6 +1107,177 @@ class TestEnsureSession:
         path2 = _agent_config(tmp_path)  # config rewritten by setup
         assert si.short_id(setup._ensure_session(str(tmp_path), str(path2))) == si.short_id(first)
         assert "NEPTUNE_MEMORY_SESSION_ID" not in _cfg_env(path2)
+
+
+class TestSessionOnly:
+    """bin/setup --session-only: the session file for one folder, with no
+    deploy, by _ensure_session's rules, with no graph id. The run is a real
+    process with HOME, the workspace file and git's global config in tmp."""
+
+    def _env(self, tmp_path, workspace):
+        home = tmp_path / "home"
+        home.mkdir(exist_ok=True)
+        gitconfig = tmp_path / "gitconfig"
+        gitconfig.touch()
+        return {"HOME": str(home), "PATH": os.environ.get("PATH", ""),
+                "NEPTUNE_MEMORY_WORKSPACE": str(workspace),
+                "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
+                "GIT_CONFIG_GLOBAL": str(gitconfig), "GIT_CONFIG_NOSYSTEM": "1",
+                "AWS_EC2_METADATA_DISABLED": "true",
+                "AWS_CONFIG_FILE": os.devnull, "AWS_SHARED_CREDENTIALS_FILE": os.devnull}
+
+    def _run(self, env, *args):
+        return subprocess.run([sys.executable, str(REPO / "bin" / "setup"), *args],
+                              env=env, capture_output=True, text=True, timeout=60)
+
+    def test_writes_once_and_keeps_it(self, tmp_path):
+        d = tmp_path / "project" / "sub"
+        d.mkdir(parents=True)
+        env = self._env(tmp_path, tmp_path / "absent.json")
+        r = self._run(env, "--session-only", "--target", str(d))
+        assert r.returncode == 0, r.stdout + r.stderr
+        first = si.read_session_id(d)
+        assert first and si.valid_session_id(first)
+        assert first in r.stdout
+        r = self._run(env, "--session-only", "--target", str(d))
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert si.read_session_id(d) == first, "a re-run keeps the folder's session"
+        # Only the state folder: no deploy tree, no agent config.
+        assert sorted(p.name for p in d.iterdir()) == ["neptune-memory-state"]
+        ignore = (tmp_path / "xdg" / "git" / "ignore").read_text().splitlines()
+        assert ignore.count("neptune-memory-state/") == 1
+
+    def test_workspace_entry_is_the_authority(self, tmp_path):
+        d = tmp_path / "fleet-dir"
+        d.mkdir()
+        ws = tmp_path / "ws.json"
+        ws.write_text(json.dumps({"windows": [
+            {"label": "A1", "directory": str(d), "session_id": "session/s-e1e1e1e1e1e1"}]}))
+        # The entry wins over a different id already in the folder's file.
+        si.write_session_file(d, "session/s-0dd0dd0dd0dd")
+        r = self._run(self._env(tmp_path, ws), "--session-only", "--target", str(d))
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert si.read_session_id(d) == "s-e1e1e1e1e1e1"
+        assert "session/s-e1e1e1e1e1e1" in r.stdout
+
+    def test_an_entry_without_an_id_gets_one_first(self, tmp_path):
+        """The workspace.json fill-in runs first: the folder's entry, and every
+        other entry without a session_id, gets one, and the file holds the
+        folder's entry id."""
+        d = tmp_path / "fleet-dir"
+        d.mkdir()
+        ws = tmp_path / "ws.json"
+        ws.write_text(json.dumps({"windows": [
+            {"label": "A1", "directory": str(d)},
+            {"label": "A2", "directory": str(tmp_path / "other")}]}))
+        r = self._run(self._env(tmp_path, ws), "--session-only", "--target", str(d))
+        assert r.returncode == 0, r.stdout + r.stderr
+        a1, a2 = json.loads(ws.read_text())["windows"]
+        assert si.valid_state_file_id(a1.get("session_id"))
+        assert si.valid_state_file_id(a2.get("session_id"))
+        assert si.read_session_id(d) == si.short_id(a1["session_id"])
+
+    def test_runs_with_no_site_packages(self, tmp_path):
+        """No graph id and none of the install's packages: -I -S drops the
+        user and site packages, and the folder still gets its file."""
+        d = tmp_path / "dir"
+        d.mkdir()
+        r = subprocess.run([sys.executable, "-I", "-S", str(REPO / "bin" / "setup"),
+                            "--session-only", "--target", str(d)],
+                           env=self._env(tmp_path, tmp_path / "absent.json"),
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert si.read_session_id(d)
+
+    def test_a_linked_state_folder_is_refused(self, tmp_path):
+        """A neptune-memory-state that is a symlink is never written through:
+        exit 1 with the reason, and no traceback."""
+        d = tmp_path / "dir"
+        d.mkdir()
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (d / "neptune-memory-state").symlink_to(elsewhere)
+        r = self._run(self._env(tmp_path, tmp_path / "absent.json"),
+                      "--session-only", "--target", str(d))
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert "session identity:" in r.stdout
+        assert "refusing unsafe state dir" in r.stdout
+        assert "Traceback" not in r.stderr
+        assert list(elsewhere.iterdir()) == []
+        # The ignore line comes first, so it is there although the run failed.
+        ignore = (tmp_path / "xdg" / "git" / "ignore").read_text().splitlines()
+        assert ignore.count("neptune-memory-state/") == 1
+
+    def test_a_file_no_reader_accepts_is_a_failure(self, tmp_path, monkeypatch, capsys):
+        """Where chmod does nothing, the state folder stays 0777 and every
+        reader refuses the file just written: exit 1, not 0."""
+        setup = _load_setup()
+        d = tmp_path / "dir"
+        (d / "neptune-memory-state").mkdir(parents=True)
+        (d / "neptune-memory-state").chmod(0o777)
+        monkeypatch.setenv("NEPTUNE_MEMORY_WORKSPACE", str(tmp_path / "absent.json"))
+        ignored = []
+        monkeypatch.setattr(setup, "_ensure_state_gitignore", lambda: ignored.append(True))
+        monkeypatch.setattr(os, "chmod", lambda *a, **k: None)
+        monkeypatch.setattr(os, "fchmod", lambda *a, **k: None)
+        assert setup.session_only(str(d)) == 1
+        assert "does not read back" in capsys.readouterr().out
+        # The session file is in the folder, and so is its ignore line.
+        assert ignored == [True]
+
+    def test_leaves_the_folders_agent_configs_alone(self, tmp_path):
+        """It installs no agent config, so it changes none: an old session
+        copy in .kiro/agents/Other.json stays, byte for byte, mode and all."""
+        d = tmp_path / "dir"
+        agents = d / ".kiro" / "agents"
+        agents.mkdir(parents=True)
+        other = agents / "Other.json"
+        other.write_text(json.dumps({"mcpServers": {"neptune-memory": {
+            "env": {"NEPTUNE_MEMORY_SESSION_ID": "session/s-0123456789ab"}}}}))
+        other.chmod(0o644)
+        before = other.read_bytes()
+        r = self._run(self._env(tmp_path, tmp_path / "absent.json"),
+                      "--session-only", "--target", str(d))
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert other.read_bytes() == before
+        assert stat.S_IMODE(other.stat().st_mode) == 0o644
+        assert sorted(p.name for p in agents.iterdir()) == ["Other.json"]
+
+    def test_unreadable_workspace_writes_nothing(self, tmp_path):
+        d = tmp_path / "dir"
+        d.mkdir()
+        ws = tmp_path / "ws.json"
+        ws.write_text("{not json")
+        r = self._run(self._env(tmp_path, ws), "--session-only", "--target", str(d))
+        assert r.returncode == 1
+        assert "cannot be read" in r.stdout
+        assert si.read_session_id(d) is None
+
+    def test_missing_folder_is_refused(self, tmp_path):
+        d = tmp_path / "no-such-dir"
+        r = self._run(self._env(tmp_path, tmp_path / "absent.json"),
+                      "--session-only", "--target", str(d))
+        assert r.returncode == 1
+        assert "not a directory" in r.stdout
+        assert not d.exists()
+
+    def test_with_check_is_a_usage_error(self, tmp_path):
+        d = tmp_path / "dir"
+        d.mkdir()
+        r = self._run(self._env(tmp_path, tmp_path / "absent.json"),
+                      "--session-only", "--check", "--target", str(d))
+        assert r.returncode == 2
+        assert "do not go together" in r.stderr
+        assert list(d.iterdir()) == []
+
+    def test_with_bootstrap_only_is_a_usage_error(self, tmp_path):
+        d = tmp_path / "dir"
+        d.mkdir()
+        r = self._run(self._env(tmp_path, tmp_path / "absent.json"),
+                      "--session-only", "--bootstrap-only", "--target", str(d))
+        assert r.returncode == 2
+        assert "do not go together" in r.stderr
+        assert list(d.iterdir()) == []
 
 
 # ── T-SESS-05b: workspace.json session_id fill-in ─────────────────────

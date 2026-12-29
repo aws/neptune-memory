@@ -773,8 +773,9 @@ def update_mca_state(path, change):
 
     The prompt hook and the Stop both change this file, and they can run at
     the same time: Claude Code runs the prompt hook for a message sent while a
-    turn runs, and the sessions of one project share the folder (so do
-    kiro-cli and Claude Code for a role agent run from both). A copy read
+    turn runs, and the sessions of one project share the folder (kiro-cli
+    and Claude Code too, when their hooks run with the same
+    NEPTUNE_MEMORY_AGENT). A copy read
     earlier and saved whole loses what the other hook wrote in the meantime,
     so each hook applies only its own change to the file as it is now. The
     lock is held for the read and the write only, not for graph calls. A

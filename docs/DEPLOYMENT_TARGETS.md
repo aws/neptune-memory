@@ -109,7 +109,26 @@ writes it in `<target>` only (the tmux launchers write it in the folders they
 launch in). In a folder without it, the server exits at startup with "run
 bin/setup", and the Stop hook saves no episode. kiro-cli works the same way.
 So a user-scope install works only in `<target>` and in the folders a
-launcher started an agent in.
+launcher started an agent in. To use it in another folder, give that folder
+its session file without a deploy. Run this in the NeptuneMemory checkout
+(setup needs Python 3.10 or later; `python3` on `PATH` can be older):
+
+```bash
+uv run python bin/setup --session-only --target /path/to/folder
+```
+
+In Claude Code, the Stop hook's message in such a folder gives the command
+to run: the Python setup ran with, the install's own `bin/setup` and the
+folder, each shell-quoted.
+
+`--session-only` takes the same id a full run would: the folder's
+`workspace.json` entry's id, else the folder's own file, else a new one. As a
+full run does, it first gives every `workspace.json` entry without a session
+id one, and it adds `neptune-memory-state/` to the global git ignore file. It
+deploys nothing into the folder, leaves the folder's `.kiro/agents` configs
+alone and needs no graph id. It exits 1 when the folder has no session file
+the hooks and the MCP server accept afterwards. Restart the agent in that
+folder afterwards: the MCP server reads the file when it starts.
 
 Agents that run in one folder share its session. The Stop of each agent
 takes all tool calls logged for that session, so one agent's episode can
@@ -118,8 +137,8 @@ hold another agent's tool calls.
 Setup exits non-zero when the Claude Code part is incomplete: the `claude` CLI
 is missing or `claude mcp add-json` fails (setup prints the command to run by
 hand), or the main kiro agent config (`NeptuneMemory.json`) can't be read.
-`bin/setup --check --target-type claude` checks the agent and role
-files, their hook scripts, the `.mcp.json` entry of a project install, and the
+`bin/setup --check --target-type claude` checks the agent file, its
+hook scripts, the `.mcp.json` entry of a project install, and the
 status and scope `claude mcp get` reports.
 
 ### What setup does (manual equivalent)
@@ -184,9 +203,7 @@ input `cwd` follows a `cd` the agent runs. The hooks keep the turn's state in
 `<project>/neptune-memory-state/claude-code/`: the saved prompt
 (`last-prompt-<session id>.json`), `chain-head-episode`, `steering-state.json`
 and `mca-state.json`. kiro-cli keeps its own in
-`neptune-memory-state/default/`. The Orchestrator role's hooks use the role's
-folder, `neptune-memory-state/NeptuneMemoryOrchestrator/`, which the kiro-cli
-Orchestrator shares. The NeptuneMemory session belongs to the project folder,
+`neptune-memory-state/default/`. The NeptuneMemory session belongs to the project folder,
 not to the agent: every agent there reads
 `<project>/neptune-memory-state/session-id`, which only `bin/setup` and the
 launchers write. So Claude Code and kiro-cli in one project folder write their
@@ -211,18 +228,17 @@ run:
 | kiro-cli (written by `install()`) | Claude Code (written by `install_claude()`) |
 |---|---|
 | NeptuneMemory hooks in `.kiro/agents/NeptuneMemory.json`: prompt save + context injection, episode capture, token tracking, tooltrap | `hooks:` in the frontmatter of `.claude/agents/NeptuneMemory.md` (`UserPromptSubmit`, `Stop`, `PreToolUse`, `PostToolUse`, and `PostToolUseFailure` with the `PostToolUse` hooks: Claude Code runs `PostToolUse` only for a tool call that succeeds) |
-| Role subagents `.kiro/agents/NeptuneMemory<Role>.json` (scoped tools, prompt, and the main agent's `resources`) | `.claude/agents/NeptuneMemory<Role>.md` with the same tools under Claude Code names where Claude Code has them (`@neptune-memory/X` → `mcp__neptune-memory__X`, `fs_read` → `Read`, …) and the same steering and always-on skill as the main agent; only the Orchestrator keeps hooks, as on kiro |
-| Steering `.kiro/steering/neptune-memory/*.md`, loaded every turn | Inlined in the body of the agent and of each role |
-| Always-on skill `neptune-memory-architecture` (`EAGER_SKILLS`), a `resources` entry of every kiro NeptuneMemory agent | Inlined in the body of the agent and of each role. Claude Code's `skills:` frontmatter field is not used: `claude --agent NeptuneMemory` does not apply it |
+| Role subagents `.kiro/agents/NeptuneMemory<Role>.json` (scoped tools, prompt, and the main agent's `resources`) | None: the roles are for kiro-cli only. Setup deletes the `.claude/agents/NeptuneMemory<Role>.md` files an earlier setup wrote (before 2.52.2), only in the target it installs to: files a `--target "$HOME"` install wrote go at the next `--target "$HOME"` run |
+| Steering `.kiro/steering/neptune-memory/*.md`, loaded every turn | Inlined in the body of the agent |
+| Always-on skill `neptune-memory-architecture` (`EAGER_SKILLS`), a `resources` entry of every kiro NeptuneMemory agent | Inlined in the body of the agent. Claude Code's `skills:` frontmatter field is not used: `claude --agent NeptuneMemory` does not apply it |
 | Skills `.kiro/steering/neptune-memory/skills/*/SKILL.md` | `.claude/skills/<name>/` (the user-level skills folder for a global install) |
-| `--global-agents`: `~/.kiro/skills/`, `~/.kiro/steering/neptune-memory/` | Also `rules/neptune-memory/` and `skills/` in `$CLAUDE_CONFIG_DIR` (else `~/.claude`). Every Claude Code session loads those rules; the agent and role bodies then name them instead of inlining. `skills/` gets the skills `~/.kiro/skills` gets |
+| `--global-agents`: `~/.kiro/skills/`, `~/.kiro/steering/neptune-memory/` | Also `rules/neptune-memory/` and `skills/` in `$CLAUDE_CONFIG_DIR` (else `~/.claude`). Every Claude Code session loads those rules; the agent body then names them instead of inlining them. `skills/` gets the skills `~/.kiro/skills` gets |
 | `NEPTUNE_MEMORY_AGENT_NAME` from the setup shell, else the `kiro-cli` default | `claude-code` in the MCP server env and in each hook command, unless `NEPTUNE_MEMORY_AGENT_NAME` is set for setup. It is the `caller` in audit entries and the creator on graph writes |
-| `NEPTUNE_MEMORY_AGENT` unset: the hooks' state folder is `neptune-memory-state/default/`; a role sets its name | `claude-code` in each hook command (not in the MCP env), so the state folder is `neptune-memory-state/claude-code/`; a role's own setting comes after it and wins. The session file, `neptune-memory-state/session-id`, is one per project folder for both |
+| `NEPTUNE_MEMORY_AGENT` unset: the hooks' state folder is `neptune-memory-state/default/`; a role sets its name | `claude-code` in each hook command (not in the MCP env), so the state folder is `neptune-memory-state/claude-code/`. The session file, `neptune-memory-state/session-id`, is one per project folder for both |
 
-`KIRO_TO_CLAUDE_EVENTS` and `KIRO_TO_CLAUDE_TOOLS` in `bin/setup` map kiro hook
-events and role tools into the Claude Code files. When mainline adds a kiro hook
-event or role tool that is not in them, setup warns and
-`test/test_claude_parity.py` fails. The hook scripts read Claude Code's input
+`KIRO_TO_CLAUDE_EVENTS` in `bin/setup` maps kiro hook events to Claude Code
+hook events. When mainline adds a kiro hook event that is not in it, setup warns
+and `test/test_claude_parity.py` fails. The hook scripts read Claude Code's input
 themselves: `hooks/track-tokens.py` and `hooks/tooltrap.py` map its PascalCase
 event names, and `hooks/stop` reads `last_assistant_message`. Steering and
 skills that an earlier setup left in the kiro tree are not carried over.
@@ -281,13 +297,7 @@ Known differences:
   prompt instead (the kiro agent has no `prompt` of its own).
 - Not carried over: the kiro agent's other MCP servers (any an edition
   adds) and its `allowedTools`. Claude Code asks for tool permission instead;
-  pre-approve with `permissions.allow` or `--allowedTools`. A role's
-  `mcp__<server>__*` tools resolve only if a server with that name is
-  registered with Claude Code.
-- kiro-cli's `code` tool maps to Claude Code's `LSP` tool (symbol search,
-  references, go-to-definition, diagnostics). `LSP` stays inactive until a
-  code-intelligence plugin is installed for the language. `knowledge` and
-  `introspect` have no Claude Code equivalent.
+  pre-approve with `permissions.allow` or `--allowedTools`.
 - On Linux and macOS, Claude Code leaves `Glob` and `Grep` out for an agent
   that also has `Bash` (it searches through `Bash`), and `WebSearch` is not
   available on Amazon Bedrock.
@@ -402,5 +412,5 @@ one, which keeps running.
 | Config location | `.kiro/agents/` | `.claude/agents/` + MCP (user scope or `.mcp.json`) |
 | Trust model | `--trust-all-tools` | Folder trust for project agents' hooks, then permission prompts, `permissions.allow` or `--allowedTools` |
 | Project dir | CWD-based | `CLAUDE_PROJECT_DIR` (the session's project root) |
-| Subagents | `subagent` tool + `.kiro/agents/NeptuneMemory<Role>.json` | `Agent` tool + `.claude/agents/NeptuneMemory<Role>.md` (rendered from the kiro roles) |
+| Subagents | `subagent` tool + `.kiro/agents/NeptuneMemory<Role>.json` | `Agent` tool; setup writes no NeptuneMemory role subagents |
 | Async workers (`Submit`, `ProcedureRun`) | kiro-cli (or the Strands worker); named workers in kiro-cli panes | None of its own: the same kiro-cli or Strands workers run the tasks |

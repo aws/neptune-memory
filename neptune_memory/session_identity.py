@@ -39,6 +39,7 @@ import logging
 import os
 import re
 import secrets
+import shlex
 import stat as _stat
 from pathlib import Path
 
@@ -93,10 +94,14 @@ class SessionContractViolation(RuntimeError):
 
     def __init__(self, cwd: str | None):
         self.cwd = cwd
+        # Quoted, so a folder name with a space, ';' or '$(...)' stays one
+        # --target argument when the command is copied into a shell.
+        folder = shlex.quote(cwd) if cwd else "<that folder>"
         super().__init__(
             f"no NeptuneMemory session id in "
             f"{cwd or '<cwd unknown>'}/{STATE_DIR_NAME}/{_FILE_NAME}; "
-            "run bin/setup (session file is a launch requirement)")
+            f"run bin/setup --session-only --target {folder} "
+            "(session file is a launch requirement)")
 
 
 # ── id forms ──────────────────────────────────────────────────────────

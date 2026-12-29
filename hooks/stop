@@ -632,10 +632,20 @@ def _main():
             print(f"[NeptuneMemory hook] {cv}; episode not captured", file=sys.stderr)
             _early_return("no_session_file")
             _ring_bell(_clear_human_active(_own_pane))  # as every other early return
-            # Claude Code shows stderr in its debug log only: tell the user.
+            # Claude Code shows stderr in its debug log only: tell the user,
+            # with this tree's setup command that gives the folder its session
+            # file without a deploy. It runs on this hook's own Python (the
+            # one setup recorded): python3 on PATH can be older than 3.10. The
+            # command comes last so that a copy of it takes nothing extra.
+            import shlex
+            _setup = os.path.join(os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__))), "bin", "setup")
             return ("this turn's episode was not saved: this folder has no "
-                    "NeptuneMemory session file; run bin/setup with --target "
-                    "set to it") if claude_code else None
+                    "NeptuneMemory session file it can use. Run this, then "
+                    "restart the agent: "
+                    f"{shlex.quote(sys.executable)} {shlex.quote(_setup)} "
+                    f"--session-only --target {shlex.quote(state_root)}"
+                    ) if claude_code else None
         # Pin for local storage too: episodes must use the run directory's
         # session, not the process cwd's.
         _si.pin_session_id(nm_short)

@@ -5,12 +5,12 @@
 
 These tests run the real install() and install_claude() against a temp HOME
 (AWS, the daemon, the supervisor and the `claude` CLI are patched out) and
-check that everything the kiro NeptuneMemory agent gets — hooks, role
-subagents, steering, skills — reaches the Claude Code files. When mainline adds a
-kiro hook event or tool that the translation tables don't know, the
-"nothing unmapped" tests fail instead of the feature silently missing on
-the Claude Code side. Mapped names are pinned to literal Claude Code names
-taken from its docs, not compared with the tables themselves.
+check that everything the kiro NeptuneMemory agent gets — hooks, steering,
+skills — reaches the Claude Code agent file (the role subagents stay kiro-cli
+only). When mainline adds a kiro hook event that the translation table does
+not know, the "nothing unmapped" test fails instead of the feature silently
+missing on the Claude Code side. Mapped names are pinned to literal Claude
+Code names taken from its docs, not compared with the table itself.
 
 The rest of the file tests the hooks and the library code they use (prompt
 hand-off, the Stop's time budget, tool-event staging, the steering fit, the
@@ -49,14 +49,10 @@ _loader.exec_module(setup)
 GRAPH = "g-example014"
 PROFILE = "parity-profile"
 REGION = "us-east-1"
-KNOWN_NO_EQUIVALENT = {"knowledge", "introspect"}
-# Claude Code's hook events and built-in tool names, from its docs (hooks,
-# tools-reference). Literal on purpose: the tests must not take the expected
-# values from the tables they check.
+# Claude Code's hook events, from its docs (hooks). Literal on purpose: the
+# tests must not take the expected values from the table they check.
 CLAUDE_EVENTS = {"agentSpawn": "SessionStart", "userPromptSubmit": "UserPromptSubmit",
                  "preToolUse": "PreToolUse", "postToolUse": "PostToolUse", "stop": "Stop"}
-CLAUDE_TOOLS = {"Agent", "Bash", "Edit", "Glob", "Grep", "LSP", "Read", "WebFetch",
-                "WebSearch", "Write"}
 
 
 def _frontmatter(path):
@@ -155,13 +151,8 @@ def test_no_kiro_hook_event_is_unmapped(render):
         assert unmapped == [], f"{path.name}: add these to KIRO_TO_CLAUDE_EVENTS: {unmapped}"
 
 
-def test_event_and_tool_tables_use_real_claude_code_names():
+def test_event_table_uses_real_claude_code_names():
     assert setup.KIRO_TO_CLAUDE_EVENTS == CLAUDE_EVENTS
-    for kiro_tool, claude_tools in setup.KIRO_TO_CLAUDE_TOOLS.items():
-        assert claude_tools is None or set(claude_tools) <= CLAUDE_TOOLS, kiro_tool
-    assert setup.KIRO_TO_CLAUDE_TOOLS["execute_bash"] == ["Bash"]
-    assert setup.KIRO_TO_CLAUDE_TOOLS["fs_write"] == ["Write", "Edit"]
-    assert setup.KIRO_TO_CLAUDE_TOOLS["subagent"] == ["Agent"]
 
 
 def test_tool_hooks_match_every_tool_and_timeouts_are_seconds(render):
@@ -236,18 +227,14 @@ def test_claude_config_dir_holds_the_user_level_files(render, tmp_path, monkeypa
     assert (cfg / "agents" / "NeptuneMemory.md").is_file()
     assert (cfg / "rules" / "neptune-memory" / "CRITICAL-THINKING.md").is_file()
     assert not (home / ".claude" / "agents").exists()
-    for name in [setup.AGENT_NAME, *setup.ROLES]:
-        assert f"`{cfg}/rules/neptune-memory`" in _read(cfg / "agents" / f"{name}.md"), name
+    assert f"`{cfg}/rules/neptune-memory`" in _read(cfg / "agents" / f"{setup.AGENT_NAME}.md")
 
 
-@pytest.mark.parametrize("which", ["agent", "role"])
-def test_a_link_into_a_missing_folder_does_not_stop_setup(render, tmp_path, monkeypatch, capsys,
-                                                          which):
-    """An agent or role file that links into a folder that is gone (a moved
-    dotfiles repo, say) cannot be written through. Setup says so and goes on;
-    without the main agent file the install is incomplete."""
-    role = next(iter(setup.ROLES))
-    name = setup.AGENT_NAME if which == "agent" else role
+def test_a_link_into_a_missing_folder_does_not_stop_setup(render, tmp_path, monkeypatch, capsys):
+    """An agent file that links into a folder that is gone (a moved dotfiles
+    repo, say) cannot be written through. Setup says so and goes on; without
+    the agent file the install is incomplete."""
+    name = setup.AGENT_NAME
 
     def dangling(target_dir):
         agents = target_dir / ".claude" / "agents"
@@ -258,26 +245,23 @@ def test_a_link_into_a_missing_folder_does_not_stop_setup(render, tmp_path, monk
     out = capsys.readouterr().out
     assert "could not write" in out and f"{name}.md" in out
     assert f"a link to {tmp_path / 'moved' / name}.md" in out  # what to fix
-    # install() above prints the kiro-cli launch line; this is the Claude Code one,
+    # install() above prints the kiro-cli launch line; the Claude Code one is
     # not shown for an agent not written
-    assert (f"Launch: claude --agent {setup.AGENT_NAME}" in out) is (which == "role")
-    assert render.ok is (which == "role")
+    assert f"Launch: claude --agent {setup.AGENT_NAME}" not in out
+    assert render.ok is False
     agents = home / ".claude" / "agents"
     assert (agents / f"{name}.md").is_symlink()  # left as it was
-    other = role if which == "agent" else setup.AGENT_NAME
-    assert (agents / f"{other}.md").is_file()
+    assert any((home / ".claude" / "skills").iterdir())  # the steps after it ran
     _fake_claude(tmp_path, monkeypatch, "  Status: ✔ Connected")  # all else is fine
     assert setup._check_claude(str(home)) is False  # --check names the link too
     assert f"{name}.md is a link to {tmp_path / 'moved' / name}.md" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("kind,why", [("loop", "loops"), ("folder", "is not a file")])
-@pytest.mark.parametrize("which", ["agent", "role"])
-def test_check_names_an_agent_or_role_link_it_cannot_read(
-        render, tmp_path, monkeypatch, capsys, which, kind, why):
+def test_check_names_an_agent_link_it_cannot_read(
+        render, tmp_path, monkeypatch, capsys, kind, why):
     home = render()
-    name = setup.AGENT_NAME if which == "agent" else next(iter(setup.ROLES))
-    path = home / ".claude" / "agents" / f"{name}.md"
+    path = home / ".claude" / "agents" / f"{setup.AGENT_NAME}.md"
     path.unlink()
     target = path if kind == "loop" else tmp_path / "a-folder"
     if kind == "folder":
@@ -322,12 +306,12 @@ def test_check_names_where_a_chain_of_links_ends(render, tmp_path, monkeypatch, 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a folder of mode 000")
 def test_check_says_a_link_target_it_cannot_read(render, tmp_path, monkeypatch, capsys):
     home = render()
-    role = home / ".claude" / "agents" / f"{next(iter(setup.ROLES))}.md"
+    agent = home / ".claude" / "agents" / f"{setup.AGENT_NAME}.md"
     secret = tmp_path / "secret"
     secret.mkdir()
-    (secret / "role.md").write_text("x")
-    role.unlink()
-    role.symlink_to(secret / "role.md")
+    (secret / "agent.md").write_text("x")
+    agent.unlink()
+    agent.symlink_to(secret / "agent.md")
     _fake_claude(tmp_path, monkeypatch, "  Status: ✔ Connected")
     capsys.readouterr()
     secret.chmod(0)
@@ -335,16 +319,13 @@ def test_check_says_a_link_target_it_cannot_read(render, tmp_path, monkeypatch, 
         assert setup._check_claude(str(home)) is False
     finally:
         secret.chmod(0o700)
-    assert (f"{role} is a link to {secret / 'role.md'}, which cannot be read "
+    assert (f"{agent} is a link to {secret / 'agent.md'}, which cannot be read "
             "(permission denied)") in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("which", ["agent", "role"])
-def test_check_fails_an_agent_or_role_path_that_is_not_a_file(
-        render, tmp_path, monkeypatch, capsys, which):
+def test_check_fails_an_agent_path_that_is_not_a_file(render, tmp_path, monkeypatch, capsys):
     home = render()
-    name = setup.AGENT_NAME if which == "agent" else next(iter(setup.ROLES))
-    path = home / ".claude" / "agents" / f"{name}.md"
+    path = home / ".claude" / "agents" / f"{setup.AGENT_NAME}.md"
     path.unlink()
     path.mkdir()
     _fake_claude(tmp_path, monkeypatch, "  Status: ✔ Connected")
@@ -396,11 +377,11 @@ def test_check_says_gone_for_one_link_whose_target_runs_through_a_linked_folder(
 def test_check_names_the_target_of_a_link_to_a_file_it_cannot_read(
         render, tmp_path, monkeypatch, capsys):
     home = render()
-    role = home / ".claude" / "agents" / f"{next(iter(setup.ROLES))}.md"
-    target = tmp_path / "role.md"
-    target.write_text(role.read_text())
-    role.unlink()
-    role.symlink_to(target)
+    agent = home / ".claude" / "agents" / f"{setup.AGENT_NAME}.md"
+    target = tmp_path / "agent.md"
+    target.write_text(agent.read_text())
+    agent.unlink()
+    agent.symlink_to(target)
     _fake_claude(tmp_path, monkeypatch, "  Status: ✔ Connected")
     capsys.readouterr()
     target.chmod(0)
@@ -408,14 +389,13 @@ def test_check_names_the_target_of_a_link_to_a_file_it_cannot_read(
         assert setup._check_claude(str(home)) is False
     finally:
         target.chmod(0o600)
-    assert f"frontmatter unreadable in {role} (a link to {target})" in capsys.readouterr().out
+    assert f"frontmatter unreadable in {agent} (a link to {target})" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("which", ["agent", "role"])
-def test_setup_leaves_an_agent_or_role_link_that_loops(render, capsys, which):
+def test_setup_leaves_an_agent_link_that_loops(render, capsys):
     """Writing would put a file in place of one of the links: setup names the
-    loop instead. Without the main agent file the install is incomplete."""
-    name = setup.AGENT_NAME if which == "agent" else next(iter(setup.ROLES))
+    loop instead. Without the agent file the install is incomplete."""
+    name = setup.AGENT_NAME
 
     def loop(target_dir):
         agents = target_dir / ".claude" / "agents"
@@ -428,7 +408,7 @@ def test_setup_leaves_an_agent_or_role_link_that_loops(render, capsys, which):
     out = capsys.readouterr().out
     assert f"{agents / name}.md is a link to {agents / 'other.md'}, which loops" in out
     assert (agents / f"{name}.md").is_symlink() and (agents / "other.md").is_symlink()
-    assert render.ok is (which == "role")
+    assert render.ok is False
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root searches a folder of mode 000")
@@ -488,53 +468,56 @@ def test_unreadable_kiro_config_writes_and_prunes_nothing(render):
 
 # ---------------- role subagents ----------------
 
-def test_every_kiro_role_becomes_a_scoped_claude_agent(render):
-    home = render()
+@pytest.mark.parametrize("target", ["home", "project"])
+def test_the_kiro_roles_get_no_claude_code_agent(render, target):
+    """The role subagents (ROLES) are for kiro-cli only: setup writes their
+    kiro configs, and for Claude Code only the main agent."""
+    root = render(target=target)
     for role in setup.ROLES:
-        kiro = json.load(open(home / ".kiro" / "agents" / f"{role}.json"))
-        tools, no_equivalent, unknown = setup._claude_tools_from_kiro(kiro["tools"])
-        assert unknown == [], f"{role}: add to KIRO_TO_CLAUDE_TOOLS: {unknown}"
-        assert set(no_equivalent) <= KNOWN_NO_EQUIVALENT, role
-        front, text = _frontmatter(home / ".claude" / "agents" / f"{role}.md")
-        assert front["name"] == role
-        assert front["description"] == kiro["description"]
-        assert [t.strip() for t in front["tools"].split(",")] == tools
-        assert kiro.get("prompt", "").strip()[:200] in text
+        assert (root / ".kiro" / "agents" / f"{role}.json").is_file(), role
+    assert os.listdir(root / ".claude" / "agents") == [f"{setup.AGENT_NAME}.md"]
 
 
-def test_only_roles_that_opt_in_get_hooks(render):
-    home = render()
-    for role, spec in setup.ROLES.items():
-        front, _ = _frontmatter(home / ".claude" / "agents" / f"{role}.md")
-        if spec.get("hooks"):
-            cmds = [c for cs in _commands(front).values() for c in cs]
-            assert cmds, role
-            for c in cmds:
-                assert f"NEPTUNE_MEMORY_AGENT={role}" in c, (role, c)
-                assert c.startswith(f"NEPTUNE_GRAPH_ID={GRAPH} "), (role, c)
-                assert f"NEPTUNE_MEMORY_AGENT_NAME={setup.CLAUDE_AGENT_IDENTITY} " in c
-        else:
-            assert "hooks" not in front, role
+@pytest.mark.parametrize("target", ["home", "project"])
+def test_old_claude_code_role_files_are_removed(render, tmp_path, target):
+    """The Claude Code file of a role (a kiro role, or a retired one) that an
+    earlier setup wrote goes: a regular file, and a link out of the target,
+    into a folder that is gone, or one that loops. A link goes, not the file
+    it names."""
+    outside = tmp_path / "outside" / "role.md"
+    outside.parent.mkdir()
+    outside.write_text("keep")
+    names = [setup.RETIRED_ROLES[0], *setup.ROLES]
+
+    def plant(t):
+        agents = t / ".claude" / "agents"
+        agents.mkdir(parents=True)
+        for name in names:
+            (agents / f"{name}.md").write_text("---\nname: old\n---\n")
+        out, gone, loop = (agents / f"{name}.md" for name in names[1:4])
+        for link in (out, gone, loop):
+            link.unlink()
+        out.symlink_to(outside)
+        gone.symlink_to(tmp_path / "moved" / "role.md")
+        loop.symlink_to(loop)
+    root = render(target=target, before=plant)
+    assert render.ok is True
+    assert os.listdir(root / ".claude" / "agents") == [f"{setup.AGENT_NAME}.md"]
+    assert outside.read_text() == "keep"
 
 
-def test_retired_role_file_is_removed(render):
-    def plant(target):
-        d = target / ".claude" / "agents"
-        d.mkdir(parents=True)
-        (d / f"{setup.RETIRED_ROLES[0]}.md").write_text("---\nname: old\n---\n")
-    home = render(before=plant)
-    assert not (home / ".claude" / "agents" / f"{setup.RETIRED_ROLES[0]}.md").exists()
-
-
-def test_unreadable_role_config_keeps_the_last_good_role_file(render):
-    home = render()
+def test_a_role_file_setup_cannot_remove_only_warns(render, capsys):
+    """A folder at a role's file name cannot be unlinked: setup says so and
+    leaves it, and the install is complete."""
     role = next(iter(setup.ROLES))
-    md = home / ".claude" / "agents" / f"{role}.md"
-    good = _read(md)
-    (home / ".kiro" / "agents" / f"{role}.json").write_text("{not json")
-    with patch.object(setup, "_register_claude_mcp", MagicMock(return_value=True)):
-        setup.install_claude(str(home), graph_id=GRAPH, region=REGION)
-    assert _read(md) == good
+
+    def plant(t):
+        (t / ".claude" / "agents" / f"{role}.md").mkdir(parents=True)
+    home = render(before=plant)
+    path = home / ".claude" / "agents" / f"{role}.md"
+    assert render.ok is True
+    assert path.is_dir()
+    assert f"could not remove the old Claude Code role {path}" in capsys.readouterr().out
 
 
 def test_atomic_write_puts_the_data_on_disk_before_the_rename(tmp_path, monkeypatch):
@@ -580,12 +563,6 @@ def test_atomic_write_keeps_the_mode_and_replaces_a_symlink(tmp_path):
         setup._write_text_atomic(str(tmp_path / "dir.md"), "x")
     assert sorted(p.name for p in tmp_path.iterdir()) == [
         "a.md", "dir.md", "elsewhere.md", "link.md", "new.md"]  # no temp file left
-
-
-def test_role_without_a_mappable_tool_is_skipped():
-    md, problems = setup._claude_role_markdown({"name": "R", "tools": ["knowledge"]}, "")
-    assert md is None
-    assert any("role skipped" in p for p in problems)
 
 
 # ---------------- steering + skills ----------------
@@ -760,32 +737,30 @@ def _body(text):
 
 
 @pytest.mark.parametrize("target", ["home", "project"])
-def test_every_claude_agent_gets_what_its_kiro_resources_load(render, target):
+def test_the_claude_agent_gets_what_its_kiro_resources_load(render, target):
     """kiro loads the steering and the EAGER_SKILLS bodies on every turn of the
-    main agent AND of each role (_write_role_configs copies the resources)."""
+    main agent."""
     root = render(target=target)
-    for name in [setup.AGENT_NAME, *setup.ROLES]:
-        kiro = json.load(open(root / ".kiro" / "agents" / f"{name}.json"))
-        loaded = _kiro_resource_files(kiro.get("resources"))
-        for skill in setup.EAGER_SKILLS:
-            assert any(p.endswith(f"/{skill}/SKILL.md") for p in loaded), (name, skill)
-        assert any(p.endswith("/CRITICAL-THINKING.md") for p in loaded), name
-        text = _read(root / ".claude" / "agents" / f"{name}.md")
-        for path, content in loaded.items():
-            assert _body(content).strip() in text, f"{name}: {path} not in the Claude Code agent"
+    kiro = json.load(open(root / ".kiro" / "agents" / f"{setup.AGENT_NAME}.json"))
+    loaded = _kiro_resource_files(kiro.get("resources"))
+    for skill in setup.EAGER_SKILLS:
+        assert any(p.endswith(f"/{skill}/SKILL.md") for p in loaded), skill
+    assert any(p.endswith("/CRITICAL-THINKING.md") for p in loaded)
+    text = _read(root / ".claude" / "agents" / f"{setup.AGENT_NAME}.md")
+    for path, content in loaded.items():
+        assert _body(content).strip() in text, f"{path} not in the Claude Code agent"
 
 
-def test_global_agents_roles_name_the_rules_and_keep_the_eager_skill(render):
+def test_global_agents_agent_names_the_rules_and_keeps_the_eager_skill(render):
     home = render(global_agents=True)
     steer = home / ".kiro" / "steering" / "neptune-memory"
     critical = _body(_read(steer / "CRITICAL-THINKING.md")).strip()
-    for name in [setup.AGENT_NAME, *setup.ROLES]:
-        text = _read(home / ".claude" / "agents" / f"{name}.md")
-        assert f"`{home}/.claude/rules/neptune-memory`" in text, name
-        assert critical not in text, name  # in the rules, not loaded twice
-        for skill in setup.EAGER_SKILLS:
-            body = _body(_read(steer / "skills" / skill / "SKILL.md")).strip()
-            assert body in text, (name, skill)
+    text = _read(home / ".claude" / "agents" / f"{setup.AGENT_NAME}.md")
+    assert f"`{home}/.claude/rules/neptune-memory`" in text
+    assert critical not in text  # in the rules, not loaded twice
+    for skill in setup.EAGER_SKILLS:
+        body = _body(_read(steer / "skills" / skill / "SKILL.md")).strip()
+        assert body in text, skill
 
 
 # ---------------- MCP env ----------------
@@ -907,15 +882,11 @@ def test_main_agent_frontmatter_is_generated_yaml(render):
 
 # ---------------- translation units ----------------
 
-def test_unknown_event_and_tool_are_reported():
+def test_unknown_event_is_reported():
     hooks, unmapped = setup._claude_hooks_from_kiro(
         {"brandNewEvent": [{"command": "x", "description": "NeptuneMemory — y"}],
          "stop": [{"command": "z", "description": "Slack Bridge — not ours"}]}, "")
     assert unmapped == ["brandNewEvent"] and hooks == {}
-    tools, no_eq, unknown = setup._claude_tools_from_kiro(
-        ["fs_read", "@example-mcp/Search", "code", "knowledge", "brand_new", "@server"])
-    assert tools == ["Read", "mcp__example-mcp__Search", "LSP"]
-    assert no_eq == ["knowledge"] and unknown == ["brand_new", "@server"]
 
 
 def test_yaml_block_round_trips():
@@ -2782,7 +2753,8 @@ def test_constraints_a_session_left_out_are_its_own(tmp_path, monkeypatch):
 
 def test_a_kiro_cli_turn_shows_all_constraints_not_the_ones_claude_code_left_out(
         tmp_path, monkeypatch):
-    """kiro-cli and Claude Code run a role agent from one state folder.
+    """kiro-cli and Claude Code hooks with the same NEPTUNE_MEMORY_AGENT use one
+    state folder.
     kiro-cli prints its output whole, so its turn shows every constraint, and
     the list Claude Code left out is still there for Claude Code's next turn."""
     fake = _FakeGraph(constraints=_LONG_CONSTRAINTS)
@@ -2838,9 +2810,10 @@ def test_two_sessions_whose_prompt_hooks_overlap_keep_their_left_out_constraints
 
 def test_a_kiro_cli_turn_that_overlaps_keeps_the_constraints_claude_code_left_out(
         tmp_path, monkeypatch):
-    """kiro-cli and Claude Code share a role agent's folder. A kiro-cli turn
-    that runs during a Claude Code turn starts the constraints' cooldown,
-    and the list Claude Code left out stays for its next turn."""
+    """kiro-cli and Claude Code hooks with the same NEPTUNE_MEMORY_AGENT share
+    a state folder. A kiro-cli turn that runs during a Claude Code turn
+    starts the constraints' cooldown, and the list Claude Code left out stays
+    for its next turn."""
     fake = _FakeGraph(constraints=_LONG_CONSTRAINTS)
     inner = _inside_the_constraint_query(
         fake, lambda: _shown(_turn(tmp_path, monkeypatch, fake, session="X")[0]))
@@ -2996,11 +2969,34 @@ def test_the_stop_never_replaces_a_session_file_it_cannot_use(tmp_path, bad):
                        "last_assistant_message": "the answer", "session_id": "s"}, env)
     assert r.returncode == 0, r.stderr
     assert _episodes(tmp_path) == []
-    assert "run bin/setup" in r.stderr and "episode not captured" in r.stderr
+    assert "run bin/setup --session-only --target" in r.stderr
+    assert "episode not captured" in r.stderr
+    # The message names the setup command that gives this folder its session
+    # file without a deploy, on the hook's own Python, every part quoted.
+    setup = os.path.join(os.path.abspath(REPO), "bin", "setup")
     assert json.loads(r.stdout)["systemMessage"] == (
         "NeptuneMemory: this turn's episode was not saved: this folder has no "
-        "NeptuneMemory session file; run bin/setup with --target set to it")
+        "NeptuneMemory session file it can use. Run this, then restart the agent: "
+        f"{shlex.quote(sys.executable)} {shlex.quote(setup)} --session-only "
+        f"--target {shlex.quote(str(proj))}")
     assert (proj / "neptune-memory-state" / "session-id").read_bytes() == bad
+
+
+def test_the_stop_message_command_survives_a_space_and_a_semicolon(tmp_path):
+    """The command in the Stop message is pasted into a shell: a folder name
+    with a space or ';' must come back as one --target argument."""
+    proj = tmp_path / "my proj;x"
+    proj.mkdir()
+    env = _hook_env(tmp_path)
+    r = _hook("stop", {"hook_event_name": "Stop", "cwd": str(proj),
+                       "last_assistant_message": "the answer", "session_id": "s"},
+              env, session=False)
+    assert r.returncode == 0, r.stderr
+    message = json.loads(r.stdout)["systemMessage"]
+    command = message.split("then restart the agent: ", 1)[1]
+    assert shlex.split(command) == [
+        sys.executable, os.path.join(os.path.abspath(REPO), "bin", "setup"),
+        "--session-only", "--target", str(proj)]
 
 
 def _left_out_hash():
@@ -4263,16 +4259,14 @@ def test_check_needs_the_mcp_entry_and_every_hook_script(render, tmp_path, monke
     (proj / ".mcp.json").write_text(json.dumps({"mcpServers": {"neptune-memory": {}}}))
     capsys.readouterr()
     assert setup._check_claude(str(proj)) is True
-    role = next(r for r, spec in setup.ROLES.items() if spec.get("hooks"))
     hook_lines = [line for line in capsys.readouterr().out.splitlines()
                   if "Claude Code hook " in line]
-    # Each line names the agent file: the main agent and the roles have the same hooks.
-    assert any(line.endswith(f"({setup.AGENT_NAME}.md)") for line in hook_lines)
-    assert any(line.endswith(f"({role}.md)") for line in hook_lines)
+    assert hook_lines  # each line names the agent file
+    assert all(line.endswith(f"({setup.AGENT_NAME}.md)") for line in hook_lines)
     _fake_claude(tmp_path, monkeypatch, "no such server", rc=1)
     assert setup._check_claude(str(proj)) is False
     _fake_claude(tmp_path, monkeypatch, "  Status: ✔ Connected")
-    md = proj / ".claude" / "agents" / f"{role}.md"
+    md = proj / ".claude" / "agents" / f"{setup.AGENT_NAME}.md"
     front, text = _frontmatter(md)
     cmd = next(iter(_commands(front).values()))[0]
     tokens = shlex.split(cmd)
@@ -4485,20 +4479,21 @@ def test_hook_paths_written_with_an_escape_or_the_home_folder_are_repointed(writ
         "AWS_EC2_METADATA_DISABLED=", "python3", f"{new}/stop"]
 
 
-def test_role_hooks_still_run_when_the_target_path_has_a_space(render):
+def test_role_and_agent_hooks_still_run_when_the_target_path_has_a_space(render):
     proj = render(target="my proj")
     roles = [r for r, spec in setup.ROLES.items() if spec.get("hooks")]
     assert roles
+    commands = []
     for role in roles:
         kiro = json.loads(_read(proj / ".kiro" / "agents" / f"{role}.json"))
-        md = proj / ".claude" / "agents" / f"{role}.md"
-        commands = [h["command"] for hooks in _kiro_nm_hooks(kiro).values() for h in hooks]
-        commands += [c for cmds in _commands(_frontmatter(md)[0]).values() for c in cmds]
-        for cmd in commands:
-            assert subprocess.run(["sh", "-n", "-c", cmd]).returncode == 0, cmd
-            assert any(w.startswith(f"{proj}/neptune-memory/hooks/")
-                       for w in shlex.split(cmd)), cmd
-        assert setup._claude_hook_scripts_ok(str(md))
+        commands += [h["command"] for hooks in _kiro_nm_hooks(kiro).values() for h in hooks]
+    md = proj / ".claude" / "agents" / f"{setup.AGENT_NAME}.md"
+    commands += [c for cmds in _commands(_frontmatter(md)[0]).values() for c in cmds]
+    for cmd in commands:
+        assert subprocess.run(["sh", "-n", "-c", cmd]).returncode == 0, cmd
+        assert any(w.startswith(f"{proj}/neptune-memory/hooks/")
+                   for w in shlex.split(cmd)), cmd
+    assert setup._claude_hook_scripts_ok(str(md))
 
 
 def test_global_agents_gives_claude_code_the_kiro_global_skills(render):
@@ -4570,9 +4565,8 @@ def test_a_kiro_config_kept_as_a_symlink_stays_one(render, tmp_path):
     assert "hooks" in json.loads(_read(dotfiles / "nm.json"))
 
 
-@pytest.mark.parametrize("which", ["agent", "role"])
-def test_a_claude_agent_file_kept_as_a_symlink_stays_one(render, tmp_path, which):
-    name = setup.AGENT_NAME if which == "agent" else next(iter(setup.ROLES))
+def test_a_claude_agent_file_kept_as_a_symlink_stays_one(render, tmp_path):
+    name = setup.AGENT_NAME
     dotfiles = tmp_path / "dotfiles"
     dotfiles.mkdir()
 

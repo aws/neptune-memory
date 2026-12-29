@@ -268,9 +268,9 @@ to remove the keepalive if needed. `bin/worker-install` needs
 **Claude Code** (2.1.119 or later; checked on 2.1.287 to 2.1.308). `--target-type claude` sets up
 Claude Code from the same install: the `neptune-memory` MCP server, and the
 `NeptuneMemory` agent with the same hooks as kiro-cli (episode capture, context
-injection, token tracking, tooltrap), the eight role subagents, the steering
-and the skills. Setup renders the hooks, roles, steering and skills from the
-kiro-cli agent; the agent's instructions are setup's own. Setup runs the kiro
+injection, token tracking, tooltrap), the steering and the skills. The eight
+role subagents are for kiro-cli only. Setup renders the hooks, steering and
+skills from the kiro-cli agent; the agent's instructions are setup's own. Setup runs the kiro
 install for every target type, so a `claude` run writes the kiro agents too.
 The hooks run only while that agent is active, so plain `claude` sessions get
 none of them. `--target "$HOME"` installs for every project; a project path
