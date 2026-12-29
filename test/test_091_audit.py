@@ -146,6 +146,11 @@ def _reset_audit_module():
     # Reset client cache so endpoint URL is re-read from env
     _graph._client = None
     _graph._endpoint = None
+    # Reset the cached graph id too, so the next _get_client re-reads
+    # NEPTUNE_GRAPH_ID. Without this, phases 1-5 leave "test-graph" cached
+    # and phase 6's localhost wipe is refused by _check_destructive's
+    # _sending_graph_is_local(), which reads the cached id.
+    _graph._graph_id = None
 
 
 def _read_audit_lines(base_dir):
