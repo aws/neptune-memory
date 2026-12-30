@@ -917,7 +917,7 @@ def _workspace_label_for(target_dir):
     return None, ws_path
 
 
-def _ensure_session(target_dir, agent_path):
+def _ensure_session(target_dir, agent_path, strip_legacy=True):
     """Ensure {target_dir}/neptune-memory-state/session-id exists (Layer 1/2d).
 
     1. A tmux fleet directory (a workspace.json entry's directory): the entry
@@ -927,8 +927,11 @@ def _ensure_session(target_dir, agent_path):
     3. Else bare CLI: generate once and write the file.
 
     The file is the ONE copy: no env var, nothing in any agent config;
-    an old copy in the per-agent config is removed.
-    Returns the session IRI (``session/s-{hex}``) on every path.
+    with strip_legacy, an old copy in the per-agent configs is
+    removed (--session-only passes False: it installs no agent config, so it
+    leaves the folder's configs alone).
+    Returns the session IRI (``session/s-{hex}``), or None when the file
+    written from a workspace.json entry does not read back.
     """
     # Deferred import: session_identity is in the deploy tree (or PROJECT_DIR)
     sys.path.insert(0, PROJECT_DIR)
@@ -942,28 +945,29 @@ def _ensure_session(target_dir, agent_path):
 
     # Every per-agent config in this project's .kiro/agents/, not only the
     # one being installed (REVIEW minor: sibling configs kept the old copy).
-    _agents_dir = os.path.dirname(agent_path)
-    _homes = {os.path.expanduser("~")}
-    try:
-        import pwd as _pwd
-        _homes.add(_pwd.getpwuid(os.getuid()).pw_dir)
-    except (ImportError, KeyError):
-        pass
-    _global_dirs = {os.path.realpath(os.path.join(h, ".kiro", "agents")) for h in _homes}
-    try:
-        _siblings = ([] if os.path.realpath(_agents_dir) in _global_dirs
-                     else sorted(f for f in os.listdir(_agents_dir) if f.endswith(".json")))
-    except OSError:
-        _siblings = []
-    for _f in _siblings or [os.path.basename(agent_path)]:
-        _p = os.path.join(_agents_dir, _f)
-        if os.path.isfile(_p) and not os.path.islink(_p):
-            # Removing a stale legacy copy is cleanup: readers ignore it.
-            # One unwritable config must not stop the launch.
-            try:
-                _strip_session_from_config(_p)
-            except OSError as e:
-                warn(f"could not strip legacy session from {_p}: {e}")
+    if strip_legacy:
+        _agents_dir = os.path.dirname(agent_path)
+        _homes = {os.path.expanduser("~")}
+        try:
+            import pwd as _pwd
+            _homes.add(_pwd.getpwuid(os.getuid()).pw_dir)
+        except (ImportError, KeyError):
+            pass
+        _global_dirs = {os.path.realpath(os.path.join(h, ".kiro", "agents")) for h in _homes}
+        try:
+            _siblings = ([] if os.path.realpath(_agents_dir) in _global_dirs
+                         else sorted(f for f in os.listdir(_agents_dir) if f.endswith(".json")))
+        except OSError:
+            _siblings = []
+        for _f in _siblings or [os.path.basename(agent_path)]:
+            _p = os.path.join(_agents_dir, _f)
+            if os.path.isfile(_p) and not os.path.islink(_p):
+                # Removing a stale legacy copy is cleanup: readers ignore it.
+                # One unwritable config must not stop the launch.
+                try:
+                    _strip_session_from_config(_p)
+                except OSError as e:
+                    warn(f"could not strip legacy session from {_p}: {e}")
 
     label, ws_path = _workspace_label_for(target_dir)
     ws_unreadable = label is _WS_UNREADABLE
@@ -1010,6 +1014,55 @@ def _ensure_session(target_dir, agent_path):
     write_session_file(target_dir, new_sid)
     info(f"session id generated: {new_sid}")
     return new_sid
+
+
+def session_only(target):
+    """--session-only: give one folder its session file without a deploy.
+
+    For a folder an agent starts in (a project subfolder, say) that has no
+    session file: without one the MCP server fails at start there (outside
+    KiRoom) and the Stop hook saves no episode, and a full run with --target
+    would also deploy NeptuneMemory into that folder. It runs a full run's
+    session steps by the same rules: the global gitignore pattern for the
+    state folder (first, as in a full run, so the folder stays out of git
+    when a later step fails after it is made), then the workspace.json
+    fill-in (every entry without a session_id gets one), then
+    _ensure_session (an entry's id, else the folder's own file, else a new
+    id). Unlike a full run it leaves the folder's .kiro/agents configs
+    alone. Needs no graph id and none of the install's packages. Returns the
+    exit code: 0 when every step worked and the folder's session file reads
+    back as the hooks and the MCP server read it; 1 when any step fails,
+    even if the folder already has a file (the workspace.json fill-in
+    cannot take its lock, say).
+    """
+    target_dir = os.path.abspath(target)
+    if not os.path.isdir(target_dir):
+        fail(f"--target {target_dir} is not a directory")
+        return 1
+    _ensure_state_gitignore()
+    try:
+        _fill_workspace_session_ids()
+        _ensure_session(
+            target_dir, os.path.join(target_dir, ".kiro", "agents", f"{AGENT_NAME}.json"),
+            strip_legacy=False)
+    except (RuntimeError, OSError, ValueError) as e:
+        fail(f"session identity: {e}")
+        return 1
+    # Read the file back as the hooks and the MCP server do: where chmod does
+    # nothing, the state folder stays group-writable and every reader refuses
+    # the file just written. Print the id the file holds: a run at the same
+    # time may have replaced the one this run chose. (_ensure_session has
+    # already imported session_identity from the tree.)
+    from neptune_memory.session_identity import read_session_id, to_iri
+    state_file = os.path.join(target_dir, _STATE_DIR_NAME, _SESSION_FILE)
+    on_disk = read_session_id(target_dir)
+    if not on_disk:
+        fail(f"session identity: {state_file} does not read back, so the hooks "
+             "and the MCP server would not use it")
+        return 1
+    info(f"session file {state_file}: {to_iri(on_disk)}")
+    return 0
+
 
 
 def _validate_session_id_fill(original, ws):
@@ -1662,14 +1715,15 @@ def _claude_always_on_sections(steering=None, rules_dir=None, eager_skills=None)
 
 
 # ── Claude Code files rendered from the kiro agent ────────────────────────
-# The Claude Code target does not keep its own copy of the kiro agent's hooks, role
-# subagents, steering or skills. install() writes those for kiro; the helpers
-# below translate what it wrote. A kiro hook event or role tool with no entry in
-# the two tables is reported (and fails test_claude_parity), so a new one is
-# either adopted automatically or flagged. Not carried over: the kiro agent's
+# The Claude Code target does not keep its own copy of the kiro agent's hooks,
+# steering or skills. install() writes those for kiro; the helpers below
+# translate what it wrote. A kiro hook event with no entry in
+# KIRO_TO_CLAUDE_EVENTS is reported (and fails test_claude_parity), so a new one
+# is either adopted automatically or flagged. Not carried over: the kiro agent's
 # other MCP servers and its allowedTools (Claude Code asks for tool permission
-# instead). The hook scripts handle Claude Code's input themselves
-# (hooks/track-tokens.py, hooks/tooltrap.py, hooks/stop).
+# instead), and the kiro role subagents (ROLES; install_claude deletes the
+# Claude Code copies an earlier setup wrote). The hook scripts handle Claude
+# Code's input themselves (hooks/track-tokens.py, hooks/tooltrap.py, hooks/stop).
 
 #: kiro hook event -> Claude Code hook event.
 KIRO_TO_CLAUDE_EVENTS = {
@@ -1684,28 +1738,6 @@ _CLAUDE_TOOL_EVENTS = frozenset({"PreToolUse", "PostToolUse", "PostToolUseFailur
 #: PostToolUse only for a tool call that succeeds; one that fails (or that the
 #: user stops) gets PostToolUseFailure, with `error` in place of tool_response.
 _CLAUDE_ALSO = {"PostToolUse": ("PostToolUseFailure",)}
-
-#: kiro-cli built-in tool -> Claude Code tools. None = no Claude Code equivalent;
-#: the role loses that tool and setup says so. kiro's `code` (symbol search,
-#: references, go-to-definition, diagnostics) maps to Claude Code's `LSP`, which
-#: stays inactive until a code-intelligence plugin is installed.
-KIRO_TO_CLAUDE_TOOLS = {
-    "fs_read": ["Read"], "read": ["Read"],
-    "fs_write": ["Write", "Edit"], "write": ["Write", "Edit"],
-    "execute_bash": ["Bash"], "shell": ["Bash"],
-    "glob": ["Glob"], "grep": ["Grep"],
-    "web_fetch": ["WebFetch"], "web_search": ["WebSearch"],
-    "subagent": ["Agent"], "use_subagent": ["Agent"],
-    "code": ["LSP"], "knowledge": None, "introspect": None,
-}
-
-#: Appended to each role body: role prompts are written for kiro-cli.
-_CLAUDE_ROLE_TOOL_NOTE = (
-    "\n\n---\nGenerated by bin/setup from the kiro-cli role config of the same name. "
-    "Tool names above use kiro-cli names; in Claude Code: fs_read = Read, "
-    "fs_write = Write/Edit, execute_bash = Bash, subagent = Agent, code = LSP, "
-    "`@server/Tool` = `mcp__server__Tool`. kiro-cli's `knowledge` and "
-    "`introspect` tools have no Claude Code equivalent.\n")
 
 
 def _yaml_scalar(value):
@@ -1757,16 +1789,14 @@ def _claude_hook_env_prefix(mcp_env):
     NEPTUNE_MEMORY_PROJECT_DIR is set from CLAUDE_PROJECT_DIR when the hook
     runs (see hooks/userPromptSubmit). NEPTUNE_MEMORY_CLIENT=claude-code tells
     the hooks that Claude Code runs them; the event name cannot, as kiro-cli
-    V3 sends the same names (Stop, UserPromptSubmit). A role's command does
-    not set it, so it holds for roles too. NEPTUNE_MEMORY_AGENT=claude-code
-    gives the Claude Code agent its own scratch folder in the project,
-    neptune-memory-state/claude-code/ (saved prompt, local episode chain head,
-    steering and MCA state); the kiro-cli agent uses
+    V3 sends the same names (Stop, UserPromptSubmit).
+    NEPTUNE_MEMORY_AGENT=claude-code gives the Claude Code agent its own
+    scratch folder in the project, neptune-memory-state/claude-code/ (saved
+    prompt, local episode chain head, steering and MCA state); the kiro-cli agent uses
     neptune-memory-state/default/. The session is not per agent: both read
-    the folder's one session file, neptune-memory-state/session-id (USI). A
-    role's command sets its own NEPTUNE_MEMORY_AGENT after this prefix, so
-    that one wins. NEPTUNE_MEMORY_ENGINE_PID=$PPID names the Claude Code
-    process: it runs the command through sh, and `|| exit 1` makes sh fork
+    the folder's one session file, neptune-memory-state/session-id (USI).
+    NEPTUNE_MEMORY_ENGINE_PID=$PPID names the Claude Code process: it runs
+    the command through sh, and `|| exit 1` makes sh fork
     Python, so the hook's own parent is that sh, not the engine the tmux turn
     owner records (neptune_memory/tmux_pane.py).
     """
@@ -1813,61 +1843,6 @@ def _claude_hooks_from_kiro(kiro_hooks, env_prefix):
         for name in (claude_event, *_CLAUDE_ALSO.get(claude_event, ())):
             claude.setdefault(name, []).append(group)
     return claude, unmapped
-
-
-def _claude_tools_from_kiro(kiro_tools):
-    """Map kiro tool names to Claude Code tool names.
-
-    Returns (claude_tools, no_equivalent, unknown). "@server/Tool" becomes
-    "mcp__server__Tool"; built-ins go through KIRO_TO_CLAUDE_TOOLS.
-    """
-    tools, no_equivalent, unknown = [], [], []
-    for name in kiro_tools or []:
-        if name.startswith("@"):
-            server, _, tool = name[1:].partition("/")
-            if server and tool and tool != "*":
-                mapped = [f"mcp__{server}__{tool}"]
-            else:
-                unknown.append(name)
-                continue
-        elif name not in KIRO_TO_CLAUDE_TOOLS:
-            unknown.append(name)
-            continue
-        elif KIRO_TO_CLAUDE_TOOLS[name] is None:
-            no_equivalent.append(name)
-            continue
-        else:
-            mapped = KIRO_TO_CLAUDE_TOOLS[name]
-        tools.extend(t for t in mapped if t not in tools)
-    return tools, no_equivalent, unknown
-
-
-def _claude_role_markdown(role_config, env_prefix, steering=None,
-                          rules_dir=None, eager_skills=None):
-    """Render one kiro role config (NeptuneMemory<Role>.json) as a Claude Code agent.
-
-    Returns (markdown or None, problems). None when no tool maps: a Claude Code agent
-    without a tools list inherits EVERY tool, the opposite of a scoped role.
-    steering, rules_dir, eager_skills: the main agent's, because the
-    kiro role configs carry the main agent's resources
-    (_claude_always_on_sections).
-    """
-    tools, no_equivalent, unknown = _claude_tools_from_kiro(role_config.get("tools"))
-    hooks, unmapped = _claude_hooks_from_kiro(role_config.get("hooks"), env_prefix)
-    problems = ([f"no Claude Code equivalent for tool {t}" for t in no_equivalent]
-                + [f"unknown kiro tool {t}" for t in unknown]
-                + [f"unknown kiro hook event {e}" for e in unmapped])
-    if not tools:
-        return None, problems + ["no tool maps to Claude Code; role skipped"]
-    front = {"name": role_config["name"],
-             "description": role_config.get("description") or role_config["name"],
-             "tools": ", ".join(tools)}
-    if hooks:
-        front["hooks"] = hooks
-    body = ((role_config.get("prompt") or "").rstrip() + _CLAUDE_ROLE_TOOL_NOTE
-            + _claude_always_on_sections(steering, rules_dir, eager_skills))
-    return ("---\n" + _CLAUDE_GENERATED_NOTE + "\n".join(_yaml_block(front))
-            + "\n---\n\n" + body), problems
 
 
 def _kiro_steering_files(steering_dir, names=None):
@@ -2276,7 +2251,7 @@ def install_claude(target_dir, graph_id=None, region=None, kiro_written=None,
     Run install() for the same target first (the CLI does): it deploys the
     package copy and the shared infrastructure, and writes the kiro agent
     configs, steering and skills the Claude Code files are rendered from. This
-    registers the MCP server and writes the agent files. Scope follows
+    registers the MCP server and writes the agent file. Scope follows
     --target: a global install (--target $HOME) uses user-level agents
     (in $CLAUDE_CONFIG_DIR, else ~/.claude) and a user-scope MCP server; any
     other target is project-scoped (<target>/.claude/agents +
@@ -2370,7 +2345,7 @@ def install_claude(target_dir, graph_id=None, region=None, kiro_written=None,
              "Claude Code install of NeptuneMemory uses --global-agents any more (their "
              "agents name those rules instead of inlining them)")
 
-    # 4. Agent definition (appears in Claude Code's agent picker) + role subagents
+    # 4. Agent definition (appears in Claude Code's agent picker)
     agents_dir = os.path.join(claude_dir, "agents")
     try:
         os.makedirs(agents_dir, exist_ok=True)
@@ -2399,47 +2374,19 @@ def install_claude(target_dir, graph_id=None, region=None, kiro_written=None,
                  f"({sum(len(g['hooks']) for gs in hooks.values() for g in gs)} hooks, "
                  f"{len(steering)} steering files, "
                  f"always-on skills: {', '.join(n for n, _ in eager_skills) or 'none'})")
-    for stale in RETIRED_ROLES:
+    # The kiro role subagents (ROLES) are for kiro-cli only. Their Claude Code
+    # files from an earlier setup go, as a retired role's do. unlink removes a
+    # link there, not the file it names, and reads nothing.
+    for stale in (*RETIRED_ROLES, *ROLES):
+        stale_path = os.path.join(agents_dir, f"{stale}.md")
         try:
-            os.unlink(os.path.join(agents_dir, f"{stale}.md"))
-            info(f"removed retired Claude Code role {stale}.md")
+            os.unlink(stale_path)
         except FileNotFoundError:
-            pass
-    roles_written = 0
-    for role_name in ROLES:
-        role_path = os.path.join(agents_dir, f"{role_name}.md")
-        role_json = os.path.join(kiro_agents, f"{role_name}.json")
-        role_config = _read_json_or_none(role_json)
-        if role_config is not None and not isinstance(role_config, dict):
-            role_config = None
-        if role_config is None and os.path.lexists(role_json):
-            # Unreadable, not retired: keep the last good role file.
-            warn(f"Claude Code role {role_name}: cannot read {role_json}; "
-                 "the existing Claude Code role file, if any, is kept")
             continue
-        if role_config is None:
-            markdown, problems = None, ["no kiro config; role not written"]
-        else:
-            markdown, problems = _claude_role_markdown(
-                role_config, env_prefix, steering=steering,
-                rules_dir=steering_rules, eager_skills=eager_skills)
-        for problem in problems:
-            warn(f"Claude Code role {role_name}: {problem}")
-        if markdown and _link_loops(role_path):
-            # The write would put a file in place of one of the links
-            warn(f"Claude Code role {role_name}: {_bad_link(role_path)}; not written")
-        elif markdown:
-            try:
-                _write_text_atomic(os.path.realpath(role_path), markdown)
-                roles_written += 1
-            except OSError as e:  # a link into a folder that is gone; a role only warns
-                warn(f"Claude Code role {role_name}: could not write "
-                     f"{role_path}{_link_note(role_path)}: {e}")
-        elif os.path.isfile(role_path):
-            os.unlink(role_path)
-            warn(f"removed the old Claude Code role {role_path}")
-    info(f"Claude Code role subagents written to {agents_dir}: "
-         f"{roles_written} of {len(ROLES)}")
+        except OSError as e:  # a folder at that name, or a folder setup cannot write
+            warn(f"could not remove the old Claude Code role {stale_path}: {e}")
+            continue
+        info(f"removed the old Claude Code role {stale}.md")
 
     # 5. Skills (on demand), from the kiro skills install() wrote this run.
     #    With --global-agents the user's skills folder gets what kiro's global
@@ -2584,8 +2531,8 @@ def _claude_hook_scripts_ok(path):
 
 
 def _check_claude(target_dir):
-    """--check for the Claude Code target: the agent and role files and their
-    hook scripts, the MCP server entry and the status `claude mcp get` shows."""
+    """--check for the Claude Code target: the agent file and its hook
+    scripts, the MCP server entry and the status `claude mcp get` shows."""
     target_dir = os.path.abspath(target_dir)
     is_global = _claude_is_global(target_dir)
     claude_dir = _claude_config_home() if is_global else os.path.join(target_dir, ".claude")
@@ -2614,16 +2561,6 @@ def _check_claude(target_dir):
         return False
     info(f"Claude Code agent exists at {agent_path}")
     ok = _claude_hook_scripts_ok(agent_path)
-    for role_name in ROLES:
-        role_path = os.path.join(claude_dir, "agents", f"{role_name}.md")
-        if _bad_link(role_path):
-            fail(f"{_bad_link(role_path)}: fix or remove the link, then run setup again")
-            ok = False
-        elif os.path.lexists(role_path) and not os.path.isfile(role_path):
-            fail(f"{role_path} is not a file: remove it, then run setup again")
-            ok = False
-        elif os.path.isfile(role_path) and not _claude_hook_scripts_ok(role_path):
-            ok = False
     if not is_global:
         mcp = _read_json_or_none(os.path.join(target_dir, ".mcp.json"))
         servers = mcp.get("mcpServers") if isinstance(mcp, dict) else None
@@ -5721,6 +5658,14 @@ if __name__ == "__main__":
     p.add_argument("--check-only", action="store_true",
                    help="Check that the graph answers with these AWS credentials, "
                         "then exit without writing any file (0: setup can proceed)")
+    p.add_argument("--session-only", action="store_true",
+                   help="Give --target its session file "
+                        "(neptune-memory-state/session-id), by the rules of a full "
+                        "run: a workspace.json entry's id, else the folder's own "
+                        "file, else a new id. Like a full run it also gives every "
+                        "workspace.json entry without a session id one and adds "
+                        "neptune-memory-state/ to the global git ignore file. "
+                        "Deploys nothing and needs no graph id")
     p.add_argument("--slack-bridge", action="store_true", default=None,
                    help="Install the Slack bridge hooks when this tree includes agent-bridge-for-slack/ "
                         "(auto-detected from ~/.neptune-memory/slack-bridge/.env)")
@@ -5766,6 +5711,12 @@ if __name__ == "__main__":
                         "writes, with the worker supervisor; claude without kiro "
                         "never turns on the Slack bridge")
     args = p.parse_args()
+    if args.session_only:
+        for _flag, _given in (("--check", args.check), ("--check-only", args.check_only),
+                              ("--bootstrap-only", args.bootstrap_only)):
+            if _given:
+                p.error(f"--session-only and {_flag} do not go together")
+        sys.exit(session_only(args.target))
     given_region = _given_region(args.region)
     args.region = given_region or "us-east-1"
 

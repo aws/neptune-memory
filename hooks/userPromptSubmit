@@ -67,8 +67,9 @@ def _constraints_left_out(state, session):
     or {}.
 
     state["constraints_left_out"] keeps them per session id. The Claude Code
-    sessions of one project share the state file, and so does kiro-cli when a
-    role agent runs from both. A session takes only its own list."""
+    sessions of one project share the state file, and so does a kiro-cli
+    session whose hooks run with the same NEPTUNE_MEMORY_AGENT. A session
+    takes only its own list."""
     lists = state.get("constraints_left_out")
     entry = lists.get(session) if isinstance(lists, dict) else None
     if not (isinstance(entry, dict) and isinstance(entry.get("ids"), list)):
@@ -1196,7 +1197,8 @@ def main():
         pass  # best-effort, never block the hook
 
     # FINAL: Save state once — single write point. The sessions of one
-    # project share the file (so does kiro-cli, for a role agent), and their
+    # project share the file (so can kiro-cli, with the same
+    # NEPTUNE_MEMORY_AGENT), and their
     # prompt hooks can run at the same time. A copy read at the start and
     # saved whole would lose what another hook saved meanwhile, so this
     # turn's changes go onto what the file holds now, under the folder lock
